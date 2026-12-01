@@ -268,7 +268,7 @@ impl Engine {
     }
 }
 
-fn run_engine(runtime: &Path, commands: Receiver<Command>, notices: Sender<Notice>) -> u32 {
+fn run_engine(runtime: &Path, commands: Receiver<Command>, notices: Sender<Notice>, processed: Sender<Command>) -> u32 {
     let connection = Connection::connect_to_env().unwrap();
     let mut queue = connection.new_event_queue();
     let handle = queue.handle();
@@ -379,6 +379,9 @@ fn run_engine(runtime: &Path, commands: Receiver<Command>, notices: Sender<Notic
             queue.roundtrip(&mut state).unwrap();
             println!("native_submission_server_processed sequence={submitted}");
         }
+        if command != Command::QueueTail {
+            processed.send(command).unwrap();
+        }
         if command == Command::QueueTail {
             let generation = original.expect("original composition required").0;
             println!("native_tail_server_processed first={first} last={submitted} original_generation={generation}");
@@ -425,6 +428,7 @@ struct Probe {
     raw: Vec<egui::ImeEvent>,
     commands: Sender<Command>,
     notices: Receiver<Notice>,
+    processed: Receiver<Command>,
     active: bool,
     generation: u32,
     retired_generation: u32,
@@ -446,6 +450,8 @@ impl Probe {
             self.phase, self.search, self.sibling
         );
         self.commands.send(command).unwrap();
+        // Finish dispatch before this frame updates the compositor's text-input state.
+        assert_eq!(self.processed.recv_timeout(Duration::from_secs(5)).expect("server processing missing"), command);
         self.phase = phase;
     }
 }
@@ -725,7 +731,8 @@ fn main() {
     let (commands, receiver) = mpsc::channel();
     let (sender, notices) = mpsc::channel();
     let worker_runtime = runtime.clone();
-    let worker = thread::spawn(move || run_engine(Path::new(&worker_runtime), receiver, sender));
+    let (processed_sender, processed) = mpsc::channel();
+    let worker = thread::spawn(move || run_engine(Path::new(&worker_runtime), receiver, sender, processed_sender));
     loop {
         if matches!(
             notices
@@ -757,6 +764,7 @@ fn main() {
                 raw: Vec::new(),
                 commands: app_commands,
                 notices,
+                processed,
                 active: false,
                 generation: 0,
                 retired_generation: 0,
