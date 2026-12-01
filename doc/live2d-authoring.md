@@ -1430,6 +1430,14 @@ with the current `expectedRevision`:
 - `live2d_duplicate` copies an ArtMesh, ArtPath, deformer, Glue or empty Part
   under the same parent, or a parameter that nothing keys. The copy is the
   original's own XML with new GUIDs, and its `id` defaults to `<id>_copy`.
+  When a random-pose setting references the parameter's shared ID definition
+  directly, the copy gets its own ID and the setting retains its original key.
+  On two Cubism Editor 5.3.04 documents with 27 parameters, Soul2D copied
+  `ParamAngleX`, changed the copy's range, default and repeat flag, and copied
+  it again before saving. The Editor loaded, saved and reopened all 29 parameters
+  with matching IDs, GUIDs, values and group membership. Soul2D preserved the
+  original random-pose entries. The Editor added enabled entries for both
+  copies when it saved the file.
   It also copies a brush at the end of the brush list. The new brush inherits
   the current settings, including edits to an unsaved copy. Its texture settings
   get new identifiers while image bytes and model-image references stay shared.

@@ -438,6 +438,15 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
         // The copy also takes the GUID objects of what it owns: the copy gets new ones, and references from
         // elsewhere (an option list naming the original) stay with the original.
         let mut roots = vec![template];
+        // Cubism's random-pose settings can share the parameter's ID. Their references keep the original.
+        let parameter_id = if parameter {
+            graph.field(template, "id")?.filter(|node| node.has_tag_name("CParameterId")
+                && node.parent_element().is_some_and(|parent| parent.has_tag_name("shared"))
+                && node.attribute("idstr").is_some() && !node.children().any(|child| child.is_element()))
+        } else { None };
+        if let Some(node) = parameter_id {
+            roots.push(node);
+        }
         if brush.is_some() {
             if let Some(texture) = graph.field(template, "textureInput")?
                 .map(|input| graph.field(input, "texture")).transpose()?.flatten()
@@ -467,7 +476,7 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
         }
         let mut ids = HashMap::new();
         for root in owned.iter().chain(&entries) {
-            let identity = guids.contains(&root.id());
+            let identity = guids.contains(&root.id()) || Some(*root) == parameter_id;
             for id in root.descendants().filter_map(|node| node.attribute("xs.id")) {
                 if !identity && refs.get(id).into_iter().flatten().any(|reference| elsewhere(*reference)) {
                     return Err("the file refers to this source from outside the sources; it cannot be copied".into());
@@ -548,6 +557,32 @@ mod tests {
             n += 1;
             Ok(format!("00000000-0000-4000-8000-{n:012}"))
         }
+    }
+
+    #[test]
+    fn parameter_copy_leaves_random_pose_bound_to_the_original_id() {
+        let id = "<CParameterId xs.id='#77' xs.idx='9' idstr='ParamAngleX'/>";
+        let random_pose = "<CRandomPoseSetting><array_list xs.n='parameters.keys' count='1'>\
+            <CParameterId xs.ref='#77'/></array_list></CRandomPoseSetting>";
+        let parameter = "<CParameterSource><CParameterGuid xs.n='guid' xs.ref='#49'/>\
+            <CParameterId xs.n='id' xs.ref='#77'/><f xs.n='minValue'>-30</f><f xs.n='maxValue'>30</f>\
+            <f xs.n='defaultValue'>0</f></CParameterSource>";
+        let original = crate::authoring_reparent::tests::xml()
+            .replace("<carray_list xs.n='_sources' count='0'/></CParameterSourceSet>",
+                &format!("<carray_list xs.n='_sources' count='1'>{parameter}</carray_list></CParameterSourceSet>{random_pose}"))
+            .replace("</root>", &format!("<shared><CParameterGuid xs.id='#49' xs.idx='8' uuid='param-guid'/>{id}</shared></root>"));
+        let container = test_container(&original);
+        let initial = authoring_scene::read(&container).unwrap();
+        let mut fresh = counter();
+        let (first, copy) = duplicate(&initial, &json!({"guid":"param-guid"}), &[], &mut fresh).unwrap();
+        let (second, next) = duplicate(&first, &json!({"guid":copy.guid()}), std::slice::from_ref(&copy), &mut fresh).unwrap();
+        let bytes = rewrite_with_copies(&container, &initial, &second, &[copy, next]).unwrap();
+        let reopened = CaffDocument::parse(&bytes).unwrap();
+        assert_eq!(authoring_scene::read(&reopened).unwrap(), second);
+        assert_eq!(second["parameters"][2]["id"], "ParamAngleX_copy_copy");
+        let xml = String::from_utf8(reopened.main_xml()).unwrap();
+        assert!(xml.contains(id) && xml.contains(random_pose));
+        assert_eq!(xml.matches("xs.ref='#77'").count(), 2);
     }
 
     #[test]
