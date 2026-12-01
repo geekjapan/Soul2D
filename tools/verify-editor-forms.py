@@ -45,6 +45,10 @@ ANCHORS = (
                       'de72cffcf64f4eb870238527bba2751a869b35efe7611270546324f4dc01e76c')),
 )
 
+# Collapsed "Live2D source forms" triangle and label from two hosted X11 captures.
+EXPANDER = ((8, 230, 20, 0, ('d83d13a25f8fd266f2e8d7b08a6b9b3ebc1851f65f11bfe82a6700ba4926be63',
+                              'f77df5c916c322a4053d0a120b8ef2ddc1e1706213b8be32612a088bbf5ca71a')),)
+
 
 class Fixture(NamedTuple):
     original: Path
@@ -565,7 +569,8 @@ def verify(editor, example, out):
         path_plan = driver.path_plan(fixture.saved)
         result['fixtureHashes'] = dict(original=NATIVE.FIXTURE_SHA, donor=DONOR_SHA)
         calibration = json.loads((ROOT / 'tools/fixtures/editor-forms/manifest.json').read_text())
-        result['anchorProvenance'] = dict(expander='4e695978632ccf063daba1eded309754a67b7cb2/artifact13655707389',
+        result['anchorProvenance'] = dict(expander=['4e695978632ccf063daba1eded309754a67b7cb2/artifact13655707389',
+                                                    '96c9ef713791411d45ed51607b7973c5bbdcaf25/artifact15513937040'],
                                          sourceText=f"{calibration['sourceCommit']}/artifact{calibration['artifactId']}")
 
         def screenshot(name):
@@ -631,15 +636,15 @@ def verify(editor, example, out):
             assert not sources_by_guid['mesh-guid-0']['data']['invertClippingMask']
             assert sources_by_guid['mesh-guid-2']['data']['clipGuids'] == ['mesh-guid-3']
             for _ in range(20):
-                rgb, _ = screenshot('production')
-                if rgb != empty:
+                rgb, image = screenshot('production')
+                top = source_top(rgb, anchors=EXPANDER)
+                if top is not None and 48 <= top <= 856:
+                    result['expanderAnchor'] = dict(top=top, screenshot=image)
                     break
                 time.sleep(.1)
             else:
-                raise AssertionError('owned editor window did not appear')
-            assert hashlib.sha256(crop(rgb, 1600, (8, 448, 230, 468))).hexdigest() == \
-                'd83d13a25f8fd266f2e8d7b08a6b9b3ebc1851f65f11bfe82a6700ba4926be63', 'production expander changed'
-            driver.click(100, 458)
+                raise AssertionError('production Forms expander did not appear in the visible panel')
+            driver.click(100, top + 10)
             anchor = source_anchor(peer, baseline, False)
             result['formsEditing'] = 'ATTEMPTED'
             driver.click(33, anchor.top + 50)
