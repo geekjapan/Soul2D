@@ -1923,7 +1923,20 @@ was isolated with its original inputs, vertices and 100% output weight. With
 the same drive sequence, X and Y outputs produced zero on every frame at JSON
 `Scale` values 0, 0.5, 1.522 and 9. The Angle control at scale 0.5 ranged
 from -0.726 to 0.586. This measures the SDK's application of the JSON field.
-The Editor's serialization of a nonzero CMO3 `translationScale` remains unverified.
+
+Cubism Editor 5.3.04's model reader, writer and physics exporter were also
+exercised in a headless JVM on an owned CMO3. Its two output rows had raw X
+and Y types, angle scale 10, and translation vectors (2.5, 7.25) and
+(-3.5, 11.75), respectively. On load, both output types became Angle. In
+both rows the new angle scale came from the **x component**, including the
+row whose original type was Y. Saving preserved both translation vectors
+and wrote the new types and angle scales. The Editor's physics JSON exporter
+produced Angle outputs with scales 2.5 and -3.5 before and after saving.
+Soul2D refused export of the original raw X/Y document and matched those
+two exported rows after opening the file written by `saveModel(file, true)`.
+The `false` writer option produced an unsupported CAFF main.xml entry type.
+These observations cover native file loading and serialization in this Editor
+version. Creating output rows through its GUI and visual simulation remain unverified.
 
 `.moc3`, `.model3.json`, `.pose3.json` and `.exp3.json` are not written.
 
