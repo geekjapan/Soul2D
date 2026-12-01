@@ -1856,8 +1856,10 @@ and not from the CMO3 alone:
 
 `Meta.Fps` is written only when the CMO3 sets `settingFPS`. The input types
 are `SRC_TO_X` (`X`), `SRC_TO_Y` (`Y`) and `SRC_TO_G_ANGLE` (`Angle`).
-An output must be an angle, whose `Scale` is `angleScale`. Unknown input types
-and translation outputs are refused, as is an output whose vertex index is not between 1 and the
+Every exported output has type `Angle`. An Angle source supplies `angleScale`.
+An X or Y source supplies `translationScale.x`, which defaults to zero when
+the vector or its x value is absent. Export preserves the original CMO3.
+Unknown input and output types are refused, as is an output whose vertex index is not between 1 and the
 vertex count less one, a setting without an input or an output, and a CMO3
 without a physics setting. A file created with a path ending in
 `.physics3.json` can be given to `live2d.physics.attach`. That reader has
@@ -1935,8 +1937,11 @@ both rows the new angle scale came from the **x component**, including the
 row whose original type was Y. Saving preserved both translation vectors
 and wrote the new types and angle scales. The Editor's physics JSON exporter
 produced Angle outputs with scales 2.5 and -3.5 before and after saving.
-Soul2D refused export of the original raw X/Y document and matched those
-two exported rows after opening the file written by `saveModel(file, true)`.
+Soul2D exported the same complete physics JSON from the raw CMO3 and both
+Editor-saved copies. Five variants matched the Editor as well. Omitting
+the vector, setting it to null, or omitting or emptying x produced scale 0.
+Omitting y preserved x. Each export preserved the snapshot and history,
+and an unchanged save reproduced the input bytes.
 The `false` writer option produced an unmasked CMO3. Soul2D opened it and
 saved an unchanged copy byte-for-byte. After changing the second angle scale
 to 12.125, both Soul2D and the Editor's exporter read back scales 2.5 and

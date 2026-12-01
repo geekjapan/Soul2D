@@ -61,6 +61,10 @@ the authored direction, or export `.physics3.json` and attach it for simulation.
 Outputs remain limited to Angle. Cubism round-trip and visual parity for authored
 Y inputs have not been verified.
 
+When you export a CMO3 with existing X or Y **outputs**, the physics JSON
+contains Angle outputs. Both use the x component of the stored translation
+scale, including a Y output. Export preserves the source document.
+
 ## Final points to check
 
 After you create the basic parameters, check the following:

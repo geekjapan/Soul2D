@@ -225,11 +225,6 @@ fn physics_xml(text: &str) -> Result<Value, String> {
             .ok_or_else(|| "authoring parameter lacks an ID".to_owned())
     };
     let number = |node, name: &str| number_field(&graph, node, name, None).and_then(rounded);
-    let kind = |node, known: &[(&str, &'static str)]| -> Result<&'static str, String> {
-        let token = graph.field(node, "type")?.and_then(|kind| kind.attribute("v")).unwrap_or("");
-        known.iter().find(|(source, _)| *source == token).map(|(_, written)| *written)
-            .ok_or_else(|| "unsupported authoring physics type".to_owned())
-    };
 
     let set = required_field(&graph, model, "physicsSettingsSourceSet")?;
     let sources = list(&graph, required_field(&graph, set, "_sourceCubismPhysics")?, &mut budget)?;
@@ -268,9 +263,19 @@ fn physics_xml(text: &str) -> Result<Value, String> {
                 .filter(|vertex| (1..vertices.len()).contains(vertex))
                 .ok_or("authoring physics output names no vertex of its setting")?;
             let destination = json!({"Target": "Parameter", "Id": budget.text(parameter(output, "destination")?)?});
+            let scale = match graph.field(output, "type")?.and_then(|kind| kind.attribute("v")) {
+                Some("SRC_TO_G_ANGLE") => number(output, "angleScale")?,
+                // Cubism Editor loads either translation output as Angle using the vector's x component.
+                Some("SRC_TO_X" | "SRC_TO_Y") => match graph.field(output, "translationScale")? {
+                    Some(vector) if vector.has_tag_name("GVector2") => rounded(number_field(&graph, vector, "x", Some(0.0))?)?,
+                    None => json!(0),
+                    Some(vector) if vector.has_tag_name("null") => json!(0),
+                    _ => return Err("invalid authoring physics translationScale".into()),
+                },
+                _ => return Err("unsupported authoring physics type".into()),
+            };
             outputs.push(json!({"Destination": destination, "VertexIndex": vertex,
-                "Scale": number(output, "angleScale")?, "Weight": number(output, "weight")?,
-                "Type": kind(output, &[("SRC_TO_G_ANGLE", "Angle")])?,
+                "Scale": scale, "Weight": number(output, "weight")?, "Type": "Angle",
                 "Reflect": bool_field(&graph, output, "isReverse", false)?}));
         }
         // The physics reader of this crate asks for both, and no sample setting lacks either.
@@ -647,7 +652,7 @@ mod tests {
     }
 
     #[test]
-    fn physics_y_inputs_export_without_enabling_translation_outputs() {
+    fn physics_y_inputs_export_as_y() {
         let exported = physics_xml(&physics_fixture().replace("SRC_TO_X", "SRC_TO_Y")).unwrap();
         let types: Vec<_> = exported["PhysicsSettings"].as_array().unwrap().iter()
             .flat_map(|setting| setting["Input"].as_array().unwrap())
@@ -656,11 +661,34 @@ mod tests {
                 input["Type"].as_str().unwrap()
             }).collect();
         assert_eq!(types, ["Y", "Angle", "Y"]);
-        for token in ["SRC_TO_X", "SRC_TO_Y"] {
-            let xml = physics_fixture().replace("uuid='hair'/><CPhysicsSourceType xs.n='type' v='SRC_TO_G_ANGLE'",
-                &format!("uuid='hair'/><CPhysicsSourceType xs.n='type' v='{token}'"));
-            assert_eq!(physics_xml(&xml).unwrap_err(), "unsupported authoring physics type");
+    }
+
+    #[test]
+    fn physics_translation_outputs_export_as_angle_using_vector_x() {
+        let fixture = physics_fixture();
+        let donor = "uuid='hair'/><CPhysicsSourceType xs.n='type' v='SRC_TO_G_ANGLE'/>";
+        let convert = |token, vector: &str| fixture.replacen(donor,
+            &format!("uuid='hair'/><CPhysicsSourceType xs.n='type' v='{token}'/>{vector}"), 1);
+        let vector = "<GVector2 xs.n='translationScale'><f xs.n='x'>-3.5</f><f xs.n='y'>11.75</f></GVector2>";
+        let original = physics_xml(&fixture).unwrap();
+        for (token, vector, scale) in [
+            ("SRC_TO_X", vector.replace("-3.5", "2.5"), json!(2.5)),
+            ("SRC_TO_Y", vector.to_owned(), json!(-3.5)),
+            ("SRC_TO_Y", vector.replace("<f xs.n='y'>11.75</f>", ""), json!(-3.5)),
+            ("SRC_TO_X", String::new(), json!(0)),
+            ("SRC_TO_Y", "<null xs.n='translationScale'/>".to_owned(), json!(0)),
+            ("SRC_TO_X", vector.replace("<f xs.n='x'>-3.5</f>", ""), json!(0)),
+            ("SRC_TO_Y", vector.replace("-3.5", ""), json!(0)),
+            ("SRC_TO_Y", format!("<GVector2 xs.n='translationScale' xs.ref='vec'/>{}",
+                vector.replace("xs.n='translationScale'", "xs.id='vec'")), json!(-3.5)),
+        ] {
+            let mut expected = original.clone();
+            expected["PhysicsSettings"][0]["Output"][0]["Scale"] = scale;
+            assert_eq!(physics_xml(&convert(token, &vector)).unwrap(), expected);
         }
+        assert!(physics_xml(&convert("SRC_TO_X", &vector.replace("-3.5", "NaN"))).is_err());
+        assert!(physics_xml(&convert("SRC_TO_Y", "<f xs.n='translationScale'>2.5</f>")).is_err());
+        assert!(physics_xml(&convert("SRC_TO_Y", "<GVector2 xs.n='translationScale' xs.ref='missing'/>")).is_err());
     }
 
     #[test]
@@ -672,7 +700,7 @@ mod tests {
         };
         assert_eq!(refusal("SRC_TO_X", "SRC_TO_UNKNOWN"), "unsupported authoring physics type");
         assert_eq!(refusal("uuid='hair'/><CPhysicsSourceType xs.n='type' v='SRC_TO_G_ANGLE'",
-            "uuid='hair'/><CPhysicsSourceType xs.n='type' v='SRC_TO_X'"), "unsupported authoring physics type");
+            "uuid='hair'/><CPhysicsSourceType xs.n='type' v='SRC_TO_UNKNOWN'"), "unsupported authoring physics type");
         // The first vertex is the fixed end of the strand, and the last index is one below the count.
         for index in ["0", "3"] {
             assert_eq!(refusal("<i xs.n='vertexIndex'>2</i>", &format!("<i xs.n='vertexIndex'>{index}</i>")),

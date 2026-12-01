@@ -52,9 +52,18 @@ def derive(xml: bytes) -> dict | None:
             'Mobility': number(vertex, 'mobility'), 'Delay': number(vertex, 'delay'),
             'Acceleration': number(vertex, 'acceleration'), 'Radius': number(vertex, 'radius')}
             for vertex in graph.named_items(source, 'vertices')]
-        outputs = [link(output, 'destination', 'Destination') | {'VertexIndex': graph.integer(output, 'vertexIndex'),
-            'Scale': number(output, 'angleScale')} for output in graph.named_items(source, 'outputs')]
-        assert all(output['Type'] == 'Angle' and 0 < output['VertexIndex'] < len(vertices) for output in outputs)
+        outputs = []
+        for node in graph.named_items(source, 'outputs'):
+            output = link(node, 'destination', 'Destination')
+            if output['Type'] == 'Angle':
+                scale = number(node, 'angleScale')
+            else:
+                vector = graph.field(node, 'translationScale')
+                assert vector is None or vector.tag in ('null', 'GVector2'), 'invalid translationScale'
+                scale = 0 if vector is None or vector.tag == 'null' else round(graph.number(vector, 'x', 0), 3)
+            vertex = graph.integer(node, 'vertexIndex')
+            assert 0 < vertex < len(vertices), 'output names no vertex of its setting'
+            outputs.append(output | {'Type': 'Angle', 'VertexIndex': vertex, 'Scale': scale})
         inputs = [link(node, 'source', 'Source') for node in graph.named_items(source, 'inputs')]
         assert inputs and outputs, 'a setting lacks an input or an output'
         settings.append({'Id': f'PhysicsSetting{len(settings) + 1}', 'Input': inputs, 'Output': outputs,
