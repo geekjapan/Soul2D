@@ -424,8 +424,24 @@ impl ObjectEditor {
         let model = &snapshot["model"];
         let revision = snapshot["revision"].as_u64().unwrap_or(0);
         let entries = objects(model);
+        if ui.add_enabled(!self.has_draft(), egui::Button::new(crate::editor_ui::tr("Add Parameter"))).clicked() {
+            let response = controller.core_request(&json!({"op":"live2d.parameter.add","expectedRevision":revision}));
+            if response["succeeded"] == true {
+                let result = &response["result"];
+                if let Some(parameter) = result["model"]["parameters"].as_array().into_iter().flatten()
+                    .find(|p| p["guid"] == result["guid"]) {
+                    self.load(parameter, true, result["revision"].as_u64().unwrap());
+                }
+                self.status.clear();
+                self.error.clear();
+                return true;
+            }
+            self.error = response["message"].as_str().unwrap_or("Parameter creation failed").into();
+            self.status.clear();
+        }
         let Some(loaded) = &self.loaded else {
             ui.label("No sources or parameters are available");
+            if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, &self.error); }
             return false;
         };
         let selected = loaded.find(model);
@@ -839,6 +855,23 @@ mod tests {
         let mut harness = Harness::new();
         harness.screen = egui::vec2(900.0, 1200.0);
         (controller, ObjectEditor::new(), harness, path)
+    }
+
+    #[test]
+    fn object_panel_adds_and_selects_the_first_native_parameter() {
+        let (mut controller, mut editor, mut harness, _) = open_rotation("add-first-parameter",
+            include_str!("../tests/fixtures/empty-parameter-group.xml"));
+        assert!(controller.snapshot()["model"]["parameters"].as_array().unwrap().is_empty());
+        click(&mut harness, &mut editor, &mut controller, "Add Parameter");
+        assert_eq!(controller.snapshot()["model"]["parameters"][0]["id"], "Param");
+        assert_eq!(draft(&editor).guid, controller.snapshot()["model"]["parameters"][0]["guid"].as_str().unwrap());
+        text(&mut harness, &mut editor, &mut controller, "Name", "Pendulum");
+        assert!(editor.has_draft());
+        click(&mut harness, &mut editor, &mut controller, "Apply name");
+        assert_eq!(controller.snapshot()["model"]["parameters"][0]["name"], "Pendulum");
+        click(&mut harness, &mut editor, &mut controller, "Add Parameter");
+        assert_eq!(controller.snapshot()["model"]["parameters"][1]["id"], "Param2");
+        assert_eq!(draft(&editor).guid, controller.snapshot()["model"]["parameters"][1]["guid"].as_str().unwrap());
     }
 
     #[test]

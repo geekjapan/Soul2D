@@ -16,6 +16,7 @@ mod authoring_hierarchy;
 mod authoring_forms;
 mod authoring_physics;
 mod authoring_keyforms;
+mod authoring_parameter;
 mod authoring_scene;
 mod authoring_values;
 pub mod caff;
@@ -899,7 +900,7 @@ impl Session {
             | "live2d.form.paste" | "live2d.form.set_opacities" | "live2d.form.set" | "live2d.source.set"
             | "live2d.artpath.point.set" | "live2d.artpath.point.add" | "live2d.artpath.point.delete"
             | "live2d.brush.set" | "live2d.brush.replace_image" | "live2d.reparent" | "live2d.reparent_deformer" | "live2d.delete"
-            | "live2d.parameter.delete" | "live2d.set_id" | "live2d.duplicate" | "live2d.parameter.edit"
+            | "live2d.parameter.delete" | "live2d.set_id" | "live2d.duplicate" | "live2d.parameter.edit" | "live2d.parameter.add"
             | "live2d.keyform.add" | "live2d.keyform.delete"
             | "live2d.runtime.inspect"
             | "live2d.pose.attach" | "live2d.pose.reset" | "live2d.pose.step"
@@ -986,6 +987,7 @@ impl Session {
             "live2d.rename" => self.op_authoring_rename(request),
             "live2d.set_id" => self.op_authoring_edit(request, authoring_edit::set_id),
             "live2d.duplicate" => self.op_authoring_duplicate(request),
+            "live2d.parameter.add" => self.op_authoring_parameter_add(request),
             "live2d.parameter.edit" => self.op_authoring_edit(request, authoring_fields::set_parameter),
             "live2d.keyform.add" => self.op_authoring_edit(request, |model, request| {
                 authoring_grid::add_key(model, request, &mut animation_source::new_guid)
@@ -2156,15 +2158,47 @@ impl Session {
         if request.get("expectedRevision").and_then(Value::as_u64) != Some(self.revision) {
             return Err("Live2D copy revision conflict".into());
         }
+        self.check_parameter_physics_refs(request)?;
         let (candidate, copy) = authoring_copy::duplicate(
-            &self.document.model, request, self.document.copies(), &mut animation_source::new_guid)?;
-        let guid = copy.guid().to_owned();
-        // A record the model never uses is harmless, so a refused commit leaves it.
-        self.document.add_copy(copy);
-        self.commit_model(candidate)?;
+            &self.document.model, request, self.document.additions(), &mut animation_source::new_guid)?;
+        self.commit_addition(candidate, copy)
+    }
+
+    fn op_authoring_parameter_add(&mut self, request: &Value) -> Result<Value, String> {
+        animation_source::strict_keys(request, "live2d.parameter.add",
+            &["op", "id", "name", "minimum", "maximum", "default", "repeat", "expectedRevision"])?;
+        if !self.document.is_native() { return Err("parameter creation requires an active CMO3 document".into()); }
+        if request.get("expectedRevision").and_then(Value::as_u64) != Some(self.revision) {
+            return Err("Live2D parameter creation revision conflict".into());
+        }
+        let guid = animation_source::new_guid()?;
+        let candidate = authoring_parameter::add(&self.document.model, request, &guid)?;
+        self.commit_addition(candidate, authoring_copy::Addition::Parameter(guid))
+    }
+
+    fn commit_addition(&mut self, candidate: Value, addition: authoring_copy::Addition) -> Result<Value, String> {
+        let guid = addition.guid().to_owned();
+        self.document.add_source(addition);
+        if let Err(error) = self.commit_model(candidate) {
+            self.document.discard_last_addition();
+            return Err(error);
+        }
         let mut reply = self.snapshot();
         reply["guid"] = json!(guid);
         Ok(reply)
+    }
+
+    fn check_parameter_physics_refs(&self, request: &Value) -> Result<(), String> {
+        let model = &self.document.model;
+        if model["physicsSource"].as_str().is_some_and(|raw| raw.contains("xs.ref")) {
+            if let Some(p) = model["parameters"].as_array().into_iter().flatten().find(|p| p["guid"] == request["guid"]) {
+                let container = caff::CaffDocument::parse(&self.document.encode()?)?;
+                if authoring_physics::references_parameter(&container, p["guid"].as_str().unwrap())? {
+                    return Err(format!("parameter {} is used by the physics settings", p["id"].as_str().unwrap_or_default()));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn op_authoring_user_data(&mut self, request: &Value) -> Result<Value, String> {
@@ -2191,6 +2225,7 @@ impl Session {
         if revision != self.revision {
             return Err("Live2D form edit revision conflict".into());
         }
+        if request["op"] == "live2d.parameter.delete" { self.check_parameter_physics_refs(request)?; }
         let candidate = edit(&self.document.model, request)?;
         self.commit_model(candidate)?;
         Ok(self.snapshot())

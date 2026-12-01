@@ -340,6 +340,24 @@ pub(crate) fn set_opacities(model: &Value, request: &Value) -> Result<Value, Str
     Ok(result)
 }
 
+pub(crate) fn validate_name(name: &str) -> Result<(), String> {
+    if name.len() > MAX_NAME_BYTES {
+        return Err(format!("name must be at most {MAX_NAME_BYTES} bytes"));
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}')) {
+        return Err("name must not contain control characters".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
+    // A .moc3 stores each ID in a 64-byte slot with a terminating zero.
+    if id.is_empty() || id.len() > 63 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+        return Err("id must be 1 to 63 ASCII letters, digits or underscores".into());
+    }
+    Ok(())
+}
+
 /// Sets the display name of the one source, parameter or ArtPath brush with this GUID. The ID string is left alone:
 /// motions, expressions and physics address a parameter by ID, never by name.
 pub(crate) fn rename(model: &Value, request: &Value) -> Result<Value, String> {
@@ -348,13 +366,7 @@ pub(crate) fn rename(model: &Value, request: &Value) -> Result<Value, String> {
     }
     let guid = required_nonempty_string(request.get("guid"), "guid")?;
     let name = required_string(request.get("name"), "name")?;
-    if name.len() > MAX_NAME_BYTES {
-        return Err(format!("name must be at most {MAX_NAME_BYTES} bytes"));
-    }
-    // U+FFFE and U+FFFF are no control characters, but XML 1.0 has no way to write them.
-    if name.chars().any(|c| c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}')) {
-        return Err("name must not contain control characters".into());
-    }
+    validate_name(name)?;
     let mut found = Vec::new();
     for list in NAMED_LISTS {
         for (index, entry) in model.get(list).and_then(Value::as_array).into_iter().flatten().enumerate() {
@@ -381,10 +393,7 @@ pub(crate) fn rename(model: &Value, request: &Value) -> Result<Value, String> {
 pub(crate) fn set_id(model: &Value, request: &Value) -> Result<Value, String> {
     let guid = required_nonempty_string(request.get("guid"), "guid")?;
     let id = required_string(request.get("id"), "id")?;
-    // A .moc3 stores each ID in a 64-byte slot with a terminating zero.
-    if id.is_empty() || id.len() > 63 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-        return Err("id must be 1 to 63 ASCII letters, digits or underscores".into());
-    }
+    validate_id(id)?;
     if model.get("format").and_then(Value::as_str) != Some("live2d.authoring.source.v1") {
         return Err("authoring edit requires a source.v1 model".into());
     }
@@ -563,14 +572,25 @@ pub(crate) fn rewrite_with_copies(
     container: &CaffDocument,
     initial: &Value,
     model: &Value,
-    copies: &[crate::authoring_copy::Copy],
+    copies: &[crate::authoring_copy::Addition],
 ) -> Result<Vec<u8>, String> {
-    let expanded = crate::authoring_copy::insert(container, initial, model, copies)?;
+    let staging_ids = crate::authoring_parameter::staging_ids(initial, model, copies);
+    let expanded = crate::authoring_copy::insert(container, initial, model, copies, &staging_ids)?;
     let expanded_initial = expanded.as_ref().map(authoring_scene::read).transpose()?;
     let (container, initial) = match (&expanded, &expanded_initial) {
         (Some(expanded), Some(read)) => (expanded, read),
         _ => (container, initial),
     };
+    if staging_ids.is_empty() { return rewrite_expanded(container, initial, model); }
+    let mut staged = model.clone();
+    for (guid, id) in staging_ids {
+        staged = set_id(&staged, &serde_json::json!({"guid":guid, "id":id}))?;
+    }
+    let bytes = rewrite_expanded(container, initial, &staged)?;
+    rewrite(&CaffDocument::parse(&bytes)?, &staged, model)
+}
+
+fn rewrite_expanded(container: &CaffDocument, initial: &Value, model: &Value) -> Result<Vec<u8>, String> {
     let synced = crate::authoring_grid::sync(container, initial, model)?;
     let synced_initial = synced.as_ref().map(authoring_scene::read).transpose()?;
     let (container, initial) = match (&synced, &synced_initial) {

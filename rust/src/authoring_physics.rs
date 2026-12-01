@@ -512,6 +512,35 @@ fn optional_bool(object: &Map<String, Value>, name: &str, default: bool) -> Resu
     }
 }
 
+pub(crate) fn names_parameter(model: &Value, guid: &str, id: &str) -> Result<bool, String> {
+    let Some(raw) = model["physicsSource"].as_str() else { return Ok(false) };
+    let document = parse(raw)?;
+    let root = document.root_element();
+    Ok(root.children().any(|n| n.is_text() && n.text().is_some_and(|v| [guid, id].contains(&v.trim())))
+        || root.descendants().any(|n| n.has_tag_name("CParameterGuid") && n.attribute("uuid") == Some(guid)
+            || n.has_tag_name("CParameterId") && n.attribute("idstr") == Some(id)))
+}
+
+pub(crate) fn references_parameter(container: &CaffDocument, guid: &str) -> Result<bool, String> {
+    let xml = container.main_xml();
+    let doc = parse(std::str::from_utf8(&xml).map_err(|_| "authoring XML is not UTF-8")?)?;
+    let graph = Graph::new(&doc)?;
+    let model = graph.model()?.ok_or("authoring source contains no model")?;
+    let Some(set) = graph.field(model, "physicsSettingsSourceSet")? else { return Ok(false) };
+    let Some(groups) = graph.field(set, "_sourceCubismPhysics")? else { return Ok(false) };
+    let mut budget = Budget::new(5_000_000);
+    for group in values::list(&graph, groups, &mut budget)? {
+        for (name, field) in [("inputs", "source"), ("outputs", "destination")] {
+            if let Some(rows) = graph.field(group, name)? {
+                for row in values::list(&graph, rows, &mut budget)? {
+                    if values::guid_field(&graph, row, field)? == Some(guid) { return Ok(true); }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// `live2d.physics3.read`: the full-precision typed view of the stored physics source.
 pub(crate) fn view(container: &CaffDocument, model: &Value) -> Result<Value, String> {
     let xml = container.main_xml();

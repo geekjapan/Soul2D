@@ -6,6 +6,10 @@ After you decide the value ranges and key positions, set the actual deformation 
 
 When you set up parameters, first decide which parameter to arm for editing and which key position to edit. Then deform the GridDeformer, MeshGroup, Part, and so on. Don't touch the deformation target first and select the parameter afterward. Decide the parameter and key position first, and then apply the deformation.
 
+## Adding a parameter to a Cubism source document
+
+Open the CMO3 and choose **Add Parameter** in the **Live2D objects** panel. The panel selects the new parameter in the root group. Its ID and name start at `Param`, then `Param2` and so on as IDs are used. Edit its name, range, default or repeat setting in the panel. The initial range is −30 to 30, with default 0 and repeat off. Use Undo to remove the addition or save the CMO3 to keep it.
+
 ## Basic flow
 
 For each parameter, proceed in this order:

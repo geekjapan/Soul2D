@@ -1427,6 +1427,13 @@ with the current `expectedRevision`:
   Rotation leaves revision and history unchanged. **Parent Part / Move** remains
   a separate operation. Matching destination labels include their GUIDs;
   destination tooltips also show GUIDs.
+- **Live2D objects → Add Parameter** creates and selects an unkeyed NORMAL parameter
+  in the root parameter group, including the first parameter in an empty group.
+  The default ID is the first available `Param`, `Param2`, etc. The display
+  name starts as the ID, the range is −30 to 30, the default value is 0 and
+  repeat is off. Use `live2d_parameter_add` with the current `expectedRevision`
+  to supply a different ID, name, range, default or repeat flag at creation.
+  The reply includes the new GUID. Undo removes the addition in one step.
 - `live2d_duplicate` copies an ArtMesh, ArtPath, deformer, Glue or empty Part
   under the same parent, or a parameter that nothing keys. The copy is the
   original's own XML with new GUIDs, and its `id` defaults to `<id>_copy`.

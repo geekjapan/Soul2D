@@ -258,6 +258,7 @@ pub const DOCUMENT_EDIT: &[&str] = &[
     "live2d_form_set_vertex",
     "live2d_keyform_add",
     "live2d_keyform_delete",
+    "live2d_parameter_add",
     "live2d_parameter_delete",
     "live2d_parameter_edit",
     "live2d_physics3_edit",

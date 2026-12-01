@@ -438,6 +438,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_model_attach", &[
         "Live2D runtime panels",
     ]),
+    ("live2d_parameter_add", &[
+        "Live2D panels",
+    ]),
     ("live2d_parameter_delete", &[
         "Live2D panels",
     ]),

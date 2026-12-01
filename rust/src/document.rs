@@ -64,8 +64,8 @@ enum Storage {
     Caff {
         template: Arc<crate::caff::CaffDocument>,
         initial: Arc<Value>,
-        /// Sources this session copied; a model holds the ones not undone.
-        copies: Arc<Vec<crate::authoring_copy::Copy>>,
+        /// Sources created or copied in this session. The active model selects the surviving entries.
+        additions: Arc<Vec<crate::authoring_copy::Addition>>,
         payloads: Arc<NativePayloads>,
     },
     Animation {
@@ -109,7 +109,7 @@ impl Document {
                 storage: Storage::Caff {
                     template: Arc::new(template),
                     initial: Arc::new(model.clone()),
-                    copies: Arc::default(),
+                    additions: Arc::default(),
                     payloads: Arc::default(),
                 },
                 model,
@@ -148,8 +148,8 @@ impl Document {
         if let Storage::Animation { template, initial, copies } = &self.storage {
             return crate::animation_source::rewrite_with_copies(template, initial, &self.model, copies);
         }
-        if let Storage::Caff { template, initial, copies, payloads } = &self.storage {
-            let bytes = crate::authoring_edit::rewrite_with_copies(template, initial, &self.model, copies)?;
+        if let Storage::Caff { template, initial, additions, payloads } = &self.storage {
+            let bytes = crate::authoring_edit::rewrite_with_copies(template, initial, &self.model, additions)?;
             if payloads.is_empty() { return Ok(bytes); }
             let container = crate::caff::CaffDocument::parse(&bytes)?;
             let replacements: Vec<_> = payloads.iter().map(|(name, bytes)| (name.as_str(), bytes.as_ref())).collect();
@@ -182,17 +182,21 @@ impl Document {
     }
 
     /// The sources this session copied in a CMO3 document.
-    pub fn copies(&self) -> &[crate::authoring_copy::Copy] {
+    pub fn additions(&self) -> &[crate::authoring_copy::Addition] {
         match &self.storage {
-            Storage::Caff { copies, .. } => copies,
+            Storage::Caff { additions, .. } => additions,
             _ => &[],
         }
     }
 
-    pub fn add_copy(&mut self, copy: crate::authoring_copy::Copy) {
-        if let Storage::Caff { copies, .. } = &mut self.storage {
-            Arc::make_mut(copies).push(copy);
+    pub fn add_source(&mut self, addition: crate::authoring_copy::Addition) {
+        if let Storage::Caff { additions, .. } = &mut self.storage {
+            Arc::make_mut(additions).push(addition);
         }
+    }
+
+    pub fn discard_last_addition(&mut self) {
+        if let Storage::Caff { additions, .. } = &mut self.storage { Arc::make_mut(additions).pop(); }
     }
 
     pub fn is_native(&self) -> bool {

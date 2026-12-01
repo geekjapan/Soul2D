@@ -31,9 +31,23 @@ pub(crate) struct Copy {
     pub guids: Vec<(String, String)>,
 }
 
-impl Copy {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Addition {
+    Copy(Copy),
+    Parameter(String),
+}
+
+impl Addition {
     pub fn guid(&self) -> &str {
-        self.guids.iter().find(|(old, _)| *old == self.template).map(|(_, new)| new.as_str()).unwrap_or_default()
+        match self {
+            Self::Parameter(guid) => guid,
+            Self::Copy(copy) => copy.guids.iter().find(|(old, _)| *old == copy.template)
+                .map(|(_, new)| new.as_str()).unwrap_or_default(),
+        }
+    }
+
+    fn donor(&self) -> Option<&Copy> {
+        match self { Self::Copy(copy) => Some(copy), Self::Parameter(_) => None }
     }
 }
 
@@ -61,10 +75,11 @@ fn replace_strings(value: &mut Value, map: &HashMap<String, String>) {
 pub(crate) fn duplicate(
     model: &Value,
     request: &Value,
-    copies: &[Copy],
+    additions: &[Addition],
     fresh: &mut dyn FnMut() -> Result<String, String>,
-) -> Result<(Value, Copy), String> {
+) -> Result<(Value, Addition), String> {
     let guid = request["guid"].as_str().filter(|guid| !guid.is_empty()).ok_or("guid must be a string")?;
+    let previous = additions.iter().find(|item| item.guid() == guid);
     if model["brushes"].as_array().into_iter().flatten().any(|brush| brush["guid"] == guid) {
         let matches = ["sources", "parameters", "brushes"].iter()
             .flat_map(|list| model[*list].as_array().into_iter().flatten()).filter(|entry| entry["guid"] == guid).count();
@@ -73,7 +88,7 @@ pub(crate) fn duplicate(
         }
         let brushes = model["brushes"].as_array().unwrap();
         let original = brushes.iter().find(|brush| brush["guid"] == guid).unwrap();
-        let previous = copies.iter().find(|copy| copy.guid() == guid);
+        let previous = previous.and_then(Addition::donor);
         let template = previous.map_or(guid, |copy| copy.template.as_str()).to_owned();
         let mut identities = previous.map(|copy| copy.guids.clone()).unwrap_or_else(|| {
             let mut ids = vec![(guid.to_owned(), guid.to_owned())];
@@ -93,11 +108,10 @@ pub(crate) fn duplicate(
         brush["id"] = json!(copy_id(brushes, original, request)?);
         let mut result = model.clone();
         result["brushes"].as_array_mut().unwrap().push(brush);
-        return Ok((result, Copy { template, guids: identities }));
+        return Ok((result, Addition::Copy(Copy { template, guids: identities })));
     }
     if model["parameters"].as_array().into_iter().flatten().any(|parameter| parameter["guid"] == guid) {
-        let template = copies.iter().find(|copy| copy.guid() == guid).map_or(guid, |copy| copy.template.as_str());
-        return duplicate_parameter(model, guid, template, request, fresh);
+        return duplicate_parameter(model, guid, previous, request, fresh);
     }
     let sources = model["sources"].as_array().ok_or("authoring source model lacks sources")?;
     let index = sources.iter().position(|source| source["guid"] == guid).ok_or_else(|| format!("source {guid} was not found"))?;
@@ -108,7 +122,7 @@ pub(crate) fn duplicate(
     }
     let set = set_of(source).ok_or("this kind of source cannot be copied")?;
     // A copy of a copy is cloned from the same original in the file.
-    let (template, to_source): (String, HashMap<String, String>) = match copies.iter().find(|copy| copy.guid() == guid) {
+    let (template, to_source): (String, HashMap<String, String>) = match previous.and_then(Addition::donor) {
         Some(copy) => (copy.template.clone(), copy.guids.iter().cloned().collect()),
         None => {
             let forms = source["forms"].as_array().into_iter().flatten().filter_map(|form| form["guid"].as_str());
@@ -138,7 +152,7 @@ pub(crate) fn duplicate(
     list.insert(at, copy);
     let owner = list.iter_mut().find(|other| other["guid"] == parent).ok_or("the parent Part is missing")?;
     owner["data"]["childGuids"].as_array_mut().ok_or("the parent Part lists no children")?.push(new_guid);
-    Ok((result, Copy { template, guids }))
+    Ok((result, Addition::Copy(Copy { template, guids })))
 }
 
 fn rename_bindings(value: &mut Value, suffix: &str) {
@@ -197,9 +211,7 @@ fn copy_id(list: &[Value], original: &Value, request: &Value) -> Result<String, 
                 .find(|id| !used.contains(id.as_str())).unwrap_or_default()
         }
     };
-    if id.is_empty() || id.len() > 63 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-        return Err("id must be 1 to 63 ASCII letters, digits or underscores".into());
-    }
+    crate::authoring_edit::validate_id(&id)?;
     if used.contains(id.as_str()) {
         return Err(format!("id {id} is already used"));
     }
@@ -211,15 +223,15 @@ fn copy_id(list: &[Value], original: &Value, request: &Value) -> Result<String, 
 fn duplicate_parameter(
     model: &Value,
     guid: &str,
-    template: &str,
+    previous: Option<&Addition>,
     request: &Value,
     fresh: &mut dyn FnMut() -> Result<String, String>,
-) -> Result<(Value, Copy), String> {
+) -> Result<(Value, Addition), String> {
     let parameters = model["parameters"].as_array().ok_or("authoring source model lacks parameters")?;
     let original = parameters.iter().find(|parameter| parameter["guid"] == guid).ok_or("the parameter was not found")?;
     let id = original["id"].as_str().unwrap_or_default();
     let keyed = model["sources"].as_array().into_iter().flatten().any(|source| crate::authoring_delete::mentions(source, &[guid]));
-    if keyed || model["physicsSource"].as_str().is_some_and(|physics| physics.contains(guid) || physics.contains(id)) {
+    if keyed || crate::authoring_physics::names_parameter(model, guid, id)? {
         return Err(format!("parameter {id} is keyed or used by the physics settings; copy an unused parameter"));
     }
     let new_id = copy_id(parameters, original, request)?;
@@ -229,7 +241,14 @@ fn duplicate_parameter(
     copy["id"] = json!(new_id);
     let mut result = model.clone();
     result["parameters"].as_array_mut().ok_or("authoring source model lacks parameters")?.push(copy);
-    Ok((result, Copy { template: template.to_owned(), guids: vec![(template.to_owned(), new_guid)] }))
+    let addition = match previous {
+        Some(Addition::Parameter(_)) => Addition::Parameter(new_guid),
+        _ => {
+            let template = previous.and_then(Addition::donor).map_or(guid, |copy| copy.template.as_str());
+            Addition::Copy(Copy { template: template.to_owned(), guids: vec![(template.to_owned(), new_guid)] })
+        }
+    };
+    Ok((result, addition))
 }
 
 fn inside(node: Node<'_, '_>, roots: &[Node<'_, '_>]) -> bool {
@@ -275,7 +294,7 @@ fn substituted(text: &str, node: Node<'_, '_>, renames: &Renames<'_>) -> Result<
             };
             let new = match attribute.name() {
                 "xs.idx" => {
-                    renames.idx.set(renames.idx.get() + 1);
+                    renames.idx.set(renames.idx.get().checked_add(1).ok_or("authoring object serials exhausted")?);
                     Some(renames.idx.get().to_string())
                 }
                 _ => new.cloned(),
@@ -344,13 +363,18 @@ pub(crate) fn owned_objects<'d, 'i>(
 }
 
 /// The opened file with every copied source of `model` cloned in, or `None` when the model adds no copy.
-pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, copies: &[Copy]) -> Result<Option<CaffDocument>, String> {
+pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, additions: &[Addition],
+    staging_ids: &HashMap<&str, String>) -> Result<Option<CaffDocument>, String> {
+    if additions.is_empty() { return Ok(None); }
     let entries = |model: &'_ Value| ["sources", "parameters", "brushes"].map(|list| model[list].as_array().cloned().unwrap_or_default()).concat();
     let (initial_entries, model_entries) = (entries(initial), entries(model));
     let known: HashSet<&str> = initial_entries.iter().filter_map(|s| s["guid"].as_str()).collect();
-    let added: Vec<&Copy> = model_entries.iter()
-        .filter_map(|source| source["guid"].as_str().filter(|guid| !known.contains(guid)))
-        .filter_map(|guid| copies.iter().find(|copy| copy.guid() == guid))
+    if additions.iter().any(|a| matches!(a, Addition::Parameter(guid) if known.contains(guid.as_str()))) {
+        return Err("new parameter GUID already exists in the opened model".into());
+    }
+    let added: Vec<_> = model_entries.iter()
+        .filter(|entry| entry["guid"].as_str().is_some_and(|guid| !known.contains(guid)))
+        .filter_map(|entry| additions.iter().find(|item| entry["guid"] == item.guid()).map(|item| (entry, item)))
         .collect();
     if added.is_empty() {
         return Ok(None);
@@ -380,10 +404,27 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
         .flat_map(|list| initial[*list].as_array().into_iter().flatten())
         .filter_map(|entry| entry["guid"].as_str()).collect();
     let mut taken: HashSet<String> = by_id.keys().map(|id| (*id).to_owned()).collect();
-    let mut next_idx = document.descendants().filter_map(|node| node.attribute("xs.idx")?.parse::<u64>().ok()).max().unwrap_or(0);
+    let mut next_idx = 0;
+    for raw in document.descendants().filter_map(|node| node.attribute("xs.idx")) {
+        next_idx = next_idx.max(raw.parse::<u64>().map_err(|_| "invalid authoring object serial")?);
+    }
     let mut patches = Vec::new();
     let mut lists: Vec<(Node<'_, '_>, usize, String)> = Vec::new();
-    for copy in added {
+    let mut parameter_storage = None;
+    for (entry, addition) in added {
+        let guid = addition.guid();
+        let id = staging_ids.get(guid).map(String::as_str).or_else(|| entry["id"].as_str()).ok_or("new object lacks an ID")?;
+        let Addition::Copy(copy) = addition else {
+            if parameter_storage.is_none() {
+                parameter_storage = Some(crate::authoring_parameter::Storage::open(text, &document, &graph, root,
+                    &mut taken, &mut next_idx, &mut patches)?);
+            }
+            let storage = parameter_storage.as_mut().unwrap();
+            let (source, member) = storage.parameter(entry, id, &mut taken, &mut next_idx)?;
+            grow(&mut lists, storage.sources, source);
+            grow(&mut lists, storage.members, member);
+            continue;
+        };
         let parameter = initial["parameters"].as_array().into_iter().flatten().any(|p| p["guid"] == copy.template.as_str());
         let brush = initial["brushes"].as_array().into_iter().flatten().find(|p| p["guid"] == copy.template.as_str());
         let set = if brush.is_some() {
@@ -470,8 +511,7 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
         };
         let mut bindings = HashMap::new();
         let original = initial_entries.iter().find(|entry| entry["guid"] == copy.template.as_str());
-        let entry = model_entries.iter().find(|entry| entry["guid"] == copy.guid());
-        if let (Some(original), Some(entry)) = (original, entry) {
+        if let Some(original) = original {
             binding_names(original, entry, &mut bindings);
         }
         let mut ids = HashMap::new();
@@ -504,12 +544,10 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
             && !guids.contains(&node.id())) {
             return Err("the file names this source from outside the sources; it cannot be copied".into());
         }
-        let id = model_entries.iter().find(|entry| entry["guid"] == copy.guid()).and_then(|entry| entry["id"].as_str())
-            .ok_or("a copy has no ID")?;
         let id_element = graph.field(template, "id")?.filter(|element| inside(*element, &owned)).map(|element| element.id());
         let uuids: HashMap<String, String> = defined.iter().map(|old| {
             let new = copy.guids.iter().find(|(original, _)| original == old).map(|(_, new)| new.clone())
-                .unwrap_or_else(|| derived_guid(copy.guid(), old));
+                .unwrap_or_else(|| derived_guid(guid, old));
             ((*old).to_owned(), new)
         }).collect();
         let renames = Renames { ids, uuids, id_element, id, idx: std::cell::Cell::new(next_idx) };
@@ -527,6 +565,7 @@ pub(crate) fn insert(container: &CaffDocument, initial: &Value, model: &Value, c
         }
         next_idx = renames.idx.get();
     }
+    if let Some(storage) = parameter_storage { patches.push(storage.definitions_patch()); }
     for (list, added, entries) in lists {
         let count = values::list(&graph, list, &mut budget)?.len() + added;
         if list.attribute("count").is_some() {
@@ -723,7 +762,7 @@ mod tests {
         let moved = set_vertex(&copied, &json!({"sourceGuid": guid, "formGuid": form, "coordinateType": "Canvas",
             "vertexIndex": 0, "position": [9.5, 8.25]})).unwrap();
         let (twice, second) = duplicate(&moved, &json!({"guid": guid, "id": "MeshThree"}), &[copy.clone()], &mut fresh).unwrap();
-        assert_eq!(second.template, "mesh-guid");
+        assert_eq!(second.donor().unwrap().template, "mesh-guid");
         assert_eq!(twice["sources"][2]["forms"][0]["data"]["positions"][0], 9.5);
         let bytes = rewrite_with_copies(&container, &initial, &twice, &[copy, second]).unwrap();
         assert_eq!(authoring_scene::read(&CaffDocument::parse(&bytes).unwrap()).unwrap(), twice);

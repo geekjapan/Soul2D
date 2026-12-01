@@ -125,7 +125,7 @@ pub(crate) fn delete_parameter(model: &Value, request: &Value) -> Result<Value, 
     if model["sources"].as_array().into_iter().flatten().any(|source| mentions(source, &[guid, id])) {
         return Err(format!("parameter {id} keys a source; remove its keys first"));
     }
-    if model["physicsSource"].as_str().is_some_and(|physics| physics.contains(guid) || physics.contains(id)) {
+    if crate::authoring_physics::names_parameter(model, guid, id)? {
         return Err(format!("parameter {id} is used by the physics settings"));
     }
     let mut result = model.clone();

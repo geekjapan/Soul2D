@@ -1831,6 +1831,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "live2d_set_id" => "live2d.set_id",
         "live2d_duplicate" => "live2d.duplicate",
         "live2d_parameter_edit" => "live2d.parameter.edit",
+        "live2d_parameter_add" => "live2d.parameter.add",
         "live2d_keyform_add" => "live2d.keyform.add",
         "live2d_keyform_delete" => "live2d.keyform.delete",
         "live2d_parameter_set" => "live2d.parameter.set",
@@ -3334,6 +3335,13 @@ flip-pair partners. The clipboard is used up.",
             closed_schema(&[("sourceGuid", string_schema()), ("targetDeformerGuid", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","targetDeformerGuid","expectedRevision"])),
+        tool("live2d_parameter_add", "Create an ordinary unkeyed parameter in the active CMO3 root parameter group. \
+             The ID defaults to the first free Param, Param2, etc., and the name defaults to the ID. The default \
+             range is -30 to 30, default value 0, repeat false. Explicit numbers round to finite native floats. \
+             Returns the new guid and snapshot. One undo step. Requires the current expectedRevision.",
+            closed_schema(&[("id", string_schema()), ("name", string_schema()), ("minimum", json!({"type":"number"})),
+                ("maximum", json!({"type":"number"})), ("default", json!({"type":"number"})), ("repeat", json!({"type":"boolean"})),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))], &["expectedRevision"])),
         tool("live2d_parameter_edit", "Change the stored minimum, maximum, default and repeat flag of one parameter of \
              the active CMO3 (by guid); each key is optional. The default must lie in the range, and so must every \
              key a source has on the parameter. A field the file does not store is copied from another parameter. One \

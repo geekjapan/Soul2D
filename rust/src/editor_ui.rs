@@ -12707,7 +12707,7 @@ fn install_catalog(catalog: Catalog) {
 
 /// The translation of `msgid` in the installed catalogue, or `msgid` itself. Only msgids of
 /// `tl/template.pot` belong here; other labels stay English.
-fn tr(msgid: &str) -> String {
+pub(crate) fn tr(msgid: &str) -> String {
     CATALOG.with(|current| current.borrow().tr(msgid).to_owned())
 }
 

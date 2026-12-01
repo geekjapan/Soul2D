@@ -1,0 +1,26 @@
+<root fileFormatVersion="503040001">
+  <shared>
+    <CParameterGroup xs.id="root-group">
+      <CParameterGroupGuid xs.n="guid" uuid="e9fe6eff-953b-4ce2-be7c-4a7c3913686b" note="Root Parameter Group"/>
+      <null xs.n="parentGroupGuid"/>
+      <carray_list xs.n="_childGuids" count="0"/>
+    </CParameterGroup>
+    <CPartSource xs.id="root-part">
+      <CPartGuid xs.n="guid" uuid="root-part-guid"/>
+      <CPartId xs.n="id" idstr="Root"/>
+      <carray_list xs.n="keyforms" count="0"/>
+    </CPartSource>
+  </shared>
+  <main>
+    <CModelSource>
+      <CImageCanvas xs.n="canvas"><i xs.n="pixelWidth">100</i><i xs.n="pixelHeight">100</i></CImageCanvas>
+      <CParameterSourceSet xs.n="parameterSourceSet"><carray_list xs.n="_sources" count="0"/></CParameterSourceSet>
+      <CParameterGroupSet xs.n="parameterGroupSet"><carray_list xs.n="_groups" count="1"><CParameterGroup xs.ref="root-group"/></carray_list></CParameterGroupSet>
+      <CParameterGroup xs.n="rootParameterGroup" xs.ref="root-group"/>
+      <CDrawableSourceSet xs.n="drawableSourceSet"><carray_list xs.n="_sources" count="0"/></CDrawableSourceSet>
+      <CDeformerSourceSet xs.n="deformerSourceSet"><carray_list xs.n="_sources" count="0"/></CDeformerSourceSet>
+      <CPartSourceSet xs.n="partSourceSet"><carray_list xs.n="_sources" count="1"><CPartSource xs.ref="root-part"/></carray_list></CPartSourceSet>
+      <CPartSource xs.n="rootPart" xs.ref="root-part"/>
+    </CModelSource>
+  </main>
+</root>

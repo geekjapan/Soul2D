@@ -16475,6 +16475,50 @@
       ]
     },
     {
+      "description": "Create an ordinary unkeyed parameter in the active CMO3 root parameter group. The ID defaults to the first free Param, Param2, etc., and the name defaults to the ID. The default range is -30 to 30, default value 0, repeat false. Explicit numbers round to finite native floats. Returns the new guid and snapshot. One undo step. Requires the current expectedRevision.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Live2D panels"
+      ],
+      "headless_ok": true,
+      "id": "live2d_parameter_add",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "type": "number"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "maximum": {
+            "type": "number"
+          },
+          "minimum": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "repeat": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Delete one parameter of the active CMO3 (by guid) that no source keys and the physics settings do not use, with its places in parameter groups and the objects only it uses. A parameter the file names from anywhere else is refused, and the message says where. Motions that use its ID are not changed. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
