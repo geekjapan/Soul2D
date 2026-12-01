@@ -701,8 +701,16 @@ What that comparison does not cover:
 - Every compared warp carries Bezier settings. Core output matches without
   reading them, so the preview does not read them either. What the Cubism Editor
   shows while such a warp is edited is not compared.
-- Glue intensity is applied as it is. The compared Glues have intensity 1, and
-  one has 0.5. An intensity above 1 is untested.
+- Glue intensity is applied as it is. Across 39 distinct local runtime files,
+  234 Glue keyforms had intensity 1 and one had intensity 0.5. The 235 keyforms
+  belong to 233 Glues. Natori's Glue between ArtMesh184 and ArtMesh182 has three
+  keyforms, all with intensity 1, at `ParamArmCR03` values -30, 0 and 30.
+  With other parameters at default, update at -30, -15, 0, 15, 30 and 0.
+  Across both meshes' 59 vertices, Soul2D differed from Editor Java Core
+  (raw version 100663809) by at most 0.00245 canvas pixels. Both meshes returned
+  to their original zero-key positions in each runtime. This exercises a
+  parameter-bound Glue with constant intensity. Vendor geometry for varying
+  intensity on one Glue and for intensity above 1 remains unverified.
 - Only one model binds a vertex to two Glues. It matches in last-to-first order
   and not in source order; any other ordering rule is untested. Its `.moc3`
   lists those Glues in the opposite order and Core applies them in file order,

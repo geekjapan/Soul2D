@@ -1226,9 +1226,7 @@ pub(crate) fn runtime_scene(
         };
         mesh_sources.push((at, parent_part, deformer, forms, grid, morph, data));
     }
-    // Glue. Every sampled Glue has one keyform and no parameters; it joins its drawable A's Part, as the CMO3
-    // Glues do. Vertex UIDs of a runtime drawable are its vertex indices plus one. The 53 Glues of the four
-    // samples matched their CMO3 records, and the runtime models then match Cubism Core 6.0.1 within 0.012 px.
+    // A Glue joins drawable A's Part, as in the paired CMO3 files. Runtime vertex UIDs are vertex indices plus one.
     let glues = reader.count(GLUES)?;
     let glue_ids = reader.ids(GLUE_IDS, glues)?;
     let glue_guid = |at: usize| format!("moc3-glue-{}", glue_ids[at]);
