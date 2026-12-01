@@ -83,6 +83,7 @@ jobs:
       - name: Fetch locked Rust dependencies
         run: cargo fetch --locked --manifest-path rust/Cargo.toml
       - name: Build shared core, CLI, editor and test targets
+        id: build_targets
         shell: bash
         run: ./tools/build-rust-core.sh --locked --all-targets --features gui
       - name: Run Rust tests including GUI and doc tests
@@ -208,7 +209,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
       - name: Launch the editor on X11 and Wayland
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_targets.outcome == 'success' }}
         run: ./tools/verify-linux-launch.sh "$RUNNER_TEMP/linux-launch"
       - name: Upload editor launch evidence
         if: ${{ always() && runner.os == 'Linux' }}
