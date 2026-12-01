@@ -102,13 +102,27 @@ def crop(rgb, width, rect):
 def path_text_change(before, after):
     rect = (44, 28, 409, 43)
     first, second = crop(before, 1600, rect), crop(after, 1600, rect)
-    changed = [(i % 365, i // 365) for i in range(365 * 15) if first[i * 3:i * 3 + 3] != second[i * 3:i * 3 + 3]]
+    # In the calibrated toolbar, text and background are grayscale. A blinking blue caret can cover either.
+    changed = []
+    for i in range(365 * 15):
+        old, new = first[3 * i:3 * i + 3], second[3 * i:3 * i + 3]
+        if old != new and old[0] == old[1] == old[2] and new[0] == new[1] == new[2]:
+            changed.append((i % 365, i // 365))
     assert changed, 'toolbar destination text did not visibly change; refusing Save As'
     return dict(rect=rect, beforeSha256=hashlib.sha256(first).hexdigest(),
                 afterSha256=hashlib.sha256(second).hexdigest(), changedPixels=len(changed),
                 changedBounds=[min(x for x, _ in changed) + 44, min(y for _, y in changed) + 28,
                                max(x for x, _ in changed) + 45, max(y for _, y in changed) + 29],
-                scope='unfocused text-interior no-op guard; exact destination checked after Save and fresh reopen')
+                scope='grayscale text-interior no-op guard; exact destination checked after Save and fresh reopen')
+
+
+def has_path_selection(rgb):
+    # The entire long donor path is selected. Sample both halves for the locked egui dark selection fill.
+    for rect in [(64, 28, 140, 43), (285, 28, 360, 43)]:
+        area = crop(rgb, 1600, rect)
+        if not any(area[i:i + 3] == bytes((0, 92, 128)) for i in range(0, len(area), 3)):
+            return False
+    return True
 
 
 def source_top(rgb, width=1600, height=1000, anchors=ANCHORS):
@@ -449,9 +463,7 @@ class OwnedXTest:
         time.sleep(.2)
         return child.value
 
-    def replace_path(self, plan):
-        control, shift, letter_a, characters = plan
-        key_chord(self.key, (control, letter_a))
+    def type_path(self, shift, characters):
         for char in characters:
             key_chord(self.key, (shift, char.keycode) if char.shift else (char.keycode,))
             time.sleep(.01)
@@ -652,10 +664,22 @@ def verify(editor, example, out):
             before_path, before_image = screenshot('path-unfocused-before')
             toolbar(peer, redone, 'path-field-focused', 180)
             driver.require_focus(peer.proc, window)
-            driver.replace_path(path_plan)
+            control, shift, letter_a, characters = path_plan
+            key_chord(driver.key, (control, letter_a))
+            deadline = time.monotonic() + 10
+            while True:
+                driver.require_focus(peer.proc, window)
+                selected, image = screenshot('path-select-all')
+                if has_path_selection(selected):
+                    result['pathSelectionImage'] = image
+                    break
+                assert time.monotonic() < deadline, 'Ctrl+A did not visibly select the owned Path text'
+                time.sleep(.1)
+            driver.type_path(shift, characters)
             driver.require_focus(peer.proc, window)
             driver.click(19, 35)
             after_path, after_image = screenshot('path-unfocused-after')
+            assert not has_path_selection(after_path), 'destination selection is still highlighted; refusing Save As'
             result['pathTextChange'] = dict(path_text_change(before_path, after_path),
                                            beforeImage=before_image, afterImage=after_image)
             readback(peer, redone, 'typed-save-path')
@@ -770,6 +794,18 @@ def self_test():
     inside = bytearray(blank)
     inside[(30 * 1600 + 60) * 3:(30 * 1600 + 60) * 3 + 3] = b'\xff\xff\xff'
     assert path_text_change(blank, inside)['changedBounds'] == [60, 30, 61, 31]
+    caret = bytearray(inside)
+    for y in range(28, 43):
+        start = (y * 1600 + 60) * 3
+        caret[start:start + 6] = bytes((192, 222, 255)) * 2
+    refuses(lambda: path_text_change(inside, caret))
+    refuses(lambda: path_text_change(caret, inside))
+    assert not has_path_selection(caret)
+    selected = bytearray(caret)
+    for x in (80, 300):
+        start = (30 * 1600 + x) * 3
+        selected[start:start + 3] = bytes((0, 92, 128))
+    assert has_path_selection(selected)
 
     from types import SimpleNamespace
 
