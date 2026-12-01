@@ -1907,6 +1907,17 @@ at least once. The per-frame destination values matched the corresponding vendor
 physics files exactly for Hiyori Free (7 destinations), Hiyori Pro (35), Ren
 (20) and Zundamon (23). This comparison covers parameter values for those poses.
 
+An owned Y-input document and its Cubism Editor-saved copy exported identical
+physics settings. The SDK applied each export to Hiyori, a host with the
+required parameter IDs. All 2,822 vertices and both output parameters agreed
+at every one of the 90 frames. Setting only the Y input's weight from 50 to 0
+moved a vertex by up to 8.10 canvas pixels. Switching only its type from Y to
+X moved a vertex by up to 12.52 pixels. Soul2D rendered the SDK output values
+at each maximum-displacement frame with fixed bounds and a 512-square canvas.
+The two saved versions produced identical pixels. The zero-weight and X-axis
+controls changed 5,707 and 6,012 pixels respectively. These are headless
+Soul2D renders of SDK-evaluated poses; Editor rendering remains unverified.
+
 In a separate SDK runtime check, the first strand of the SDK sample Hiyori
 was isolated with its original inputs, vertices and 100% output weight. With
 the same drive sequence, X and Y outputs produced zero on every frame at JSON
