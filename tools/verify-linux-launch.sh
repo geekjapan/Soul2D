@@ -212,25 +212,11 @@ all)
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    libraries=("$root"/out/rust/debug/deps/libegui_winit-*.rlib)
-    if [ "${#libraries[@]}" -ne 1 ] || [ ! -f "${libraries[0]}" ]; then
-        echo "FAIL: expected exactly one compiled egui-winit rlib" >&2
-        exit 1
-    fi
     export SOUL2D_IME_ADAPTER_PROBE="$probe_dir/ime-adapter-probe"
-    rustc --edition=2021 --crate-name soul2d_ime_adapter_probe "$root/tools/ime-adapter-probe.rs" \
-        --extern "egui_winit=${libraries[0]}" -L "dependency=$root/out/rust/debug/deps" \
-        -o "$SOUL2D_IME_ADAPTER_PROBE"
+    export SOUL2D_WAYLAND_CAPABILITIES="$probe_dir/wayland-ime-capabilities"
+    "$root/tools/build-rust-core.sh" --locked --features gui --bin soul2d-editor --message-format=json-render-diagnostics |
+        python3 "$root/tools/build-linux-ime-probes.py" "$probe_dir" | tee "$out/wayland-ime-inventory.log"
     {
-        for crate in wayland_client wayland_protocols wayland_protocols_misc winit; do
-            count=0
-            for library in "$root"/out/rust/debug/deps/lib"$crate"-*.rlib; do
-                [ -f "$library" ] || continue
-                count=$((count + 1))
-                printf 'rlib.%s.file=%s\n' "$crate" "${library##*/}"
-            done
-            printf 'rlib.%s.count=%s\n' "$crate" "$count"
-        done
         for tool in weston-keyboard weston-simple-im weston-editor wayland-info; do
             command_path=$(command -v "$tool" || true)
             printf 'executable.%s.path=%s\n' "$tool" "${command_path:-NOT_ON_PATH}"
@@ -240,29 +226,7 @@ all)
                 fi
             done
         done
-    } > "$out/wayland-ime-inventory.log"
-    cat "$out/wayland-ime-inventory.log"
-    wayland_libraries=("$root"/out/rust/debug/deps/libwayland_client-*.rlib)
-    if [ "${#wayland_libraries[@]}" -ne 1 ] || [ ! -f "${wayland_libraries[0]}" ]; then
-        echo "FAIL: expected exactly one compiled wayland-client rlib" >&2
-        exit 1
-    fi
-    export SOUL2D_WAYLAND_CAPABILITIES="$probe_dir/wayland-ime-capabilities"
-    rustc --edition=2021 --crate-name soul2d_wayland_ime_capabilities "$root/tools/wayland-ime-capabilities.rs" \
-        --extern "wayland_client=${wayland_libraries[0]}" -L "dependency=$root/out/rust/debug/deps" \
-        -o "$SOUL2D_WAYLAND_CAPABILITIES"
-    native_args=()
-    for crate in eframe wayland_client wayland_protocols_misc; do
-        libraries=("$root"/out/rust/debug/deps/lib"$crate"-*.rlib)
-        if [ "${#libraries[@]}" -ne 1 ] || [ ! -f "${libraries[0]}" ]; then
-            echo "FAIL: expected exactly one compiled $crate rlib for native IME" >&2
-            exit 1
-        fi
-        printf 'native-rlib.%s.file=%s\n' "$crate" "${libraries[0]##*/}"
-        native_args+=(--extern "$crate=${libraries[0]}")
-    done
-    rustc --edition=2021 --crate-name soul2d_native_ime_probe "$root/tools/native-ime-probe.rs" \
-        "${native_args[@]}" -L "dependency=$root/out/rust/debug/deps" -o "$probe_dir/native-ime-probe"
+    } | tee -a "$out/wayland-ime-inventory.log"
     rm -f "$out/fixture.inx"
     build_fixture
     xvfb-run -a -s "-screen 0 1280x800x24" "$0" "$out" x11-inner
