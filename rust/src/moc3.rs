@@ -1882,6 +1882,18 @@ mod tests {
         assert_eq!(recovered["values"]["ParamA"], 0.0);
         assert_eq!(recovered["revision"], before["revision"]);
         assert_eq!(recovered["model"], before["model"]);
+        let missing_default = Fixture { version: 5, blend_shape: true, keys: vec![-1.0, 1.0], ..fixture() };
+        std::fs::write(dir.join("owned.moc3"), missing_default.bytes()).unwrap();
+        let attach = json!({"op":"live2d.model.attach","path":valid,"resourceGuid":"res-guid"});
+        let render = json!({"op":"render","width":32,"height":32,"bounds":[0,0,100,100]});
+        let warning = "MeshA has blend shapes but no keyform at its parameter defaults; they are left out";
+        for request in [&attach, &render, &json!({"op":"scene.geometry"})] {
+            let reply = call(&mut session, request.clone());
+            assert!(reply["warnings"].as_array().unwrap().contains(&json!(warning)), "{reply}");
+        }
+        std::fs::write(dir.join("owned.moc3"), moc).unwrap();
+        call(&mut session, attach);
+        assert_eq!(call(&mut session, render)["warnings"], rendered["warnings"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

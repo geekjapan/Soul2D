@@ -648,6 +648,9 @@ impl Session {
             .map(|preview| preview.part_opacities.clone()).unwrap_or_default();
         if let Some(pose) = &self.native_pose { part_opacities.extend(pose.opacities.clone()); }
         let (model, mut warnings) = self.active_native_scene()?.render_model_with_parts(&values, &part_opacities)?;
+        if let Some(attachment) = &self.native_playback.model {
+            warnings.extend_from_slice(&attachment.warnings);
+        }
         let repeats = self.native_model_source().is_some_and(|source| {
             source["parameters"].as_array().into_iter().flatten().any(|parameter| parameter["repeat"] == true)
         });
@@ -1540,6 +1543,7 @@ impl Session {
         let defaults = native_parameter_defaults(&parameters)?;
         self.native_playback.model = Some(native_playback::AttachedModel {
             scene,
+            warnings: runtime_warnings.clone(),
             path,
             resource_guid,
         });

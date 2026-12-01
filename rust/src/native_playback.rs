@@ -12,6 +12,7 @@ pub(crate) struct AttachedAnimation {
 
 pub(crate) struct AttachedModel {
     pub(crate) scene: crate::native_scene::NativeScene,
+    pub(crate) warnings: Vec<String>,
     pub(crate) path: String,
     pub(crate) resource_guid: String,
 }
