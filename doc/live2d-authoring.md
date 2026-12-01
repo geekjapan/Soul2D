@@ -1815,6 +1815,17 @@ Existing parameter-GUID references remain references. The selected-group GUID
 follows the copied group; ambiguous or missing selected-group identity refuses
 the copy atomically.
 
+Two populated-group checks used the production CLI and Cubism SDK for Native
+5-r.5. Creating the first group in an owned empty document, undoing, redoing,
+saving and reopening produced the same physics JSON values as exporting the
+corresponding Cubism Editor-saved document. For an owned shared-storage
+fixture, exports before detachment, after detachment and after a prior Editor
+save were byte-identical. Both groups drive `ParamAngleX` and `ParamAngleY`.
+On the SDK Hiyori model, both destinations responded to physics and their
+values matched on every frame of the 90-frame input sweep for each comparison.
+Hiyori served as a host with those parameter IDs. The owned documents have no
+paired MOC3 in this check, and the comparison measures parameter values only.
+
 Mutable ownership supports direct fields and one-hop references of the known physics classes.
 Parameter-GUID references are borrowed and their chains remain unchanged.
 Alias chains in mutable ownership, inherited fields,
