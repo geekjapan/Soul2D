@@ -64,10 +64,13 @@ and timeline operations. Unsupported source features can reject evaluation.
 Approximation warnings must remain visible.
 
 Open a CMO3 file, then explicitly attach its matching CAN3 file.
-Alternatively, open CAN3 first and attach its CMO3.
+To preview an open CAN3, enter its matching `.cmo3` or runtime `.model3.json` in
+the model path field and choose **Attach linked file**. A runtime model loads its
+referenced `.moc3` and textures from the model folder.
 Stored source paths are metadata and are not followed automatically.
 Projects with multiple linked models require an explicit resource selection.
 
+Seek and Play become available once the model and a CAN3 scene are available.
 The native controls select a scene, seek by frame, and play or pause with
 optional looping. Runtime parameters and imported expressions affect the
 preview. CMO3 also exposes imported Motion3 playback.

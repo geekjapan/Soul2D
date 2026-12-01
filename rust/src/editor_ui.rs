@@ -5058,7 +5058,7 @@ impl EditorApp {
         let preview = self.controller.snapshot()["nativePlayback"].clone();
         let values = self.lightweight.frozen(self.controller.playing())
             .unwrap_or(&self.controller.snapshot()["values"]).clone();
-        ui.label(if is_animation { "CMO3 model path" } else { "CAN3 animation path" });
+        ui.label(if is_animation { "Model path (.cmo3 or .model3.json)" } else { "CAN3 animation path" });
         ui.text_edit_singleline(&mut self.native_asset_path);
         ui.collapsing("Resource binding", |ui| {
             ui.label("Resource GUID (optional when the CAN3 contains one model)");
@@ -5087,6 +5087,7 @@ impl EditorApp {
         }
         ui.separator();
         let scenes = preview["scenes"].as_array().cloned().unwrap_or_default();
+        let attached = preview["resourceGuid"].is_string();
         ui.collapsing("Pose3", |ui| {
             ui.label("Pose file path (.pose3.json)");
             ui.text_edit_singleline(&mut self.pose_path);
@@ -5199,12 +5200,12 @@ impl EditorApp {
             ui.horizontal(|ui| {
                 ui.label("Seek frame");
                 ui.add(egui::DragValue::new(&mut self.seek_frame).range(0.0..=last).speed(0.25));
-                if ui.button("Seek").clicked() {
+                if ui.add_enabled(attached, egui::Button::new("Seek")).clicked() {
                     self.command(json!({"op":"live2d.animation.seek", "sceneGuid":self.native_scene_guid, "frame":self.seek_frame}));
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(!self.controller.playing(), egui::Button::new("Play")).clicked() {
+                if ui.add_enabled(attached && !self.controller.playing(), egui::Button::new("Play")).clicked() {
                     let response = self.controller.play_native(&self.native_scene_guid);
                     if response["succeeded"].as_bool() == Some(true) {
                         self.last_tick = Some(Instant::now());
@@ -5220,8 +5221,12 @@ impl EditorApp {
                 ui.checkbox(&mut self.looping, "Loop");
             });
             ui.label(if self.controller.playing() { "Playing" } else { "Paused" });
-        } else {
-            ui.label("Attach the matching CMO3/CAN3 to enable timeline playback.");
+        } else if attached {
+            ui.label("The CAN3 contains no scenes to play.");
+        }
+        if !attached {
+            ui.label(if is_animation { "Attach a model to enable timeline playback." }
+                else { "Attach a CAN3 animation to enable timeline playback." });
         }
         ui.separator();
         ui.collapsing("Expressions (.exp3.json)", |ui| {
