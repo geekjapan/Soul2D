@@ -1887,6 +1887,15 @@ to 0.5 before each physics update, and evaluated at 30 Hz. The exported and
 vendor physics files produced identical `ParamHairFront` values on all 90
 frames, spanning -1 to 1. Viewer and Editor acceptance remain unverified.
 
+The same SDK also evaluated exports from four paired authoring/runtime models
+using their own MOC3 files. Each evaluation started from stabilization, reset
+all model parameters to their defaults each frame, and drove all declared inputs
+with phase-offset sine waves at up to 80% of the distance from default to each
+limit. At 30 Hz for 90 frames, every declared destination changed due to physics
+at least once. The per-frame destination values matched the corresponding vendor
+physics files exactly for Hiyori Free (7 destinations), Hiyori Pro (35), Ren
+(20) and Zundamon (23). This comparison covers parameter values for those poses.
+
 In a separate SDK runtime check, the first strand of the SDK sample Hiyori
 was isolated with its original inputs, vertices and 100% output weight. With
 the same drive sequence, X and Y outputs produced zero on every frame at JSON
