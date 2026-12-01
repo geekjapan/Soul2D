@@ -5,8 +5,10 @@ fact below was derived from the four sample models in the private verification s
 cross-checking each section against the CMO3 the model was exported from. Version 2 was added later from five
 runtime models of one official sample: they store exactly the slots version 3 files store (the same 102 sections, slot
 101 included, and the same zero slots), and Cubism Core's geometry for them is the comparison. Nothing was taken from
-vendor SDK source or documentation. A section that the samples did not let the reader confirm is listed as unread, and
-`live2d.model.attach` reports it in `warnings`.
+vendor SDK source or documentation. The tables mark sections the reader skips as unread.
+`live2d.model.attach` warns when it omits blend shapes for an object without a keyform at its
+parameters' default values, or when no parameter owns a binding entry. Those warnings remain visible
+when the attached model is rendered.
 
 Numbers are little-endian. "i32" and "f32" are 4-byte values; an "id" is 64 bytes, NUL padded.
 
@@ -174,6 +176,10 @@ in list order. ren_ja's 24 offscreen Parts, their masks, blends and opacities ma
 
 ## Attachment refusal checks
 
+The reader accepts header version bytes 1, 2, 3, 5 and 6. Any other value, including 4, produces an
+error identifying the supplied version and the supported versions. An unsuccessful attachment preserves
+the active model and timeline frame.
+
 Runtime attachment accepts at most 16,384 texture slots, 128 MiB of compressed data per slot, and 512 MiB of
 compressed data across slots. Before texture decoding, it checks the PNG header against the existing image
 limits of 8192 pixels per side and 16,777,216 pixels per image. A separate 512 MiB allowance bounds the sum of
@@ -185,7 +191,7 @@ data, the previous attachment, decoder and encoder temporaries, or later renderi
 pass preflight still require successful decoding.
 
 The synthetic Session test `refused_runtime_attachments_preserve_the_previous_model_and_session`
-attaches an owned runtime model and changes its preview parameter. It then refuses missing Moc or texture files,
+attaches an owned runtime model and changes its preview parameter. It then refuses header version 4, missing Moc or texture files,
 escaping references, an empty texture list, invalid PNG data, excessive texture slots, oversized dimensions, and
 excess aggregate RGBA workload. Each refusal preserves
 the complete snapshot, evaluated geometry, CPU-rendered PNG and input files. Reattaching the valid model succeeds

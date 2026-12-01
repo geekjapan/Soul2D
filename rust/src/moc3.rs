@@ -1819,6 +1819,9 @@ mod tests {
         let moc = fixture().bytes();
         let texture = png();
         std::fs::write(dir.join("owned.moc3"), &moc).unwrap();
+        let mut unsupported = moc.clone();
+        unsupported[4] = 4;
+        std::fs::write(dir.join("unsupported.moc3"), &unsupported).unwrap();
         std::fs::write(dir.join("owned.png"), &texture).unwrap();
         std::fs::write(dir.join("broken.png"), b"not a PNG").unwrap();
         let refusal_textures = [("rgba-budget.png", 4096u32, 4096u32), ("wide.png", 8193, 1), ("area.png", 4097, 4096)]
@@ -1848,6 +1851,7 @@ mod tests {
         let rendered = call(&mut session, json!({"op":"render","width":32,"height":32,"bounds":[0,0,100,100]}));
         assert!(rendered["png"].as_str().unwrap().len() > 100);
         let cases = [
+            (json!({"Moc":"unsupported.moc3","Textures":["owned.png"]}), ".moc3 version 4 is not one Soul2D reads"),
             (json!({"Moc":"missing.moc3","Textures":["owned.png"]}), "could not open .moc3 file"),
             (json!({"Moc":"owned.moc3","Textures":["missing.png"]}), "could not open texture file"),
             (json!({"Moc":"../owned.moc3","Textures":["owned.png"]}), "inside its folder"),
@@ -1879,6 +1883,7 @@ mod tests {
             }
         }
         let recovered = call(&mut session, json!({"op":"live2d.model.attach","path":valid,"resourceGuid":"res-guid"}));
+        assert_eq!(std::fs::read(dir.join("unsupported.moc3")).unwrap(), unsupported);
         assert_eq!(recovered["values"]["ParamA"], 0.0);
         assert_eq!(recovered["revision"], before["revision"]);
         assert_eq!(recovered["model"], before["model"]);
