@@ -133,7 +133,8 @@ impl CaffDocument {
             .iter()
             .position(|entry| entry.name == "main.xml")
             .ok_or("CAFF is missing main.xml")?;
-        if entries[main_index].flags != [0x01, 0x21] {
+        // Cubism's unmasked writer uses a zero seed and clears the first entry flag.
+        if !matches!((seed, entries[main_index].flags), (_, [1, 0x21]) | (0, [0, 0x21])) {
             return Err("unsupported CAFF main.xml entry type".into());
         }
         let main = &entries[main_index];
@@ -640,6 +641,23 @@ mod tests {
         assert_eq!(reopened.main_xml(), b"<root>changed</root>");
         assert_eq!(reopened.entry_data("empty.bin"), Some(vec![]));
         assert_eq!(reopened.entries()[0].offset, reopened.entries()[1].offset);
+    }
+
+    #[test]
+    fn unmasked_main_xml_preserves_its_profile_on_save() {
+        let entries = [
+            test_entry("main.xml", "main_xml", [0, 0x21], test_zip(b"<old/>")),
+            test_entry("asset.bin", "", [0, 0x10], vec![0, 1, 0xff]),
+        ];
+        let built = build_caff(&entries, 0);
+        let document = CaffDocument::parse(&built.bytes).unwrap();
+        assert_eq!(document.replace_main_xml(b"<old/>").unwrap(), built.bytes);
+        let rewritten = document.replace_main_xml(b"<new/>").unwrap();
+        let reopened = CaffDocument::parse(&rewritten).unwrap();
+        assert_eq!(reopened.main_xml(), b"<new/>");
+        assert_eq!(reopened.entries()[0].flags, [0, 0x21]);
+        assert_eq!(reopened.entry_data("asset.bin").unwrap(), [0, 1, 0xff]);
+        assert!(CaffDocument::parse(&build_caff(&entries, 255).bytes).is_err());
     }
 
     #[test]

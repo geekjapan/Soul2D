@@ -23,6 +23,9 @@ than an official CAFF specification:
 - All eight CMO3/CAN3 files use `CAFF` and profile 45. Other profiles are rejected.
 - A per-file seed encodes table integers and filename/payload bytes. Each entry
   retains its name, alias, unknown integer, offset, size, flags, and reserved data.
+  Cubism Editor 5.3.04 also writes unmasked CMO3 files with seed zero and
+  `main.xml` flags `00 21`. The reader accepts this combination and preserves
+  it on save. Masked files use `main.xml` flags `01 21`.
 - `main.xml` contains a single ZIP local entry named `contents`, using raw
   DEFLATE and a data descriptor. It has no ordinary ZIP central directory.
 - The reader checks exact stream consumption, descriptor CRC and sizes, duplicate
@@ -1934,7 +1937,10 @@ and wrote the new types and angle scales. The Editor's physics JSON exporter
 produced Angle outputs with scales 2.5 and -3.5 before and after saving.
 Soul2D refused export of the original raw X/Y document and matched those
 two exported rows after opening the file written by `saveModel(file, true)`.
-The `false` writer option produced an unsupported CAFF main.xml entry type.
+The `false` writer option produced an unmasked CMO3. Soul2D opened it and
+saved an unchanged copy byte-for-byte. After changing the second angle scale
+to 12.125, both Soul2D and the Editor's exporter read back scales 2.5 and
+12.125. The unmasked entry flags and all three PNG payloads were preserved.
 These observations cover native file loading and serialization in this Editor
 version. Creating output rows through its GUI and visual simulation remain unverified.
 
