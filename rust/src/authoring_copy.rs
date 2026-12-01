@@ -96,7 +96,8 @@ pub(crate) fn duplicate(
         return Ok((result, Copy { template, guids: identities }));
     }
     if model["parameters"].as_array().into_iter().flatten().any(|parameter| parameter["guid"] == guid) {
-        return duplicate_parameter(model, guid, request, fresh);
+        let template = copies.iter().find(|copy| copy.guid() == guid).map_or(guid, |copy| copy.template.as_str());
+        return duplicate_parameter(model, guid, template, request, fresh);
     }
     let sources = model["sources"].as_array().ok_or("authoring source model lacks sources")?;
     let index = sources.iter().position(|source| source["guid"] == guid).ok_or_else(|| format!("source {guid} was not found"))?;
@@ -210,6 +211,7 @@ fn copy_id(list: &[Value], original: &Value, request: &Value) -> Result<String, 
 fn duplicate_parameter(
     model: &Value,
     guid: &str,
+    template: &str,
     request: &Value,
     fresh: &mut dyn FnMut() -> Result<String, String>,
 ) -> Result<(Value, Copy), String> {
@@ -227,7 +229,7 @@ fn duplicate_parameter(
     copy["id"] = json!(new_id);
     let mut result = model.clone();
     result["parameters"].as_array_mut().ok_or("authoring source model lacks parameters")?.push(copy);
-    Ok((result, Copy { template: guid.to_owned(), guids: vec![(guid.to_owned(), new_guid)] }))
+    Ok((result, Copy { template: template.to_owned(), guids: vec![(template.to_owned(), new_guid)] }))
 }
 
 fn inside(node: Node<'_, '_>, roots: &[Node<'_, '_>]) -> bool {
@@ -776,11 +778,12 @@ mod tests {
             &format!("<carray_list xs.n='_sources' count='1'>{parameter}</carray_list></CParameterSourceSet>{groups}"));
         let container = test_container(&original);
         let initial = authoring_scene::read(&container).unwrap();
-        let (model, copy) = duplicate(&initial, &json!({"guid": "parameter-guid"}), &[], &mut counter()).unwrap();
+        let mut fresh = counter();
+        let (model, copy) = duplicate(&initial, &json!({"guid": "parameter-guid"}), &[], &mut fresh).unwrap();
         assert_eq!(model["parameters"][1]["id"], "ParamSpare_copy");
         let guid = copy.guid().to_owned();
         let renamed = crate::authoring_edit::set_id(&model, &json!({"guid": guid, "id": "ParamNew"})).unwrap();
-        let bytes = rewrite_with_copies(&container, &initial, &renamed, &[copy]).unwrap();
+        let bytes = rewrite_with_copies(&container, &initial, &renamed, std::slice::from_ref(&copy)).unwrap();
         let reopened = CaffDocument::parse(&bytes).unwrap();
         assert_eq!(authoring_scene::read(&reopened).unwrap(), renamed);
         let xml = String::from_utf8(reopened.main_xml()).unwrap();
@@ -789,6 +792,15 @@ mod tests {
                 parameter.replace("parameter-guid", &guid).replace("ParamSpare", "ParamNew")))
             .replace("count='1'><CParameterGuid uuid='parameter-guid'/></carray_list>",
                 &format!("count='2'><CParameterGuid uuid='parameter-guid'/><CParameterGuid uuid='{guid}'/></carray_list>")));
+
+        let (twice, second_copy) = duplicate(&renamed, &json!({"guid": guid}), std::slice::from_ref(&copy), &mut fresh).unwrap();
+        assert_eq!(twice["parameters"][2]["id"], "ParamNew_copy");
+        let second_guid = second_copy.guid().to_owned();
+        let bytes = rewrite_with_copies(&container, &initial, &twice, &[copy, second_copy]).unwrap();
+        let reopened = CaffDocument::parse(&bytes).unwrap();
+        assert_eq!(authoring_scene::read(&reopened).unwrap(), twice);
+        assert!(String::from_utf8(reopened.main_xml()).unwrap().contains(&format!(
+            "count='3'><CParameterGuid uuid='parameter-guid'/><CParameterGuid uuid='{guid}'/><CParameterGuid uuid='{second_guid}'/></carray_list>")));
 
         let mut physical = initial.clone();
         physical["physicsSource"] = json!("<CPhysicsSettingsSourceSet>ParamSpare</CPhysicsSettingsSourceSet>");
