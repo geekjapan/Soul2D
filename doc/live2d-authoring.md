@@ -612,12 +612,21 @@ since interpolation noise on equal keyform orders (500.00000000000006 against
 500) had reordered up to 148 drawables of a combined pose. On 2026-10-20 every
 pose of the four models was painted in Core's order on both paths.
 
-Core keeps state between updates: a drawable whose parameter leaves its keyed
-span is not re-evaluated and keeps the geometry and draw order of the preceding
-update (Rice's ArtMesh120 has keys at -10 and 10 on a parameter that reaches
--20). The capture therefore settles every pose from an updated default pose, so
-such a drawable shows its default-cell form there, and the preview holds the end
-keyform, which coincides only when the default is that key.
+Outside a drawable's keyed span, the observed geometry depends on the reference runtime.
+For Rice from Cubism SDK for Native 5-r.5, set `(ParamArmR02, ParamArmR02Y)` to
+`(-60,-10), (0,-20), (30,-10), (0,-20), (-60,-10), (0,-20)` in that order on
+one model instance, updating after each pair. Leave other parameters at their defaults.
+At `(0,-20)`, SDK Core (raw version 100663297) retained the preceding positions of
+ArtMesh120's 28 vertices. The two predecessor poses yielded a maximum separation
+of 568.48 canvas pixels. Repeating the first predecessor reproduced its result.
+The capture tool settles each pose from an updated default pose to control this history.
+
+Cubism Editor 5.3's Java Core (raw version 100663809) and Soul2D produced identical
+endpoints across predecessors within each runtime. Across all six updates the
+maximum Soul2D vertex discrepancy from the Java Core was below 0.0013 canvas pixels.
+Both Core probes reported draw order 600 throughout. This comparison covers one drawable's
+geometry and draw order. The cause of the difference between reference runtimes is unresolved.
+
 `tools/compare-cubism-core.py <run directory> --runtime --host-can3` synthesizes
 a CAN3 without curves so that a runtime model with no CAN3 of its own can be
 attached; `tools/capture-cubism-core.py --inputs <directory>` captures every
