@@ -627,6 +627,17 @@ maximum Soul2D vertex discrepancy from the Java Core was below 0.0013 canvas pix
 Both Core probes reported draw order 600 throughout. This comparison covers one drawable's
 geometry and draw order. The cause of the difference between reference runtimes is unresolved.
 
+For Zundamon (`.moc3` SHA-256 `9f177a5d90d36138b86e17a9f437c4600362af227c07d99a7a2f65c774a774b2`),
+the Java Core reported 13 keys for the morph-target parameter `ParamHairX1`, spaced about 1/6 apart.
+Leave the other parameters at their defaults and update one model instance at
+`-0.6666666, -0.5833333, -0.5001, -0.5, -0.4999, -0.41666666, -0.3333333, -0.5`.
+At the two samples 0.0001 from the central test key, ArtMesh153 moved about 0.0058 canvas pixels
+from its position at that key in both Soul2D and the Java Core (raw version 100663809).
+At the two midpoints it moved about 4.8 pixels. Across all 198 drawables and eight updates,
+the largest discrepancy in vertex displacement relative to the pose at -0.5 was below 0.00025 pixels.
+Returning to -0.5 reproduced ArtMesh153's 43 vertex positions exactly in each runtime.
+Repeating parameters and morph-target keys closer than this measured spacing remain untested here.
+
 `tools/compare-cubism-core.py <run directory> --runtime --host-can3` synthesizes
 a CAN3 without curves so that a runtime model with no CAN3 of its own can be
 attached; `tools/capture-cubism-core.py --inputs <directory>` captures every
