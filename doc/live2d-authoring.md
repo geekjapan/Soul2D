@@ -1878,8 +1878,21 @@ export apart from the setting names, and 42 are equal as a whole. Of the 500
 setting names, 166 differ, in 21 files; in 20 of those every name differs. None
 of the 166 vendor names is the name of another physics setting of the file, and
 103 occur nowhere in the XML of the CMO3. The cause is not known. The export
-writes the names of the CMO3. No Cubism Viewer,
-Editor or SDK has loaded an exported file, so vendor acceptance is NOT_RUN.
+writes the names of the CMO3.
+
+Cubism SDK for Native 5-r.5 loaded one Soul2D export from Hiyori Free
+(`hiyori_free_t08.cmo3`) with its paired MOC3. After stabilization, the probe
+set `ParamAngleX` to 25, -25 and 10 for 30 frames each, reset `ParamHairFront`
+to 0.5 before each physics update, and evaluated at 30 Hz. The exported and
+vendor physics files produced identical `ParamHairFront` values on all 90
+frames, spanning -1 to 1. Viewer and Editor acceptance remain unverified.
+
+In a separate SDK runtime check, the first strand of the SDK sample Hiyori
+was isolated with its original inputs, vertices and 100% output weight. With
+the same drive sequence, X and Y outputs produced zero on every frame at JSON
+`Scale` values 0, 0.5, 1.522 and 9. The Angle control at scale 0.5 ranged
+from -0.726 to 0.586. This measures the SDK's application of the JSON field.
+The Editor's serialization of a nonzero CMO3 `translationScale` remains unverified.
 
 `.moc3`, `.model3.json`, `.pose3.json` and `.exp3.json` are not written.
 
