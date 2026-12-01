@@ -16447,7 +16447,7 @@
       ]
     },
     {
-      "description": "Attach an explicit CMO3, or a runtime `.model3.json` (its `.moc3` and textures read from its folder; a bare `.moc3` is refused), to the active CAN3 for bounded native parameter and GUID-bound PartOpacity playback. A runtime model takes the parameter and Part GUIDs of the CAN3's curves; Glue, blend shapes, keyform colours (versions 5 and 6) and offscreen Parts (version 6) are read; `warnings` lists blend shapes the file leaves without a default keyform or parameter. Parameter GUID/attribute IDs and Part GUIDs are validated against the selected model resource; underscore PartOpacity channels retain their exact map keys. Linked paths are never followed automatically.",
+      "description": "Attach an explicit CMO3, or a runtime `.model3.json` (its `.moc3` and textures read from its folder; a bare `.moc3` is refused), to the active CAN3 for bounded native parameter and GUID-bound PartOpacity playback. A runtime model takes the parameter and Part GUIDs of the CAN3's curves; Glue, blend shapes, keyform colours (versions 5 and 6) and offscreen Parts (version 6) are read; Attachment and preview warnings identify omitted blend shapes and drawables assigned a fallback draw-sequence rank. Parameter GUID/attribute IDs and Part GUIDs are validated against the selected model resource; underscore PartOpacity channels retain their exact map keys. Linked paths are never followed automatically.",
       "effect": "session-state",
       "guiEntry": [
         "Live2D runtime panels"

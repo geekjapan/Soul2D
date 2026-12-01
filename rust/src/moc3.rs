@@ -1302,6 +1302,10 @@ pub(crate) fn runtime_scene(
                 _ => return Err("the .moc3 draw sequence holds a unit Soul2D does not read".into()),
             }
         }
+        let unlisted = mesh_rank.iter().filter(|rank| **rank == usize::MAX).count();
+        if unlisted > 0 {
+            warnings.push(format!("the .moc3 draw sequence omits {unlisted} drawable(s); sibling ordering uses fallback ranks based on their indices"));
+        }
         for (at, parent_part, deformer, ..) in &mesh_sources {
             // A drawable outside the sequence goes above the listed ones, a later index above an earlier one; no
             // sample leaves one out once the sequence is read to its unit count.
@@ -1928,7 +1932,8 @@ mod tests {
             kinds: Some(vec![1, 0, 0]), ..fixture() };
         assert!(error(runtime_scene(&unlisted.bytes(), "m", &[], &RuntimeGuids::default())).contains("twice"));
         let unlisted = Fixture { sequence: Some(vec![0, 1, 0]), kinds: Some(vec![1, 0, 1]), ..unlisted };
-        let (scene, _) = runtime_scene(&unlisted.bytes(), "m", &[("t.png".into(), png())], &RuntimeGuids::default()).unwrap();
+        let (scene, warnings) = runtime_scene(&unlisted.bytes(), "m", &[("t.png".into(), png())], &RuntimeGuids::default()).unwrap();
+        assert!(warnings.iter().any(|warning| warning.contains("draw sequence omits 1 drawable")));
         assert_eq!(children_of(&scene, "PartA"), ["moc3-mesh-MeshA", "moc3-mesh-MeshB"]);
         let unlisted = Fixture { sequence: Some(vec![0, 0, 0]), kinds: Some(vec![1, 0, 1]), ..unlisted };
         let (scene, _) = runtime_scene(&unlisted.bytes(), "m", &[("t.png".into(), png())], &RuntimeGuids::default()).unwrap();

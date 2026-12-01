@@ -152,9 +152,18 @@ samples matched exactly (118 of 118 constraints on zundamon_ja).
 
 Slot 87 lists the drawables bottom first, in the CMO3 traversal order (Soul2D's evaluation order), which is the
 reverse of each Part's `childGuids`. Soul2D sorts siblings by their first place in the sequence, topmost first;
-hiyori_free, hiyori_pro and zundamon_ja reproduce their CMO3 exactly. Version 6 adds the draw-order-group Parts as
-units of kind 1 (slot 86); ren_ja leaves four drawables under offscreen Parts out of the sequence, which stay above
-the listed ones in index order.
+hiyori_free, hiyori_pro and zundamon_ja reproduce their CMO3 exactly. Slot 86 identifies drawable units
+(kind 0) and draw-order-group Parts (kind 1). Natori (version 1) has 176 drawable units and two Part units.
+Ren (version 6) has 198 drawable units and 28 Part units. Reading all 226 entries covers every Ren drawable.
+All 39 distinct sample files examined across header versions 1, 2, 3, 5 and 6 contained a sequence
+covering every drawable.
+
+For a sequence that omits a drawable, Soul2D warns on attachment. Among drawable siblings in the same Part,
+the omitted drawables rank above the listed ones for ties, with higher indices above lower ones. The Part
+hierarchy also affects the final painter order. Synthetic fixtures
+exercise this fallback. Vendor ordering for such omissions is unverified. Unknown unit kinds, out-of-range
+unit indices and repeated drawable entries are refused. When the sequence itself is absent, the reader
+preserves the original sibling order.
 
 ## Glue
 
