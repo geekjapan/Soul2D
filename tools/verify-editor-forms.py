@@ -62,6 +62,12 @@ class KeyStroke(NamedTuple):
     shift: bool
 
 
+class XErrorEvent(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_int), ('display', ctypes.c_void_p), ('resourceid', ctypes.c_ulong),
+                ('serial', ctypes.c_ulong), ('error_code', ctypes.c_ubyte),
+                ('request_code', ctypes.c_ubyte), ('minor_code', ctypes.c_ubyte)]
+
+
 def allowed_request(method, params):
     return ((method == 'initialize' and params == {})
             or (method == 'resources/read' and params == {'uri': STATE})
@@ -91,6 +97,18 @@ def crop(rgb, width, rect):
     x0, y0, x1, y1 = rect
     assert 0 <= x0 < x1 <= width and 0 <= y0 < y1 <= len(rgb) // (width * 3)
     return b''.join(rgb[(y * width + x0) * 3:(y * width + x1) * 3] for y in range(y0, y1))
+
+
+def path_text_change(before, after):
+    rect = (44, 28, 409, 43)
+    first, second = crop(before, 1600, rect), crop(after, 1600, rect)
+    changed = [(i % 365, i // 365) for i in range(365 * 15) if first[i * 3:i * 3 + 3] != second[i * 3:i * 3 + 3]]
+    assert changed, 'toolbar destination text did not visibly change; refusing Save As'
+    return dict(rect=rect, beforeSha256=hashlib.sha256(first).hexdigest(),
+                afterSha256=hashlib.sha256(second).hexdigest(), changedPixels=len(changed),
+                changedBounds=[min(x for x, _ in changed) + 44, min(y for _, y in changed) + 28,
+                               max(x for x, _ in changed) + 45, max(y for _, y in changed) + 29],
+                scope='unfocused text-interior no-op guard; exact destination checked after Save and fresh reopen')
 
 
 def source_top(rgb, width=1600, height=1000, anchors=ANCHORS):
@@ -250,6 +268,7 @@ def assert_document(actual, expected):
 class OwnedXTest:
     def __init__(self, run, result):
         self.result, self.connection = result, None
+        self.error_handler = None
         self.held_keys, self.held_buttons = set(), set()
         self.journal = (run / 'input-events.jsonl').open('w', encoding='utf-8')
         try:
@@ -275,6 +294,23 @@ class OwnedXTest:
             self.x11.XKeysymToKeycode.restype = ctypes.c_ubyte
             self.x11.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_int, ctypes.c_int]
             self.x11.XkbKeycodeToKeysym.restype = ctypes.c_ulong
+            self.x11.XDefaultRootWindow.argtypes, self.x11.XDefaultRootWindow.restype = [ctypes.c_void_p], ctypes.c_ulong
+            self.x11.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.POINTER(ctypes.c_ulong)] * 2 \
+                + [ctypes.POINTER(ctypes.c_int)] * 4 + [ctypes.POINTER(ctypes.c_uint)]
+            self.x11.XQueryPointer.restype = ctypes.c_int
+            self.x11.XInternAtom.argtypes, self.x11.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
+            self.x11.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long,
+                ctypes.c_long, ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p)]
+            self.x11.XGetWindowProperty.restype = ctypes.c_int
+            self.x11.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)] \
+                + [ctypes.POINTER(ctypes.c_int)] * 2 + [ctypes.POINTER(ctypes.c_uint)] * 4
+            self.x11.XGetGeometry.restype = ctypes.c_int
+            self.x11.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
+            self.x11.XGetInputFocus.restype = ctypes.c_int
+            self.x11.XSetInputFocus.argtypes, self.x11.XSetInputFocus.restype = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong], ctypes.c_int
+            self.x11.XSetErrorHandler.argtypes, self.x11.XSetErrorHandler.restype = [ctypes.c_void_p], ctypes.c_void_p
+            self.x11.XFree.argtypes, self.x11.XFree.restype = [ctypes.c_void_p], ctypes.c_int
             self.xtest.XTestQueryExtension.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_int)] * 4
             self.xtest.XTestQueryExtension.restype = ctypes.c_int
             self.xtest.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
@@ -284,6 +320,16 @@ class OwnedXTest:
                 getattr(self.xtest, name).restype = ctypes.c_int
             self.connection = self.x11.XOpenDisplay(display.encode())
             assert self.connection
+
+            def collect_error(connection, event):
+                error = event.contents
+                self.result.setdefault('xErrors', []).append(dict(ownedConnection=connection == self.connection,
+                    resource=error.resourceid, serial=error.serial, code=error.error_code,
+                    request=error.request_code, minor=error.minor_code))
+                return 0
+
+            self.error_handler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(XErrorEvent))(collect_error)
+            self.previous_error_handler = self.x11.XSetErrorHandler(ctypes.cast(self.error_handler, ctypes.c_void_p))
             event, error, major, minor = (ctypes.c_int() for _ in range(4))
             assert self.xtest.XTestQueryExtension(self.connection, ctypes.byref(event), ctypes.byref(error),
                                                   ctypes.byref(major), ctypes.byref(minor))
@@ -351,6 +397,58 @@ class OwnedXTest:
         assert letter_a and levels[0] == ord('a')
         return control, shift, letter_a, plan
 
+    def require_focus(self, proc, window):
+        assert proc.poll() is None, 'owned editor exited before keyboard input'
+        focus, revert = ctypes.c_ulong(), ctypes.c_int()
+        self.x11.XSync(self.connection, 0)
+        self.x11.XGetInputFocus(self.connection, ctypes.byref(focus), ctypes.byref(revert))
+        assert not self.result.get('xErrors'), 'native X11 error'
+        assert focus.value == window, 'native keyboard focus does not target the owned editor'
+        return focus.value
+
+    def focus_at(self, proc, x, y):
+        assert proc.poll() is None and not self.held_keys and not self.held_buttons
+        root = self.x11.XDefaultRootWindow(self.connection)
+        returned_root, child = ctypes.c_ulong(), ctypes.c_ulong()
+        coordinates = [ctypes.c_int() for _ in range(4)]
+        mask = ctypes.c_uint()
+        assert self.x11.XQueryPointer(self.connection, root, ctypes.byref(returned_root), ctypes.byref(child),
+                                     *(ctypes.byref(v) for v in coordinates), ctypes.byref(mask))
+        assert returned_root.value == root and child.value not in (0, root)
+        assert [v.value for v in coordinates] == [x, y, x, y] and mask.value == 0, 'grounded Path pointer changed'
+        atom = self.x11.XInternAtom(self.connection, b'_NET_WM_PID', 1)
+        assert atom, 'owned editor PID property missing'
+        actual_type, count, remaining = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_ulong()
+        actual_format, data = ctypes.c_int(), ctypes.c_void_p()
+        try:
+            status = self.x11.XGetWindowProperty(self.connection, child.value, atom, 0, 1, 0, 6,
+                ctypes.byref(actual_type), ctypes.byref(actual_format), ctypes.byref(count),
+                ctypes.byref(remaining), ctypes.byref(data))
+            assert status == 0 and (actual_type.value, actual_format.value, count.value, remaining.value) == (6, 32, 1, 0)
+            assert data and ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))[0] == proc.pid, 'pointer window is not the owned editor'
+        finally:
+            if data:
+                self.x11.XFree(data)
+        geometry_root = ctypes.c_ulong()
+        origin = [ctypes.c_int(), ctypes.c_int()]
+        dimensions = [ctypes.c_uint() for _ in range(4)]
+        assert self.x11.XGetGeometry(self.connection, child.value, ctypes.byref(geometry_root),
+                                    *(ctypes.byref(v) for v in origin + dimensions))
+        geometry = [v.value for v in origin + dimensions]
+        assert geometry_root.value == root and geometry[:5] == [0, 0, 1440, 900, 0] and geometry[5] > 0
+        focus, revert = ctypes.c_ulong(), ctypes.c_int()
+        self.x11.XGetInputFocus(self.connection, ctypes.byref(focus), ctypes.byref(revert))
+        assert not self.result.get('xErrors') and proc.poll() is None
+        receipt = dict(pid=proc.pid, root=root, window=child.value, pointer=[x, y], geometry=geometry,
+                       focusBefore=focus.value)
+        self.result.setdefault('nativeFocus', []).append(receipt)
+        self.record(dict(kind='native-focus', state='attempt', **receipt))
+        self.x11.XSetInputFocus(self.connection, child.value, 2, 0)
+        receipt['focusAfter'] = self.require_focus(proc, child.value)
+        self.record(dict(kind='native-focus', **receipt))
+        time.sleep(.2)
+        return child.value
+
     def replace_path(self, plan):
         control, shift, letter_a, characters = plan
         key_chord(self.key, (control, letter_a))
@@ -368,8 +466,13 @@ class OwnedXTest:
                             assert release(code, False)
                         except BaseException:
                             errors.append(traceback.format_exc())
+                self.x11.XSync(self.connection, 0)
+                if self.error_handler is not None:
+                    self.x11.XSetErrorHandler(self.previous_error_handler)
                 self.x11.XCloseDisplay(self.connection)
                 self.connection = None
+                if self.result.get('xErrors'):
+                    errors.append(json.dumps(self.result['xErrors']))
         finally:
             self.result['inputCleanup'] = dict(heldKeys=sorted(self.held_keys), heldButtons=sorted(self.held_buttons),
                                                errors=errors, connectionClosed=self.connection is None)
@@ -543,8 +646,20 @@ def verify(editor, example, out):
             readback(peer, redone, 'redone')
             assert not fixture.saved.exists()
             toolbar(peer, redone, 'path-field', 180)
+            window = driver.focus_at(peer.proc, 180, 35)
+            assert_document(peer.document(), redone)
+            driver.click(19, 35)
+            before_path, before_image = screenshot('path-unfocused-before')
+            toolbar(peer, redone, 'path-field-focused', 180)
+            driver.require_focus(peer.proc, window)
             driver.replace_path(path_plan)
+            driver.require_focus(peer.proc, window)
+            driver.click(19, 35)
+            after_path, after_image = screenshot('path-unfocused-after')
+            result['pathTextChange'] = dict(path_text_change(before_path, after_path),
+                                           beforeImage=before_image, afterImage=after_image)
             readback(peer, redone, 'typed-save-path')
+            driver.require_focus(peer.proc, window)
             toolbar(peer, redone, 'save-as', 568)
             saved = expected_document(baseline, True, 4, 1, 1, False)
             saved_state = readback(peer, saved, 'saved')
@@ -647,6 +762,93 @@ def self_test():
     assert ascii_key_plan('aA_', lookup) == (KeyStroke(38, False), KeyStroke(38, True), KeyStroke(20, True))
     refuses(lambda: ascii_key_plan('?', lookup))
     refuses(lambda: ascii_key_plan('日本語', lookup))
+    blank = bytes(1600 * 50 * 3)
+    refuses(lambda: path_text_change(blank, blank))
+    outside = bytearray(blank)
+    outside[0:3] = b'\xff\xff\xff'
+    refuses(lambda: path_text_change(blank, outside))
+    inside = bytearray(blank)
+    inside[(30 * 1600 + 60) * 3:(30 * 1600 + 60) * 3 + 3] = b'\xff\xff\xff'
+    assert path_text_change(blank, inside)['changedBounds'] == [60, 30, 61, 31]
+
+    from types import SimpleNamespace
+
+    class FocusServer:
+        def __init__(self):
+            self.pid = ctypes.c_ulong(321)
+            self.child, self.pointer = 20, [180, 35, 180, 35, 0]
+            self.property_shape, self.geometry = [6, 32, 1, 0], [10, 0, 0, 1440, 900, 0, 24]
+            self.focus, self.ignore_focus, self.freed, self.focus_calls = 1, False, 0, []
+
+        def XDefaultRootWindow(self, connection):
+            return 10
+
+        def XQueryPointer(self, connection, root, returned_root, child, *outputs):
+            for output, value in zip((returned_root, child, *outputs), [10, self.child, *self.pointer]):
+                output._obj.value = value
+            return 1
+
+        def XInternAtom(self, *args):
+            return 99
+
+        def XGetWindowProperty(self, *args):
+            for output, value in zip(args[7:], [*self.property_shape, ctypes.addressof(self.pid)]):
+                output._obj.value = value
+            return 0
+
+        def XFree(self, data):
+            assert data.value == ctypes.addressof(self.pid)
+            self.freed += 1
+
+        def XGetGeometry(self, connection, window, *outputs):
+            for output, value in zip(outputs, self.geometry):
+                output._obj.value = value
+            return 1
+
+        def XGetInputFocus(self, connection, focus, revert):
+            focus._obj.value = self.focus
+            return 1
+
+        def XSetInputFocus(self, connection, window, revert, timestamp):
+            self.focus_calls.append(window)
+            if not self.ignore_focus:
+                self.focus = window
+            return 1
+
+        def XSync(self, *args):
+            return 0
+
+    proc = SimpleNamespace(pid=321, poll=lambda: None)
+    for case in ['owned', 'wrong-pid', 'wrong-type', 'wrong-format', 'extra-item', 'trailing-data',
+                 'root-child', 'missing-child', 'moved-pointer', 'wrong-geometry', 'focus-ignored', 'exited']:
+        server = FocusServer()
+        input_owner = object.__new__(OwnedXTest)
+        input_owner.result, input_owner.connection, input_owner.x11 = {}, 1, server
+        input_owner.held_keys, input_owner.held_buttons, input_owner.journal = set(), set(), io.StringIO()
+        if case == 'wrong-pid':
+            server.pid.value = 322
+        if case in ['wrong-type', 'wrong-format', 'extra-item', 'trailing-data']:
+            index, value = {'wrong-type': (0, 31), 'wrong-format': (1, 8), 'extra-item': (2, 2),
+                            'trailing-data': (3, 4)}[case]
+            server.property_shape[index] = value
+        if case in ['root-child', 'missing-child']:
+            server.child = 10 if case == 'root-child' else 0
+        if case == 'moved-pointer':
+            server.pointer[0] += 1
+        if case == 'wrong-geometry':
+            server.geometry[3] -= 1
+        server.ignore_focus = case == 'focus-ignored'
+        current_proc = SimpleNamespace(pid=321, poll=lambda: 0) if case == 'exited' else proc
+        with patch('time.sleep', lambda _: None):
+            if case == 'owned':
+                assert input_owner.focus_at(current_proc, 180, 35) == 20
+                assert server.focus_calls == [20] and server.freed == 1
+                assert input_owner.result['nativeFocus'][0]['focusBefore'] == 1
+            else:
+                refuses(lambda: input_owner.focus_at(current_proc, 180, 35))
+                assert server.focus_calls == ([20] if case == 'focus-ignored' else [])
+                assert server.freed == (0 if case in ['root-child', 'missing-child', 'moved-pointer', 'exited'] else 1)
+        input_owner.journal.close()
     sent = []
 
     def failed_send(code, down):
@@ -715,7 +917,7 @@ def self_test():
         result = json.loads(results[0].read_text())
         assert result['status'] == 'FAIL' and result['formsEditing'] == result['inputInjection'] == 'NOT_RUN'
         assert 'hosted Linux CI only' in result['error'] and result['inputCleanup']['connectionClosed']
-    print('PASS: Forms oracle, anchors, key releases, read-only policy and setup failure self-checks')
+    print('PASS: Forms oracle, anchors, owned native focus, text no-op guard, key releases, read-only policy and setup failure self-checks')
 
 
 def main():
