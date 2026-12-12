@@ -5001,6 +5001,30 @@ msgstr "アニメーションを作成"
 msgid "Delete image channel"
 msgstr "画像チャンネルを削除"
 
+#: rust/src/editor_physics_groups.rs
+msgid "No physics settings in this CMO3"
+msgstr "この CMO3 には物理演算の設定がありません"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Make physics settings independent"
+msgstr "物理演算の設定を独立させる"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Create first group"
+msgstr "最初のグループを作成"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Physics3 export uses X scale as Angle. Y scale stays in the source."
+msgstr "Physics3 では X 倍率を角度として書き出します。Y 倍率は元のデータに保持します。"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Translation scale X"
+msgstr "移動倍率 X"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Translation scale Y"
+msgstr "移動倍率 Y"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

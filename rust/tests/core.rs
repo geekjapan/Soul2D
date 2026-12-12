@@ -2106,6 +2106,65 @@ fn native_physics_fixture() -> Value {
 }
 
 #[test]
+fn physics3_created_strand_moves_the_exported_preview_by_the_measured_angle() {
+    // Choose a non-degenerate triangle translated by 10 units across the two forms.
+    let xml = native_morph_artmesh_xml("", "")
+        .replace(">1 2 3 4 5 6</float-array>", ">1 1 5 1 1 5</float-array>")
+        .replace(">1 2 30 40 5 6</float-array>", ">11 1 15 1 11 5</float-array>");
+    let (mut session, revision, _, dir) = physics3_session(authoring_bytes(&xml), "strand.cmo3");
+    let group = json!({"name":"Pendulum", "normalization":{
+        "position":{"min":-1,"default":0,"max":1}, "angle":{"min":-1,"default":0,"max":1}},
+        "inputs":[{"source":"ParamTest","type":"X"}],
+        "outputs":[{"destination":"ParamTest","vertexIndex":1,"scale":2}],
+        "vertices":[{"x":0,"y":0,"mobility":1,"delay":1,"acceleration":1,"radius":0},
+            {"x":0,"y":3,"mobility":0.9,"delay":0,"acceleration":1,"radius":3}]});
+    result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+        "initialize":true,"insert":0,"value":group})));
+    result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision+1,
+        "field":"fps","value":60})));
+    let path = dir.join("export.physics3.json");
+    let generated = request(&mut session, json!({"op":"live2d.physics3.export","path":path}));
+    let source = result(&generated);
+    assert_eq!(source["Meta"]["Fps"], 60);
+    for key in ["Vertices", "Input", "Output", "Normalization"] {
+        assert_eq!(source["PhysicsSettings"][0][key], native_physics_fixture()["PhysicsSettings"][0][key]);
+    }
+    let render = |session: &mut Session| {
+        let response = request(session, json!({"op":"render","width":160,"height":60,"bounds":[0,0,16,6]}));
+        let png = result(&response)["png"].as_str().unwrap();
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).unwrap();
+        let pixels = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        let mut coverage = 0;
+        let mut left = pixels.width();
+        for (x, _, p) in pixels.enumerate_pixels() {
+            if p[3] != 0 {
+                left = left.min(x);
+                coverage += 1;
+            }
+        }
+        assert!((760..=840).contains(&coverage), "{coverage}");
+        left as f64
+    };
+    result(&request(&mut session, json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":1})));
+    let before = session.snapshot();
+    assert_eq!(render(&mut session), 110.0);
+    result(&request(&mut session, json!({"op":"live2d.physics.attach","path":path})));
+    for _ in 0..2 {
+        result(&request(&mut session, json!({"op":"live2d.physics.step","dt":1.0/60.0})));
+    }
+    // Offset 1 at a height of 3, angle multiplied by two. Keys at -1 and +1 span 100 pixels.
+    let expected = -2.0 * (1.0_f64 / 3.0).atan();
+    assert!((session.snapshot()["values"]["ParamTest"].as_f64().unwrap() - expected).abs() < 1e-5);
+    assert!((render(&mut session) - (60.0 + expected * 50.0)).abs() <= 1.0);
+    result(&request(&mut session,json!({"op":"live2d.physics.reset"})));
+    assert_eq!(render(&mut session), 110.0);
+    for field in ["model","revision","modified","canUndo","canRedo"] {
+        assert_eq!(session.snapshot()[field], before[field]);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn native_physics_updates_preview_without_persisting_or_feeding_back_output() {
     let directory = temp_dir();
     let source = directory.join("physics.cmo3");
@@ -3642,6 +3701,136 @@ fn physics3_output_scale_guard_keeps_other_imported_output_fields_editable() {
         assert_eq!(physics3_read(&mut session)["groups"][0]["outputs"][0]["weight"], 50.0);
         result(&request(&mut session, json!({"op":"undo"})));
         assert_eq!(session.snapshot()["model"], before["model"]);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn physics3_initialization_requires_an_unowned_slot_and_roundtrips() {
+    let group = json!({"name":"New strand", "normalization":{
+        "position":{"min":-10,"default":0,"max":10}, "angle":{"min":-30,"default":0,"max":30}},
+        "inputs":[{"source":"ParamTest","type":"Y"}],
+        "outputs":[{"destination":"ParamTest","vertexIndex":1,"scale":2.375}],
+        "vertices":physics3_vertices(0.800001, 6.0)});
+    let field = "<null xs.n='physicsSettingsSourceSet'/>";
+    for (slot, valid) in [
+        ("", true), (field, true),
+        ("<null xs.n='physicsSettingsSourceSet' xs.id='preserved'/><Other xs.ref='preserved'/>", false),
+        ("<null xs.n='physicsSettingsSourceSet' note='keep'/>", false),
+        ("<null xs.n='physicsSettingsSourceSet'><!--keep--></null>", false),
+        ("<CPhysicsSettingsSourceSet xs.n='physicsSettingsSourceSet'/>", false),
+        ("<CPhysicsSettingsSourceSet xs.n='physicsSettingsSourceSet'><carray_list xs.n='_sourceCubismPhysics' count='0'/></CPhysicsSettingsSourceSet>", false),
+    ] {
+        let marker = "<Unknown xs.n='preserved' number='000.31400'/>";
+        let xml = native_artmesh_xml("").replace("<CDrawableSourceSet", &format!("{marker}{slot}<CDrawableSourceSet"));
+        let bytes = authoring_bytes(&xml);
+        let (mut session, revision, before, directory) = physics3_session(bytes.clone(), "new.cmo3");
+        let init = json!({"op":"live2d.physics3.edit", "expectedRevision":revision, "initialize":true,
+            "insert":0, "value":group});
+        for (key, value) in [("expectedRevision",json!(revision+1)), ("insert",json!(1)),
+            ("initialize",json!(false)), ("detach",json!(true)), ("value",json!({}))] {
+            let mut invalid = init.clone();
+            invalid[key] = value;
+            physics3_refuse(&mut session, &before, &invalid);
+        }
+        if valid {
+            let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"live2d_physics3_edit", "arguments":{"initialize":true,
+                    "expectedRevision":revision,"insert":0,"value":group}}})).unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let created = session.snapshot();
+            assert_eq!(created["revision"], revision + 1);
+            let mut again = init.clone();
+            again["expectedRevision"] = json!(revision+1);
+            physics3_refuse(&mut session, &created, &again);
+            let view = physics3_read(&mut session);
+            assert_eq!(view["groups"][0]["vertices"][1]["delay"], 0.800001);
+            result(&request(&mut session, json!({"op":"undo"})));
+            assert_eq!(session.snapshot()["model"], before["model"]);
+            let original = directory.join("undone.cmo3");
+            result(&request(&mut session, json!({"op":"save","path":original,"mark_saved":false})));
+            assert_eq!(fs::read(original).unwrap(), bytes);
+            result(&request(&mut session, json!({"op":"redo"})));
+            assert_eq!(session.snapshot()["model"], created["model"]);
+            let saved = directory.join("saved.cmo3");
+            result(&request(&mut session, json!({"op":"save","path":saved})));
+            let text = saved_main_xml(&saved);
+            assert!(text.contains(marker) && !text.contains(field));
+            assert_eq!(text.matches("<?import com.live2d.cubism.doc.gameData.physics.CPhysicsSettingsSourceSet?>").count(), 1);
+            let mut reopened = Session::new();
+            result(&request(&mut reopened, json!({"op":"open","path":saved})));
+            assert_eq!(physics3_read(&mut reopened), view);
+            let export = request(&mut reopened, json!({"op":"live2d.physics3.export"}));
+            let group = &result(&export)["PhysicsSettings"][0];
+            assert_eq!(group["Input"][0]["Type"], "Y");
+            assert_eq!(group["Output"][0]["Scale"], 2.375);
+        } else {
+            physics3_refuse(&mut session, &before, &init);
+        }
+        assert_eq!(fs::read(directory.join("new.cmo3")).unwrap(), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn physics3_translation_outputs_preserve_axes_and_export_angle_from_x() {
+    for (kind, referenced) in [("SRC_TO_X", false), ("SRC_TO_Y", false), ("SRC_TO_Y", true)] {
+        let xml = physics3_output_scale_xml(kind, referenced).replace(">22.25</f>", ">22.25000</f>");
+        let bytes = authoring_bytes(&xml);
+        let (mut session, revision, before, directory) = physics3_session(bytes.clone(), "scales.cmo3");
+        let edit = |field: &str, value: f64, rev: u64| json!({"op":"live2d.physics3.edit", "group":0,
+            "list":"outputs","index":0,"field":field,"value":value,"expectedRevision":rev});
+        let row = &physics3_read(&mut session)["groups"][0]["outputs"][0];
+        assert_eq!(row["type"], if kind == "SRC_TO_Y" { "Y" } else { "X" });
+        assert_eq!(row["translationScaleXEditable"], true);
+        assert_eq!(row["translationScaleYEditable"], true);
+        assert_eq!(row["translationScaleY"], -37.5);
+        result(&request(&mut session, edit("translationScaleX",22.25,revision)));
+        assert_eq!(session.snapshot(), before);
+        result(&request(&mut session, edit("translationScaleY",0.000125,revision)));
+        let first = session.snapshot();
+        let original = before["model"]["physicsSource"].as_str().unwrap();
+        let first_xml = original.replace(">-37.5</f>", ">0.000125</f>");
+        assert_eq!(first["model"]["physicsSource"], first_xml);
+        physics3_refuse(&mut session, &first, &edit("translationScaleX",7.0,revision));
+        let export = request(&mut session, json!({"op":"live2d.physics3.export"}));
+        let output = &result(&export)["PhysicsSettings"][0]["Output"][0];
+        assert_eq!(output["Type"], "Angle");
+        assert_eq!(output["Scale"], 22.25);
+        result(&request(&mut session, edit("translationScaleX",-8.125,revision+1)));
+        let edited = session.snapshot();
+        assert_eq!(edited["model"]["physicsSource"], first_xml.replace(">22.25000</f>", ">-8.125</f>"));
+        result(&request(&mut session, json!({"op":"undo"})));
+        assert_eq!(session.snapshot()["model"], first["model"]);
+        result(&request(&mut session, json!({"op":"redo"})));
+        assert_eq!(session.snapshot()["model"], edited["model"]);
+        let saved = directory.join("scales-edited.cmo3");
+        result(&request(&mut session, json!({"op":"save","path":saved})));
+        let mut reopened = Session::new();
+        result(&request(&mut reopened, json!({"op":"open","path":saved})));
+        assert_eq!(physics3_read(&mut reopened), physics3_read(&mut session));
+        let export = request(&mut reopened, json!({"op":"live2d.physics3.export"}));
+        assert_eq!(result(&export)["PhysicsSettings"][0]["Output"][0]["Scale"], -8.125);
+        assert_eq!(fs::read(directory.join("scales.cmo3")).unwrap(), bytes);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn physics3_translation_refuses_aliases_missing_components_and_incompatible_types() {
+    let xml = physics3_output_scale_xml("SRC_TO_X", false);
+    for source in [physics3_output_scale_xml("SRC_TO_G_ANGLE", false), physics3_output_scale_xml("FUTURE", false),
+        xml.replace("<GVector2 xs.n='translationScale'>",
+            "<Other xs.ref='vector'/><GVector2 xs.n='translationScale' xs.id='vector'>"),
+        xml.replace("<f xs.n='x'>22.25</f>", ""),
+        xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' note='keep'>22.25</f>"),
+        xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' xs.ref='other'/><f xs.id='other'>22.25</f>")] {
+        let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&source), "protected.cmo3");
+        assert_ne!(physics3_read(&mut session)["groups"][0]["outputs"][0]["translationScaleXEditable"], true);
+        for value in [22.25, -1.0] {
+            physics3_refuse(&mut session, &before, &json!({"op":"live2d.physics3.edit","group":0,
+                "list":"outputs","index":0,"field":"translationScaleX","value":value,"expectedRevision":revision}));
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 }

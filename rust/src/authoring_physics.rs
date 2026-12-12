@@ -5,7 +5,7 @@
 //! `commit_model`. `rewrite` splices the stored string back at the element's byte range, so unknown markup and
 //! full-precision numbers survive and the strict `read(reopened) == candidate` gate still holds. Groups have no
 //! stable identity: callers address them by document order under `expectedRevision`. A new group is a copy of a
-//! stored one (`duplicate`), or the first group can be constructed in an existing empty inline settings list.
+//! stored one (`duplicate`), or the first group can be constructed with an optional new settings set.
 
 use crate::authoring_graph::Graph;
 use crate::authoring_values::{self as values, Budget};
@@ -714,15 +714,23 @@ fn view_item(
                 .and_then(|node| node.attribute("v"))
                 .unwrap_or("");
             let token = budget.text(token)?;
-            let kind = if list == "inputs" {
-                input_type_from_token(&token)
-            } else {
-                match token.as_str() {
-                    "SRC_TO_X" => Some("X"),
-                    "SRC_TO_G_ANGLE" => Some("Angle"),
-                    _ => None,
+            let kind = input_type_from_token(&token);
+            if list == "outputs" && matches!(kind, Some("X" | "Y")) {
+                if let Some(vector) = graph.field(item, "translationScale")?.filter(|v| v.has_tag_name("GVector2")) {
+                    let private = editable_path && !shared && direct_field(item, "translationScale") == Some(vector)
+                        && !referenced(vector, inbound);
+                    for (axis, key) in [("x", "translationScaleX"), ("y", "translationScaleY")] {
+                        if let Some(stored) = graph.field(vector, axis)? {
+                            if let Some(raw) = stored.text().filter(|s| !s.trim().is_empty()) {
+                                entry.insert(key.into(), json!(values::finite(raw)?));
+                                let enabled = private && direct_field(vector, axis) == Some(stored)
+                                    && check_leaf(stored, "f", axis, &[], inbound).is_ok();
+                                entry.insert(format!("{key}Editable"), json!(enabled));
+                            }
+                        }
+                    }
                 }
-            };
+            }
             entry.insert("typeToken".into(), json!(token));
             entry.insert("type".into(), json!(kind));
             entry.insert("weight".into(), number("weight")?);
@@ -772,7 +780,47 @@ pub(crate) fn edit(
     let xml = container.main_xml();
     let text = std::str::from_utf8(&xml)
         .map_err(|error| format!("authoring XML is not UTF-8: {error}"))?;
+    if let Some(initialize) = request.get("initialize") {
+        let object = request.as_object().ok_or("physics initialization requires an object")?;
+        if initialize != true || request["insert"] != 0 || request.get("value").is_none()
+            || object.keys().any(|k| !matches!(k.as_str(),
+                "op" | "expectedRevision" | "initialize" | "insert" | "value"))
+        {
+            return Err("initialize:true requires only insert:0, a first physics group and expectedRevision".into());
+        }
+        let mut create = object.clone();
+        create.remove("initialize");
+        let initialized = initialize_set(text, model["physicsSource"].as_str())?;
+        return edit_text(&initialized, model, &Value::Object(create)).map(|(candidate, _)| candidate);
+    }
     edit_text(text, model, request).map(|(candidate, _)| candidate)
+}
+
+const EMPTY_SET: &str = "<CPhysicsSettingsSourceSet xs.n='physicsSettingsSourceSet'>\
+    <carray_list xs.n='_sourceCubismPhysics' count='0'/></CPhysicsSettingsSourceSet>";
+
+/// A missing field or a literal empty null may be filled. Never shadow inherited data or replace an alias.
+fn initialize_set(text: &str, original: Option<&str>) -> Result<String, String> {
+    let document = parse(text)?;
+    let graph = Graph::new(&document)?;
+    let model = graph.model()?.ok_or("authoring source contains no model")?;
+    let slot = "physicsSettingsSourceSet";
+    let range = match (original, graph.field(model, slot)?, direct_field(model, slot)) {
+        (None, None, None) => {
+            let (open, contents) = element_spans(text, model)?;
+            if text[open].ends_with("/>") {
+                return Err("a self-closing model has no inline physics slot".into());
+            }
+            contents.end..contents.end
+        }
+        (Some(old), Some(resolved), Some(field)) if resolved == field && field.has_tag_name("null")
+            && field.attributes().len() == 1 && field.children().next().is_none()
+            && &text[field.range()] == old => field.range(),
+        _ => return Err("initializing physics requires absent settings or an empty inline null".into()),
+    };
+    let mut result = text.to_owned();
+    result.replace_range(range, EMPTY_SET);
+    Ok(result)
 }
 
 /// One typed edit of the document text `text`: the candidate model and the whole document text with the edit
@@ -1201,6 +1249,27 @@ fn item_scalar<'d, 'i>(
         }
         ("outputs", "type") => {
             return Err("authoring physics output type is fixed to Angle".into());
+        }
+        ("outputs", "translationScaleX" | "translationScaleY") => {
+            if !matches!(graph.field(item, "type")?.and_then(|kind| kind.attribute("v")),
+                Some("SRC_TO_X" | "SRC_TO_Y"))
+            {
+                return Err("translation scale requires an X or Y physics output".into());
+            }
+            let vector = target("translationScale")?;
+            if !vector.has_tag_name("GVector2") || vector.attribute("xs.ref").is_some()
+                || !subtree_unreferenced(item, inbound)
+            {
+                return Err("translation scale requires a private inline GVector2".into());
+            }
+            let axis = if field == "translationScaleX" { "x" } else { "y" };
+            let stored = direct_field(vector, axis).ok_or("translation scale component is absent")?;
+            let old = values::finite(stored.text().ok_or("translation scale component is empty")?)?;
+            let new = native_finite(value, field)?;
+            let patch = scalar_patch(stored, "f", axis, number_text(new), inbound)?;
+            if old != new {
+                patches.push(patch);
+            }
         }
         ("inputs" | "outputs", "weight") => {
             let weight = native_finite(value, "weight")?;
@@ -2089,7 +2158,7 @@ fn detach_text(text: &str, model: &Value) -> Result<(Value, String), String> {
     let body = plan.render(text, &copied, &mut used, &mut next_idx, &groups)?;
     let mut candidate = model.clone();
     candidate["physicsSource"] = json!(body);
-    let rewritten = splice_source(text, &text[plan.node.range()], candidate["physicsSource"].as_str().unwrap())?;
+    let rewritten = splice_source(text, Some(&text[plan.node.range()]), candidate["physicsSource"].as_str().unwrap())?;
     let after_document = parse(&rewritten)?;
     let after_graph = Graph::new(&after_document)?;
     let after_inbound = inbound_refs(&after_document);
@@ -2104,9 +2173,17 @@ fn detach_text(text: &str, model: &Value) -> Result<(Value, String), String> {
 
 pub(crate) fn splice_source(
     text: &str,
-    initial_xml: &str,
+    original: Option<&str>,
     candidate_xml: &str,
 ) -> Result<String, String> {
+    let initialized;
+    let (text, initial_xml) = match original {
+        Some(xml) if !parse(xml)?.root_element().has_tag_name("null") => (text, xml),
+        _ => {
+            initialized = initialize_set(text, original)?;
+            (initialized.as_str(), EMPTY_SET)
+        }
+    };
     let document = parse(text)?;
     let graph = Graph::new(&document)?;
     let model = graph.model()?.ok_or("authoring source contains no model")?;
@@ -2159,7 +2236,8 @@ pub(crate) fn splice_source(
         if imports.iter().any(|import| import.rsplit(['.', '$']).next() == Some(tag) && *import != class) {
             return Err(format!("authoring physics class import conflicts with {class}"));
         }
-        if !imports.contains(&class) && !resolved.descendants().any(|node| node.has_tag_name(tag)) {
+        if !imports.contains(&class) && (original != Some(initial_xml)
+            || !resolved.descendants().any(|node| node.has_tag_name(tag))) {
             missing.push_str(&format!("<?import {class}?>{newline}"));
         }
     }

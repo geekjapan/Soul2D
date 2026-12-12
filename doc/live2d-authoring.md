@@ -1931,9 +1931,12 @@ empty inline settings list. Omit `group`, `list`, `index` and `field`, and pass
 `value: {name, normalization: {position: {min, default, max}, angle: {min, default, max}}, inputs: [], outputs: [], vertices: []}`.
 All five group fields are required. Populated arrays use the existing item shapes
 and parameter IDs. The writer allocates the next unused `PhysicsSetting<n>` ID;
-it preserves the surrounding XML and container entries. Missing, null, shared or
-nonempty settings lists refuse this operation. Existing group duplication remains
-available. Creation is one Undo step and uses the same save/reopen checks as edits.
+it preserves the surrounding XML and container entries. If the entire settings set
+is missing or a plain inline null, add `initialize: true` to the same request.
+Initialization refuses an existing set, a reference, an inherited field, or a null
+with metadata, identity or children. An existing set needs its own editable empty
+group list. The panel automatically requests initialization for an absent set.
+Creation is one Undo step and uses the same save/reopen checks as edits.
 Creation also gives the group a fresh GUID and selects it for the vendor editor.
 Duplication preserves the current selection. Removing the selected group chooses
 the first surviving group with a unique identity, or clears selection if none
@@ -1945,8 +1948,12 @@ classes introduced by the edit. Existing declarations and their formatting
 remain intact; a conflicting short class name refuses the edit atomically.
 The Physics groups panel exposes **Create first group** with empty input, output
 and vertex lists, position normalization `-10, 0, 10` and angle normalization
-`-30, 0, 30`. This creates storage; simulation and Cubism acceptance require
-separate verification.
+`-30, 0, 30`. Add a root and at least one moving vertex, then choose an input and
+an output parameter before exporting. The regression
+`physics3_created_strand_moves_the_exported_preview_by_the_measured_angle`
+creates an X input and Angle output, exports and reattaches the JSON. It checks
+the angle against a pendulum of height three with a unit offset and the rendered
+triangle against its predicted pixel position. That check runs in Soul2D.
 
 Before editing shared storage, use `live2d.physics3.edit` with only
 `expectedRevision` and `detach: true`. The Physics groups panel exposes the same
@@ -2016,7 +2023,17 @@ installed Cubism 5.3.04 source-type enum declares `SRC_TO_Y`; owned tests cover
 its serialization and runtime position normalization, weight and reflection.
 The sample comparison below predates this support and contains no Y inputs.
 Cubism GUI round-trip and visual parity for authored Y inputs remain unverified.
-This does not add translation-output editing or reinterpret `translationScale`.
+
+The source view reports imported X and Y outputs by their stored type and shows
+`translationScaleX` and `translationScaleY` when available. To change one component,
+use its name as the item `field` if its corresponding `translationScaleXEditable`
+or `translationScaleYEditable` flag is true. These flags cover only a private
+inline vector and its plain numeric leaves. An equal numeric value preserves even
+the spelling of the source. The X component controls the exported Angle scale for
+both types. A Y component edit is retained in the source and leaves exported
+motion unchanged. This rule applies to CMO3 export. Playback of a separate
+physics3 file with a literal X or Y output leaves its translation scale zero,
+as described in the runtime section above.
 
 Output `scale` edits require a known Angle type, including an Angle type stored
 through a reference. Imported X/Y, unknown and missing output types refuse this

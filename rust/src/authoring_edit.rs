@@ -644,15 +644,12 @@ pub(crate) fn rewrite(
     let xml = container.main_xml();
     let text = std::str::from_utf8(&xml)
         .map_err(|error| format!("authoring XML is not UTF-8: {error}"))?;
-    // The physics source is verbatim XML in the model: a change splices the stored string in place. Creation and
-    // removal of the set element are refused; `authoring_physics::edit` never produces them either.
+    // Re-check the original slot before replacing it or inserting the first inline physics set.
     let spliced;
     if physics_field(model) != physics_field(initial) {
-        let initial_xml =
-            physics_field(initial).ok_or("authoring physics source cannot be added where none exists")?;
         let candidate_xml =
             physics_field(model).ok_or("authoring physics source cannot be removed")?;
-        spliced = crate::authoring_physics::splice_source(text, initial_xml, candidate_xml)?;
+        spliced = crate::authoring_physics::splice_source(text, physics_field(initial), candidate_xml)?;
     } else {
         spliced = text.to_owned();
     }

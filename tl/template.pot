@@ -104,6 +104,30 @@ msgstr ""
 msgid "Add Parameter"
 msgstr ""
 
+#: rust/src/editor_physics_groups.rs:160
+msgid "No physics settings in this CMO3"
+msgstr ""
+
+#: rust/src/editor_physics_groups.rs:174
+msgid "Make physics settings independent"
+msgstr ""
+
+#: rust/src/editor_physics_groups.rs:184
+msgid "Create first group"
+msgstr ""
+
+#: rust/src/editor_physics_groups.rs:534
+msgid "Physics3 export uses X scale as Angle. Y scale stays in the source."
+msgstr ""
+
+#: rust/src/editor_physics_groups.rs:536
+msgid "Translation scale X"
+msgstr ""
+
+#: rust/src/editor_physics_groups.rs:537
+msgid "Translation scale Y"
+msgstr ""
+
 #: rust/src/editor_shell.rs:28
 msgid "Save before closing?"
 msgstr ""
