@@ -7821,6 +7821,10 @@ fn guarded_model_edit(op: &str) -> bool {
         | "parameter.create" | "parameter.rename" | "parameter.delete" | "parameter.move" | "parameter.set_axes"
         | "parameter.set_defaults" | "parameter.create_standard" | "parameter.group.create" | "parameter.group.delete"
         | "binding.keypoint" | "binding.set_trs" | "binding.set_deform" | "binding.remove" | "binding.set_interpolation"
+        | "animation.create" | "animation.rename" | "animation.delete" | "animation.set"
+        | "animation.key.set" | "animation.key.delete" | "animation.key.delete_all" | "animation.key.add"
+        | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
+        | "animation.form.key" | "animation.form.delete" | "animation.form.time"
     )
 }
 

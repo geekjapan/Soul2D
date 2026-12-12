@@ -6717,6 +6717,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           }
@@ -6742,6 +6747,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           }
@@ -6764,6 +6774,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -6810,6 +6825,11 @@
             "maxItems": 2,
             "minItems": 2,
             "type": "array"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "frame": {
             "maximum": 2147483647,
@@ -6911,6 +6931,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "interpolation": {
             "enum": [
               "Linear",
@@ -7599,6 +7624,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7633,6 +7663,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7712,6 +7747,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7747,6 +7787,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7782,6 +7827,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7824,6 +7874,11 @@
               0,
               1
             ],
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
             "type": "integer"
           },
           "frame": {
@@ -7885,6 +7940,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -7922,6 +7982,11 @@
               0,
               1
             ],
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
             "type": "integer"
           },
           "frozen": {
@@ -8504,6 +8569,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -8688,6 +8758,11 @@
           },
           "animationWeight": {
             "type": "number"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "leadIn": {
             "maximum": 4294967294,

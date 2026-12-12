@@ -93,7 +93,10 @@ fn mix(a: Point, b: Point, t: f64) -> Point {
 }
 
 fn length(a: Point, b: Point) -> f64 {
-    (b.position[0] - a.position[0]).hypot(b.position[1] - a.position[1])
+    // Positions are bounded. Avoid platform-specific libm rounding when rebuilding stored meshes.
+    let dx = b.position[0] - a.position[0];
+    let dy = b.position[1] - a.position[1];
+    (dx * dx + dy * dy).sqrt()
 }
 
 fn validate_points(points: &[Point]) -> Result<(), String> {
@@ -273,7 +276,12 @@ fn mesh(points: &[Point], brush: &Brush) -> Value {
                 let to = if j == 8 {
                     i * 2 + 1
                 } else {
-                    let (s, c) = (std::f64::consts::PI * j as f64 / 8.0).sin_cos();
+                    // Exact same eight cap segments on every host, including the midpoint.
+                    use std::f64::consts::FRAC_1_SQRT_2 as D;
+                    const A: f64 = 0.3826834323650898;
+                    const B: f64 = 0.9238795325112867;
+                    const ARC: [(f64, f64); 7] = [(A, B), (D, D), (B, A), (1.0, 0.0), (B, -A), (D, -D), (A, -B)];
+                    let (s, c) = ARC[j - 1];
                     push(p, [t[0] * s - n[0] * c, t[1] * s - n[1] * c], u, (1.0 - c) * 0.5);
                     center + j
                 };
@@ -575,4 +583,62 @@ pub(crate) fn colors(node: &Value, indices: [usize; 3]) -> Option<[[f32; 4]; 3]>
     node.get(FIELD)?;
     let colors = &node["mesh"]["strokeColors"];
     Some(indices.map(|index| std::array::from_fn(|i| colors[index][i].as_f64().unwrap_or(1.0) as f32)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model() -> Value {
+        let base = json!([{"position":[-7,0],"width":1.5},{"position":[7,0],"width":2.25}]);
+        let moved = json!([{"position":[7,0],"width":2.5},{"position":[-7,0],"width":3.5}]);
+        let mut model = json!({
+            "param":[{"uuid":7,"min":[-1.0],"max":[1.0],"defaults":[0.0]}],
+            "nodes":{"children":[{"type":"Part","textures":[0],"soul2dStroke":{
+                "version":1,"parameter":7,"brush":{"roundCaps":true,"smooth":true},
+                "points":base,"keys":[{"value":1,"points":moved}]
+            }}]}
+        });
+        let (s, _) = Stroke::parse(&model["nodes"]["children"][0][FIELD], &model).unwrap();
+        install_mesh(&mut model["nodes"]["children"][0], mesh(&s.points, &s.brush));
+        model
+    }
+
+    #[test]
+    fn stored_mesh_and_references_are_checked_before_editing() {
+        let original = model();
+        let encoded = serde_json::to_vec(&original).unwrap();
+        let decoded = serde_json::from_slice(&encoded).unwrap();
+        validate(&decoded, 1).unwrap();
+        assert!(validate(&decoded, 0).is_err());
+        for pointer in [
+            "/param/0/uuid",
+            "/nodes/children/0/soul2dStroke/version",
+            "/nodes/children/0/mesh/verts/1",
+            "/nodes/children/0/mesh/strokeColors/2/3",
+            "/nodes/children/0/vertices/1/1",
+            "/nodes/children/0/indices/2",
+            "/nodes/children/0/soul2dStroke/keys/0/value",
+        ] {
+            let mut invalid = original.clone();
+            *invalid.pointer_mut(pointer).unwrap() = json!(90);
+            assert!(validate(&invalid, 1).is_err(), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn crossing_control_points_keep_valid_mesh_topology_at_the_intersection() {
+        let source = model();
+        let mut posed = source.clone();
+        pose(&source, &mut posed, &BTreeMap::from([(7, [0.5, 0.0])])).unwrap();
+        let rest = &source["nodes"]["children"][0]["mesh"];
+        let frame = &posed["nodes"]["children"][0]["mesh"];
+        assert_eq!(rest["indices"], frame["indices"]);
+        assert_ne!(rest["verts"], frame["verts"]);
+        for array in ["verts", "uvs"] {
+            assert_eq!(frame[array].as_array().unwrap().len(), rest[array].as_array().unwrap().len());
+            assert!(frame[array].as_array().unwrap().iter().all(|v| v.as_f64().is_some_and(f64::is_finite)));
+        }
+        validate(&source, 1).unwrap();
+    }
 }

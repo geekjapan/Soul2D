@@ -90,11 +90,27 @@ def create(client, output):
     values = {str(param): [.5, 0]}
     _, base = frame(client, output, "base")
     assert base(0, 0) == (255, 0, 0, 255) and base(0, 3)[3] == 0
-    _, pixel = frame(client, output, "middle", values=values)
+    middle, pixel = frame(client, output, "middle", values=values)
     assert pixel(0, 0)[3] == 0 and pixel(0, 7)[3] == 0
     assert all(abs(a-b) <= 1 for a, b in zip(pixel(0, 4), (128, 0, 128, 191))), pixel(0, 4)
     packet = client.call("render_packet", {"values": values})
     assert any("vertexColors" in row for row in packet["draws"])
+    edit("animation_create", name="Ink")
+    edit("animation_set", name="Ink", length=13)
+    for index, amount in [(0, 0), (12, 1)]:
+        edit("animation_key_set", name="Ink", axis=0, parameter=param,
+             frame=index, value=amount, interpolation="Linear")
+    client.call("animation_seek", {"name": "Ink", "frame": 6})
+    assert client.call("stroke_read", {"node": stroke})["sample"] == midway["sample"]
+    assert frame(client, output, "timeline")[0] == middle
+    client.call("animation_reset")
+    edit("animation_form_key", name="Ink", frame=6, node=stroke, delta=[4, 0])
+    refuse("stroke_edit", node=stroke, brush={"roundCaps": True})
+    client.call("animation_seek", {"name": "Ink", "frame": 6})
+    shifted, translated = frame(client, output, "timeline-form")
+    assert shifted != middle and translated(-10, 4)[3] == 0 and translated(14, 4)[3] == 191
+    client.call("animation_reset")
+    edit("animation_delete", name="Ink")
     edit("stroke_edit", node=stroke, interpolation="Stepped")
     assert client.call("stroke_read", {"node": stroke, "value": .75})["sample"] == red
     edit("stroke_edit", node=stroke, interpolation="Smooth")
