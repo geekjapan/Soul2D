@@ -4950,12 +4950,8 @@ fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering()
     assert_eq!(shaped(&mut reopened, 1.0), json!([1.0, 2.0, 11.0, -2.0, 5.0, 6.0]));
 }
 
-#[test]
-fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
-    let directory = temp_dir();
-    let source = directory.join("shape.cmo3");
-    let saved = directory.join("keys.cmo3");
-    let xml = native_blend_shape_xml()
+fn native_morph_grid_xml() -> String {
+    native_blend_shape_xml()
         .replace("<carray_list xs.n='_sources' count='1'><CParameterSource>",
             "<carray_list xs.n='_sources' count='2'><CParameterSource>\
              <CParameterGuid xs.n='guid' uuid='p'/><CParameterId xs.n='id' idstr='P'/>\
@@ -4968,7 +4964,15 @@ fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
              <i xs.n='insertPointCount'>0</i><f xs.n='extendedInterpolationScale'>1</f></KeyformBindingSource></array_list>")
         .replace("<array_list xs.n='_keyOnParameterList' count='0'/>",
             "<array_list xs.n='_keyOnParameterList' count='1'><KeyOnParameter>\
-             <KeyformBindingSource xs.n='binding' xs.ref='axis'/><i xs.n='keyIndex'>0</i></KeyOnParameter></array_list>");
+             <KeyformBindingSource xs.n='binding' xs.ref='axis'/><i xs.n='keyIndex'>0</i></KeyOnParameter></array_list>")
+}
+
+#[test]
+fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let saved = directory.join("keys.cmo3");
+    let xml = native_morph_grid_xml();
     fs::write(&source, authoring_bytes(&xml)).unwrap();
     let mut session = Session::new();
     let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
@@ -5000,6 +5004,120 @@ fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
         "parameterValues":{"P":0.5,"ParamTest":0.5}}));
     assert_eq!(result(&pose)["sources"][0]["evaluatedForms"][0]["data"]["positions"],
         json!([1.0,2.0,6.0,7.0,5.0,6.0]));
+
+    // The previous default can go once the new default is another stored corner, even before saving.
+    let revision = reopened.snapshot()["revision"].clone();
+    let moved = result(&request(&mut reopened, json!({"op":"live2d.parameter.edit","guid":"p",
+        "default":0.5,"expectedRevision":revision}))).clone();
+    let deleted = request(&mut reopened, key("live2d.keyform.delete",0.0,&moved));
+    assert_eq!(result(&deleted)["model"]["sources"][0]["grid"]["axes"][0]["keys"], json!([0.5]));
+    let pose = request(&mut reopened, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+        "parameterValues":{"P":0.5,"ParamTest":1.0}}));
+    assert_eq!(result(&pose)["sources"][0]["evaluatedForms"][0]["data"]["positions"],
+        json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+}
+
+#[test]
+fn native_morph_grid_refuses_ambiguous_forms_and_invalid_parameter_changes_atomically() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let refuse = |xml: &str, mut edit: Value, reason: &str| {
+        let bytes = authoring_bytes(xml);
+        fs::write(&source, &bytes).unwrap();
+        let mut session = Session::new();
+        let before = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let history = request(&mut session, json!({"op":"history.summary"}));
+        edit["expectedRevision"] = before["revision"].clone();
+        let reply = request(&mut session, edit);
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains(reason), "{reply}");
+        assert_eq!(session.snapshot(), before);
+        assert_eq!(request(&mut session, json!({"op":"history.summary"}))["result"], history["result"]);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    };
+    let xml = native_morph_grid_xml();
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    let element = |name: &str| &xml[parsed.descendants().find(|n| n.has_tag_name(name)).unwrap().range()];
+    let key = json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid","parameterGuid":"p","key":1.0});
+    let vertex = |guid: &str| json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":guid,
+        "coordinateType":"Canvas","vertexIndex":1,"position":[11,-2]});
+    let axis = element("KeyformBindingSource");
+    let coordinate = element("KeyOnParameter");
+    let duplicate = xml.replace("xs.n='keyformBindings' count='1'", "xs.n='keyformBindings' count='2'")
+        .replace("xs.n='_keyOnParameterList' count='1'", "xs.n='_keyOnParameterList' count='2'")
+        .replace(axis, &format!("{axis}{}",axis.replace("'axis'", "'second'")))
+        .replace(coordinate, &format!("{coordinate}{}",coordinate.replace("'axis'", "'second'")));
+    refuse(&duplicate, key.clone(), "multiple grid axes");
+    let sparse = xml.replace("xs.n='keys' count='1'><f>0</f>", "xs.n='keys' count='2'><f>0</f><f>0.5</f>");
+    refuse(&sparse, key, "missing key combinations");
+    let overlap = xml.replace("xs.n='parameterGuid' uuid='p'", "xs.n='parameterGuid' uuid='parameter-guid'");
+    refuse(&overlap, vertex("form-guid"), "also controls");
+    let target = element("KeyFormMorphTarget");
+    let shared = xml.replace("xs.n='_morphTargets' count='1'", "xs.n='_morphTargets' count='2'")
+        .replace(target, &format!("{target}{}",target.replace("keyValue'>1", "keyValue'>-1")));
+    refuse(&shared, vertex("shape-guid"), "shares a form");
+    let cell = element("KeyformOnGrid");
+    let upper = cell.replace("keyIndex'>0", "keyIndex'>1");
+    let shared = sparse.replace("xs.n='keyformsOnGrid' count='1'", "xs.n='keyformsOnGrid' count='2'")
+        .replace(cell, &format!("{cell}{upper}"));
+    refuse(&shared, vertex("form-guid"), "share a form");
+    let primary_only = shared.replace(element("KeyFormMorphTargetSet"), "");
+    refuse(&primary_only, vertex("form-guid"), "share a form");
+    let form = element("CArtMeshForm");
+    let two = shared.replace(&upper, &upper.replace("form-guid", "upper-guid"))
+        .replace("xs.n='keyforms' count='2'", "xs.n='keyforms' count='3'")
+        .replace(form, &format!("{form}{}",form.replace("form-guid", "upper-guid")));
+    let referenced = two.replace("</CModelSource>", "<CFormGuid xs.n='favouriteForm' uuid='upper-guid'/></CModelSource>");
+    refuse(&referenced, json!({"op":"live2d.keyform.delete","sourceGuid":"mesh-guid","parameterGuid":"p","key":0.5}),
+        "referenced elsewhere");
+    refuse(&two, json!({"op":"live2d.parameter.edit","guid":"p","default":0.25}), "not an exact");
+    refuse(&xml, json!({"op":"live2d.parameter.edit","guid":"parameter-guid","minimum":0.1,"default":0.1}), "neutral zero");
+    let repeat = xml.replace("idstr='ParamTest'/>", "idstr='ParamTest'/><b xs.n='isRepeat'>false</b>");
+    refuse(&repeat, json!({"op":"live2d.parameter.edit","guid":"parameter-guid","repeat":true}), "cannot repeat");
+    let point = |value: i32| format!("<MorphTargetBlendWeightConstraint>\
+        <CParameterGuid xs.n='morphTargetParameterGuid' uuid='parameter-guid'/>\
+        <CParameterGuid xs.n='constraintParameterGuid' uuid='p'/>\
+        <f xs.n='constraintParameterValue'>{value}</f><f xs.n='blendWeight'>1</f></MorphTargetBlendWeightConstraint>");
+    let constrained = xml.replace("<carray_list xs.n='_constraints' count='0'/>",
+        &format!("<carray_list xs.n='_constraints' count='2'>{}{}</carray_list>",point(-1),point(1)));
+    refuse(&constrained, json!({"op":"live2d.parameter.edit","guid":"p","maximum":2.0}), "full-range");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_morph_grid_repeating_endpoints_snap_and_use_the_same_neutral_form() {
+    let directory = temp_dir();
+    let source = directory.join("repeat.cmo3");
+    let xml = native_morph_grid_xml().replace("idstr='P'/>", "idstr='P'/><b xs.n='isRepeat'>true</b>")
+        .replacen("xs.n='minValue'>-1", "xs.n='minValue'>0", 1);
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let opened = request(&mut session, json!({"op":"open","path":source}));
+    let added = request(&mut session, json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid",
+        "parameterGuid":"p","key":1.0,"expectedRevision":result(&opened)["revision"]}));
+    let upper = &result(&added)["model"]["sources"][0]["grid"]["cells"][1]["formGuid"];
+    let moved = request(&mut session, json!({"op":"live2d.parameter.edit","guid":"p","default":1.0,
+        "expectedRevision":result(&added)["revision"]}));
+    let edit = request(&mut session, json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":upper,
+        "coordinateType":"Canvas","vertexIndex":1,"position":[11,-2],"expectedRevision":result(&moved)["revision"]}));
+    let pose = |s: &mut Session, p: f64, morph: f64, preview: bool| {
+        let response = request(s, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+            "parameterValues":{"P":p,"ParamTest":morph},"clampToKeys":preview}));
+        result(&response)["sources"][0]["evaluatedForms"][0]["data"]["positions"].clone()
+    };
+    for i in 0..=10 {
+        let offset = f64::from(i) * 0.00001;
+        for p in [offset, 1.0-offset] {
+            assert_eq!(pose(&mut session,p,0.0,true), json!([1.0,2.0,3.0,4.0,5.0,6.0]), "{p}");
+        }
+    }
+    assert_eq!(pose(&mut session,0.5,0.0,false), json!([1.0,2.0,7.0,1.0,5.0,6.0]));
+    assert_eq!(pose(&mut session,1.0,1.0,false), json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+    // A large neutral coordinate must not cancel a small full-weight target in floating point.
+    result(&request(&mut session, json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":"form-guid",
+        "coordinateType":"Canvas","vertexIndex":1,"position":[1e18,0.0],"expectedRevision":result(&edit)["revision"]})));
+    assert_eq!(pose(&mut session,1.0,1.0,true), json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

@@ -23,6 +23,40 @@ struct Target<'a> {
     cells: Vec<(Vec<usize>, String)>,
 }
 
+/// The reader already checks distinct coordinates and bounds. Edits also need a complete
+/// Cartesian product and one independently addressable form for each cell and target.
+pub(crate) fn check_edit_grid(source: &Value) -> Result<(), String> {
+    let grid = &source["grid"];
+    let mut parameters = HashSet::new();
+    let mut expected = 1usize;
+    for axis in grid["axes"].as_array().ok_or("the source has no keyform grid")? {
+        if !parameters.insert(axis["parameterGuid"].as_str().ok_or("a grid axis names no parameter")?) {
+            return Err("a parameter occurs on multiple grid axes".into());
+        }
+        expected = expected.checked_mul(axis["keys"].as_array().ok_or("a grid axis lacks keys")?.len())
+            .ok_or("the grid has too many key combinations")?;
+    }
+    let cells = grid["cells"].as_array().ok_or("the grid lacks cells")?;
+    if cells.len() != expected {
+        return Err("the grid is missing key combinations".into());
+    }
+    let mut forms = HashSet::new();
+    for cell in cells {
+        if !forms.insert(cell["formGuid"].as_str().ok_or("a grid cell names no form")?) {
+            return Err("multiple grid cells share a form".into());
+        }
+    }
+    for target in source["morphTargets"]["targets"].as_array().into_iter().flatten() {
+        if parameters.contains(target["parameterGuid"].as_str().ok_or("a morph target names no parameter")?) {
+            return Err("a morph parameter also controls the primary grid".into());
+        }
+        if !forms.insert(target["formGuid"].as_str().ok_or("a morph target names no form")?) {
+            return Err("a morph target shares a form with another target or grid cell".into());
+        }
+    }
+    Ok(())
+}
+
 fn target<'a>(model: &'a Value, request: &Value) -> Result<Target<'a>, String> {
     let guid = request["sourceGuid"].as_str().filter(|guid| !guid.is_empty()).ok_or("sourceGuid must be a string")?;
     let parameter = request["parameterGuid"].as_str().filter(|guid| !guid.is_empty()).ok_or("parameterGuid must be a string")?;
@@ -35,6 +69,7 @@ fn target<'a>(model: &'a Value, request: &Value) -> Result<Target<'a>, String> {
     if source["extendedInterpolations"].as_array().is_some_and(|forms| !forms.is_empty()) {
         return Err("the source has generated extended interpolation forms, which would need rebuilding".into());
     }
+    check_edit_grid(source)?;
     let axes = source["grid"]["axes"].as_array().ok_or("the source has no keyform grid")?;
     let axis = axes.iter().position(|axis| axis["parameterGuid"] == parameter).ok_or("the source is not keyed on that parameter")?;
     if axes.iter().any(|axis| axis["interpolation"].as_str() != Some("LINEAR")
@@ -234,7 +269,32 @@ fn keys_patches(text: &str, graph: &Graph<'_, '_>, binding: Node<'_, '_>, keys: 
     let (range, value) = if list.has_tag_name("array_list") {
         let items: Vec<Node<'_, '_>> = list.children().filter(|child| child.is_element()).collect();
         let (Some(first), Some(last)) = (items.first(), items.last()) else { return Err("a keyform binding has no keys".into()) };
-        (first.range().start..last.range().end, texts.iter().map(|key| format!("<f>{key}</f>")).collect::<String>())
+        // Both sequences are strictly increasing. Reuse each surviving element byte for byte,
+        // including its attributes and number spelling. Comments between keys are independent.
+        let range = first.range().start..last.range().end;
+        let mut at = range.start;
+        let mut value = String::new();
+        let mut next = 0;
+        for item in items {
+            let stored = graph.resolve(item)?.text().ok_or("a keyform key has no value")?;
+            let old = crate::authoring_values::finite(stored)?;
+            value.push_str(&text[at..item.range().start]);
+            while next < keys.len() && keys[next] < old {
+                value.push_str(&format!("<f>{}</f>", texts[next]));
+                next += 1;
+            }
+            if keys.get(next) == Some(&old) {
+                value.push_str(&text[item.range()]);
+                next += 1;
+            } else if item.attribute("xs.id").is_some() || item.attribute("xs.ref").is_some() {
+                return Err("a keyform key to remove uses shared storage".into());
+            }
+            at = item.range().end;
+        }
+        for key in &texts[next..] {
+            value.push_str(&format!("<f>{key}</f>"));
+        }
+        (range, value)
     } else if list.has_tag_name("float-array") {
         let child = list.first_child().filter(|child| child.is_text()).ok_or("a key array is not one text")?;
         (child.range(), texts.join(" "))
@@ -399,14 +459,22 @@ pub(crate) fn sync(container: &CaffDocument, initial: &Value, model: &Value) -> 
         }
         let new_forms = new["forms"].as_array().cloned().unwrap_or_default();
         let mut kept_forms = 0;
+        let mut removed_guids = HashSet::new();
         for (form_guid, entry) in &form_entries {
             if new_forms.iter().any(|form| form["guid"] == form_guid.as_str()) {
                 kept_forms += 1;
             } else {
+                removed_guids.insert(form_guid.as_str());
                 removed.push(*entry);
             }
         }
-        for node in private_objects(&removed, &by_id, &refs)?.into_iter().chain(removed) {
+        removed.extend(private_objects(&removed, &by_id, &refs)?);
+        if !removed_guids.is_empty() && document.descendants().any(|node| {
+            node.attribute("uuid").is_some_and(|guid| removed_guids.contains(guid)) && !inside(node, &removed)
+        }) {
+            return Err("a removed keyform GUID is still referenced elsewhere".into());
+        }
+        for node in removed {
             patches.push(XmlPatch { range: node.range(), value: String::new() });
         }
         let old_forms = old["forms"].as_array().cloned().unwrap_or_default();
@@ -555,6 +623,28 @@ pub(crate) mod tests {
             assert_eq!(generated, 0, "refuse before creating a new form identity");
             assert!(delete_key(&model, &request(-1.0)).unwrap_err().contains("interpolation"));
         }
+    }
+
+    #[test]
+    fn grid_edits_keep_surviving_key_attributes_comments_and_number_spelling() {
+        let left = "<f future='left'>-1.00</f>";
+        let right = "<f future='right'>1e0</f>";
+        let gap = " <!--preserve-->\n";
+        let source = keyed_xml().replace("401000004", "900000001")
+            .replace("<f>-1</f><f>1</f>", &format!("{left}{gap}{right}"));
+        let container = test_container(&source);
+        let initial = authoring_scene::read(&container).unwrap();
+        let added = add_key(&initial, &request(0.0), &mut || Ok("middle-guid".into())).unwrap();
+        let bytes = rewrite_with_copies(&container, &initial, &added, &[]).unwrap();
+        let saved = CaffDocument::parse(&bytes).unwrap();
+        let xml = String::from_utf8(saved.main_xml()).unwrap();
+        assert!(xml.contains(&format!("{left}{gap}<f>0</f>{right}")));
+        assert_eq!(authoring_scene::read(&saved).unwrap(), added);
+        let restored = delete_key(&added, &request(0.0)).unwrap();
+        let bytes = rewrite_with_copies(&saved, &added, &restored, &[]).unwrap();
+        let reopened = CaffDocument::parse(&bytes).unwrap();
+        assert!(String::from_utf8(reopened.main_xml()).unwrap().contains(&format!("{left}{gap}{right}")));
+        assert_eq!(authoring_scene::read(&reopened).unwrap(), initial);
     }
 
     #[test]

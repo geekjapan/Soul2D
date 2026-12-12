@@ -605,15 +605,18 @@ pub(crate) fn rewrite_with_copies(
 }
 
 fn rewrite_expanded(container: &CaffDocument, initial: &Value, model: &Value) -> Result<Vec<u8>, String> {
+    // A grid may already have dropped the previous default. Validate the completed
+    // edit against the original scene once parameter and form changes are in place.
+    let original = initial;
     let synced = crate::authoring_grid::sync(container, initial, model)?;
-    let synced_initial = synced.as_ref().map(|value| authoring_scene::read_edited(value, initial)).transpose()?;
+    let synced_initial = synced.as_ref().map(authoring_scene::read).transpose()?;
     let (container, initial) = match (&synced, &synced_initial) {
         (Some(synced), Some(read)) => (synced, read),
         _ => (container, initial),
     };
     match crate::authoring_fields::sync_points(container, initial, model)? {
-        None => rewrite(container, initial, model),
-        Some(synced) => rewrite(&synced, &authoring_scene::read(&synced)?, model),
+        None => rewrite_checked(container, initial, model, original),
+        Some(synced) => rewrite_checked(&synced, &authoring_scene::read(&synced)?, model, original),
     }
 }
 
@@ -622,10 +625,26 @@ pub(crate) fn rewrite(
     initial: &Value,
     model: &Value,
 ) -> Result<Vec<u8>, String> {
-    if &authoring_scene::read(container)? != initial {
+    rewrite_checked(container, initial, model, initial)
+}
+
+fn rewrite_checked(
+    container: &CaffDocument,
+    initial: &Value,
+    model: &Value,
+    original: &Value,
+) -> Result<Vec<u8>, String> {
+    let complete = model == initial;
+    let read = if complete {
+        authoring_scene::read_edited(container, original)?
+    } else {
+        authoring_scene::read(container)?
+    };
+    if &read != initial {
         return Err("authoring initial model does not match the CAFF scene".into());
     }
-    if model == initial {
+    drop(read);
+    if complete {
         return Ok(container.encode());
     }
     // Deletions go onto a file that already holds the session's other edits, so a delete composes with a reparent
@@ -676,7 +695,7 @@ pub(crate) fn rewrite(
     let rewritten_xml = patch_primary_fields(text, &changes, &names, &structure)?;
     let rewritten = container.replace_main_xml(rewritten_xml.as_bytes())?;
     let reopened = CaffDocument::parse(&rewritten)?;
-    if authoring_scene::read_edited(&reopened, initial)? != *model {
+    if authoring_scene::read_edited(&reopened, original)? != *model {
         return Err("rewritten CAFF scene does not match the requested authoring model".into());
     }
     Ok(rewritten)
@@ -799,6 +818,12 @@ fn editable_form(owner: &Value, form_guid: &str, kind: EditKind) -> Result<(), S
         .is_some_and(|extensions| !extensions.is_empty())
     {
         return Err("authoring source has extended interpolation forms".into());
+    }
+    // Editing one key must not also change the appearance of a different key.
+    if owner["grid"]["cells"].as_array().into_iter().flatten()
+        .filter(|cell| cell["formGuid"].as_str() == Some(form_guid)).nth(1).is_some()
+    {
+        return Err("multiple grid cells share a form".into());
     }
     let Some(morph_targets) = owner.get("morphTargets") else {
         return Ok(());
