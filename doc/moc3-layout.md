@@ -210,3 +210,45 @@ appearance or vendor rendering parity.
 `runtime_texture_rgba_budget_and_dimensions_preflight_each_slot` checks independent compressed and RGBA
 allowances with small valid PNGs. Header-only fixtures exercise dimension boundaries and the aggregate RGBA
 refusal before decoding, without allocating large images. They do not prove successful decoding at maximum size.
+
+## Paired source and desktop measurements
+
+The two checks below use the [CC0 Arch-chan package](https://github.com/LunaTheFoxgirl/archlive2d/tree/31664b6e5dbdb32fddb7c253b1b559259ed483d2/Live2D)
+and Soul2D alone. Keep the referenced files together. Use new output directories.
+The desktop check requires Linux, Xvfb, xauth and ImageMagick. It captures only its private X display.
+
+```sh
+./tools/build-rust-core.sh --locked --features gui
+model="Live2D/arch chan model0.model3.json"
+python3 -I tools/verify-model-pair.py "Live2D/cmo3/Arch Chan Model0.cmo3" "$model" \
+    --check-arch --pixels --output out/paired
+xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/verify-editor-model3.py \
+    "$model" --output out/runtime-desktop
+```
+
+The paired check opens the author's CMO3 and attaches the runtime model to a generated animation
+in a second process. It matches drawable IDs, triangle indices, vertex counts and drawing order.
+The 2026-12-12 run tested the default pose, both limits of each of 32 parameters and 12 seeded joint
+poses. Across 77 poses with 29 drawables and 3,246 vertices each, the largest position difference
+was 0.000460 model units and the largest opacity difference was below 0.000000071. Order and zSort
+matched throughout. The test limits for this pair are 0.02 model units, 0.00001 opacity and exact order.
+At 240 × 480, the default, first two limits and last joint pose differed at 783, 806, 754 and 745
+RGBA pixels respectively, with up to 36 levels per channel. The cause has not been isolated. These
+measurements compare two Soul2D import paths sharing the evaluator and renderer. They cannot establish
+Cubism parity.
+
+The desktop check needs only the runtime package. It opens a generated CAN3, attaches the package
+and seeks to frames 0, 5, 10 and 0. In the recorded run all 34,102 sampled opaque interior pixels
+matched the scaled CPU renders within one level per channel. The first two transitions changed
+5,889 and 5,842 viewport pixels by more than eight levels. Returning to zero reproduced the first
+viewport. The check also exercises playback, looping, pause and failed reattachment by path and GUID.
+It does not compare translucent edges or measure playback frame rate.
+
+The CPU preview keeps up to 64 MiB of decoded textures and mip levels per immutable scene. Replacing
+the scene drops them. Unused levels yield space to current draws within the renderer's 640 MiB
+accounting limit. On Linux, the debug core rendered frames 0, 5, 10, 1, 6, 8 and 0 at 240 × 480
+with identical PNGs before and after caching. The first render took 3.30 and 3.27 CPU seconds
+respectively. Median CPU time for the six following renders fell from 3.235 to 0.32 seconds
+(user plus system time from the core process in `/proc`, excluding seek). The four desktop
+viewport hashes also matched across builds. See [import measurements](format-conversion-map.md#measure-an-imported-model)
+for comparisons against editable INX.

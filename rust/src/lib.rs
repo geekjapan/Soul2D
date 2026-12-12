@@ -588,7 +588,7 @@ impl Session {
         )
     }
 
-    fn active_native_scene(&mut self) -> Result<&native_scene::NativeScene, String> {
+    fn active_native_scene(&mut self) -> Result<&mut native_scene::NativeScene, String> {
         if self.document.is_native() {
             if self.native_scene.is_none() {
                 let bytes = self.document.encode()?;
@@ -597,14 +597,14 @@ impl Session {
             }
             return self
                 .native_scene
-                .as_ref()
+                .as_mut()
                 .ok_or("native scene cache is missing".into());
         }
         self.native_playback
             .model
-            .as_ref()
-            .map(|model| &model.scene)
-            .ok_or_else(|| "rendering an active CAN3 requires an explicitly attached CMO3".into())
+            .as_mut()
+            .map(|model| &mut model.scene)
+            .ok_or_else(|| "rendering an active CAN3 requires an explicitly attached model".into())
     }
 
     fn native_render_scene(
@@ -6790,14 +6790,8 @@ impl Session {
             }
             let (evaluated, geometry, warnings) = self.native_render_scene(request)?;
             let ambient = self.scene_ambient.map(|c| c as f32);
-            let png = render::render_png_lit(
-                &evaluated,
-                &geometry,
-                self.active_native_scene()?.textures(),
-                width,
-                height,
-                bounds,
-                ambient,
+            let png = self.active_native_scene()?.preview_textures().render_png(
+                &evaluated, &geometry, [width, height], bounds, ambient,
             )?;
             let mut result = json!({
                 "width": width, "height": height,

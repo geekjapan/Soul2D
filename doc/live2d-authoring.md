@@ -532,6 +532,8 @@ Runtime `.model3.json` attachment checks each PNG's dimensions and the aggregate
 decoding textures. Repeated slots count separately. The compressed-data and RGBA allowances are independent,
 and refusal preserves the previous Session attachment. See [runtime attachment limits](moc3-layout.md#attachment-refusal-checks)
 for the exact limits and the distinction from peak process memory.
+The [paired source and desktop checks](moc3-layout.md#paired-source-and-desktop-measurements)
+record geometry and image differences separately and exercise playback without a CMO3.
 
 The Rust core now provides a session-only link between the active native
 document and its companion file. These operations are also advertised over

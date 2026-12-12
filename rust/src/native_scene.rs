@@ -20,7 +20,7 @@ const ROOT_ID: u64 = 1;
 pub(crate) struct NativeScene {
     parsed: ParsedScene,
     source: Value,
-    textures: Vec<TextureBlob>,
+    textures: crate::render::NativeTextures,
     texture_slots: HashMap<String, usize>,
 }
 
@@ -77,7 +77,7 @@ impl NativeScene {
         Ok(Self {
             parsed,
             source,
-            textures,
+            textures: crate::render::NativeTextures::new(textures),
             texture_slots,
         })
     }
@@ -92,7 +92,7 @@ impl NativeScene {
             texture_slots.insert(guid, blobs.len());
             blobs.push(TextureBlob { tag: 0, data: premultiply_png_texture(data)? });
         }
-        Ok(Self { parsed, source, textures: blobs, texture_slots })
+        Ok(Self { parsed, source, textures: crate::render::NativeTextures::new(blobs), texture_slots })
     }
 
     pub(crate) fn source(&self) -> &Value {
@@ -100,7 +100,11 @@ impl NativeScene {
     }
 
     pub(crate) fn textures(&self) -> &[TextureBlob] {
-        &self.textures
+        self.textures.blobs()
+    }
+
+    pub(crate) fn preview_textures(&mut self) -> &mut crate::render::NativeTextures {
+        &mut self.textures
     }
 
     pub(crate) fn parameters(&self) -> &[Value] {
@@ -1546,10 +1550,10 @@ mod tests {
         NativeScene {
             parsed,
             source,
-            textures: vec![TextureBlob {
+            textures: crate::render::NativeTextures::new(vec![TextureBlob {
                 tag: 0,
                 data: output.into_inner(),
-            }],
+            }]),
             texture_slots: HashMap::from([(texture_guid, 0)]),
         }
     }
@@ -2964,10 +2968,12 @@ mod tests {
         }))
         .write_to(&mut encoded, ImageFormat::Png)
         .unwrap();
-        scene.textures.push(TextureBlob {
+        let mut textures = scene.textures().to_vec();
+        textures.push(TextureBlob {
             tag: 0,
             data: encoded.into_inner(),
         });
+        scene.textures = crate::render::NativeTextures::new(textures);
         scene.texture_slots.insert(mask_texture_guid.into(), 1);
         scene.source["sources"][mask_index]["targetDeformerGuid"] = json!("zero-opacity-mask");
         scene.source["sources"].as_array_mut().unwrap().push(json!({

@@ -100,6 +100,65 @@ pub(crate) struct CpuTexture {
     rgba16: Option<Vec<u16>>,
 }
 
+impl CpuTexture {
+    fn bytes(&self) -> u64 {
+        self.rgba.len() as u64 + self.rgba16.as_ref().map_or(0, |pixels| pixels.len() as u64 * 2)
+    }
+}
+
+// The immutable texture list and decoded pixels share a lifetime. Replacing the model also drops
+// its pixels, even if the replacement has the same path, revision, slot numbers and dimensions.
+pub(crate) struct NativeTextures {
+    blobs: Vec<TextureBlob>,
+    cache: PreviewCache,
+}
+
+impl NativeTextures {
+    pub(crate) fn new(blobs: Vec<TextureBlob>) -> Self {
+        Self { blobs, cache: PreviewCache::default() }
+    }
+
+    pub(crate) fn blobs(&self) -> &[TextureBlob] {
+        &self.blobs
+    }
+
+    pub(crate) fn render_png(
+        &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform,
+        size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
+    ) -> Result<Vec<u8>, String> {
+        render_png_composited(evaluated, geometry, &self.blobs, size[0], size[1], bounds, ambient, false,
+            None, Some(&mut self.cache))
+    }
+}
+
+const MAX_PREVIEW_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct PreviewCache {
+    pixels: HashMap<usize, CpuTexture>,
+    chains: HashMap<usize, Vec<CpuTexture>>,
+    bytes: u64,
+}
+
+impl PreviewCache {
+    fn keep(&mut self, pixels: HashMap<usize, CpuTexture>, mut chains: HashMap<usize, Vec<CpuTexture>>, limit: u64) {
+        let mut slots = pixels.into_iter().collect::<Vec<_>>();
+        slots.sort_unstable_by_key(|&(slot, _)| slot);
+        for (slot, texture) in slots {
+            if self.bytes + texture.bytes() > limit { continue; }
+            self.bytes += texture.bytes();
+            self.pixels.insert(slot, texture);
+            if let Some(levels) = chains.remove(&slot) {
+                let bytes = levels.iter().map(CpuTexture::bytes).sum::<u64>();
+                if self.bytes + bytes <= limit {
+                    self.bytes += bytes;
+                    self.chains.insert(slot, levels);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum BlendMode {
     Cubism53(crate::native_blend::Mode),
@@ -181,6 +240,7 @@ struct RenderContext<'a> {
     world_matrices: &'a BTreeMap<u32, Mat4>,
     textures: &'a [TextureBlob],
     decoded_textures: HashMap<usize, CpuTexture>,
+    previous: PreviewCache,
     /// The reduced levels of each texture a Part samples with mipmaps, level 1 first.
     mip_chains: HashMap<usize, Vec<CpuTexture>>,
     width: u32,
@@ -212,9 +272,14 @@ impl RenderContext<'_> {
         let blob = self.textures.get(texture_index).ok_or_else(|| {
             format!("Part node {node_id} refers to missing texture slot {texture_index}")
         })?;
-        let decoded = decode_for_drawing(blob, texture_index, true)?;
-        let high = decoded.rgba16.as_ref().map_or(0, |pixels| pixels.len() as u64 * 2);
-        self.reserve_memory(decoded.rgba.len() as u64 + high)?;
+        let decoded = match self.previous.pixels.remove(&texture_index) {
+            Some(texture) => {
+                self.previous.bytes -= texture.bytes();
+                texture
+            }
+            None => decode_for_drawing(blob, texture_index, true)?,
+        };
+        self.reserve_memory(decoded.bytes())?;
         self.decoded_textures.insert(texture_index, decoded);
         Ok(())
     }
@@ -224,8 +289,14 @@ impl RenderContext<'_> {
         if self.mip_chains.contains_key(&texture_index) {
             return Ok(());
         }
-        let chain = mip_chain(&self.decoded_textures[&texture_index]);
-        self.reserve_memory(chain.iter().map(|level| level.rgba.len() as u64).sum())?;
+        let chain = match self.previous.chains.remove(&texture_index) {
+            Some(levels) => {
+                self.previous.bytes -= levels.iter().map(CpuTexture::bytes).sum::<u64>();
+                levels
+            }
+            None => mip_chain(&self.decoded_textures[&texture_index]),
+        };
+        self.reserve_memory(chain.iter().map(CpuTexture::bytes).sum())?;
         self.mip_chains.insert(texture_index, chain);
         Ok(())
     }
@@ -237,6 +308,10 @@ impl RenderContext<'_> {
             .ok_or_else(|| "render memory limit overflow".to_string())?;
         if next > MAX_RENDER_MEMORY_BYTES {
             return Err(RENDER_MEMORY_REFUSAL.to_string());
+        }
+        // An unused texture from the last frame must never crowd out this frame's allocations.
+        if self.previous.bytes > MAX_RENDER_MEMORY_BYTES - next {
+            self.previous = PreviewCache::default();
         }
         self.active_memory_bytes = next;
         Ok(())
@@ -661,7 +736,7 @@ pub(crate) fn render_png_lit(
     bounds: [f64; 4],
     ambient: [f32; 3],
 ) -> Result<Vec<u8>, String> {
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, None)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, None, None)
 }
 
 /// The Solo view of [`render_png_lit`]: only the Parts in `only` and the Composites that hold one. With `cover`
@@ -682,7 +757,7 @@ pub(crate) fn render_png_solo(
     cover: Option<[u8; 4]>,
 ) -> Result<Vec<u8>, String> {
     let solo = Some((only, cover));
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, solo)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, solo, None)
 }
 
 /// PSD clipping stacks retain their base alpha; ordinary model masks keep their binary stencil behavior.
@@ -694,7 +769,7 @@ pub(crate) fn render_png_psd(
     height: u32,
     bounds: [f64; 4],
 ) -> Result<Vec<u8>, String> {
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, [1.0; 3], true, None)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, [1.0; 3], true, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -708,6 +783,7 @@ fn render_png_composited(
     ambient: [f32; 3],
     psd_clip_stacks: bool,
     solo: Option<(&HashSet<u64>, Option<[u8; 4]>)>,
+    mut cache: Option<&mut PreviewCache>,
 ) -> Result<Vec<u8>, String> {
     fn clipped_nodes(node: &Value, inherited: bool, out: &mut HashSet<u64>) -> Result<(), String> {
         let id = node["uuid"].as_u64().unwrap_or(0);
@@ -762,6 +838,7 @@ fn render_png_composited(
         world_matrices: &geometry.world_matrices,
         textures,
         decoded_textures: HashMap::new(),
+        previous: cache.as_deref_mut().map(std::mem::take).unwrap_or_default(),
         mip_chains: HashMap::new(),
         width,
         height,
@@ -788,6 +865,9 @@ fn render_png_composited(
         context.solo = Some(SoloPass::Only(only));
     }
     render_scope(&scene, 0, &mut canvas, None, &mut context)?;
+    if let Some(cache) = cache {
+        cache.keep(context.decoded_textures, context.mip_chains, MAX_PREVIEW_TEXTURE_BYTES);
+    }
     // The canvas is premultiplied, so scaling rgb scales the straight colour and leaves alpha alone.
     for pixel in canvas.chunks_exact_mut(4) {
         for (channel, light) in pixel.iter_mut().zip(ambient) {
@@ -4272,6 +4352,50 @@ mod tests {
         part["textures"] = json!([texture, u32::MAX, u32::MAX]);
         part["zsort"] = json!(zsort);
         part
+    }
+
+    #[test]
+    fn native_preview_reuses_only_immutable_pixels_and_mips_while_rerendering_each_pose() {
+        let mut part = render_part(2, json!(0), 0);
+        part["textureMipmaps"] = json!(true);
+        let view = scene(part);
+        let geometry = crate::scene_deform::evaluate(&view, &BTreeMap::new()).unwrap();
+        let bounds = [0.0, 0.0, 8.0, 8.0];
+        let draw = |owner: &mut NativeTextures, ambient| {
+            owner.render_png(&view, &geometry, [4, 4], bounds, [ambient; 3]).unwrap()
+        };
+        let mut first = NativeTextures::new(vec![red_texture([200, 0, 0, 255])]);
+        let red = draw(&mut first, 1.0);
+        let base = first.cache.pixels[&0].rgba.as_ptr();
+        let level = first.cache.chains[&0][0].rgba.as_ptr();
+        assert_eq!(first.cache.bytes, 4 * (16 + 4 + 1));
+        let dimmed = draw(&mut first, 0.5);
+        assert_eq!(first.cache.pixels[&0].rgba.as_ptr(), base);
+        assert_eq!(first.cache.chains[&0][0].rgba.as_ptr(), level);
+        assert_eq!(first.cache.bytes, 4 * (16 + 4 + 1));
+        assert_eq!(pixel(&red, 1, 1), [200, 0, 0, 255]);
+        assert_eq!(pixel(&dimmed, 1, 1), [100, 0, 0, 255]);
+        assert_eq!(dimmed, render_png_lit(&view, &geometry, first.blobs(), 4, 4, bounds, [0.5; 3]).unwrap());
+        let mut other = NativeTextures::new(vec![red_texture([0, 100, 0, 255])]);
+        assert_eq!(pixel(&draw(&mut other, 1.0), 1, 1), [0, 100, 0, 255]);
+        assert_eq!(red, draw(&mut first, 1.0));
+    }
+
+    #[test]
+    fn native_texture_retention_charges_precision_and_mips_and_skips_oversized_entries() {
+        let texture = |high: bool| CpuTexture {
+            width: 2, height: 2, rgba: vec![0; 16], rgba16: high.then(|| vec![0; 16]),
+        };
+        for (limit, bytes, levels) in [(15, 0, 0), (16, 16, 0), (20, 20, 1), (48, 48, 0), (52, 52, 1)] {
+            let mut cache = PreviewCache::default();
+            cache.keep(HashMap::from([(0, texture(true)), (1, texture(false))]),
+                HashMap::from([(0, mip_chain(&texture(true))), (1, mip_chain(&texture(false)))]), limit);
+            assert_eq!(cache.bytes, bytes);
+            assert_eq!(cache.chains.len(), levels);
+            assert_eq!(cache.pixels.contains_key(&0), limit >= 48);
+            assert_eq!(cache.pixels.contains_key(&1), (16..48).contains(&limit));
+            assert!(cache.chains.keys().all(|slot| cache.pixels.contains_key(slot)));
+        }
     }
 
     fn composite(id: u32, children: Vec<Value>, opacity: f64) -> Value {

@@ -155,6 +155,20 @@ of four selected grid renders per pair had identical PNG bytes. One
 intermediate face render differed. These figures describe this package,
 with the other controls at their defaults.
 
+Requesting four intervals per source span increased the total sampled
+poses for the model from 176 to 426. The saved INX grew from 5,679,447
+to 13,570,945 bytes. The denser sweeps gave the following results.
+
+| Controls | Grid poses | Additional poses | Largest grid error | Largest additional error | Largest error on the original test poses |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Angle X and Y | 81 | 208 | 0 | 0.941583 | 0 |
+| Mouth form and opening | 117 | 310 | 0 | 0.152117 | 0.080898 |
+
+All 716 poses matched in order, zSort and opacity. Five render comparisons
+per pair matched at every RGBA pixel, including the intermediate face pose
+that previously differed at 55 of 115,200 pixels. There is still positional
+error between keys. These sweeps exercise two controls at a time.
+
 ## CMO3 → INX, lossy mode
 
 Approved by the owner on 2026-10-20 (the standing instruction to follow the
