@@ -80,6 +80,11 @@ Details and verified behaviour: [families/history.md](families/history.md).
 
 ## Family maps
 
+[Standalone automation](../../../doc/standalone-automation.md) lists the independent MCP and live ACP
+checks per family. Use `tools/verify-acp-agent.py --no-agent` for scripted checks or
+`--local-operator` to connect an existing local agent to isolated test projects. Check the
+scope in each row before relying on a particular tool or format.
+
 Each map has the Explore/Read/Act/Confirm sequence for its family, a table of tools with minimum arguments taken from the manifest, and gotchas. "Run" means the sequence was executed against
 `soul2d-core --mcp-port` on a scratch document under `build/verification/operate-skill/` (generated PNGs and hand-written files only), or by `tools/verify-acp-agent.py` on synthetic fixtures in a temporary directory, and the map corrected to match; "manifest only" means it was written
 from the manifest and source descriptions and not executed. A "Not run" line inside a map lists the tools of a run map that were not exercised.

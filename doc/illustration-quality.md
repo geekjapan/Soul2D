@@ -81,6 +81,25 @@ verifier simulates the approval side of the controlled fixtures and replays the 
 artist review is claimed. In the editor a person retains the decision to apply. See
 [consent and review](part-split.md#local-provider-and-consent).
 
+### Desktop and ACP checks
+
+On 2026-12-12 a live Codex operator used the [local ACP adapter](standalone-automation.md)
+and two production Linux editor sessions under Xvfb. The test host toggled the default-off provider
+and simulated the reviewer clicks in isolated windows. The operator inspected the source, called
+`split_propose`, read both overlays and every mask before and after the marker correction, and left
+the proposal unapplied. All intersections and unions matched the tables above. The operator also
+ran geometry-only recognition on the meshes renamed to `Layer 943` onward. All 7 and 20 labels
+matched. These additional turns completed 28 and 54 MCP calls respectively.
+
+The initial desktop check caught a gap in the explicit grid test. **Mesh each new part** used
+contours and lost 2,499 RGBA pixels on the bust. With the reviewed-region grid default, each Part
+had 25 vertices. Applying from **Preview all parts** took one history entry and both neutral poses
+matched their sources byte for byte. The test host checked **Ignore existing part names**, enabled
+renaming and both controls, and accepted the matching roles in **Part recognition**. Undo and Redo
+restored the expected states. In each reopened INX the role mapping, grids and targets matched.
+The SHA-256 prefixes of the PNGs for positive face turn and hair sway matched before and after
+reopening (`734467ca31` and `bed3e90b6a` for the bust, `a5f16dfd2e` and `8cfecc8598` for the full body).
+
 This is a reproducible check on two deliberately constructed front views. It does not measure expected
 performance on unseen artists, profiles, complex clothing, overlapping figures or occluded anatomy.
 The automatic pelvis, lower legs and hands in particular need inspection. Hidden edge extension has

@@ -31,6 +31,7 @@ and are marked (ja).
 - [Commands](commands.md): how [`commands.manifest.json`](commands.manifest.json) lists the MCP tools.
 - [GUI operation inventory](gui-operation-inventory.md): GUI operations and the MCP tools that reach them.
   `tools/gen-gui-entries.py` reads this file. (Partly ja.)
+- [Standalone automation](standalone-automation.md) records the MCP and live ACP checks for each operating family.
 - [Rust host rendering](rust-render-packet.md): the read-only `render.packet` request.
 - [Command Browser and tool results](command_palette.md): how the editor and MCP report success, failure and
   affected resources.
