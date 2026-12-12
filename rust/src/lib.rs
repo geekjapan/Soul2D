@@ -233,7 +233,7 @@ struct HistoryState {
 }
 
 enum PreviewTimeline {
-    Animation { name: String, frame: f64, time: f32 },
+    Animation { name: String, frame: f64 },
     Motion3 {
         name: String, time: f64, clip_end: f64, applied: Value, unmapped: Value, fade: Option<motion3::FadeClock>,
     },
@@ -3115,12 +3115,10 @@ impl Session {
         let deformations = self.pose_deformations(&values)?;
         let length = self.document.model["animations"][name]["length"].as_f64()
             .ok_or("animation length is missing")?;
-        let timestep = self.document.model["animations"][name]["timestep"].as_f64()
-            .ok_or("animation timestep is missing")? as f32;
         let frame = frame.clamp(0.0, length);
         let forms = form::sample(&self.document.model, name, frame)?;
         Ok(AnimationPreview {
-            timeline: PreviewTimeline::Animation { name: name.to_owned(), frame, time: frame as f32 * timestep },
+            timeline: PreviewTimeline::Animation { name: name.to_owned(), frame },
             values, deformations, forms,
         })
     }
@@ -3159,29 +3157,25 @@ impl Session {
             self.physics_output = None;
             return Ok(self.preview_response(compact));
         }
-        let PreviewTimeline::Animation { name, time: old_time, .. } = &preview.timeline else {
+        let PreviewTimeline::Animation { name, frame: old_frame } = &preview.timeline else {
             return Err("the current preview is not an INX animation".into());
         };
         let animation = &self.document.model["animations"][name];
         let length = animation["length"].as_f64().ok_or("animation length is missing")? as f32;
         let timestep = animation["timestep"].as_f64().ok_or("animation timestep is missing")? as f32;
         let (lead_in, lead_out) = animation::loop_markers(animation, length);
-        let mut time = old_time + dt;
-        let mut frame = time / timestep;
-        if !time.is_finite() || !frame.is_finite() {
+        // Accumulating seconds in f32 puts some one-frame advances just before a stepped key.
+        let mut frame = old_frame + f64::from(dt / timestep);
+        if !(frame as f32).is_finite() {
             return Err("animation time is not finite".into());
         }
-        if looping && frame >= lead_out {
-            time = lead_in * timestep;
-            frame = time / timestep;
+        if looping && frame >= f64::from(lead_out) {
+            frame = f64::from(lead_in);
         }
-        if !looping && frame.round() + 1.0 >= length {
-            time = (length - 1.0) * timestep;
-            frame = time / timestep;
+        if !looping && frame.round() + 1.0 >= f64::from(length) {
+            frame = f64::from(length - 1.0);
         }
-        let mut next = self.animation_frame(name, f64::from(frame))?;
-        if let PreviewTimeline::Animation { time: next_time, .. } = &mut next.timeline { *next_time = time; }
-        self.animation_preview = Some(next);
+        self.animation_preview = Some(self.animation_frame(name, frame)?);
         self.physics_output = None;
         Ok(self.preview_response(compact))
     }

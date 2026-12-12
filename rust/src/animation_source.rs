@@ -610,8 +610,8 @@ pub(crate) fn add_scene(model: &Value, request: &Value, guid: &str) -> Result<Va
         let value = request.get(key).ok_or_else(|| format!("{key} is required"))?;
         scene[key] = scene_setting(key, value)?;
     }
-    // A new scene stores a loop setting, off as in every scene of the supplied files, when the others do.
-    if scenes.iter().any(|scene| scene.get("loop").is_some()) {
+    // Soul2D projects support looping even after the last scene is removed. Imported scenes follow the source layout.
+    if model["soul2dAnimationVersion"] == 1 || scenes.iter().any(|scene| scene.get("loop").is_some()) {
         scene["loop"] = json!(false);
     }
     // The save copies a stored scene, tag included; showing the tag lets scene.set clear it. No measured rule
@@ -640,8 +640,7 @@ pub(crate) fn project(request: &Value, guid: &str) -> Result<Vec<u8>, String> {
     </root>"#);
     let empty = CaffDocument::from_xml(xml.as_bytes())?;
     let initial = read(&empty)?;
-    let mut model = add_scene(&initial, request, guid)?;
-    model["scenes"][0]["loop"] = json!(false);
+    let model = add_scene(&initial, request, guid)?;
     rewrite(&empty, &initial, &model)
 }
 

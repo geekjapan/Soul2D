@@ -14455,6 +14455,29 @@ fn linked_edit(session: &mut Session, operation: &str, mut args: Value) -> Value
 }
 
 #[test]
+fn can3_linked_project_keeps_loop_editing_after_replacing_the_last_scene() {
+    let directory = temp_dir();
+    let path = directory.join("loop.can3");
+    let mut session = Session::new();
+    let args = json!({"name":"Scene","fps":30,"durationFrames":60});
+    let created = linked_edit(&mut session, "create", args.clone());
+    linked_edit(&mut session, "scene_delete", json!({"sceneGuid":created["sceneGuid"]}));
+    let added = linked_edit(&mut session, "scene_add", args);
+    assert_eq!(added["model"]["scenes"][0]["loop"], false);
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    result(&request(&mut session, json!({"op":"open","path":path})));
+    let changed = linked_edit(&mut session, "scene_set", json!({"sceneGuid":added["sceneGuid"],"loop":true}));
+    assert_eq!(changed["model"]["scenes"][0]["loop"], true);
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], added["model"]);
+    result(&request(&mut session, json!({"op":"redo"})));
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    result(&request(&mut session, json!({"op":"open","path":path})));
+    assert_eq!(session.snapshot()["model"], changed["model"]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn can3_linked_new_project_places_explicit_files_without_templates_or_automatic_access() {
     let directory = temp_dir();
     let mut session = Session::new();
