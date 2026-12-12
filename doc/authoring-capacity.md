@@ -153,9 +153,10 @@ xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/measure-editor-capacity
 ```
 
 `result.json` records the machine, build, source hashes, limits, per-run
-measurements, and summaries. `referenceHardware` indicates whether the CPU
-count and memory match the target. A run on a different machine describes
-that machine only. Each run directory contains the editor log, MCP transcript,
+measurements, and summaries. `referenceHardware` requires four logical CPUs
+on the VM, all four available to the process, and at least 15 GiB of RAM.
+Limiting CPU affinity on a larger VM does not meet this condition.
+Each run directory contains the editor log, MCP transcript,
 screenshots, image checks, and exit status. CI retains only JSON, JSONL, logs,
 and PNGs for 14 days. The generated documents stay local.
 

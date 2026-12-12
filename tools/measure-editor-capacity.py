@@ -321,6 +321,11 @@ def release(receipt, executable, name):
     return dict(sha256=PEER.digest(executable), profile=profile, features=row["features"])
 
 
+def reference_hardware(hardware):
+    return (hardware["logicalCpus"] == hardware["availableCpus"] == 4 and
+            hardware["physicalMemoryBytes"] >= 15 * 1024**3)
+
+
 def main():
     if not __debug__:
         raise RuntimeError("measurement requires Python assertions")
@@ -345,8 +350,7 @@ def main():
                       memoryMetric="Linux editor VmHWM in bytes after the last frame, before Quit")
         report["hardware"].update(system=platform.freedesktop_os_release()["PRETTY_NAME"],
                                   availableCpus=len(os.sched_getaffinity(0)), displayOptions=DISPLAY_OPTIONS)
-        report["referenceHardware"] = (report["hardware"]["availableCpus"] == 4 and
-                                       report["hardware"]["physicalMemoryBytes"] >= 15 * 1024**3)
+        report["referenceHardware"] = reference_hardware(report["hardware"])
         if shutil.which("dpkg-query"):
             report["hardware"]["packages"] = CAPACITY.capture("dpkg-query", "-W", "xvfb", "libgl1-mesa-dri")
         sources = set((ROOT / "rust/src").rglob("*.rs")) | {

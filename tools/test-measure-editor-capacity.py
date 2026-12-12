@@ -23,6 +23,13 @@ def samples():
 
 
 class MeasurementTests(unittest.TestCase):
+    def test_reference_hardware_requires_four_host_cpus_and_four_available_cpus(self):
+        host = dict(logicalCpus=4, availableCpus=4, physicalMemoryBytes=15 * 1024**3)
+        self.assertTrue(M.reference_hardware(host))
+        self.assertFalse(M.reference_hardware(dict(host, logicalCpus=8)))
+        self.assertFalse(M.reference_hardware(dict(host, availableCpus=2)))
+        self.assertFalse(M.reference_hardware(dict(host, physicalMemoryBytes=15 * 1024**3 - 1)))
+
     def test_failed_setup_identifies_the_workload_and_phase(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
