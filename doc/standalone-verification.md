@@ -203,9 +203,11 @@ warp extrapolation, shared Glue vertices, fractional ties and wrapped or closely
 indices and orders matched. Maximum displacement was 0.000460 model units. The straight RGBA
 images differed by up to 36 levels in a channel. Composited over black or white the largest
 difference was two. With the same atlas and unchanged runtime geometry, only 8–11 pixels per
-image differed and the maximum channel difference fell to one. The cause of these remaining
-differences is unresolved. The separate runtime-only editor check sampled 34,102 opaque points across
-four captures, played, looped and paused the scene, and refused invalid reattachments.
+image differed and the maximum channel difference fell to one. In 32 static renders with
+that atlas, swapping both vertex positions and UVs reproduced the remaining differences
+exactly. Switching opacities changed no pixels. The separate runtime-only editor check
+sampled 34,102 opaque points across four captures, played, looped and paused the scene,
+and refused invalid reattachments.
 See [the conversion measurements](format-conversion-map.md#measure-an-imported-model)
 for the independently editable INX comparison.
 

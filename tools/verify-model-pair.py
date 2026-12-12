@@ -49,10 +49,70 @@ def texels(png):
     return rgba
 
 
-def compare_atlas(source, runtime, authoring, package, folder, bounds, rendered, rows):
+def compare_projection(core, package, sources, rendered, folder, bounds):
+    """Hold the atlas fixed and vary only positions, UVs and opacities on static copies."""
+    result = []
+    with tempfile.TemporaryDirectory(prefix="soul2d-poses-") as directory, TOOLS["session"](core) as probe:
+        model = probe("import.model3", path=str(package), combineAxes=False)["model"]
+        path = Path(directory) / "model.inx"
+        probe("save", path=str(path), mark_saved=True)
+        data = path.read_bytes()
+        tail = data[12 + int.from_bytes(data[8:12], "big"):]
+        assert tail.startswith(b"TEX_SECT")
+        model.update(param=[], animations={})
+        nodes = {n["uuid"]: n for n in model["nodes"]["children"]}
+        assert len(nodes) == 29 and all(n["textures"][0] == 0 and not n["children"] for n in nodes.values())
+        # Drop the editable arrays so the reader recreates them from each replacement mesh.
+        for node in nodes.values():
+            for key in ("vertices", "uvs", "indices"):
+                node.pop(key, None)
+        runtime_uvs = {key: n["mesh"]["uvs"] for key, n in nodes.items()}
+
+        for i, (authored, runtime) in rendered.items():
+            uvs = [sources[p["id"] - 2]["data"]["uvs"] for p in authored]
+            max_uv = max(abs(u - v) for tex, part in zip(uvs, runtime, strict=True)
+                         for u, v in zip(tex, runtime_uvs[part["id"]], strict=True))
+            target = folder / f"source-{i}.png"
+            swapped = folder / f"same-atlas-{i}.png"
+            hashes = {}
+            differences = {}
+            for variant in ("source", "positions", "uvs", "positionsAndUvs"):
+                positions = runtime if variant in ("positions", "positionsAndUvs") else authored
+                runtime_mapping = variant in ("uvs", "positionsAndUvs")
+                for opacity, levels in (("source", authored), ("runtime", runtime)):
+                    for a, r, uv, position, level in zip(authored, runtime, uvs, positions, levels, strict=True):
+                        node = nodes[r["id"]]
+                        assert node["mesh"]["indices"] == a["indices"] == r["indices"]
+                        assert a["zsort"] == r["zsort"]
+                        node["zsort"] = a["zsort"]
+                        node["opacity"] = level["opacity"]
+                        node["mesh"]["verts"] = [v for p in position["vertices"] for v in p]
+                        node["mesh"]["uvs"] = runtime_uvs[r["id"]] if runtime_mapping else uv
+                    raw = json.dumps(model, allow_nan=False).encode()
+                    path.write_bytes(b"TRNSRTS\0" + len(raw).to_bytes(4, "big") + raw + tail)
+                    restored = probe("open", path=str(path))["model"]["nodes"]["children"]
+                    assert all(n["mesh"] == nodes[n["uuid"]]["mesh"] for n in restored)
+                    poses = probe("scene.geometry")["parts"]
+                    assert [p["vertices"] for p in poses] == [p["vertices"] for p in positions]
+                    assert [p["opacity"] for p in poses] == [p["opacity"] for p in levels]
+                    image = folder / f"projection-{i}-{variant}-{opacity}.png"
+                    value = TOOLS["render"](probe, image, bounds)
+                    if opacity == "source":
+                        hashes[variant] = value
+                        differences[variant] = TOOLS["pixels"](target, image)
+                    else:
+                        assert value == hashes[variant], (i, variant, "opacity changed pixels")
+            assert hashes["source"] == digest(target) and hashes["positionsAndUvs"] == digest(swapped)
+            assert len(set(hashes.values())) == 4 and 0 < max_uv < 1e-7
+            result.append(dict(index=i, maxUvDifference=max_uv, sha256=hashes, fromSource=differences))
+    return result
+
+
+def compare_atlas(args, source, runtime, sources, folder, bounds, rendered, rows):
     """Repeat the four runtime renders with the matching CC0 author's texture in an isolated copy."""
     # Pin this diagnostic to the exact files before using the independent fixture reader.
-    cmo = authoring.read_bytes()
+    package = args.model.resolve()
+    cmo = args.cmo3.read_bytes()
     manifest = package.read_bytes()
     if (hashlib.sha256(cmo).hexdigest() != "51510240865288eb1b98cdb0db91b63394321895bc44679de7c685b22a4406cc"
             or hashlib.sha256(manifest).hexdigest() != "5c81770840211eeff4d80312a1a77a8bdb707a3ab15c14d14b1453c93082c14c"):
@@ -79,15 +139,16 @@ def compare_atlas(source, runtime, authoring, package, folder, bounds, rendered,
         copy.write_bytes(manifest)
         runtime("live2d.model.attach", path=str(copy), resourceGuid="res-guid")
         assert preview_texture(runtime) == replacement
-        for i, geometry in rendered.items():
+        for i, (_, geometry) in rendered.items():
             pose = rows[i]["pose"]
             assert runtime("scene.geometry", values=pose)["parts"] == geometry
             path = folder / f"same-atlas-{i}.png"
             TOOLS["render"](runtime, path, bounds, values=pose)
             rows[i]["sameAtlas"] = TOOLS["pixels"](folder / f"source-{i}.png", path)
             rows[i]["textureOnly"] = TOOLS["pixels"](folder / f"runtime-{i}.png", path)
+        projection = compare_projection(args.core, copy, sources, rendered, folder, bounds)
     return dict(runtimeTexture=hashlib.sha256(original).hexdigest(), sourceTexture=hashlib.sha256(replacement).hexdigest(),
-                changedTexels=changed, changedAlpha=alpha,
+                changedTexels=changed, changedAlpha=alpha, projection=projection,
                 sameAtlas=[rows[i]["sameAtlas"] for i in rendered],
                 textureOnly=[rows[i]["textureOnly"] for i in rendered])
 
@@ -116,7 +177,8 @@ def verify(args, folder):
         report.update(version=inspect["version"], parameters=len(parameters), drawables=len(drawables))
         captured_geometry = {}
         for i, pose in enumerate(poses):
-            authored = identify(source("scene.geometry", values=pose)["parts"], model["sources"], drawables)
+            original_parts = source("scene.geometry", values=pose)["parts"]
+            authored = identify(original_parts, model["sources"], drawables)
             geometry = runtime("scene.geometry", values=pose)["parts"]
             preview = identify(geometry, None, drawables)
             assert {p["id"] for p in authored} == {d["id"] for d in drawables}
@@ -124,7 +186,7 @@ def verify(args, folder):
             assert math.isfinite(metrics["maxDisplacement"])
             if i in (0, 1, 2, len(poses) - 1):
                 if args.atlas_control:
-                    captured_geometry[i] = geometry
+                    captured_geometry[i] = original_parts, geometry
                 original, rendered = folder / f"source-{i}.png", folder / f"runtime-{i}.png"
                 a = TOOLS["render"](source, original, bounds, values=pose)
                 b = TOOLS["render"](runtime, rendered, bounds, values=pose)
@@ -134,7 +196,7 @@ def verify(args, folder):
                     metrics["rgba"] = TOOLS["pixels"](original, rendered)
             report["measurements"].append(dict(pose=pose, **metrics))
         if args.atlas_control:
-            report["atlasControl"] = compare_atlas(source, runtime, authoring, package, folder, bounds,
+            report["atlasControl"] = compare_atlas(args, source, runtime, model["sources"], folder, bounds,
                                                    captured_geometry, report["measurements"])
         assert digest(authoring) == report["source"] and digest(package) == report["manifest"]
     rows = report["measurements"]
@@ -146,7 +208,10 @@ def verify(args, folder):
     print(json.dumps(summary, indent=2))
     if args.atlas_control:
         control = report["atlasControl"]
-        print("Atlas control", json.dumps(control, indent=2))
+        print("Atlas control", json.dumps({k: v for k, v in control.items() if k != "projection"}, indent=2))
+        for result in control["projection"]:
+            print("Pose", result["index"], "changed pixels",
+                  {k: v["changed"] for k, v in result["fromSource"].items()})
         assert len(control["sameAtlas"]) == 4
         assert all(diff["maxChannel"] <= 1 for diff in control["sameAtlas"])
         assert all(diff["changed"] > 0 for diff in control["textureOnly"])
@@ -166,6 +231,8 @@ def verify(args, folder):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("model comparisons require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cmo3", type=Path)
     parser.add_argument("model", type=Path, help="model3.json from the same model revision")
@@ -173,7 +240,7 @@ if __name__ == "__main__":
     parser.add_argument("--pixels", action="store_true", help="Compare rendered RGBA samples using ImageMagick")
     parser.add_argument("--check-arch", action="store_true", help="Check CC0 Arch-chan geometry, order and render limits")
     parser.add_argument("--atlas-control", action="store_true",
-                        help="Repeat the Arch-chan renders with the source texture and unchanged runtime geometry")
+                        help="Isolate the Arch-chan texture, vertex position, UV and opacity differences")
     parser.add_argument("--output", type=Path, help="New directory to keep measurements, images and clip")
     options = parser.parse_args()
     if options.atlas_control and not (options.pixels and options.check_arch):

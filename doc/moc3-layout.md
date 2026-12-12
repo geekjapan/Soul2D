@@ -262,8 +262,28 @@ All four runtime geometry snapshots were identical before and after the swap.
 
 Each count is the number of differing RGBA pixels out of 115,200. Changing the texture alone
 reproduced the 36-level peak. With the same atlas the maximum difference was one level in
-each image. The cause of the remaining differences is unresolved. These measurements apply
-to this pair in Soul2D. The runtime-only workflow requires no source atlas or CMO3.
+each image. The runtime-only workflow requires no source atlas or CMO3.
+
+The same check isolates the remaining differences using static INX copies. It holds the source
+atlas, topology, draw order and materials fixed. It substitutes the runtime vertex positions,
+texture coordinates (UVs) or both, then repeats each combination with the runtime opacities.
+After reopening each copy it checks the mesh, evaluated positions and opacity before drawing.
+The largest absolute difference in a normalized UV component was 0.000000029794.
+
+| Pose | Positions only | UVs only | Positions and UVs |
+| --- | ---: | ---: | ---: |
+| Default | 8 | 3 | 10 |
+| First parameter minimum | 14 | 6 | 11 |
+| First parameter maximum | 8 | 8 | 11 |
+| Last joint sample | 11 | 10 | 8 |
+
+These counts compare each variant with the source render. The two substitutions interact,
+so the columns do not add. In all four poses, using the source coordinates reproduced the
+original source PNG bytes. Replacing both sets of coordinates reproduced the runtime PNG
+bytes with the shared atlas. Switching opacities changed no pixels in the 16 paired comparisons.
+The first three poses had identical opacities. The fourth differed by up to 0.000000030.
+This isolates the visible effects on these four images. It does not establish how the
+coordinate differences arose in the original files or generalize to other models.
 
 The desktop check needs only the runtime package. It opens a generated CAN3, attaches the package
 and seeks to frames 0, 5, 10 and 0. In the recorded run all 34,102 sampled opaque interior pixels
