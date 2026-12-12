@@ -79,6 +79,27 @@ A failure `message` is a human string. There is no separate machine-readable err
   clipped to 20,000 characters.
 - The palette does not read `created` / `deleted` keys. It shows the answer text as is.
 
+### Remote access to a retained Browser
+
+Read `commandBrowserView.identity` from `resource://soul2d/editor/state` and get the document revision.
+Use both as `expectedViewIdentity` and `expectedRevision` for each edit, page and native action. Refresh
+the pair after changes. The state summary omits the draft and result text.
+
+- `editor_command_browser_edit` changes the search, selection or literal argument text, refreshes the
+  list or closes the window. Each ACP request, including a read, needs an individual local decision.
+- `editor_command_browser_read` returns a page of `catalogue`, `selection`, `search`, `arguments`,
+  `prepared` or `result`. Decode each page's base64 bytes and concatenate them in offset order for the
+  same revision, identity and section. Parse the UTF-8 JSON when `done` is true. Restart after a stale read.
+- For a native action, `prepared` supplies one of five effect-specific routes for viewing, editing, copying,
+  saving or starting a project. A prompt can still require a separate decision. Check
+  `commandBrowserOperation` and the state or artifact affected by the action.
+- For a tool row, inspect the prepared arguments and send the original tool in a separate `tools/call`.
+  Its normal review and revision rules apply. Preparation grants no authority. Use the original call's
+  response for readback. The retained Browser result belongs to the window's own execution.
+
+See [the live operating checks](standalone-automation.md) and the
+[operation inventory](gui-operation-inventory.md) for coverage and verification commands.
+
 ## Tool metadata and the command manifest
 
 `doc/commands.manifest.json` lists each tool with an `effect` slug and `headless_ok`. These describe the kind of effect

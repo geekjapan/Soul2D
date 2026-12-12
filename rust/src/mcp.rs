@@ -114,6 +114,7 @@ pub(crate) const EDITOR_TOOLS: &[&str] = &[
     "editor_live2d_forms_discard", "editor_motion3_discard",
     "editor_quit", "editor_coding_agent_cancel", "editor_coding_agent_stop", "editor_coding_agent_set", "editor_coding_agent_start", "editor_coding_agent_new_session", "editor_coding_agent_prompt_set", "editor_coding_agent_send",
     "editor_selection_set", "editor_armed_set", "editor_camera_set", "editor_camera_fit", "editor_camera_sync", "editor_tool_set", "editor_grid_set",
+    "editor_playback_control",
     "editor_guides_set", "editor_physics_preview_set", "editor_solo_set", "editor_onion_set", "editor_playback_set", "editor_timeline_zoom_set", "editor_viewport_set", "editor_address_dialog", "editor_about_set", "editor_welcome_set", "editor_command_browser_set", "editor_texture_viewer_set", "editor_parameters_set", "editor_panel_set", "editor_layout_reset", "editor_workspace_save",
     "editor_workspace_apply", "editor_native_parameters_set", "editor_texture_viewer_load",
     "editor_workspace_delete", "editor_recovery_list", "editor_recovery_keep", "editor_recovery_restore",
@@ -511,6 +512,33 @@ fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             if call.as_object().is_some_and(|call| call.len() == 1) {
                 return Err("give onion or trajectories".into());
             }
+            call
+        }
+        "editor_playback_control" => {
+            let revision = arguments["expectedRevision"].as_u64().ok_or("expectedRevision must be a nonnegative integer")?;
+            let mut call = json!({"op":"editor.playback.control","expectedRevision":revision});
+            let mut targets = 0;
+            for key in ["animation", "sceneGuid", "motion3"] {
+                if let Some(value) = args.get(key) {
+                    let name = value.as_str().filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| format!("{key} must be a nonempty string"))?;
+                    call[key] = json!(name);
+                    targets += 1;
+                }
+            }
+            if let Some(value) = args.get("loop") {
+                call["loop"] = json!(value.as_bool().ok_or("loop must be a boolean")?);
+            }
+            match arguments["action"].as_str() {
+                Some("play") if targets == 1 => {}
+                Some("pause") if targets == 0 && !args.contains_key("loop") => {}
+                Some("loop") if targets == 0 && args.contains_key("loop") => {}
+                Some("play") => return Err("play requires exactly one of animation, sceneGuid or motion3".into()),
+                Some("pause") => return Err("pause takes no target or loop flag".into()),
+                Some("loop") => return Err("loop requires the loop flag and no target".into()),
+                _ => return Err("action must be play, pause or loop".into()),
+            }
+            call["action"] = arguments["action"].clone();
             call
         }
         "editor_playback_set" => {
@@ -5964,6 +5992,19 @@ flip-pair partners. The clipboard is used up.",
              unaffected. Session only. Editor only. Not a document edit.",
             closed_schema(&[("lightweight", json!({"type": "boolean"})), ("snapToFramerate", json!({"type": "boolean"}))],
                 &[])),
+        tool("editor_playback_control", "Action: start or pause the editor's real-time preview, or set looping. \
+             Supply the current document revision. For play, give one INX animation name, CAN3 sceneGuid or Motion3 \
+             name and optionally loop. Pause before changing targets. For pause, omit targets and loop. For loop, \
+             supply only the loop flag in addition to action and expectedRevision. Returns editor state with transport. \
+             Read the playhead from document state. Editor only. Session only.",
+            closed_schema(&[
+                ("action", json!({"type":"string","enum":["play","pause","loop"]})),
+                ("expectedRevision", json!({"type":"integer","minimum":0})),
+                ("animation", json!({"type":"string","minLength":1})),
+                ("sceneGuid", json!({"type":"string","minLength":1})),
+                ("motion3", json!({"type":"string","minLength":1})),
+                ("loop", json!({"type":"boolean"})),
+            ], &["action","expectedRevision"])),
         tool("editor_timeline_zoom_set", "Action: set the Timeline's absolute display multiplier through the same stored value as its \
              Zoom out, slider, Zoom in and hover zoom gesture. Requires a finite number; rounds to the window's f32 and clamps to \
              0.5 through 10. Returns editor state with timeline.zoom reporting the stored value. Retained across animations, \

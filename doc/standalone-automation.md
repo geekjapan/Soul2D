@@ -64,6 +64,14 @@ refusal, stale input, cancelled delivery and literal drafts. The native and remo
 use the same 14 sets of result assertions. The desktop split and recognition runs are recorded
 separately with their [per-Part scores and rendered poses](illustration-quality.md).
 
+Another live turn used the production editor's `editor_playback_control` on a blank INX clip
+named `Walking`. The operator made 18 successful ACP calls including state and history reads.
+The desktop clock moved from frame 0.59 to 26.89 while looping. A second run paused at 39.88245
+and two successive snapshots agreed, including after the loop flag was restored to false. The
+revision stayed at 2 and the history at entry 1 of 1. This checks the clock and control path.
+Run the editor tests matching `playback_control` for scene selection, Motion3 selection, revision
+and target refusals, pausing, resuming, whole frames and stopping at the end of a scene.
+
 ## Repeat the verification
 
 Build the three binaries. Run the scripted checks separately. Use an isolated settings directory and

@@ -15,6 +15,7 @@ every GUI action is covered.
 
 | Operation | Source GUI entry | Agent action | Read result | Status |
 |---|---|---|---|---|
+| Soul2D real-time playback | INX animation, CAN3 scene or Motion3 > Play, Pause and Loop | `editor_playback_control` | Editor state `transport` and the active playhead in document state | Explicit target and revision, shared desktop clock |
 | Soul2D Forms input discard | Live2D source forms > Discard main edits / Reload form / Reload forms | `editor_live2d_forms_discard` | Editor state `live2dFormInputs` / `live2dFormDiscard` | Action-specific retained input and document identity; local reply delivery and original ACP human review; shared native handler and bounded hidden reconstruction; incomplete outcomes retain old-owner flags |
 | Soul2D Motion3 input discard | Live2D Motion3 > Discard point edits / Reload point / Discard bindings / Reload bindings / Reload motion | `editor_motion3_discard` | Editor state `motion3Inputs` / `motion3Discard` | Independent point and bindings scopes; whole reload overlaps both; exact reply and original ACP human review; shared native handlers report partial effects; no Session mutation |
 | Soul2D retained Flip cancellation | Flip Pairing > Cancel / Close window | `editor_flip_pairing_cancel` | Editor state `flipPairingInputs` / `flipPairingCancel` | Exact retained owner/input and current document; shared native disposal after local reply and final UI/Close checks; original ACP human Allow once; independent pending read preserved; opening/authoring/Save remain separate |
@@ -69,7 +70,7 @@ every GUI action is covered.
 | Soul2D Browser clipboard | Command Browser > Run Command > Copy | `editor_command_browser_run_copy` | Clipboard and operation outcome | Captured node selection |
 | Soul2D Browser New | Command Browser > Run Command > New | `editor_command_browser_run_new` | Document or unsaved-work decision | No automatic discard |
 | Soul2D Browser Save | Command Browser > Run Command > Save | `editor_command_browser_run_save` | Document or path prompt | Captured project path |
-| Soul2D close Command Browser | Command Browser > Close window; Escape | `editor_command_browser_set {open:false}` | Editor state `windows.commandBrowser:false` | Shared operation; clears browser payload, native dismissal suppresses same-draw activation/refresh |
+| Soul2D close Command Browser | Command Browser > Close window; Escape | `editor_command_browser_set {open:false}` for direct clients, `editor_command_browser_edit` with close and review for ACP | Editor state `windows.commandBrowser:false` | Shared operation; clears browser payload, native dismissal suppresses same-draw activation/refresh |
 | Soul2D configuration address | View > Open Configuration Folder | `editor_address_dialog {action:"open", target:"configuration"}` | Editor state `windows.addressDialog` | Shared operation; settings parent path, no file manager launch |
 | Soul2D documentation address | Help > Online Documentation | `editor_address_dialog {action:"open", target:"online_documentation"}` | Same dialog state | Shared operation; no browser launch |
 | Soul2DLive documentation address | Help > Soul2DLive Documentation | `editor_address_dialog {action:"open", target:"soul2d_live_documentation"}` | Same dialog state | Shared operation; distinct target and title |
@@ -217,13 +218,28 @@ failed settings-file write.
 read/set/refusal path, unchanged source and document state, and settings persistence across an editor restart.
 Native menu/window parity and ACP approval are separate checks.
 
+## Standalone scope and verification
+
+The [live operating checks](standalone-automation.md) cover all 23 families. The source tables
+retain reference-only operations so that gaps can be reviewed independently of the standalone
+workflows. The historical Cubism lists came from manuals. The retired D entries are pinned to the
+last inventory. Neither list is a test against a running copy of those editors.
+
+Run `python3 -I tools/verify-operation-inventory.py --json` for a per-row list of operations,
+available calls, effects, headless availability, observation routes, and limitations. The default
+check verifies counts, the supported routes and the distinction between an executable operation,
+a reference feature, a menu heading and a human decision. For every executable route inspect the
+original reply and, after writes, confirm a matching document revision, resource, output file or
+terminal operation state as indicated in the [Skill maps](../.cursor/skills/operate-soul2d/families).
+Launch configuration, credentials and permission decisions remain with the person at the editor.
+
 ## Cubism Editor menu bar
 
 Read from the Cubism Editor manual on 2026-10-20 (the manual's menu pages and its shortcut list; the pages also describe 5.3.05 beta1, so this is not a 5.3.04 parity claim). One row per menu entry, 319 rows: ファイル (File) 24, 編集 (Edit) 12, 表示 (View) 30, モデリング (Modeling) 107, アニメーション (Animation) 53, フォームアニメーション (Form Animation) 28, ウィンドウ (Window) 22, ヘルプ (Help) 17, メッシュ編集モード (Mesh edit mode) 26.
 
-Status values: `covered (<command>)` names the Soul2D command that does it; `tracked (<ledger ID>[, #issue])` points at the open obligation in `doc/cubism-feature-ledger.md`; `absent` has neither; `no counterpart (Editor product)` is a function of the Editor as a program (links, licences, display quality). Where a ledger ID exists it is listed even when the row is covered, so the ledger carries the verdict. Clients are expected to combine reads and one action (for example `nodes_list` then `editor_selection_set`); such rows say so.
+`covered` identifies a route for the named task. `bounded` states which part can be done. `tracked` and `absent` identify reference features outside the available workflow. A related tool in these rows does not imply full support. `no counterpart` records product-specific controls and `container` groups child actions. The ledger IDs in [the feature ledger](cubism-feature-ledger.md) track reference comparisons. Historical issue numbers in these tables belong to the earlier project history.
 
-Counts: covered 203, tracked 57, absent 36, no counterpart 23.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 Palettes and tool details follow in the next section; dialogs and the viewport context menus are the slice after. The nijigenerate-derived inventory is pinned to the last D tree below.
 
@@ -278,7 +294,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | Menu entry | Shortcut | Ledger | Soul2D command | Status |
 |---|---|---|---|---|
 | グリッド > グリッドを表示(モデリングビュー) |  | UI06 | editor_grid_set | covered (editor_grid_set) |
-| グリッド > グリッド設定 |  | UI06 | editor_grid_set | covered (editor_grid_set); spacing only, no colour |
+| グリッド > グリッド設定 |  | UI06 | editor_grid_set | covered (editor_grid_set) spacing and RGBA colour |
 | ガイド > ガイドを表示(モデリングビュー) |  | UI05 | editor_guides_set | covered (editor_guides_set) |
 | ガイド > ガイドを表示(アニメーションビュー) |  | UI05 | editor_guides_set | covered (editor_guides_set); one viewport, no per-view guides |
 | ガイド > 中央にガイドを追加 |  | UI05 | editor_guides_set | covered (editor_guides_set) |
@@ -327,7 +343,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | パラメータ > パラメータ設定 |  | PAR03 | parameter_set_axes, parameter_set_defaults, parameter_rename, live2d_parameter_edit | covered (parameter_set_axes) |
 | パラメータ > パラメータグループ設定 |  | UI13 | parameter_group_create, parameter_group_delete, parameter_group_set_color, parameter_move | covered (parameter_group_create) |
 | パラメータ > 四隅のフォームを自動生成 | Ctrl+4 | PAR15 | parameter_synthesize_corners | covered (parameter_synthesize_corners) |
-| パラメータ > 動きの反転 |  | PAR20 | parameter_mirror, parameter_duplicate_flip, parameter_mirrored_autofill, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
+| パラメータ > 動きの反転 |  | PAR20 | parameter_mirror, parameter_duplicate_flip, parameter_mirrored_autofill, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) explicit source and destination cells on CMO3, parameter tools on INX |
 | パラメータ > 顔の動きを自動生成 > 顔のデフォーマを生成 |  | PAR16 | deformer_generate_humanoid | covered (deformer_generate_humanoid); the face is part of the tree |
 | パラメータ > 顔の動きを自動生成 > 顔の動きを生成 |  | PAR16 | deformer_generate_face_turn | covered (deformer_generate_face_turn) |
 | パラメータ > 揺れの動きを自動生成 |  | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
@@ -346,19 +362,19 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | アートメッシュ > すべてのアートメッシュの描画順を変更 |  | REN01 | node_property_set, live2d_form_set | covered (node_property_set); zsort; on CMO3 the Live2D source forms panel sets the stored draw order of one form (Draw order, Apply form settings) |
 | アートメッシュ > アートメッシュの描画順を一括変更 |  | REN01 | binding_multi_edit, live2d_form_set | covered (binding_multi_edit); zSort channel; the stored draw order of one form is set in the Live2D source forms panel (Apply form settings) |
 | アートメッシュ > 当たり判定用アートメッシュを生成 |  | EXP09 |  | absent; hit areas are not generated |
-| アートパス > アートパスの自動生成 > 単一のアートメッシュから自動生成 |  | GEO06 |  | tracked (GEO06, #159) |
-| アートパス > アートパスの自動生成 > 複数のアートメッシュから自動生成 |  | GEO06 |  | tracked (GEO06, #159) |
-| アートパス > 色を反映 |  | GEO08 |  | tracked (GEO08, #159) |
-| アートパス > 不透明度を反映 |  | GEO08 |  | tracked (GEO08, #159) |
-| アートパス > 線幅を反映 |  | GEO08 |  | tracked (GEO08, #159) |
-| アートパス > すべてを反映 |  | GEO08 |  | tracked (GEO08, #159) |
-| アートパス > 線画のアートメッシュに沿わせる |  | GEO07 | live2d_artpath_point_set | tracked (GEO07, #159) |
-| アートパス > 塗りのアートメッシュに沿わせる |  | GEO07 | live2d_artpath_point_set | tracked (GEO07, #159) |
-| アートパス > アートメッシュに沿わせるようにコントロールポイントを追加 |  | GEO07 | live2d_artpath_point_set | tracked (GEO07, #159) |
-| アートパス > すべてのコントロールポイントの中間に点を追加 |  | GEO07 | live2d_artpath_point_set | tracked (GEO07, #159) |
-| アートパス > 選択コントロールポイントの中間に点を追加 |  | GEO07 | live2d_artpath_point_set | tracked (GEO07, #159) |
-| アートパス > アートパスの自動生成ダイアログを開く |  | GEO06 |  | tracked (GEO06, #159) |
-| アートパス > アートパスから変形パスを生成 |  | GEO19 |  | tracked (GEO19, #169) |
+| アートパス > アートパスの自動生成 > 単一のアートメッシュから自動生成 |  | GEO06 | stroke_create, stroke_read | bounded (stroke_create) trace a texture slot to an editable INX stroke and inspect the sampled points |
+| アートパス > アートパスの自動生成 > 複数のアートメッシュから自動生成 |  | GEO06 | stroke_create, stroke_read | bounded (stroke_create) trace each INX slot separately. No combined path from multiple meshes |
+| アートパス > 色を反映 |  | GEO08 | stroke_edit, stroke_read, live2d_artpath_point_set | bounded (stroke_edit) specify point color, opacity or width in an INX stroke. No transfer from a sampled reference form |
+| アートパス > 不透明度を反映 |  | GEO08 | stroke_edit, stroke_read, live2d_artpath_point_set | bounded (stroke_edit) specify point color, opacity or width in an INX stroke. No transfer from a sampled reference form |
+| アートパス > 線幅を反映 |  | GEO08 | stroke_edit, stroke_read, live2d_artpath_point_set | bounded (stroke_edit) specify point color, opacity or width in an INX stroke. No transfer from a sampled reference form |
+| アートパス > すべてを反映 |  | GEO08 | stroke_edit, stroke_read, live2d_artpath_point_set | bounded (stroke_edit) specify point color, opacity or width in an INX stroke. No transfer from a sampled reference form |
+| アートパス > 線画のアートメッシュに沿わせる |  | GEO07 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) trace occupied bands of a slot and refine the points. No live constraint to the mesh |
+| アートパス > 塗りのアートメッシュに沿わせる |  | GEO07 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) trace occupied bands of a slot and refine the points. No live constraint to the mesh |
+| アートパス > アートメッシュに沿わせるようにコントロールポイントを追加 |  | GEO07 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) trace occupied bands of a slot and refine the points. No live constraint to the mesh |
+| アートパス > すべてのコントロールポイントの中間に点を追加 |  | GEO07 | live2d_artpath_point_add, stroke_edit | bounded (live2d_artpath_point_add) insert at an explicit index or replace INX points. Client computes midpoints |
+| アートパス > 選択コントロールポイントの中間に点を追加 |  | GEO07 | live2d_artpath_point_add, stroke_edit | bounded (live2d_artpath_point_add) insert at an explicit index or replace INX points. Client computes midpoints |
+| アートパス > アートパスの自動生成ダイアログを開く |  | GEO06 | stroke_create, stroke_read | bounded (stroke_create) trace a texture slot to an editable INX stroke and inspect the sampled points |
+| アートパス > アートパスから変形パスを生成 |  | GEO19 | stroke_read, deformer_define_vertices | bounded (deformer_define_vertices) supply the stored INX points in path-local space. No automatic controller conversion |
 | アートパス > アートメッシュの変形をアートパスにベイク |  | GEO09 |  | tracked (GEO09, #159) |
 | アートパス > アートパスを接続 |  | GEO07 |  | tracked (GEO07, #159) |
 | アートパス > アートパスを切断 |  | GEO07 |  | tracked (GEO07, #159) |
@@ -366,7 +382,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | アートパス > 追従設定 > すべて解除 |  | GEO09 |  | tracked (GEO09, #159) |
 | アートパス > 追従設定 > 選択コントロールポイントを追従 |  | GEO09 | live2d_artpath_point_set | tracked (GEO09, #159) |
 | アートパス > 追従設定 > 選択コントロールポイントを解除 |  | GEO09 | live2d_artpath_point_set | tracked (GEO09, #159) |
-| アートパス > アートパスのブラシの設定ダイアログを開く |  | GEO08 |  | tracked (GEO08, #159) |
+| アートパス > アートパスのブラシの設定ダイアログを開く |  | GEO08 | stroke_create, stroke_edit, stroke_read | bounded (stroke_edit) per-stroke brush and texture stored in INX |
 | グルー > グルーのオン/オフ切り替え |  | GEO18 | part_set_weld, part_clear_weld | covered (part_set_weld) on INX; CMO3 Glue is read only (#142) |
 | スキニング > スキニング |  | GEO20 |  | tracked (GEO20) |
 | スキニング > 変形パスからスキニング |  | GEO20, GEO19 |  | tracked (GEO20); deformation paths #169 |
@@ -383,18 +399,18 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | フォームの編集 > 元の形状に戻す |  | GEO16, GEO05 | binding_keypoint | covered (binding_keypoint); reset |
 | フォームの編集 > デフォーマの元の形状を更新 |  | GEO16 |  | tracked (GEO16) |
 | フォームの編集 > すべてのデフォーマの元の形状を削除 |  | GEO16 |  | tracked (GEO16) |
-| 一時変形ツール > 拡大・縮小 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 回転 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 自由変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 遠近変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > ゆがみ変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時ワープ変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 列を増やす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 列を減らす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 行を増やす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 行を減らす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時パス変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時変形ツールを解除 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
+| 一時変形ツール > 拡大・縮小 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 回転 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 自由変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 遠近変形 |  | GEO21 | deform_edit | bounded (deform_edit) use perspective with four explicit corners on one deformation key |
+| 一時変形ツール > ゆがみ変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 一時ワープ変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 列を増やす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 列を減らす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 行を増やす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 行を減らす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 一時パス変形 |  | GEO21 | deform_edit, mesh_edit, live2d_form_path_deform | bounded (deform_edit) path_deform at a key, on the rest mesh or directly on a supported source form |
+| 一時変形ツール > 一時変形ツールを解除 |  | GEO21 | undo | bounded (undo) abandon the proposed lattice before committing or undo the committed step |
 | クリッピング > クリッピングマスクを選択 |  | REN02 | node_get, editor_selection_set | covered (editor_selection_set); node_get lists the masks |
 | クリッピング > クリッピングを逆引き |  | REN02 | nodes_list, node_get, editor_selection_set | covered (editor_selection_set); the client searches the mask lists |
 | モデルテンプレート > テンプレートを適用 |  | IO09 | model_template_apply | covered (model_template_apply) |
@@ -474,7 +490,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | パラメータブックマーク > すべてのラベルを隠す |  | ANI09 |  | absent; panel display |
 | パラメータブックマーク > パラメータブックマークの表示設定 |  | ANI09 |  | absent; panel display |
 | マーカーを追加 |  | ANI13 | animation_marker_set | covered (animation_marker_set) |
-| 再生 | Enter | ANI22 | animation_advance, editor_playback_set, animation_reset | covered (animation_advance) |
+| 再生 | Enter | ANI22 | editor_playback_control, animation_advance, editor_playback_set, animation_reset | covered (editor_playback_control) |
 | 編集モードの切り替え | C | ANI07, ANI08 | animation_key_set, animation_lane_set | absent; panel mode, keys and interpolation are edited directly |
 | ファイルを収集 |  | EXP07 | export_collect | covered (export_collect) |
 
@@ -484,18 +500,18 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 |---|---|---|---|---|
 | デフォーマ > 親のデフォーマを選択 | Ctrl+D |  | editor_selection_set, node_get | covered (editor_selection_set); node_get gives the parent |
 | デフォーマ > デフォーマの子要素を選択 | Ctrl+Alt+D |  | editor_selection_set, nodes_list | covered (editor_selection_set) |
-| 一時変形ツール > 拡大・縮小 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 回転 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 自由変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 遠近変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > ゆがみ変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時ワープ変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 列を増やす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 列を減らす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 行を増やす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 行を減らす |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時パス変形 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
-| 一時変形ツール > 一時変形ツールを解除 |  | GEO21 | deform_edit | tracked (GEO21); deform_edit keys a form, nothing is temporary |
+| 一時変形ツール > 拡大・縮小 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 回転 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 自由変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 遠近変形 |  | GEO21 | deform_edit | bounded (deform_edit) use perspective with four explicit corners on one deformation key |
+| 一時変形ツール > ゆがみ変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 一時ワープ変形 |  | GEO21 | deform_edit | bounded (deform_edit) give a warp lattice with transformed points, applied in one undoable key edit |
+| 一時変形ツール > 列を増やす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 列を減らす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 行を増やす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 行を減らす |  | GEO21 | deform_edit | bounded (deform_edit) set rows and columns on the temporary warp request, with matching row-major points |
+| 一時変形ツール > 一時パス変形 |  | GEO21 | deform_edit, mesh_edit, live2d_form_path_deform | bounded (deform_edit) path_deform at a key, on the rest mesh or directly on a supported source form |
+| 一時変形ツール > 一時変形ツールを解除 |  | GEO21 | undo | bounded (undo) abandon the proposed lattice before committing or undo the committed step |
 | クリッピング > クリッピングマスクを選択 |  | REN02 | node_get, editor_selection_set | covered (editor_selection_set); node_get lists the masks |
 | クリッピング > クリッピングを逆引き |  | REN02 | nodes_list, node_get, editor_selection_set | covered (editor_selection_set); the client searches the mask lists |
 | ロック > 選択オブジェクトをロック/解除 | Ctrl+2 | UI12 | node_lock_set | covered (node_lock_set) |
@@ -584,7 +600,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | ストロークによるメッシュ割り(β) > ストロークの確定 | Shift+E |  |  | absent; stroke meshing |
 | サブツール > 矢印選択 | A | GEO02 | mesh_select, editor_tool_set | covered (mesh_select) |
 | サブツール > 投げ縄選択 | L | GEO02 | mesh_select | covered (mesh_select); lasso |
-| サブツール > 変形ブラシ | B | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
+| サブツール > 変形ブラシ | B | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush at one INX deformation key. Line and rectangle have independent falloff rules |
 | サブツール > 頂点の追加 |  | GEO02 | mesh_edit | covered (mesh_edit); Point |
 | サブツール > 頂点の削除 |  | GEO02 | mesh_edit | covered (mesh_edit) |
 | サブツール > 消しゴム |  | GEO02 | mesh_edit | covered (mesh_edit); one call per vertex |
@@ -595,7 +611,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 
 Read from the Cubism Editor manual on 2026-10-20 (the palette pages and the tool-detail page with its tool sub-pages). One row per control, option or context-menu entry, 405 rows: ツール詳細 (Tool detail) 73, インスペクタ (Inspector) 90, パーツパレット (Parts palette) 62, デフォーマパレット (Deformer palette) 25, パラメータパレット (Parameter palette) 61, タイムラインパレット (Timeline palette) 62, シーンパレット (Scene palette) 5, プロジェクトパレット (Project palette) 9, ログパレット (Log palette) 6, パレットの基本操作 (Palette basics) 12. Same status vocabulary as the menu bar above.
 
-Table routing counts on 2026-11-07: covered 258, tracked 56, absent 78, no counterpart 13.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 Dialogs follow below; the viewport context menus are the slice after.
 
@@ -616,11 +632,11 @@ Dialogs follow below; the viewport context menus are the slice after.
 | メッシュの手動編集 > グルーのバインド | GEO18 | part_set_weld | covered (part_set_weld) |
 | メッシュの手動編集 > グルーのバインド解除 | GEO18 | part_clear_weld | covered (part_clear_weld) |
 | メッシュの手動編集 > クリック時の選択範囲 |  |  | absent; pointer option |
-| メッシュの手動編集 > 変形ブラシ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
+| メッシュの手動編集 > 変形ブラシ | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush at one INX deformation key. Line and rectangle have independent falloff rules |
 | メッシュの手動編集 > ブラシ > 重み | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| メッシュの手動編集 > ブラシ > ブラシ形状 | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| メッシュの手動編集 > ブラシ > サイズ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| メッシュの手動編集 > ブラシ > 角度 | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
+| メッシュの手動編集 > ブラシ > ブラシ形状 | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) circle, double threshold, rectangle and line brushes on INX keypoints |
+| メッシュの手動編集 > ブラシ > サイズ | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush radius or rectangular width and height |
+| メッシュの手動編集 > ブラシ > 角度 | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) line brush angle in radians |
 | メッシュの手動編集 > ブラシ > 硬さ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
 | メッシュの手動編集 > 消しゴム | GEO02 | mesh_edit | covered (mesh_edit); one call per vertex |
 | メッシュの手動編集 > 消しゴム > サイズ | GEO02 |  | absent; pointer option |
@@ -635,23 +651,23 @@ Dialogs follow below; the viewport context menus are the slice after.
 | メッシュの手動編集 > メッシュ割り設定 > メッシュ幅の頂点数 |  |  | absent; stroke meshing |
 | メッシュの手動編集 > メッシュ割り設定 > メッシュを反転 |  |  | absent; stroke meshing |
 | メッシュの手動編集 > メッシュ割り設定 > 既存のメッシュを維持する |  |  | absent; stroke meshing |
-| 変形パスツール > コントロールポイントの追加 | GEO19 |  | tracked (GEO19, #169); the INX PathDeformer is another construct |
-| 変形パスツール > コントロールポイントを削除 | GEO19 |  | tracked (GEO19, #169); the INX PathDeformer is another construct |
-| 変形パスツール > パスの削除 | GEO19 |  | tracked (GEO19, #169); the INX PathDeformer is another construct |
-| 変形パスツール > 折れ線 | GEO19 |  | tracked (GEO19, #169); the INX PathDeformer is another construct |
+| 変形パスツール > コントロールポイントの追加 | GEO19 | deformer_define_vertices | bounded (deformer_define_vertices) replace the INX PathDeformer vertex list to add or remove handles |
+| 変形パスツール > コントロールポイントを削除 | GEO19 | deformer_define_vertices | bounded (deformer_define_vertices) replace the INX PathDeformer vertex list to add or remove handles |
+| 変形パスツール > パスの削除 | GEO19 | node_move, node_delete | bounded (node_delete) move children to a suitable parent first. Removing an INX path also removes its influence |
+| 変形パスツール > 折れ線 | GEO19 | deformer_set, deformer_define_vertices | bounded (deformer_define_vertices) control vertices and supported INX curve types. No Cubism polyline flag |
 | 変形パスツール > 現在の編集レベルにある変形パスを削除 | GEO19 |  | tracked (GEO19, #169); the INX PathDeformer is another construct |
-| ブラシ選択ツール・変形ブラシツール > 変形ブラシ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| ブラシ選択ツール・変形ブラシツール > 膨張ブラシ | GEO24 |  | tracked (GEO24) |
+| ブラシ選択ツール・変形ブラシツール > 変形ブラシ | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush at one INX deformation key. Line and rectangle have independent falloff rules |
+| ブラシ選択ツール・変形ブラシツール > 膨張ブラシ | GEO24 | deform_edit | bounded (deform_edit) ordered inflate samples with signed amounts |
 | ブラシ選択ツール・変形ブラシツール > ワープデフォーマの整形ブラシ |  | deformer_bezier_warp | covered (deformer_bezier_warp); whole lattice, no brush |
 | ブラシ選択ツール・変形ブラシツール > 重み | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| ブラシ選択ツール・変形ブラシツール > ブラシ形状 | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| ブラシ選択ツール・変形ブラシツール > サイズ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| ブラシ選択ツール・変形ブラシツール > 角度 | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
+| ブラシ選択ツール・変形ブラシツール > ブラシ形状 | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) circle, double threshold, rectangle and line brushes on INX keypoints |
+| ブラシ選択ツール・変形ブラシツール > サイズ | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush radius or rectangular width and height |
+| ブラシ選択ツール・変形ブラシツール > 角度 | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) line brush angle in radians |
 | ブラシ選択ツール・変形ブラシツール > 硬さ | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
 | ブラシ選択ツール・変形ブラシツール > 重みカラー |  |  | absent; display colour |
-| グルーツール > グルーの重みA：B | GEO18 |  | tracked (GEO18); weights are read only (live2d_authoring_morph_forms) |
-| グルーツール > グルーの重みA | GEO18 |  | tracked (GEO18) |
-| グルーツール > グルーの重みB | GEO18 |  | tracked (GEO18) |
+| グルーツール > グルーの重みA：B | GEO18 | part_set_weld, part_clear_weld | bounded (part_set_weld) set a directional INX weld weight. CMO3 Glue strengths remain read-only |
+| グルーツール > グルーの重みA | GEO18 | part_set_weld, part_clear_weld | bounded (part_set_weld) set a directional INX weld weight. CMO3 Glue strengths remain read-only |
+| グルーツール > グルーの重みB | GEO18 | part_set_weld, part_clear_weld | bounded (part_set_weld) set a directional INX weld weight. CMO3 Glue strengths remain read-only |
 | グルーツール > グルーの吸着 | GEO18 | part_set_weld | covered (part_set_weld) |
 | グルーツール > 重み | GEO18 |  | absent; brush option |
 | グルーツール > ブラシ形状 | GEO18 |  | absent; brush option |
@@ -661,17 +677,17 @@ Dialogs follow below; the viewport context menus are the slice after.
 | グルーツール > 重みカラー | GEO18 |  | absent; display colour |
 | アートパスツール > コントロールポイントの追加 | GEO07 | live2d_artpath_point_add | covered (live2d_artpath_point_add); stored points on CMO3, every keyform |
 | アートパスツール > コントロールポイントの削除 | GEO07 | live2d_artpath_point_delete | covered (live2d_artpath_point_delete); stored points on CMO3, every keyform |
-| アートパスツール > 折れ線 | GEO07 |  | tracked (GEO07, #159) |
+| アートパスツール > 折れ線 | GEO07 | live2d_artpath_point_set, stroke_edit | bounded (live2d_artpath_point_set) set the source corner flag on an editable point or use piecewise INX segments |
 | アートパスツール > コントロールポイントに設定されている不透明度を調整する | GEO08 | live2d_artpath_point_set | covered (live2d_artpath_point_set); stored values on CMO3 |
 | アートパスツール > コントロールポイントに設定されている太さを調整する | GEO08 | live2d_artpath_point_set | covered (live2d_artpath_point_set); stored values on CMO3 |
-| アートパスツール > ストロークでアートパスを作成 | GEO09 |  | tracked (GEO09, #159) |
-| アートパスツール > ストロークでアートパスを編集 | GEO09 |  | tracked (GEO09, #159) |
-| アートパスツール > アートパスの自動生成ダイアログを開く | GEO06 |  | tracked (GEO06, #159) |
+| アートパスツール > ストロークでアートパスを作成 | GEO09 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) ordered points or a texture trace. INX brush strokes support sampled keys |
+| アートパスツール > ストロークでアートパスを編集 | GEO09 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) ordered points or a texture trace. INX brush strokes support sampled keys |
+| アートパスツール > アートパスの自動生成ダイアログを開く | GEO06 | stroke_create, stroke_read | bounded (stroke_create) trace a texture slot to an editable INX stroke and inspect the sampled points |
 | アートパスツール > アートパスを接続 | GEO07 |  | tracked (GEO07, #159) |
 | アートパスツール > アートパスを切断 | GEO07 |  | tracked (GEO07, #159) |
-| アートパスツール > アートパスの自動生成 | GEO06 |  | tracked (GEO06, #159) |
+| アートパスツール > アートパスの自動生成 | GEO06 | stroke_create, stroke_read | bounded (stroke_create) trace a texture slot to an editable INX stroke and inspect the sampled points |
 | アートパスツール > 追従設定 | GEO09 |  | tracked (GEO09, #159) |
-| アートパスツール > デフォルトブラシ設定 | GEO08 |  | tracked (GEO08, #159) |
+| アートパスツール > デフォルトブラシ設定 | GEO08 | stroke_create, stroke_edit, stroke_read | bounded (stroke_edit) per-stroke brush and texture stored in INX |
 | パラメータコントローラ > コントローラの選択・編集 | ANI18 | animation_controller_move | covered (animation_controller_move) |
 | パラメータコントローラ > 単点コントローラの追加 | ANI18 | animation_controller_add | covered (animation_controller_add) |
 | パラメータコントローラ > 方向コントローラの追加 | ANI18 |  | tracked (ANI18) |
@@ -740,9 +756,9 @@ Dialogs follow below; the viewport context menus are the slice after.
 | アートパス > ブラシ | GEO08 | live2d_source_set | covered (Live2D source forms > Brush > Apply source settings; listed GUID choices, current unknown retained; rendering/vendor acceptance separate) |
 | アートパス > コントロールポイント > 線幅0を維持 | GEO08 |  | tracked (GEO08, #159) |
 | アートパス > コントロールポイント > 線幅 | GEO08 | live2d_artpath_point_set | covered (live2d_artpath_point_set) |
-| アートパス > コントロールポイント > 線色 | GEO08 |  | tracked (GEO08, #159) |
+| アートパス > コントロールポイント > 線色 | GEO08 | stroke_edit, stroke_read, live2d_artpath_point_set | bounded (stroke_edit) specify point color, opacity or width in an INX stroke. No transfer from a sampled reference form |
 | アートパス > コントロールポイント > 不透明度 | GEO08 | live2d_artpath_point_set | covered (live2d_artpath_point_set) |
-| アートパス > コントロールポイント > 折れ線 | GEO08 |  | tracked (GEO08, #159) |
+| アートパス > コントロールポイント > 折れ線 | GEO08 | live2d_artpath_point_set, stroke_edit | bounded (live2d_artpath_point_set) set the source corner flag on an editable point or use piecewise INX segments |
 | アートパス > コントロールポイント > 頂点情報 | GEO08 | live2d_authoring_read | covered (live2d_authoring_read) as a read |
 | パーツ > 名前 |  | node_rename, live2d_rename | covered (node_rename) |
 | パーツ > ID |  | live2d_set_id | covered (live2d_set_id) on CMO3; INX nodes have UUIDs |
@@ -760,13 +776,13 @@ Dialogs follow below; the viewport context menus are the slice after.
 | パーツ > (オフスクリーン描画設定時) アルファブレンド |  |  | absent |
 | 変形パス > 線変形の幅 | GEO19 |  | tracked (GEO19, #169) |
 | 変形パス > 線変形の硬さ | GEO19 |  | tracked (GEO19, #169) |
-| 変形パス > 折れ線 | GEO19 |  | tracked (GEO19, #169) |
+| 変形パス > 折れ線 | GEO19 | deformer_set, deformer_define_vertices | bounded (deformer_define_vertices) control vertices and supported INX curve types. No Cubism polyline flag |
 | 変形パス > メイン | GEO19 |  | tracked (GEO19, #169) |
 | 変形パス > サブ | GEO19 |  | tracked (GEO19, #169) |
 | グルー > 名前 | GEO18 | live2d_rename | covered (live2d_rename) |
 | グルー > ID | GEO18 | live2d_set_id | covered (live2d_set_id) |
 | グルー > パーツ | GEO18 | live2d_reparent | covered (live2d_reparent) |
-| グルー > 適用度 | GEO18 |  | tracked (GEO18); read only through live2d_authoring_morph_forms |
+| グルー > 適用度 | GEO18 | part_set_weld, part_clear_weld | bounded (part_set_weld) set a directional INX weld weight. CMO3 Glue strengths remain read-only |
 | その他 > ブレンドシェイプ | PAR21 | binding_weight_limits_set | tracked (PAR21) |
 | その他 > ロック時の挙動 > オブジェクトのロック時にインスペクタをロック |  |  | no counterpart (Editor product) |
 | その他 > アニメーションビュー > シーン | ANI05 | animation_set, live2d_animation_scene_set | covered (animation_set) |
@@ -788,7 +804,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | 上部ツールバー > すべて展開／すべて折りたたみ |  |  | absent; panel state |
 | 上部ツールバー > 選択状態に連動してツリーを開く |  |  | absent; panel state |
 | 上部ツールバー > ドラッグ＆ドロップを禁止 |  |  | absent; panel state |
-| 上部ツールバー > パレットメニュー |  |  | covered (see the palette menu rows) |
+| 上部ツールバー > パレットメニュー |  |  | container group of operations described individually below |
 | 上部ツールバー > 下絵パーツ | UI07 |  | absent |
 | 上部ツールバー > パーツを新規作成 |  | node_create | covered (node_create) |
 | 上部ツールバー > 選択したパーツ／オブジェクトを削除 |  | node_delete | covered (node_delete) |
@@ -887,7 +903,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | パレットメニュー > パラメータグループ設定 | UI13 | parameter_group_create, parameter_move | covered (parameter_group_create) |
 | パレットメニュー > すべてのパラメータ値をデフォルトとして設定 | PAR28 | parameter_set_all_defaults | covered (parameter_set_all_defaults) |
 | パレットメニュー > 四隅のフォームを自動生成 | PAR15 | parameter_synthesize_corners | covered (parameter_synthesize_corners) |
-| パレットメニュー > 動きの反転 | PAR20 | parameter_mirror, parameter_duplicate_flip, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
+| パレットメニュー > 動きの反転 | PAR20 | parameter_mirror, parameter_duplicate_flip, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) explicit source and destination cells on CMO3, parameter tools on INX |
 | パレットメニュー > 顔の動きを自動生成 > 顔のデフォーマを生成 | PAR16 | deformer_generate_humanoid | covered (deformer_generate_humanoid) |
 | パレットメニュー > 顔の動きを自動生成 > 顔の動きを生成 | PAR16 | deformer_generate_face_turn | covered (deformer_generate_face_turn) |
 | パレットメニュー > 揺れの動きを自動生成 | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
@@ -941,11 +957,11 @@ Dialogs follow below; the viewport context menus are the slice after.
 |---|---|---|---|
 | 再生やタイムラインの移動 > 先頭へ戻る | ANI22 | animation_seek | covered (animation_seek) |
 | 再生やタイムラインの移動 > １フレーム戻る | ANI22 | animation_seek | covered (animation_seek) |
-| 再生やタイムラインの移動 > 再生 | ANI22 | animation_advance | covered (animation_advance) |
+| 再生やタイムラインの移動 > 再生 | ANI22 | editor_playback_control, animation_advance | covered (editor_playback_control) |
 | 再生やタイムラインの移動 > １フレーム進む | ANI22 | animation_seek | covered (animation_seek) |
 | 再生やタイムラインの移動 > 末尾に移動 | ANI22 | animation_seek | covered (animation_seek) |
 | 再生やタイムラインの移動 > すべて展開/すべて折りたたみ |  |  | absent; panel state |
-| 再生やタイムラインの移動 > リピート | ANI22 | animation_set | covered (animation_set); loop |
+| 再生やタイムラインの移動 > リピート | ANI22 | editor_playback_control, animation_set | covered (editor_playback_control) for preview, animation_set for stored loop bounds |
 | 再生やタイムラインの移動 > 速度 | ANI22 |  | absent; playback speed |
 | トラックおよびプロパティ > トラック |  | snapshot | covered (snapshot) as a read |
 | トラックおよびプロパティ > トラック > トラックの複製 |  |  | absent |
@@ -964,12 +980,12 @@ Dialogs follow below; the viewport context menus are the slice after.
 | トラックおよびプロパティ > Live2D パーツ表示 | ANI06 | live2d_animation_curve_add, motion3_pose_switch | covered (live2d_animation_curve_add); PartOpacity on CAN3 |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 | ANI04 | animation_image_set, animation_group_set | covered (animation_image_set) |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 座標 | ANI04 | animation_image_set, animation_group_set | covered (animation_image_set) |
-| トラックおよびプロパティ > 配置 ＆ 不透明度 > 倍率X・Y | ANI04 | animation_image_set, animation_group_set | covered (animation_image_set); one scale |
-| トラックおよびプロパティ > 配置 ＆ 不透明度 > 回転(度) | ANI04 |  | absent |
-| トラックおよびプロパティ > 配置 ＆ 不透明度 > 傾き | ANI04 |  | absent |
+| トラックおよびプロパティ > 配置 ＆ 不透明度 > 倍率X・Y | ANI04 | animation_image_set, animation_group_set, live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
+| トラックおよびプロパティ > 配置 ＆ 不透明度 > 回転(度) | ANI04 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
+| トラックおよびプロパティ > 配置 ＆ 不透明度 > 傾き | ANI04 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > アンカーポイント | ANI04 |  | absent |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 不透明度 | ANI04 | animation_image_set, animation_group_set | covered (animation_image_set) |
-| トラックおよびプロパティ > 配置 ＆ 不透明度 > アートパスの幅の倍率 | GEO06 |  | tracked (GEO06, #159) |
+| トラックおよびプロパティ > 配置 ＆ 不透明度 > アートパスの幅の倍率 | GEO06 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > コマ打ち | ANI24 | animation_frame_step | covered (animation_frame_step) |
 | トラックおよびプロパティ > シャイ | ANI10 | animation_shy_set | covered (animation_shy_set) |
 | トラックおよびプロパティ > フリーズ | ANI11 | animation_freeze_set | covered (animation_freeze_set) |
@@ -1009,7 +1025,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | シーン | ANI05 | animation_create, live2d_animation_scene_add | covered (animation_create) |
 | 新規シーンを作成 | ANI05 | animation_create, live2d_animation_scene_add | covered (animation_create) |
 | シーンの複製 | ANI05 |  | absent |
-| シーンの挿入 | ANI05 |  | absent; animations have no order |
+| シーンの挿入 | ANI05 | live2d_animation_scene_add | bounded (live2d_animation_scene_add) create a CAN3 scene at the end. No arbitrary insertion index |
 | シーンを削除 | ANI05 | animation_delete, live2d_animation_scene_delete | covered (animation_delete) |
 
 ### プロジェクトパレット (Project palette)
@@ -1058,9 +1074,9 @@ Dialogs follow below; the viewport context menus are the slice after.
 
 The upstream inventory of #99 section 1 is taken from the earlier development history, which carries the nijigenerate lineage and is not published with this repository: the last tree with the D editor dates from 2026-10-11, and the D editor was removed on 2026-10-12. No network access was used. `doc/rust-module-migration-map.md` records each module's Rust replacement; the rows below point at it and name the current command.
 
-Command registry: the D-era `doc/commands.manifest.json` of that tree listed 378 commands; 148 of them are still in the current manifest under the same id, and the 230 below are not, each with the command that carries its behaviour now (0 unmatched).
+The historical manifest listed 378 commands. Its audit recorded 148 unchanged IDs and 230 retired IDs. The rows below distinguish executable routes, bounded alternatives and missing operations for the retired IDs.
 
-Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counterpart 2. Bounded Quit retains the conditions stated in its row.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 ### Main menu (`widgets/mainmenu.d`)
 
@@ -1087,14 +1103,14 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | File > Export > Image > TGA | FileCommand_ShowExportToTGADialog | export_image | covered (export_image) |
 | File > Export > Video | FileCommand_ShowExportToVideoDialog | export_video_start | covered (export_video_start) |
 | File > Close Project | FileCommand_CloseProject | new | covered (new) |
-| File > Quit | editor_quit | application-lifecycle | bounded non-discarding exit; ACP requires original human consent, successful initiating turn and owned-client release; human Save/Discard remains separate |
+| File > Quit |  | editor_quit | bounded non-discarding exit; ACP requires original human consent, successful initiating turn and owned-client release; human Save/Discard remains separate |
 | Edit > Undo | EditCommand_Undo | undo | covered (undo) |
 | Edit > Redo | EditCommand_Redo | redo | covered (redo) |
 | Edit > Cut | NodeCommand_CutNode | node_cut | covered (node_cut) |
 | Edit > Copy | NodeCommand_CopyNode | node_copy | covered (node_copy) |
 | Edit > Paste | NodeCommand_PasteNode | node_paste | covered (node_paste) |
 | Edit > Settings | EditCommand_ShowSettingsWindow | editor_settings_set | covered (editor_settings_set) |
-| Edit > Command Browser | EditCommand_ShowCommandBrowserWindow | editor_command_browser_set | covered (editor_command_browser_set); visibility; tools/list supplies discovery |
+| Edit > Command Browser | EditCommand_ShowCommandBrowserWindow | editor_command_browser_set, editor_command_browser_read, editor_command_browser_edit | covered (editor_command_browser_set) typed Run routes in the first table |
 | Edit > Style Editor / ImGui Debugger / ImGui Metrics / ImGui Stack Tool |  |  | no counterpart (ImGui debug, egui has none) |
 | View > Default Layout | ViewCommand_SetDefaultLayout | editor_layout_reset | covered (editor_layout_reset) |
 | View > <panel> (14 toggles) | Panel_Toggle_* | editor_panel_set | covered (editor_panel_set) |
@@ -1116,7 +1132,7 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | Panel | Rust replacement | Soul2D command | Status |
 |---|---|---|---|
 | Nodes (`panels/nodes.d`) | editor_ui.rs node tree | nodes_list, node_get, editor_selection_set | covered (nodes_list); camera focus on click and tree collapse not ported |
-| Inspector (`panels/inspector/*`, 14 files) | editor_inspector.rs | node_property_set, node_mask_edit, puppet_meta_set, physics_set, deformer_set | covered (node_property_set); texture slot load/save, welding add UI, colour picker, multi-select, pixel snap not ported |
+| Inspector (`panels/inspector/*`, 14 files) | editor_inspector.rs | node_property_set, node_mask_edit, puppet_meta_set, physics_set, deformer_set, texture_set, texture_export, part_set_weld | bounded (node_property_set) per-node Inspector edits and explicit texture slot and weld operations. Pixel snap remains outside the editor |
 | Parameters (`panels/parameters.d`) | editor_ui.rs Parameters section | parameter_*, binding_*, editor_parameters_set | covered (parameter_set_axes); drag-and-drop grouping and per-node binding tree not ported |
 | Armed Parameters (`panels/armedparam.d`) | editor_ui.rs armed block | editor_armed_set | covered (editor_armed_set) |
 | Timeline (`panels/timeline.d`, `widgets/timeline.d`) | editor_ui.rs timeline section | animation_key_set, animation_lane_set, animation_seek | covered (animation_key_set); resizable lane headers not ported |
@@ -1127,9 +1143,9 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | Viewport (`panels/viewport.d`) | editor_viewport.rs | editor_camera_set, editor_viewport_set, view_screenshot | covered (editor_camera_set) |
 | History (`panels/actionhistory.d`) | editor_ui.rs history section | history_summary, history_goto, history_clear | covered (history_goto) |
 | Logger (`panels/logger.d`) | none |  | no counterpart (empty D module) |
-| Shell (`panels/shell/*`) | editor_controller.rs |  | absent; the D shell ran commands by name, MCP tools replace it |
-| Agent (`panels/agent.d`) | editor_agent.rs, acp.rs |  | covered (ACP client in editor_agent.rs); auto-start and raw log not ported, no real agent run |
-| Rust core / Motion3 (`panels/rustcore*.d`) | editor_shell.rs, editor_motion3.rs | motion3_* | covered (motion3_import) |
+| Shell (`panels/shell/*`) | editor_controller.rs | editor_command_browser_read, editor_command_browser_edit | bounded (editor_command_browser_read) discover and prepare named tools in the Browser and call them under their original effect |
+| Agent (`panels/agent.d`) | editor_agent.rs, acp.rs | editor_coding_agent_set, editor_coding_agent_start, editor_coding_agent_new_session, editor_coding_agent_prompt_set, editor_coding_agent_send, editor_coding_agent_cancel, editor_coding_agent_stop | bounded (editor_coding_agent_start) seven lifecycle controls. Permission decisions and launch secrets belong to the user. No automatic launch or raw log disclosure |
+| Rust core / Motion3 (`panels/rustcore*.d`) | editor_shell.rs, editor_motion3.rs | motion3_import, motion3_list, motion3_read, motion3_point_set, motion3_export | covered (motion3_import) |
 
 ### Viewport tools (`viewport/**`)
 
@@ -1142,7 +1158,7 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | Vertex: Select / Lasso (`select.d`, `lasso.d`) | VertexToolMode_LassoSelection | mesh_select | covered (mesh_select) |
 | Vertex: Brush (`brush.d`, `brushes/*`) | VertexToolMode_Brush | deform_edit | covered (deform_edit); brush shapes are editor state |
 | Vertex: Bezier deform (`bezierdeform.d`) | VertexToolMode_BezierDeform, VertexToolMode_AltBezierDeform | deformer_bezier_warp | covered (deformer_bezier_warp) |
-| Vertex: One-time deform (`onetimedeform.d`) | VertexToolMode_AltGridDeform |  | absent; not ported (migration map) |
+| Vertex: One-time deform (`onetimedeform.d`) | VertexToolMode_AltGridDeform | deform_edit, mesh_edit | bounded (deform_edit) warp or perspective on a key. Use mesh_edit for a rest mesh path deformation |
 | Vertex: Path deform (`pathdeform.d`) | VertexToolMode_PathDeform | deformer_define_vertices | covered (deformer_define_vertices) |
 | Model: deform mode (`model/deform.d`) |  | deform_edit, binding_set_deform | covered (deform_edit) |
 | Model: depth-bone overlay (`model/depthboneoverlay.d`) |  | rig_overlay, rig_pick_bone, rig_drag_bone | covered (rig_overlay); overlay in model view not ported |
@@ -1156,8 +1172,8 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 
 | Fields | Soul2D command | Status |
 |---|---|---|
-| Node: Transform (Translation, Rotation, Scale), Sorting, Lock to Root Node, Pin origin to parent mesh, Snap to Pixel | node_transform, node_property_set | covered (node_property_set); pixel snap not ported |
-| Drawable: Texture Offset |  | absent; not ported |
+| Node: Transform (Translation, Rotation, Scale), Sorting, Lock to Root Node, Pin origin to parent mesh, Snap to Pixel | node_transform, node_property_set | bounded (node_property_set) transforms, sorting, lock and pin. No pixel snap |
+| Drawable: Texture Offset | node_property_set, node_get | covered (node_property_set) set the mesh origin pair and read mesh.origin |
 | Part: Textures (Load from File, Save to File, Remove), Mode (blend modes), Masks (Mask, Dodge, Inverse, Add, Delete), Clip to Lower, Slice from Lower, Make Emissive, Resize automatically | texture_set, Inspector_Apply_PartBlendingMode, node_mask_edit, Inspector_Apply_PartAutoResizedMesh, Inspector_Apply_PartEmissionStrength | covered (node_mask_edit); texture slot load/save UI not ported |
 | Composite: Mode, Masks, Textures, Propagate MeshGroup | Inspector_Apply_CompositeBlendingMode, node_mask_edit | covered (Inspector_Apply_CompositeBlendingMode) |
 | GridDeformer: Grid Information, Dynamic Deformation, Depth Bone Sources (Weight, Depth Offset, Depth Scale, Rotation), Influence Rule, Preview | deformer_set, rig_set_source_settings, rig_set_influence_rule, rig_preview_influence | covered (deformer_set) |
@@ -1261,9 +1277,9 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | GroupCommand_CreateParamGroup | parameter_group_create, parameter_group_delete, parameter_group_set_color, parameter_move | covered (parameter_group_create) |
 | GroupCommand_DeleteParamGroup | parameter_group_create, parameter_group_delete, parameter_group_set_color, parameter_move | covered (parameter_group_create) |
 | GroupCommand_MoveParameter | parameter_group_create, parameter_group_delete, parameter_group_set_color, parameter_move | covered (parameter_group_create) |
-| Inspector_Apply_OffsetX | node_property_set | absent; pixel snap and texture offset are not ported (migration map) |
-| Inspector_Apply_OffsetY | node_property_set | absent; pixel snap and texture offset are not ported (migration map) |
-| Inspector_Apply_PixelSnap | node_property_set | absent; pixel snap and texture offset are not ported (migration map) |
+| Inspector_Apply_OffsetX | node_property_set, node_get | covered (node_property_set) set the mesh origin pair and read mesh.origin |
+| Inspector_Apply_OffsetY | node_property_set, node_get | covered (node_property_set) set the mesh origin pair and read mesh.origin |
+| Inspector_Apply_PixelSnap |  | absent pixel snapping is not a node property |
 | Inspector_Apply_ToggleGridDeformDynamic | deformer_set, physics_set, node_property_set | covered (deformer_set); the toggle is a set with the other value |
 | Inspector_Apply_ToggleLockToRoot | node_property_set | covered (node_property_set) |
 | Inspector_Apply_ToggleMeshGroupDynamic | deformer_set, physics_set, node_property_set | covered (deformer_set); the toggle is a set with the other value |
@@ -1272,12 +1288,12 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | Inspector_Apply_TogglePathDeformDynamic | deformer_set, physics_set, node_property_set | covered (deformer_set); the toggle is a set with the other value |
 | Inspector_Apply_TogglePathDeformPhysicsEnabled | deformer_set, physics_set, node_property_set | covered (deformer_set); the toggle is a set with the other value |
 | Inspector_Apply_TogglePinToMesh | node_property_set | covered (node_property_set) |
-| Inspector_Apply_TogglePixelSnap | node_property_set | absent; pixel snap and texture offset are not ported (migration map) |
+| Inspector_Apply_TogglePixelSnap |  | absent pixel snapping is not a node property |
 | Inspector_Apply_ToggleSimplePhysicsLocalOnly | deformer_set, physics_set, node_property_set | covered (deformer_set); the toggle is a set with the other value |
 | ModelCommand_SetDeformBinding | binding_set_deform | covered (binding_set_deform) |
 | NodeCommand_CentralizeNode |  | absent; Recalculate origin is not ported (migration map) |
 | NodeCommand_InsertNode | node_insert | covered (node_insert) |
-| NodeCommand_ReloadNode |  | absent; reload from the texture file |
+| NodeCommand_ReloadNode | texture_set, texture_get | bounded (texture_set) supply a slot and an explicit path. Shared slots affect all users. No implicit source-file lookup |
 | NodeCommand_VertexMode | editor_tool_set, mesh_edit | covered (mesh_edit) |
 | NodeMaskCommand_AddMask | node_mask_edit | covered (node_mask_edit) |
 | NodeMaskCommand_ChangeMaskMode | node_mask_edit | covered (node_mask_edit) |
@@ -1297,11 +1313,11 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | NodeWeldingCommand_AddWelding | part_set_weld, part_clear_weld | covered (part_set_weld) |
 | NodeWeldingCommand_ChangeWeldingWeight | part_set_weld, part_clear_weld | covered (part_set_weld) |
 | NodeWeldingCommand_RemoveWelding | part_set_weld, part_clear_weld | covered (part_set_weld) |
-| Node_Insert_DepthBone | node_insert, node_create | absent; Mask, SimplePhysics and rig insert are not ported (migration map) |
-| Node_Insert_DepthRigRoot | node_insert, node_create | absent; Mask, SimplePhysics and rig insert are not ported (migration map) |
-| Node_Insert_Mask | node_insert, node_create | absent; Mask, SimplePhysics and rig insert are not ported (migration map) |
-| Node_Insert_SimplePhysics | node_insert, node_create | absent; Mask, SimplePhysics and rig insert are not ported (migration map) |
-| PaletteCommand_ListCommand | editor_command_browser_set, tools/list | covered (editor_command_browser_set); visibility and existing tool discovery |
+| Node_Insert_DepthBone | node_create | bounded (node_create) create DepthBone. Inserting this class above an existing child is unsupported |
+| Node_Insert_DepthRigRoot | node_create | bounded (node_create) create DepthRigRoot. Inserting this class above an existing child is unsupported |
+| Node_Insert_Mask | node_create | bounded (node_create) create Mask. Inserting this class above an existing child is unsupported |
+| Node_Insert_SimplePhysics | node_create | bounded (node_create) create SimplePhysics. Inserting this class above an existing child is unsupported |
+| PaletteCommand_ListCommand | editor_command_browser_set, editor_command_browser_read | covered (editor_command_browser_read) catalogue and selection |
 | Panel_Toggle_Agent | editor_panel_set | covered (editor_panel_set) |
 | Panel_Toggle_Animation_List | editor_panel_set | covered (editor_panel_set) |
 | Panel_Toggle_Armed_Parameters | editor_panel_set | covered (editor_panel_set) |
@@ -1393,12 +1409,12 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 | ViewportCommand_AutoAddFlipPairs | extdata_get, extdata_set, nodes_list | covered (extdata_set); the name-pattern matching is the flip-pair window's Pair button, not a tool: the caller pairs names read with nodes_list and stores the list |
 | ViewportCommand_FitViewportToModel | editor_camera_fit, editor_camera_set | covered (editor_camera_fit) |
 | ViewportCommand_ListFlipPairs | extdata_get | covered (extdata_get); key `com.inochi2d.creator.FlipConfig`, base64 of a JSON array of {uuid1, uuid2} |
-| ViewportCommand_OpenAutomeshBatching | automesh_generate | absent; automesh batching UI is not ported (migration map) |
+| ViewportCommand_OpenAutomeshBatching | automesh_generate | bounded (automesh_generate) one Part per call with independent history entries. No batching dialog |
 | ViewportCommand_OpenFlipPairWindow | extdata_get, extdata_set | covered (extdata_get) as a read; the window itself is editor state |
 | ViewportCommand_RemoveFlipPair | extdata_get, extdata_set | covered (extdata_set); the caller drops the pair and stores the rest (base64 null removes the key) |
 | ViewportCommand_ResetViewportPosition | editor_camera_fit, editor_camera_set | covered (editor_camera_fit) |
 | ViewportCommand_ResetViewportZoom | editor_camera_fit, editor_camera_set | covered (editor_camera_fit) |
-| ViewportCommand_ToggleMirrorView | editor_viewport_set | absent |
+| ViewportCommand_ToggleMirrorView | editor_camera_set | covered (editor_camera_set) set mirror and read camera.mirror |
 | ViewportCommand_ToggleOnionSlice | editor_onion_set | covered (editor_onion_set) |
 | ViewportCommand_TogglePhysics | editor_physics_preview_set | covered (editor_physics_preview_set) |
 | ViewportCommand_TogglePostProcess |  | absent; post-processing toggle is not ported (migration map) |
@@ -1407,7 +1423,7 @@ Table routing counts on 2026-11-07: covered 294, bounded 1, absent 19, no counte
 
 Read from the Cubism Editor manual on 2026-10-20, the pages that describe the dialogs reached from the menus and palettes above (eighteen pages; the manual has no page for the model statistics, canvas settings, draw-order batch or linked-parameter check dialogs, and the grid page names its two settings in a sentence only). One row per field, option or button, 339 rows: 環境設定 (Preferences) 54, デフォーマの自動生成 (Automatic deformer generation) 7, 揺れの動きを自動生成 (Automatic sway) 24, 顔の動きを自動生成 (Automatic face movement) 14, 3D回転表現の適用 (3D rotation expression) 11, マルチキー編集 (Multi-key edit) 18, まばたき・リップシンク設定 (Blink and lip sync) 3, 物理演算設定 (Physics settings) 50, テクスチャアトラス編集 (Texture atlas edit) 66, 動きの反転 (Motion reflection) 6, フォームの特殊な貼り付けオプション (Special form paste) 16, 四隅のフォームを自動生成 (Corner forms) 10, ブレンドシェイプの重みの制限設定 (Blend shape weight limits) 27, オニオンスキン設定 (Onion skin) 3, グリッド設定 (Grid) 2, ガイド設定 (Guides) 11, ワークスペース設定 (Workspace settings) 7, キーフォーム編集 (Keyform edit) 10. Same status vocabulary as above.
 
-Counts: covered 210, tracked 24, absent 93, no counterpart 12.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 The animation-side dialogs follow in the next section.
 
@@ -1632,7 +1648,7 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 | ヘルプ > 物理演算設定について |  |  | no counterpart (Editor product) |
 | 再生バー > プレイリスト選択 | PHY01 | animation_playlist_seek | covered (animation_playlist_seek) |
 | 再生バー > シーン選択 | PHY01 | animation_seek | covered (animation_seek) |
-| 再生バー > 再生 | PHY01 | animation_advance | covered (animation_advance) |
+| 再生バー > 再生 | PHY01 | editor_playback_control, editor_physics_preview_set, animation_advance | bounded (editor_playback_control) for preview with supported physics |
 | 再生バー > リピート | PHY01 | animation_set | covered (animation_set); loop |
 | 再生バー > 連続再生 | PHY01 | animation_playlist_seek | covered (animation_playlist_seek) |
 | 再生バー > シャッフル再生 | PHY01 |  | absent |
@@ -1668,7 +1684,7 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 | 新規テクスチャ設定 > 自動レイアウトを実行 | IO04 | atlas_pack | covered (atlas_pack) |
 | 新規テクスチャ設定 > OK | IO04 | atlas_build | covered (atlas_build) |
 | 新規テクスチャ設定 > Cancel |  |  | no counterpart (Editor product) |
-| テクスチャアトラス編集 > メニュー | IO04 |  | covered (see the menu rows) |
+| テクスチャアトラス編集 > メニュー | IO04 |  | container group of operations described individually below |
 | テクスチャアトラス編集 > テクスチャ詳細 | IO04 | atlas_layout_set | covered (atlas_layout_set); x, y, scale |
 | テクスチャアトラス編集 > テクスチャ詳細 > 角度と倍率をロック | IO04 |  | absent; dialog state |
 | テクスチャアトラス編集 > 配置の検証 | IO04 | atlas_build | covered (atlas_build); the plan reports overlaps |
@@ -1729,12 +1745,12 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 
 | Field | Ledger | Soul2D command | Status |
 |---|---|---|---|
-| 反転設定 > 基本機能 > 水平方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
-| 反転設定 > 基本機能 > 垂直方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
-| 反転設定 > OK | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
-| 反転設定 > 反転する軸の設定 > キャンバスの中心を使用 | PAR20 | parameter_mirror, live2d_form_reflect_motion | space center for root and deformer-local keys |
-| 反転設定 > 反転する軸の設定 > ガイドを使用 | PAR20 | live2d_form_reflect_motion | numeric guide in stored coordinates |
-| 反転設定 > 反転する軸の設定 > 回転デフォーマの中心点を使用 | PAR20 | live2d_form_reflect_motion | shared parent space |
+| 反転設定 > 基本機能 > 水平方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > 基本機能 > 垂直方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > OK | PAR20 | parameter_mirror, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > 反転する軸の設定 > キャンバスの中心を使用 | PAR20 | parameter_mirror, live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) space center for root and deformer-local keys |
+| 反転設定 > 反転する軸の設定 > ガイドを使用 | PAR20 | live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) numeric guide in stored coordinates |
+| 反転設定 > 反転する軸の設定 > 回転デフォーマの中心点を使用 | PAR20 | live2d_form_reflect_motion | bounded (live2d_form_reflect_motion) shared parent space |
 
 ### フォームの特殊な貼り付けオプション (Special form paste)
 
@@ -1866,7 +1882,7 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 
 The original source audit was taken on 2026-10-20. The table includes menu entries and related Texture Viewer controls, with their dispatch and tool routes. `covered` means the entry ends in a Session or editor operation that an MCP tool also reaches; `GUI-only` names an entry that does not, which is the list #99 section 2 asks for. Host file dialogs only supply a path; the operation is the same as the tool's. Shared routes do not establish equivalence of every GUI field, dialog or ACP lifecycle operation.
 
-Table routing counts on 2026-11-08: 66 rows, with 53 marked `covered`, one bounded Quit, two tracked partial Flip routes and ten GUI-only retained Flip controls. ACP Quit uses exact human lifecycle consent, identified local reply output, the initiating uncancelled successful turn, owned-client release and a fresh full safety check. Human Save/Discard remains a separate native flow. Shared routes do not establish complete dialog, lifecycle or vendor parity.
+Command Browser and Flip details appear in the first table. ACP Quit requires lifecycle consent, delivery of its own reply, success of the initiating turn and release of its owned client. The user decides whether to save or discard unsaved work.
 
 | Menu entry | Dispatch | Session operation / tool | Status |
 |---|---|---|---|
@@ -1896,7 +1912,7 @@ Table routing counts on 2026-11-08: 66 rows, with 53 marked `covered`, one bound
 | Edit > Copy | MenuAction::Command(NodeCommand.CopyNode) | node_copy | covered (node_copy) |
 | Edit > Paste | MenuAction::Command(NodeCommand.PasteNode) | node_paste | covered (node_paste) |
 | Edit > Settings | MenuAction::Command(EditCommand.ShowSettingsWindow), Settings window | editor_settings_get, editor_settings_set, editor_shortcut_set | covered (editor_settings_set; the Shortcuts pane through editor_shortcut_set) |
-| Edit > Command Browser | MenuAction::Command(EditCommand.ShowCommandBrowserWindow), shared editor operation | editor_command_browser_set | covered (editor_command_browser_set); visibility only; tools/list and tools/call retain discovery/execution, browser input/result read/set are separate |
+| Edit > Command Browser | MenuAction::Command(EditCommand.ShowCommandBrowserWindow), shared editor operation | editor_command_browser_set, editor_command_browser_read, editor_command_browser_edit | covered (editor_command_browser_set) inspect and edit the retained Browser. Typed Run actions are mapped above |
 | View > Open Configuration Folder | MenuAction::Address(Configuration), address dialog | editor_address_dialog | covered (editor_address_dialog) |
 | View > Save Screenshot... | MenuAction::Prompt(Screenshot), host file dialog | view_screenshot, ViewCommand_SaveScreenshot | covered (view_screenshot) |
 | View > Save Snapshot as Guide Image | MenuAction::Tool(sketch.snapshot) | sketch_snapshot | covered (sketch_snapshot) |
@@ -1942,7 +1958,7 @@ Table routing counts on 2026-11-08: 66 rows, with 53 marked `covered`, one bound
 
 Read from the Cubism Editor manual on 2026-10-20, fifteen pages of the Animation workspace and the export dialogs (scene management, fade, parameter controller, image sequence track, collect files, parameter bookmarks, track trajectories, loop editing support, animation templates, random pose, lightweight playback, image and video export, runtime data export). The fade overview page describes no dialog. One row per field, option, button or menu entry, 246 rows: シーンの管理と設定 (Scenes) 39, フェード (Fade) 9, パラメータコントローラ (Parameter controller) 38, 連番画像トラック (Image sequence track) 8, ファイルを収集 (Collect files) 2, パラメータブックマーク (Parameter bookmarks) 36, トラックの軌道設定 (Track trajectories) 9, ループ編集補助 (Loop editing support) 3, アニメーションテンプレート (Animation templates) 8, ランダムポーズ設定 (Random pose) 5, 軽量再生 (Lightweight playback) 2, 画像・動画書き出し (Image and video export) 46, 組み込み用データ (Runtime data export) 41. Same status vocabulary as above.
 
-Counts: covered 160, tracked 1, absent 78, no counterpart 7.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 The view area, toolbar and view features follow in the next section.
 
@@ -1956,7 +1972,7 @@ The view area, toolbar and view features follow in the next section.
 | シーンパレット > 選択しているシーンの削除 | ANI05 | animation_delete, live2d_animation_scene_delete | covered (animation_delete); undoable |
 | シーンパレット > 一覧の表示項目: シーン名、長さ、タグ | ANI05 | snapshot, live2d_animation_list | covered (live2d_animation_list) as a read |
 | インスペクタ > シーンの設定 > シーン名 | ANI05 | animation_rename, live2d_animation_scene_set | covered (animation_rename) |
-| インスペクタ > シーンの設定 > タグ | ANI05 |  | absent |
+| インスペクタ > シーンの設定 > タグ | ANI05 | live2d_animation_scene_set | covered (live2d_animation_scene_set) tag on a supported CAN3 scene |
 | インスペクタ > シーンの設定 > ファイル名 | ANI05 | live2d_animation_list | covered (live2d_animation_list) as a read |
 | インスペクタ > シーンの設定 > サイズ(幅) | ANI05 |  | absent; INX animations have no canvas |
 | インスペクタ > シーンの設定 > サイズ(高さ) | ANI05 |  | absent; INX animations have no canvas |
@@ -2261,7 +2277,7 @@ The view area, toolbar and view features follow in the next section.
 
 Read from the Cubism Editor manual on 2026-10-20 (the view area page with its tab, display-toggle, snapshot, recording, random-pose, draw-order-slider, view-control, basic-operation and right-click entries; the toolbar page; the Solo, snapshot and multi-view pages). The manual has no separate context-menu page; the right-click entries are the ones the view area page names. 103 rows: ビューエリア (View area) 63, ツールバー (Toolbar) 23, Solo 10, スナップショット (Snapshot) 3, マルチビュー (Multi-view) 4.
 
-Counts: covered 74, tracked 4, absent 22, no counterpart 3.
+Current counts are generated from the rows by `tools/verify-operation-inventory.py`.
 
 ### ビューエリア (View area)
 
@@ -2351,10 +2367,10 @@ Counts: covered 74, tracked 4, absent 22, no counterpart 3.
 | モデリングワークスペース > 矢印ツール |  | editor_tool_set, editor_selection_set | covered (editor_tool_set) |
 | モデリングワークスペース > 投げ縄選択ツール |  | mesh_select, editor_selection_set | covered (mesh_select); vertices |
 | モデリングワークスペース > ブラシ選択ツール | GEO22, GEO23, GEO24 |  | tracked (GEO22, GEO23, GEO24) |
-| モデリングワークスペース > 変形パスツール | GEO19 |  | tracked (GEO19, #169) |
-| モデリングワークスペース > 変形ブラシツール | GEO22, GEO23, GEO24 | deform_edit | tracked (GEO22, GEO23, GEO24); deform_edit moves vertices |
+| モデリングワークスペース > 変形パスツール | GEO19 | node_insert, deformer_define_vertices, live2d_form_path_deform, mesh_edit | bounded (live2d_form_path_deform) direct ArtMesh or Warp key edit, or use a reusable INX PathDeformer |
+| モデリングワークスペース > 変形ブラシツール | GEO22, GEO23, GEO24 | deform_edit | bounded (deform_edit) brush at one INX deformation key. Line and rectangle have independent falloff rules |
 | モデリングワークスペース > グルーツール | GEO18 | part_set_weld | covered (part_set_weld) |
-| モデリングワークスペース > アートパスツール | GEO06, GEO07, GEO08, GEO09 | live2d_artpath_point_set | tracked (GEO07, #159) |
+| モデリングワークスペース > アートパスツール | GEO06, GEO07, GEO08, GEO09 | stroke_create, stroke_edit, stroke_read | bounded (stroke_create) ordered points or a texture trace. INX brush strokes support sampled keys |
 | アニメーションワークスペース > 選択・編集ツール | ANI18 | animation_controller_move | covered (animation_controller_move) |
 | アニメーションワークスペース > パラメータコントローラツール | ANI18 | animation_controller_add, animation_controller_delete | covered (animation_controller_add) |
 | フォームアニメーションワークスペース > モデリングワークスペースと同じツール | ANI19 | animation_form_key | covered (animation_form_key); edits are keyed per frame |
@@ -2394,9 +2410,9 @@ Counts: covered 74, tracked 4, absent 22, no counterpart 3.
 
 ## Soul2D editor panels (`rust/src/editor_ui.rs`)
 
-The original source audit on 2026-10-20 recorded 118 distinct control labels in `editor_ui.rs` (buttons, check boxes, selectable labels, menu buttons and collapsing headers). The table has since gained rows as controls were mapped; 118 is not a fresh count of current widget labels. `covered` identifies a shared operation/tool route, and `GUI-only` identifies a remaining native-control group. Routing does not establish equivalence of every field, dialog or ACP workflow.
+The source audit on 2026-10-20 recorded 118 control labels in `editor_ui.rs`. Today's rows describe operations and panels. They include lifecycle outcomes and separate permission and configuration choices reserved to the person at the editor.
 
-Table counts on 2026-11-07: 27 rows, comprising 19 marked `covered`, seven bounded Coding agent lifecycle rows and one `GUI-only` remainder. Each lifecycle row states its own admission, reply-delivery or ownership conditions; those rows are not unconditional parity claims.
+For lifecycle controls, check the identified reply and the final operation state. A successful admission can still be followed by a stale-input or delivery failure.
 
 | Panel | Controls | Session operation / tool | Status |
 |---|---|---|---|
@@ -2406,7 +2422,7 @@ Table counts on 2026-11-07: 27 rows, comprising 19 marked `covered`, seven bound
 | Parameters panel, flip and mirror menus | Edit ▾ (Flip X / Flip Y / Mirror / Mirrored Autofill / Set from mirror / Duplicate and Horizontal Flip / Paste and Horizontal Flip / Split... / Link) | parameter_flip, parameter_mirror, parameter_mirrored_autofill, parameter_duplicate_flip, parameter_paste, parameter_split, parameter_link | covered (parameter_flip) |
 | Node tree | Add, Insert, Convert To..., Move, Paste, Split... | node_create, node_insert, node_convert, node_move, node_paste, split_open | covered (node_create) |
 | Node tree, visibility and lock columns | eye and lock toggles, Welcome's Open / Import | node_visibility_set, node_lock_set | covered (node_visibility_set) |
-| Animation controls | Create animation, Delete animation, Rename animation, Apply animation settings, Play, Pause, Seek, Next frame, Previous frame, Reset preview, Lock playback to animation framerate | animation_create, animation_delete, animation_rename, animation_set, animation_advance, animation_seek, animation_reset, editor_playback_set | covered (animation_create) |
+| Animation controls | Create animation, Delete animation, Rename animation, Apply animation settings, Play, Pause, Seek, Next frame, Previous frame, Reset preview, Lock playback to animation framerate | animation_create, animation_delete, animation_rename, animation_set, animation_advance, animation_seek, animation_reset, editor_playback_control, editor_playback_set | covered (animation_create) |
 | Timeline | Keyframe, Add, Delete key, Apply key value, Apply key tension, Set marker, Move marker, Lock marker, Delete marker, Shy, Shy marks, Freeze, Freeze marks, Bookmarks, Keep as label | animation_key_add, animation_key_delete, animation_key_set, animation_lane_set, animation_marker_set, animation_marker_delete, animation_shy_set, animation_freeze_set, animation_bookmark_set | covered (animation_key_add) |
 | Timeline, images and physics | Image sequences and timing, Remap form timing, Bake physics, Bake target tracking, Delete all controllers | animation_image_sequence, animation_image_time, animation_form_time, animation_physics_bake, animation_controller_bake, animation_controller_delete | covered (animation_image_sequence) |
 | Timeline zoom | Zoom out, Timeline zoom slider, Zoom in, hover zoom gesture | editor_timeline_zoom_set; resource://soul2d/editor/state `timeline.zoom` | covered (editor_timeline_zoom_set); absolute app-local multiplier, clamps to 0.5–10; retains native same-draw controls and next-draw gesture geometry, playback and document state; no new fit/reset behavior |
@@ -2426,6 +2442,6 @@ Table counts on 2026-11-07: 27 rows, comprising 19 marked `covered`, seven bound
 | Coding agent > New session | New session | editor_coding_agent_new_session | native stop-before-launch restart after local reply and matching owner/opt-in/raw configuration; original ACP human consent, truthful partial failures and initialize-only result under `codingAgentNewSession`; unsent draft remains |
 | Coding agent > Start | Start | editor_coding_agent_start | native enabled/no-open-client eligibility at admission and execution, exact local reply and owner/opt-in/configuration checks; separate `codingAgentStart` record, shared pending exclusion with New session, initialize only; authenticated ACP self-Start refuses |
 | Coding agent > Send | Send | editor_coding_agent_send | exact existing draft and owner/allocation identity after identified external local reply delivery; native local success may queue session/new, not peer acceptance; latest `codingAgentSend`; ACP self-Send refuses |
-| Coding agent | Coding agent (permission replies and configuration) |  | GUI-only remainder; lifecycle is partially observable through `resource://soul2d/editor/state` under `codingAgent` (seven nonsecret processed-state booleans). Permission replies and configuration remain native controls; ACP tool calls reach the shared Session through the editor's MCP endpoint |
+| Coding agent | Coding agent (permission replies and configuration) |  | human only the local user chooses process, work directory, credentials and permission replies. Lifecycle flags and request outcomes are read separately |
 | Viewport | Zoom in, Zoom out, 1: follows the parents, 2: model coordinates | editor_camera_set, editor_viewport_set | covered (editor_camera_set) |
 | Dialogs | Save As, Keep for later, Add with suffix, Confirm / Cancel deletions, Discard new ... | save, editor_recovery_restore, editor_recovery_keep | covered (editor_recovery_keep); Keep for later dismisses the startup offer only; other confirmations remain host-owned, the operations refuse or apply in one call |

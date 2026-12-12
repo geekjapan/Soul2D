@@ -182,10 +182,13 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "Coding agent > Stop",
     ]),
     ("editor_command_browser_edit", &[
+        "Command Browser > Close window; Escape",
         "Command Browser > Search, select, Arguments, Refresh or Close",
+        "Edit > Command Browser",
     ]),
     ("editor_command_browser_read", &[
         "Command Browser > Search, command list, Arguments and Result",
+        "Edit > Command Browser",
     ]),
     ("editor_command_browser_run_copy", &[
         "Command Browser > Run Command > Copy",
@@ -270,6 +273,10 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("editor_physics_preview_set", &[
         "Viewport toolbar > Enable physics",
+    ]),
+    ("editor_playback_control", &[
+        "Animation controls",
+        "INX animation, CAN3 scene or Motion3 > Play, Pause and Loop",
     ]),
     ("editor_playback_set", &[
         "Animation controls",

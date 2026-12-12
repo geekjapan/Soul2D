@@ -12540,7 +12540,9 @@
       "description": "Edit the retained Browser. Search and arguments take literal text. Select takes the exact visible id. Refresh reloads tools, close discards this owner. Search and selection may replace arguments. Use the current view identity and revision. Each ACP occurrence needs Allow once. After the reply, poll commandBrowserOperation and read the new identity.",
       "effect": "editor-state",
       "guiEntry": [
-        "Command Browser > Search, select, Arguments, Refresh or Close"
+        "Command Browser > Close window; Escape",
+        "Command Browser > Search, select, Arguments, Refresh or Close",
+        "Edit > Command Browser"
       ],
       "headless_ok": false,
       "id": "editor_command_browser_edit",
@@ -12718,7 +12720,8 @@
       "description": "Read one explicit page of catalogue, selection, search, arguments, prepared call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value describes a separate direct tools/call under the original caller's authority. Every ACP page needs its own Allow once. No execution, automatic retry, history or general state disclosure.",
       "effect": "-",
       "guiEntry": [
-        "Command Browser > Search, command list, Arguments and Result"
+        "Command Browser > Search, command list, Arguments and Result",
+        "Edit > Command Browser"
       ],
       "headless_ok": false,
       "id": "editor_command_browser_read",
@@ -13842,6 +13845,57 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Action: start or pause the editor's real-time preview, or set looping. Supply the current document revision. For play, give one INX animation name, CAN3 sceneGuid or Motion3 name and optionally loop. Pause before changing targets. For pause, omit targets and loop. For loop, supply only the loop flag in addition to action and expectedRevision. Returns editor state with transport. Read the playhead from document state. Editor only. Session only.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Animation controls",
+        "INX animation, CAN3 scene or Motion3 > Play, Pause and Loop"
+      ],
+      "headless_ok": false,
+      "id": "editor_playback_control",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "play",
+              "pause",
+              "loop"
+            ],
+            "type": "string"
+          },
+          "animation": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loop": {
+            "type": "boolean"
+          },
+          "motion3": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sceneGuid": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision"
         ],
         "type": "object"
       },

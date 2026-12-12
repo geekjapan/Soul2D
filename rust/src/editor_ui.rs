@@ -1070,6 +1070,9 @@ struct EditorView<'a> {
     physics_groups: &'a mut crate::editor_physics_groups::PhysicsGroups,
     lightweight: &'a mut LightweightPlayback,
     snap_to_framerate: &'a mut bool,
+    looping: &'a mut bool,
+    last_tick: &'a mut Option<Instant>,
+    frame_carry: &'a mut f64,
     timeline_zoom: &'a mut f32,
     /// The Timeline panel's selected keyframe, read by the state resource.
     timeline_selection: &'a mut Option<TimelineSelection>,
@@ -1154,6 +1157,9 @@ macro_rules! editor_view {
             physics_groups: &mut $app.physics_groups,
             lightweight: &mut $app.lightweight,
             snap_to_framerate: &mut $app.snap_to_framerate,
+            looping: &mut $app.looping,
+            last_tick: &mut $app.last_tick,
+            frame_carry: &mut $app.frame_carry,
             timeline_zoom: &mut $app.timeline_zoom,
             timeline_selection: &mut $app.timeline_selection,
             form_read: &mut $app.form_read,
@@ -2112,6 +2118,58 @@ impl EditorView<'_> {
         } else { None }
     }
 
+    fn playback_control(&mut self, controller: &mut EditorController, call: &Value) -> Result<(), String> {
+        if controller.snapshot()["revision"] != call["expectedRevision"] {
+            return Err("playback refused: document revision changed".into());
+        }
+        if call["action"] == "pause" {
+            controller.pause();
+            *self.last_tick = None;
+            return Ok(());
+        }
+        self.refuse_under_a_dialog()?;
+        if call["action"] == "play" {
+            if controller.playing() {
+                return Err("pause the current preview before starting another".into());
+            }
+            self.refuse_over_unapplied_edits()?;
+            if controller.panel_drafts || controller.draft_dirty() || self.motion3.has_draft()
+                || self.retained_document_edits(controller.snapshot())
+            {
+                return Err(DRAFT_BLOCKS_MESSAGE.into());
+            }
+            let response = if let Some(name) = call["animation"].as_str() {
+                controller.play_inx(name, *self.snap_to_framerate)
+            } else if let Some(guid) = call["sceneGuid"].as_str() {
+                controller.play_native(guid)
+            } else {
+                controller.play_motion3(call["motion3"].as_str().ok_or("missing playback target")?)
+            };
+            if response["succeeded"] != true {
+                return Err(response["message"].as_str().unwrap_or("preview failed").to_owned());
+            }
+            if let Some(name) = call["animation"].as_str() {
+                if *self.animation_name != name {
+                    *self.animation_name = name.to_owned();
+                    self.parameters.bookmark = None;
+                }
+                *self.seek_frame = controller.snapshot()["animation"]["frame"].as_f64().unwrap_or(0.0);
+            } else if let Some(guid) = call["sceneGuid"].as_str() {
+                *self.native_scene_guid = guid.to_owned();
+                *self.seek_frame = controller.snapshot()["nativePlayback"]["active"]["frame"].as_f64().unwrap_or(0.0);
+            } else if let Some(name) = call["motion3"].as_str() {
+                self.motion3.follow_playback(name, controller.snapshot());
+            }
+            *self.frame_carry = 0.0;
+            *self.last_tick = Some(Instant::now());
+            *self.preview_dirty = true;
+        }
+        if let Some(enabled) = call["loop"].as_bool() {
+            *self.looping = enabled;
+        }
+        Ok(())
+    }
+
     /// Runs one `editor.*` request (arguments already checked for shape by `mcp.rs`) and answers with the
     /// state after it.
     fn handle(&mut self, controller: &mut EditorController, call: &Value, browser_scope: &mut BrowserDispatchScope) -> Result<Value, String> {
@@ -2302,6 +2360,7 @@ impl EditorView<'_> {
                 self.lightweight.on = call["lightweight"].as_bool().unwrap_or(self.lightweight.on);
                 *self.snap_to_framerate = call["snapToFramerate"].as_bool().unwrap_or(*self.snap_to_framerate);
             }
+            "editor.playback.control" => self.playback_control(controller, call)?,
             "editor.timeline.zoom.set" => {
                 timeline_zoom_set(self.timeline_zoom, call["zoom"].as_f64().unwrap() as f32);
             }
@@ -2792,6 +2851,7 @@ impl EditorView<'_> {
         state["flipPairingOperation"] = self.panel_discards[5].state();
         state["commandBrowserView"] = self.windows.browser_view_state();
         state["commandBrowserOperation"] = self.panel_discards[6].state();
+        state["transport"] = controller.playback_state(*self.looping);
         state
     }
 }
@@ -4437,17 +4497,7 @@ impl EditorApp {
                 .add_enabled(!self.controller.playing(), egui::Button::new("Play"))
                 .clicked()
             {
-                if self.snap_to_framerate {
-                    // Whole steps from a fractional frame would never land on a frame.
-                    let active = &self.controller.snapshot()["animation"];
-                    let frame = active["frame"].as_f64().filter(|frame| {
-                        active["name"].as_str() == Some(self.animation_name.as_str()) && frame.fract() != 0.0
-                    });
-                    if let Some(frame) = frame {
-                        self.command(timeline_seek_request(&self.animation_name, frame.floor()));
-                    }
-                }
-                let response = self.controller.play(&self.animation_name);
+                let response = self.controller.play_inx(&self.animation_name, self.snap_to_framerate);
                 if response["succeeded"].as_bool() == Some(true) {
                     self.frame_carry = 0.0;
                     self.last_tick = Some(Instant::now());
@@ -31930,6 +31980,109 @@ mod editor_state_tests {
         assert!(((diamonds[0].x - previous[0].x) - 82.0 * 16.0 * 0.25).abs() < 0.01,
             "zoom must retain existing loop scroll rather than reset or reanchor it");
         assert_eq!(app.controller.snapshot(), &loop_before);
+    }
+
+    #[test]
+    fn playback_control_checks_the_target_revision_and_clock_before_changing_the_editor() {
+        let mut app = app("playback-control");
+        app.command(json!({"op":"animation.create","name":"Idle"}));
+        app.command(json!({"op":"animation.seek","name":"Idle","frame":2.75}));
+        let rev = app.controller.snapshot()["revision"].as_u64().unwrap();
+        let before = document(&app);
+        let tool = "editor_playback_control";
+        let paused = json!({"playing":false,"target":null,"loop":false});
+        for args in [
+            json!({"action":"play","animation":"Idle"}),
+            json!({"action":"play","animation":"Idle","loop":true,"expectedRevision":rev + 1}),
+            json!({"action":"play","animation":"Missing","loop":true,"expectedRevision":rev}),
+            json!({"action":"play","sceneGuid":"bad","animation":"Idle","expectedRevision":rev}),
+            json!({"action":"play","motion3":" ","expectedRevision":rev}),
+            json!({"action":"pause","loop":true,"expectedRevision":rev}),
+            json!({"action":"loop","loop":0,"expectedRevision":rev}),
+            json!({"action":"loop","expectedRevision":rev}),
+            json!({"action":"other","expectedRevision":rev}),
+        ] {
+            refused(&mut app, tool, args);
+            assert_eq!(state(&mut app)["transport"], paused);
+            assert_eq!(app.controller.snapshot()["animation"]["frame"], 2.75);
+            assert_eq!(document(&app), before);
+        }
+        call(&mut app, "editor_playback_set", json!({"snapToFramerate":true}));
+        let play = json!({"action":"play","animation":"Idle","expectedRevision":rev,"loop":true});
+        let live = call(&mut app, tool, play.clone());
+        assert_eq!(live["transport"], json!({"playing":true,"target":{"animation":"Idle"},"loop":true}));
+        assert_eq!(live["transport"], state(&mut app)["transport"]);
+        assert_eq!(app.controller.snapshot()["animation"]["frame"], 2.0);
+        assert_eq!(app.animation_name, "Idle");
+        assert!(app.last_tick.is_some());
+        assert!(app.controller.tick(0.1, true).unwrap()["succeeded"] == true);
+        let advanced = app.controller.snapshot()["animation"]["frame"].clone();
+        assert!(advanced.as_f64().unwrap() > 2.0);
+        refused(&mut app, tool, play);
+        refused(&mut app, tool, json!({"action":"pause","expectedRevision":rev+1}));
+        assert_eq!(state(&mut app)["transport"], live["transport"]);
+        call(&mut app, tool, json!({"action":"loop","loop":false,"expectedRevision":rev}));
+        for _ in 0..2 {
+            let stopped = call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+            assert_eq!(stopped["transport"], paused);
+            assert!(app.controller.tick(0.1, true).is_none());
+            assert_eq!(app.controller.snapshot()["animation"]["frame"], advanced);
+        }
+        assert_eq!(document(&app), before);
+    }
+
+    #[test]
+    fn playback_control_starts_the_attached_can3_scene_and_resumes_the_paused_frame() {
+        let name = "playback-control-scene";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        can3_curve_attach(&mut app, name);
+        let rev = app.controller.snapshot()["revision"].clone();
+        let tool = "editor_playback_control";
+        let play = json!({"action":"play","sceneGuid":"scene-guid","expectedRevision":rev});
+        let before = document(&app);
+        refused(&mut app, tool, json!({"action":"play","sceneGuid":"missing","loop":true,"expectedRevision":rev}));
+        assert!(!app.looping && !app.controller.playing());
+        let live = call(&mut app, tool, play.clone());
+        assert_eq!(live["transport"]["target"], json!({"sceneGuid":"scene-guid"}));
+        assert_eq!(app.native_scene_guid, "scene-guid");
+        assert!(app.controller.tick(5.0 / 60.0, false).unwrap()["succeeded"] == true);
+        call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+        assert_eq!(app.controller.snapshot()["nativePlayback"]["active"]["frame"], 5.0);
+        call(&mut app, tool, play);
+        assert_eq!(app.controller.snapshot()["nativePlayback"]["active"]["frame"], 5.0);
+        assert!(app.controller.tick(2.0, false).unwrap()["succeeded"] == true);
+        assert_eq!(state(&mut app)["transport"]["playing"], false);
+        assert_eq!(document(&app)[0], before[0]);
+        assert_eq!(app.controller.snapshot()["revision"], rev);
+    }
+
+    #[test]
+    fn playback_control_starts_motion3_without_replacing_unapplied_input() {
+        let name = "playback-control-motion";
+        let mut app = app(name);
+        let dir = temp_dir(name);
+        std::fs::write(dir.join("fixture.cmo3"), crate::editor_test_support::cmo3_bytes()).unwrap();
+        let motion = json!({"Version":3,"Meta":{"Duration":1,"Fps":30,"Loop":true,
+            "CurveCount":1,"TotalSegmentCount":1,"TotalPointCount":2},
+            "Curves":[{"Target":"Parameter","Id":"ParamTest","Segments":[0,-1,0,1,1]}]});
+        std::fs::write(dir.join("clip.motion3.json"), motion.to_string()).unwrap();
+        app.command(json!({"op":"open","path":dir.join("fixture.cmo3")}));
+        app.command(json!({"op":"motion3.import","name":"clip","path":dir.join("clip.motion3.json")}));
+        let rev = app.controller.snapshot()["revision"].clone();
+        let tool = "editor_playback_control";
+        let args = json!({"action":"play","motion3":"clip","expectedRevision":rev});
+        app.unsaved = Some(unsaved_dialog());
+        refused(&mut app, tool, args.clone());
+        assert!(!app.controller.playing() && app.unsaved.is_some());
+        app.unsaved = None;
+        let live = call(&mut app, tool, args);
+        assert_eq!(live["transport"]["target"], json!({"motion3":"clip"}));
+        assert_eq!(app.motion3.selected(), "clip");
+        assert!(app.controller.tick(0.1, false).unwrap()["succeeded"] == true);
+        assert!(app.controller.snapshot()["motion3"]["time"].as_f64().unwrap() > 0.0);
+        call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+        assert!(!app.controller.playing());
+        assert_eq!(app.controller.snapshot()["revision"], rev);
     }
 
     #[test]

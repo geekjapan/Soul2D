@@ -588,6 +588,16 @@ impl Motion3Panel {
         (self.import_name, self.import_path, self.export_path) = keep;
     }
 
+    /// Follow a successful preview switch. The caller checks pending drafts before starting playback.
+    pub fn follow_playback(&mut self, name: &str, snapshot: &Value) {
+        if self.selected != name && !self.has_draft() {
+            self.clear_selection();
+            self.selected = name.to_owned();
+            self.selection_epoch = Some(self.epochs.next());
+            self.sync(snapshot);
+        }
+    }
+
     fn load_point(&mut self, motion: &Value, curve: usize, number: usize) -> Result<(), String> {
         let points = curve_points(motion, curve)?;
         let picked = points.get(number).ok_or("Motion3 point index is out of range.")?;

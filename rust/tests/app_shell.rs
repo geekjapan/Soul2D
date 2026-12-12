@@ -824,6 +824,7 @@ fn editor_tools_are_listed_and_refused_without_a_window() {
         ("editor_solo_set", json!({"show": true})),
         ("editor_onion_set", json!({"onion": true})),
         ("editor_playback_set", json!({"lightweight": true})),
+        ("editor_playback_control", json!({"action":"pause","expectedRevision":1})),
         ("editor_timeline_zoom_set", json!({"zoom":2.5})),
         ("editor_timeline_zoom_set", json!({"zoom":null,"extra":true})),
         ("editor_panel_set", json!({"panel":"outline","visible":false})),

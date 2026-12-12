@@ -546,11 +546,26 @@ impl EditorController {
         self.playing = None;
     }
 
+    pub fn playback_state(&self, looping: bool) -> Value {
+        let target = match &self.playing {
+            Some(PlaybackTarget::Inx(name)) => json!({"animation": name}),
+            Some(PlaybackTarget::NativeScene(guid)) => json!({"sceneGuid": guid}),
+            Some(PlaybackTarget::Motion3(name)) => json!({"motion3": name}),
+            None => Value::Null,
+        };
+        json!({"playing":self.playing(), "loop":looping, "target":target})
+    }
+
     pub fn play(&mut self, name: &str) -> Value {
+        self.play_inx(name, false)
+    }
+
+    pub fn play_inx(&mut self, name: &str, snap_to_framerate: bool) -> Value {
         let active = &self.snapshot["animation"];
         let length = self.snapshot["model"]["animations"][name]["length"].as_f64();
         let frame = active["frame"]
             .as_f64()
+            .map(|frame| if snap_to_framerate { frame.floor() } else { frame })
             .filter(|frame| {
                 active["name"].as_str() == Some(name)
                     && length.is_some_and(|length| frame.round() + 1.0 < length)
