@@ -81,6 +81,14 @@ memos and recoloring) and `editor_timeline_zoom_set` (2, 0.5, 10 and 1). The Poi
 `a_dragged_vertex_adheres_to_a_guide_and_shows_it_attached_until_release` covers snapping.
 Zoom 1 restores the normal scale. Fitting a specific work area automatically remains unavailable.
 
+An additional production editor turn used the [17-frame CC0 animation](format-conversion-map.md#active-can3-and-its-attached-model--animated-inx).
+The operator made 13 successful ACP requests. After explicitly attaching the runtime package,
+the operator read back frame 8 with both face angles at zero and Eyes at 0.75. A dry run of
+`live2d_convert_inx` reported three lanes, 51 keys and one Part opacity lane. The test harness
+simulated **Allow once** for a new file in the isolated fixture directory. The write returned
+the same report and produced the same INX bytes as the independent HTTP run. The editor remained
+paused at frame 8 with the original model, history, clean flag and revision 2.
+
 ## Repeat the verification
 
 Build the three binaries. Run the scripted checks separately. Use an isolated settings directory and

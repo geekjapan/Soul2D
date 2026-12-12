@@ -119,8 +119,9 @@ all 198 stored face and mouth combinations matched the runtime vertices in the r
 The other 518 poses had maximum differences of 0.941583 and 0.152117 model units for the two
 pairs. All ten selected images matched. [The animation check](../tools/verify-model-animation.py)
 links a model explicitly, edits two controls and a Part opacity, then converts 17 frames.
-The reopened INX had three lanes and 51 keys. The largest vertex difference was 0.623168 units.
-All five compared images matched. Inspect the loss report before exporting. Keep the source
+Separate runs with a runtime package and a CMO3 each produced three lanes and 51 keys.
+The largest vertex difference was 0.623168 units. All five images per run matched the
+corresponding input. Inspect the loss report before exporting. Keep the source
 for unconverted behavior such as physics, controller logic and events.
 
 ### 12. Change a deformer parent

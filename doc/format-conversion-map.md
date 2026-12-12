@@ -201,27 +201,32 @@ The `uninspected` categories list unsupported capabilities without asserting
 their presence. Keep the source files for native hierarchy, deformer, controller,
 event, media, physics and unknown data. No reverse writer is implied.
 
-Use the [same package](#measure-an-imported-model) for a standalone HTTP MCP check.
+Use the [same CC0 example](#measure-an-imported-model) for two standalone HTTP MCP checks.
+Either input works on its own. The runtime check uses the files referenced by the manifest
+and never opens the CMO3.
 
 ```sh
 python3 -I tools/verify-model-animation.py "$model" --pixels --output out/turn
+python3 -I tools/verify-model-animation.py "Live2D/cmo3/Arch Chan Model0.cmo3" --pixels --output out/source-turn
 ```
 
-The 2026-12-12 check started a blank project and linked only the runtime
-package. It keyed Angle X from −30 to 30, Angle Y from 30 to −30, and
-Eyes opacity from 1 to 0.5 over 17 frames at 24 fps. It undid and redid
-the last key, saved the CAN3 and explicitly reattached the model in a
-second process. Conversion with four intervals per source span yielded
-three editable lanes with 51 keys. The report listed DisplayInfo,
-Expressions and Physics as omitted references.
+On 2026-12-12 each run started a blank project and linked one model. It keyed
+Angle X from −30 to 30, Angle Y from 30 to −30 and Eyes opacity from 1 to 0.5
+over 17 frames at 24 fps. It undid and redid the last key, saved the CAN3 and
+explicitly reattached the model in a second process. Conversion with coupled
+axes and four intervals per source span yielded three editable lanes with 51 keys
+in each case. Both reports flagged physics as omitted. The runtime report also
+named the DisplayInfo, Expressions and Physics references.
 
-A third process reopened the INX. All 17 frames matched in topology,
-order, zSort and opacity across 29 Parts. All 3,246 vertex positions
-matched on every even frame. The largest intermediate difference was
-0.623168 model units. Frames 0, 4, 8, 12 and 16 had identical PNG bytes
-and identical decoded RGBA values at 240 × 480.
+A third process reopened each INX for comparison with its own input. For each
+model, all 17 frames matched in topology, order, zSort and opacity across 29 Parts.
+All 3,246 vertex positions matched on every even frame. The largest intermediate
+difference rounded to 0.623168 model units in both runs. Frames 0, 4, 8, 12 and
+16 had identical PNG bytes and identical decoded RGBA values at 240 × 480 in each
+comparison. See the [paired model check](moc3-layout.md#paired-source-and-desktop-measurements)
+for differences between the two inputs themselves.
 
-With the same INX, the core's one-line JSON replies for frames 0, 8 and
+With the INX from the runtime package, the core's one-line JSON replies for frames 0, 8 and
 16 were 12,418,114, 12,418,112 and 12,418,115 bytes respectively. Adding
 `compact:true` to `animation.seek` reduced these to 689, 687 and 690 bytes
 with the same values, frame, revision and format. This measures the

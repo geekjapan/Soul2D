@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a Soul2D clip against a local CC0 Arch-chan runtime model and verify its INX through HTTP MCP."""
+"""Build the same clip against a local CC0 Arch-chan runtime package or CMO3 and verify its INX over MCP."""
 
 import argparse
 import contextlib
@@ -34,12 +34,18 @@ def build(client, manifest, project):
     target = dict(sceneGuid=scene, trackGuid=track["trackGuid"])
     attach = dict(path=manifest, resourceGuid=guid)
     link = client.call("live2d_model_attach", attach)["nativePlayback"]
-    assert "Eyes" in {p["id"] for p in link["runtimeParts"]}
+    runtime = manifest.lower().endswith(".model3.json")
+    if runtime:
+        assert "Eyes" in {p["id"] for p in link["runtimeParts"]}
+    else:
+        assert "runtimeParts" not in link
     for name, start, end in CHANNELS:
         parameter = name.startswith("Param")
         channel = dict(parameterId=name) if parameter else dict(partId=name)
         curve = ("live2dParam_" if parameter else "live2DPartsOpacity_") + name
-        edit("curve_add", modelPath=manifest, expectedAttachmentId=link["attachmentId"], **target, **channel)
+        if runtime:
+            channel["expectedAttachmentId"] = link["attachmentId"]
+        edit("curve_add", modelPath=manifest, **target, **channel)
         for frame, value in ((0, start), (16, end)):
             last = edit("key_add", **target, curveId=curve, anchorFrame=frame, value=value, type="LINEAR")
     client.call("undo")
@@ -60,6 +66,8 @@ def measure(args, output):
     project, copy = output / "turn.can3", output / "turn.inx"
     with session() as client:
         scene, attach, expected = build(client, package, project)
+    eyes, = expected["scenes"][0]["tracks"][0]["partOpacityCurves"]
+    assert eyes["partId"] == "Eyes" and eyes["partGuid"]
     saved = project.read_bytes()
     originals, hashes = {}, {}
     with session() as client:
@@ -76,7 +84,7 @@ def measure(args, output):
             for channel, start, end in CHANNELS:
                 value = start + (end - start) * frame / 16
                 if channel == "Eyes":
-                    assert sample["nativePlayback"]["active"]["partOpacities"]["moc3-part-Eyes"] == value
+                    assert sample["nativePlayback"]["active"]["partOpacities"][eyes["partGuid"]] == value
                 else:
                     assert sample["values"][channel] == value
             originals[frame] = client.call("scene_geometry")["parts"]
@@ -85,14 +93,23 @@ def measure(args, output):
         assert len(set(hashes.values())) == len(RENDERS)
         before = mcp["snapshot"](client)
         options = dict(expectedRevision=before["revision"], expectedAttachmentId=playback["attachmentId"],
-                       resourceGuid=attach["resourceGuid"], gridSubdivisions=4)
+                       resourceGuid=attach["resourceGuid"], combineAxes=True, gridSubdivisions=4)
         report = client.call("live2d_convert_inx", options)
+        kind = "CMO3" if package.lower().endswith(".cmo3") else "model3"
+        assert report["animations"]["direction"] == kind + "+CAN3 -> INX"
+        assert report["animations"]["resourceGuid"] == attach["resourceGuid"]
+        assert report["animations"]["keyframes"] == 51
+        assert report["animations"]["skippedScenes"] == []
+        assert report["animations"]["notConverted"]["otherModelTracks"] == []
         assert report["animations"]["lanes"] == 3 and report["animations"]["partOpacityLanes"] == 1
+        assert report["notConverted"]["physics"] and not report["notConverted"]["can3Animations"]
+        if kind == "model3":
+            assert set(report["notConverted"]["runtimeReferences"]) == {"DisplayInfo", "Expressions", "Physics"}
         assert not copy.exists()
         assert client.call("live2d_convert_inx", dict(path=str(copy), **options)) == dict(report, path=str(copy))
         assert mcp["snapshot"](client) == before and project.read_bytes() == saved
         assert Path(package).read_bytes() == manifest
-        print("Converted the explicitly attached runtime model and the active clip", flush=True)
+        print("Converted the explicitly attached", kind, "and the active clip", flush=True)
 
     rows = []
     with session() as client:
@@ -117,13 +134,17 @@ def measure(args, output):
         print(row)
     assert all(r["orderMatches"] and r["maxZSort"] == 0 and r["maxOpacity"] <= 1e-6 for r in rows)
     assert all(r["parts"] == 29 and r["vertices"] == 3246 for r in rows)
-    assert all(r["maxDisplacement"] <= 1e-5 and r["identicalPng"] for r in rows if r["frame"] in RENDERS)
+    assert max(r["maxDisplacement"] for r in rows[::2]) <= 1e-5
+    assert max(r["maxDisplacement"] for r in rows) < 0.624
+    assert all(r["identicalPng"] for r in rows if r["frame"] in RENDERS)
+    if args.pixels:
+        assert all(r["rgba"]["changed"] == 0 for r in rows if r["frame"] in RENDERS)
     print("PASS")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", type=Path, help="arch chan model0.model3.json and its runtime package")
+    parser.add_argument("model", type=Path, help="arch chan model0.model3.json with its package, or Arch Chan Model0.cmo3")
     parser.add_argument("--core", type=Path, default=BIN / "soul2d-core")
     parser.add_argument("--njc", type=Path, default=BIN / "njc")
     parser.add_argument("--output", type=Path, help="New directory for the two projects, PNGs and report")
