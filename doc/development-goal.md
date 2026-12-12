@@ -1,7 +1,9 @@
 # Development goal
 
-Soul2D aims to provide a Rust application that loads, displays, edits,
-animates, and saves models through a desktop UI and automation interfaces.
+Artists should be able to make and animate a model in Soul2D without Cubism
+Pro. A complete workflow starts with artwork, creates editable Parts and
+deformers, binds parameters, previews motion and reopens the saved INX project
+for more editing. Both the desktop UI and automation use the same Rust Session.
 
 The project is incomplete. This repository publishes source.
 It does not provide a binary distribution or certify release readiness.
@@ -34,7 +36,8 @@ Existing implementations and focused tests establish only their observed scope.
 
 ## Live2D compatibility
 
-The goal is partial compatibility for practical Live2D modeling and animation.
+The goal is partial Live2D model compatibility. It covers appearance and
+motion and excludes Cubism file compatibility.
 The [acceptance scope](acceptance-scope.md) defines how to check workflows
 and document differences from Cubism 5.3 Pro.
 

@@ -1,17 +1,15 @@
-# Semantic conversion obligations
+# Model conversion
 
-Status: **OPEN MAPPING; ONE LOSSY DIRECTION IMPLEMENTED**. The required directions
-remain CMO3 + explicitly linked CAN3 → INX, INX → CMO3 + CAN3, and each format's
-same-format edit/save/reopen. CMO3 → INX exists as the lossy mode described in
-[CMO3 → INX, lossy mode](#cmo3--inx-lossy-mode); nothing else below is implemented. CAN3 is a project with scenes/tracks and external
-resources, not an animation field to append blindly to CMO3.
+The [model compatibility goal](acceptance-scope.md) is an editable INX
+project with the intended poses and animation. Soul2D can also bring in
+existing CMO3 models and explicitly linked CAN3 projects through
+[lossy conversion](#cmo3--inx-lossy-mode). Inspect the loss report before
+using a converted model. Keep the original files.
 
-For every feature in [the ledger](cubism-feature-ledger.md), record an explicit
-mapping in both directions and an actual roundtrip probe. This table establishes
-obligations and known representation gaps, not a promise of lossless support.
-“Refuse” is the safe interim behavior, **not acceptance of the conversion goal**.
-No opaque sidecar alone qualifies as semantic conversion: the target must remain
-editable and produce the expected behavior after edits and reopening.
+The table records differences between the formats. Its reverse direction
+documents what an interchange writer would have to represent. Writing
+Cubism projects is outside the product goal. Creating or animating a new
+model in Soul2D requires no such conversion.
 
 | Semantic feature | CMO3/CAN3 → INX obligation | INX → CMO3/CAN3 obligation | Present gate |
 | --- | --- | --- | --- |
@@ -38,14 +36,12 @@ editable and produce the expected behavior after edits and reopening.
 | Unknown source fields | Retain opaque data and identify missing semantic support | Preserve extensions without presenting ignored data as implemented | Same-format byte preservation is necessary but insufficient |
 | Editor state | Preserve required authoring workflow data where representable | Reconstruct editable workflow state, not screenshots | Separate UI workflow and persistence probes required |
 
-## Per-direction acceptance sequence
+## Verify a conversion
 
-For each original and dedicated probe: hash original → open/read → convert to a
-new path → reopen converted output → compare semantic IDs and sampled behavior →
-perform specified target-native edits → Undo/Redo → save → reopen → compare again
-→ reverse conversion → open/save/export in the licensed Editor where applicable
-→ legitimate Core/Editor render comparison → verify original hashes unchanged.
-Keep intermediate files, loss/refusal diagnostics, resource reads and provenance.
+Hash the inputs. Convert to a fresh path and reopen the INX project in Soul2D.
+Compare the mapped identities, poses and animation samples. Edit the converted
+model, undo and redo the edit, save and reopen. Repeat the comparisons and
+verify the original hashes. Keep the loss report with the results.
 
 Same-format edits must retain unedited unknown XML, container sections, images,
 opaque INX tails and unrelated key/control metadata. Do not use full-file equality
@@ -53,11 +49,9 @@ to reject documented vendor normalization, but do retain those raw diffs and
 compare exact canonical semantics under a reviewed allowlist. Soul2D's own
 untouched-byte claims remain byte-for-byte requirements.
 
-On unsupported semantics return a structured feature/owner/direction diagnostic
-before publishing an output or changing the active document/history. Never label
-partial conversion “success” without a separately approved lossy mode; no such
-lossy mode is authorized by the full compatibility goal. Transactional rollback,
-save conflict refusal, and original preservation are acceptance obligations.
+Report unsupported content explicitly. Refuse an unsafe conversion before
+publishing an output or changing the active document or history. Retain
+save conflict checks and protect the original files.
 
 ## CMO3 → INX, lossy mode
 

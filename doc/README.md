@@ -37,7 +37,7 @@ and are marked (ja).
 
 ## Formats and conversion
 
-- [Semantic conversion obligations](format-conversion-map.md): what each conversion direction must keep.
+- [Model conversion](format-conversion-map.md) explains what transfers to an editable INX project.
 - [Layered image import](layered-import.md): PSD and KRA import.
 - [Live2D authoring containers](live2d-authoring.md): CMO3 and CAN3 source files.
 - [The `.moc3` layout Soul2D reads](moc3-layout.md).

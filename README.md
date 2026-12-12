@@ -26,9 +26,10 @@ replaced each D module and the gaps that remain.
 
 Current work includes INP/INX editing, scene previews, parameter and deformer
 operations, and bounded inspection and editing of CMO3/CAN3 source files.
-Soul2D aims for [partial compatibility](doc/acceptance-scope.md) with Live2D.
-The goal is to let you build, pose, animate and save models in Soul2D.
-Tools, controls and interpolation methods can differ from Cubism Editor.
+The goal is to build, rig, pose, animate and save an editable model in Soul2D
+without Cubism Pro. Use an INX project for this workflow.
+[Model compatibility](doc/acceptance-scope.md) concerns how the model looks
+and moves. Cubism project file interchange is outside that goal.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 
