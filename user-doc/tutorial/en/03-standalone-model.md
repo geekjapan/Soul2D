@@ -57,6 +57,20 @@ this fixture. Use the returned IDs and your own model's bounds.
 | Animate | `animation_create`, `animation_set` and `animation_key_set` create 25 frames at 24 fps. Face values are −30, 30, −30 and hair values are 1, −1, 1 at frames 0, 12 and 24. |
 | Deliver | `node_create` adds a Camera. `node_property_set` sets its viewport. After `save`, `open` and `animation_seek`, compare `render` at four frames and write `export_gif`. |
 
+## Build from individual PNGs
+
+Run `python3 tools/verify-model-objects.py --output out/object-demo`
+and open `objects.inx`. The example starts with a blank project. It
+groups three PNGs, clips the ribbon to a mask, and adjusts the group's
+opacity as a single offscreen layer. Compare `inside.png` with
+`outside.png` to see how inverting the mask changes the visible area.
+Move **Angle** to rotate the ribbon. A weld connects one of its corners
+to the blue Part. The saved INX contains all three textures.
+
+When sharing a session, pass the document's current `revision` as
+`expectedRevision` on MCP tools that offer it. A conflict means someone
+edited the model since you read it. Read the Part again before retrying.
+
 ## Start from an existing runtime model
 
 Use **File > Import > Import Live2D model...** and select a
@@ -65,3 +79,7 @@ must be available below the same directory. Inspect the pose extremes,
 then save a new INX. Deformation is sampled into editable keys. The
 original controller hierarchy, physics and external motions are outside
 this import. See the [conversion report](../../../doc/format-conversion-map.md).
+For a Part or offscreen group with imported blend settings, the Inspector
+shows the original color and alpha modes. For independent alpha control,
+choose `MULTIPLY_R2` or `ADD_R2`. Switch alpha back to `OVER` before
+selecting legacy `MULTIPLY` or `ADD`.

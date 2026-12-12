@@ -111,7 +111,8 @@ mod test_scratch;
 mod weld;
 
 pub use nodes::{
-    properties_for, property_value, puppet_property, PropertyKind, PropertySpec, MASKED_TYPES, MASK_SOURCE_TYPES,
+    properties_for, property_value, puppet_property, uses_source_composition, PropertyKind, PropertySpec,
+    MASKED_TYPES, MASK_SOURCE_TYPES,
     PUPPET_PROPERTIES,
 };
 use document::Document;
@@ -820,6 +821,21 @@ impl Session {
         };
         let Some(op) = object.get("op").and_then(Value::as_str) else {
             return error("request requires a string op");
+        };
+        let checked;
+        let request = if let Some(revision) = object.get("expectedRevision").filter(|_| guarded_model_edit(op)) {
+            let Some(revision) = revision.as_u64() else {
+                return error("expectedRevision must be an unsigned integer");
+            };
+            if revision != self.revision {
+                return error("model edit revision conflict");
+            }
+            let mut arguments = object.clone();
+            arguments.remove("expectedRevision");
+            checked = Value::Object(arguments);
+            &checked
+        } else {
+            request
         };
         self.history_op = op.to_owned();
         if self.deform_cursor.is_some() && !allows_pending_deform(op) {
@@ -7735,6 +7751,19 @@ fn atlas_inputs(
         return Err("no Part with an albedo texture to atlas".into());
     }
     Ok(inputs)
+}
+
+fn guarded_model_edit(op: &str) -> bool {
+    matches!(op,
+        "merge.images" | "node.create" | "node.insert" | "node.move" | "node.delete" | "node.convert"
+        | "node.rename" | "node.transform" | "node.property.set" | "node.mask.edit" | "node.visibility.set"
+        | "node.lock.set" | "node.enabled.set" | "node.enabled.toggle" | "part.set_weld" | "part.clear_weld"
+        | "deformer.create_rotation" | "deformer.define_grid" | "deformer.define_vertices" | "deformer.define_mesh"
+        | "deformer.set" | "deformer.generate_humanoid" | "deformer.generate_face_turn" | "deformer.generate_sway"
+        | "parameter.create" | "parameter.rename" | "parameter.delete" | "parameter.move" | "parameter.set_axes"
+        | "parameter.set_defaults" | "parameter.create_standard" | "parameter.group.create" | "parameter.group.delete"
+        | "binding.keypoint" | "binding.set_trs" | "binding.set_deform" | "binding.remove" | "binding.set_interpolation"
+    )
 }
 
 fn combine_axes(request: &Value, default: bool) -> Result<bool, String> {

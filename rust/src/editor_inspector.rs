@@ -340,8 +340,13 @@ fn part_like_section(model: &Value, node: &Value, title: &str) -> Section {
     items.extend(property_field(node, "tint", "Tint (Multiply)"));
     items.extend(property_field(node, "screenTint", "Tint (Screen)"));
     items.extend(property_field(node, "emissionStrength", "Emission Strength"));
-    items.extend(property_field(node, "blend_mode", "Blending"));
-    items.extend(property_field(node, "alphaBlend", "Alpha blending"));
+    if soul2d_core::uses_source_composition(node) {
+        items.extend(property_field(node, "nativeColorBlend", "Blending"));
+        items.extend(property_field(node, "nativeAlphaBlend", "Alpha blending"));
+    } else {
+        items.extend(property_field(node, "blend_mode", "Blending"));
+        items.extend(property_field(node, "alphaBlend", "Alpha blending"));
+    }
     items.extend(property_field(node, "opacity", "Opacity"));
     items.extend(property_field(node, "mask_threshold", "Threshold"));
     items.extend(property_field(node, "auto_resized", "Resize automatically"));
@@ -939,6 +944,45 @@ mod tests {
         assert_eq!(titles(&sections), ["Transform", "Drawable", "MeshGroup"]);
         let sections = sections_for(&json!({"documentFormat": "inx", "model": with_mesh}), Some(5));
         assert_eq!(titles(&sections), ["Transform", "Drawable", "Part"]);
+    }
+
+    #[test]
+    fn imported_composition_controls_keep_the_part_and_offscreen_values_editable() {
+        for id in [2, 4, 5] {
+            let mut session = Session::new();
+            let mut model = model();
+            let imported = model["nodes"]["children"].as_array_mut().unwrap().iter_mut()
+                .find(|node| node["uuid"] == id).unwrap();
+            imported["nativeColorBlend"] = json!("OVERLAY");
+            imported["nativeAlphaBlend"] = json!("ATOP");
+            imported["blend_mode"] = json!("Cubism53");
+            run(&mut session, json!({"op":"new","model":model}));
+            let initial = session.snapshot();
+            for (name, label, old, new) in [
+                ("nativeAlphaBlend", "Alpha blending", "ATOP", "OVER"),
+                ("nativeColorBlend", "Blending", "OVERLAY", "SCREEN"),
+            ] {
+                let panels = sections(&session, Some(id));
+                let target = panels.iter().flat_map(|section| &section.items).find_map(|item| match item {
+                    Item::Field(Field { label: found, control: Control::Choice { value, choices }, target, .. })
+                        if found == label && value == old && choices.iter().any(|c| c == new) => Some(target),
+                    _ => None,
+                }).expect("source composition control");
+                let request = edit_request(target, json!(new));
+                assert_eq!(request["property"], name);
+                assert_eq!(run(&mut session, request.clone())["value"], new);
+                let after = session.snapshot();
+                run(&mut session, request);
+                assert_eq!(session.snapshot(), after);
+            }
+            let final_pose = session.snapshot();
+            let edited = all_nodes(&final_pose["model"]).into_iter().find(|node| node["uuid"] == id).unwrap();
+            assert_eq!(edited["blend_mode"], "Screen");
+            for _ in 0..2 { run(&mut session, json!({"op":"undo"})); }
+            assert_eq!(session.snapshot()["model"], initial["model"]);
+            for _ in 0..2 { run(&mut session, json!({"op":"redo"})); }
+            assert_eq!(session.snapshot()["model"], final_pose["model"]);
+        }
     }
 
     #[test]

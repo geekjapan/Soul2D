@@ -2821,6 +2821,8 @@ flip-pair partners. The clipboard is used up.",
              absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which \
              render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, \
              ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. \
+             On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. \
+             The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. \
              MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
             schema(
                 &[("id", integer_schema()), ("property", string_schema()), ("value", json!({}))],
@@ -5906,7 +5908,12 @@ fn gif_properties() -> Vec<(&'static str, Value)> {
     properties
 }
 
-fn tool(name: &str, description: &str, input_schema: Value) -> Value {
+fn tool(name: &str, description: &str, mut input_schema: Value) -> Value {
+    if direct_operation(name).is_some_and(crate::guarded_model_edit) {
+        input_schema["properties"]["expectedRevision"] = json!({
+            "type":"integer","minimum":0,"description":"Refuse the edit if the document revision has changed."
+        });
+    }
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 

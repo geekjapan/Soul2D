@@ -65,8 +65,11 @@ it (those that answer a full snapshot do: `undo`, `redo`, `new`, `open`, `animat
 - A tool whose live input schema requires `expectedRevision` is revision-guarded. Supply the current document `revision`.
   This includes `history_goto`, CAN3 key, handle, curve-type, parameter-curve, track and scene edits, CMO3 form, name and user-data edits, and `live2d_physics3_edit`.
   A missing or stale revision fails without changing the document. Read `revision` immediately before the call and re-read before retrying.
-- Every other tool is unconditional: the last write wins and a stale UUID or index fails only if it no longer exists. If something else (the editor, another client) may be editing, read
-  `revision` before and after your sequence; a jump larger than your own edits means the state moved, so re-read before the next Act.
+- When the live schema offers an optional `expectedRevision`, send the revision of the snapshot that supplied the target.
+  This protects INX image merges, node, weld, deformer, parameter and key edits in a shared session.
+  A conflict leaves the document unchanged. Read the new snapshot and check the target again before retrying.
+  Omitting this field keeps the original unguarded behavior.
+- For edits without that argument, read `revision` before and after a sequence. If it rises by more than the number of edits, read the model again.
 - DepthDraw and the split draft have their own counters (`snapshot.depthDraw.revision`, `snapshot.partSplit.revision`; `split_open` answers the draft's). They are not the document `revision`.
 
 ## Undo and redo

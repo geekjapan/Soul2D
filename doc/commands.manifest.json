@@ -9247,6 +9247,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -9452,6 +9457,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "parameter": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -9477,6 +9487,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -9546,6 +9561,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "mode": {
             "enum": [
               "Nearest",
@@ -9580,6 +9600,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -10288,6 +10313,11 @@
             "minItems": 1,
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "handleLength": {
             "type": "number"
           },
@@ -10338,6 +10368,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -10368,6 +10403,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "indices": {
             "items": {
               "maximum": 4294967294,
@@ -10412,6 +10452,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -10486,6 +10531,11 @@
             ],
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "flip": {
             "type": "boolean"
           },
@@ -10533,6 +10583,11 @@
             "minimum": 1,
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "margin": {
             "type": "number"
           },
@@ -10572,6 +10627,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "flip": {
             "type": "boolean"
           },
@@ -10634,6 +10694,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -17493,6 +17558,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "parent": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18534,6 +18604,11 @@
             "description": "toType is read when className is absent",
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18600,6 +18675,11 @@
           "className": {
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -18660,6 +18740,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18690,6 +18775,11 @@
           "enabled": {
             "type": "boolean"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18715,6 +18805,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18772,6 +18867,11 @@
           "className": {
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18804,6 +18904,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "locked": {
             "type": "boolean"
           },
@@ -18848,6 +18953,11 @@
               "move"
             ],
             "type": "string"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "id": {
             "maximum": 4294967294,
@@ -18894,6 +19004,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18957,13 +19072,18 @@
       ]
     },
     {
-      "description": "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and Color, which are not modes of INX: render draws them with their formula, render_packet refuses them, and a program that knows the INX names only does not know them. alphaBlend (Part, DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
+      "description": "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and Color, which are not modes of INX: render draws them with their formula, render_packet refuses them, and a program that knows the INX names only does not know them. alphaBlend (Part, DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "node_property_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18994,6 +19114,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19024,6 +19149,11 @@
         "properties": {
           "component": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "id": {
             "maximum": 4294967294,
@@ -19084,6 +19214,11 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
@@ -19349,6 +19484,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "max": {
             "items": {
               "type": "number"
@@ -19409,6 +19549,11 @@
         "properties": {
           "all": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [],
@@ -19427,6 +19572,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19563,6 +19713,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "members": {
             "items": {
               "maximum": 4294967294,
@@ -19594,6 +19749,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19775,6 +19935,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "group": {
             "type": [
               "integer",
@@ -19842,6 +20007,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19901,6 +20071,11 @@
             "minItems": 2,
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19944,6 +20119,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -20121,6 +20301,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "part": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -20151,6 +20336,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "indices": {
             "items": {
               "type": "integer"

@@ -274,6 +274,9 @@ fn merge_images_adds_parts_in_one_undo_step() {
     assert_eq!(children[0]["name"], "x.png");
     assert_eq!(children[1]["name"], "y.PNG");
     assert_eq!(children[0]["mesh"]["verts"], json!([-1.0, -2.0, -1.0, 2.0, 1.0, -2.0, 1.0, 2.0]));
+    assert_eq!(children[0]["vertices"], json!([[-1.0,-2.0],[-1.0,2.0],[1.0,-2.0],[1.0,2.0]]));
+    assert_eq!(children[0]["indices"], children[0]["mesh"]["indices"]);
+    assert_eq!(children[0]["uvs"].as_array().unwrap().len(), 4);
     assert_eq!(children[1]["textures"], json!([1]));
     assert_eq!(texture_pixels(&mut session, 0)[..4], [255, 0, 0, 255]);
 

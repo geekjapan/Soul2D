@@ -49,6 +49,19 @@ python3 tools/verify-model-workflow.py --output out/model-demo
 | 動き | `animation_create`、`animation_set`、`animation_key_set` で 24 fps、25 フレームに設定します。フレーム 0・12・24 の顔の値は −30・30・−30、髪は 1・−1・1 です。 |
 | 書き出し | `node_create` でカメラを追加し、`node_property_set` で表示範囲を設定します。`save`、`open`、`animation_seek` の後に 4 フレームの `render` を照合し、`export_gif` で書き出します。 |
 
+## 個別の PNG から組み立てる
+
+`python3 tools/verify-model-objects.py --output out/object-demo` を実行し、
+`objects.inx` を開きます。この例は空のプロジェクトから始めます。
+3 枚の PNG をグループ化し、マスクでリボンを切り抜き、オフスクリーン描画で
+グループ全体の不透明度を調整します。`inside.png` と `outside.png` を見比べると、
+マスク反転時に見える範囲の違いが分かります。**Angle** を動かすとリボンが回転します。
+リボンの角の 1 つは青いパーツにウェルドで接続しています。3 枚のテクスチャは INX に保存されます。
+
+セッションを共有する場合、対応する MCP ツールの `expectedRevision` に現在の
+`revision` を渡します。競合した場合は、読み取り後にモデルが変更されています。
+対象のパーツを読み直してから再試行してください。
+
 ## 既存のランタイムモデルから始める
 
 **File > Import > Import Live2D model...** で、編集権限のある `.model3.json` を選びます。
@@ -56,3 +69,6 @@ python3 tools/verify-model-workflow.py --output out/model-demo
 両端の姿勢を確認して、新しい INX に保存します。変形は編集できるキーに変換されます。
 元のコントローラー階層、物理演算、外部モーションは取り込み対象外です。
 [変換レポート](../../../doc/format-conversion-map.md)も参照してください。
+取り込んだパーツやオフスクリーングループの合成設定は、Inspector で元の色とアルファのモードを確認できます。
+アルファを個別に設定するには `MULTIPLY_R2` または `ADD_R2` を選びます。
+従来の `MULTIPLY` や `ADD` を選ぶ前に、アルファを `OVER` に戻してください。

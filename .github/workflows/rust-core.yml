@@ -118,6 +118,9 @@ jobs:
           python -I tools/verify-model-workflow.py \
             --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
             --njc ./out/rust/debug/njc${{ matrix.exe }}
+          python -I tools/verify-model-objects.py \
+            --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
+            --njc ./out/rust/debug/njc${{ matrix.exe }}
       - name: Verify MCP stdio initialization
         run: python tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core${{ matrix.exe }} --mcp
       - name: Verify scripted HTTP MCP editing and persistence

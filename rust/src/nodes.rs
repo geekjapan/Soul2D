@@ -1898,6 +1898,20 @@ const COMPOSITE_BLEND_MODES: &[&str] = &[
 /// The Cubism 5.3 alpha compositions (ALP01-ALP05). INX has no such setting: absent or Over keeps the INX formula of
 /// `blend_mode`, and any other one draws the Cubism colour formula of the same name with that composition.
 const ALPHA_BLENDS: &[&str] = &["Over", "Atop", "Out", "Conjoint", "Disjoint"];
+const SOURCE_COLORS: &[&str] = &[
+    "NORMAL", "ADD", "ADD_R2", "ADD_GLOW", "DARKEN", "MULTIPLY", "MULTIPLY_R2", "COLOR_BURN", "LINEAR_BURN",
+    "LIGHTEN", "SCREEN", "COLOR_DODGE", "OVERLAY", "SOFTLIGHT", "HARDLIGHT", "LINEAR_LIGHT", "HSL_HUE", "HSL_COLOR",
+];
+const SOURCE_ALPHAS: &[&str] = &["OVER", "ATOP", "OUT", "CONJOINT", "DISJOINT"];
+
+/// An imported node may have since been switched to ordinary INX blending.
+pub fn uses_source_composition(node: &Value) -> bool {
+    let (Some(color), Some(alpha)) = (node["nativeColorBlend"].as_str(), node["nativeAlphaBlend"].as_str()) else {
+        return false;
+    };
+    node.get("alphaBlend").is_none()
+        && crate::native_scene::native_blend_mode(color, alpha).is_ok_and(|mode| node["blend_mode"] == mode)
+}
 
 const fn spec(
     name: &'static str,
@@ -1922,6 +1936,8 @@ static PROPERTIES: &[PropertySpec] = &[
     spec("blend_mode", PART_TYPES, &["blend_mode"], PropertyKind::Choice(BLEND_MODES), false),
     spec("blend_mode", COMPOSITE_TYPES, &["blend_mode"], PropertyKind::Choice(COMPOSITE_BLEND_MODES), false),
     spec("alphaBlend", BLENDED_TYPES, &["alphaBlend"], PropertyKind::Choice(ALPHA_BLENDS), false),
+    spec("nativeColorBlend", BLENDED_TYPES, &["nativeColorBlend"], PropertyKind::Choice(SOURCE_COLORS), false),
+    spec("nativeAlphaBlend", BLENDED_TYPES, &["nativeAlphaBlend"], PropertyKind::Choice(SOURCE_ALPHAS), false),
     spec("opacity", BLENDED_TYPES, &["opacity"], UNIT, false),
     spec("mask_threshold", BLENDED_TYPES, &["mask_threshold"], UNIT, false),
     spec("auto_resized", &["DynamicComposite"], &["auto_resized"], PropertyKind::Bool, false),
@@ -2011,6 +2027,17 @@ pub fn set_property(
         .find(|candidate| candidate.name == property)
         .ok_or_else(|| format!("node {id} ({node_type}) has no editable property {property}"))?;
     let stored = spec.kind.parse(property, value)?;
+    if matches!(property, "nativeColorBlend" | "nativeAlphaBlend") && uses_source_composition(node) && node[property] == stored {
+        return Ok((model.clone(), spec));
+    }
+    if property == "alphaBlend" && node["blend_mode"] == "Cubism53" {
+        return Err("use nativeAlphaBlend for the imported color composition".into());
+    }
+    if matches!(property, "nativeColorBlend" | "nativeAlphaBlend")
+        && !(node["nativeColorBlend"].is_string() && node["nativeAlphaBlend"].is_string())
+    {
+        return Err("source composition needs an imported Part or Composite with both blend tokens".into());
+    }
     let mut candidate = model.clone();
     let node = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
     let (key, parents) = spec.path.split_last().ok_or("property has no key")?;
@@ -2022,8 +2049,18 @@ pub fn set_property(
         .as_object_mut()
         .ok_or_else(|| format!("node {id} {property} parent must be an object"))?
         .insert((*key).to_owned(), stored);
-    if matches!(property, "blend_mode" | "alphaBlend") {
-        let node = find_node(&candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
+    if matches!(property, "blend_mode" | "alphaBlend" | "nativeColorBlend" | "nativeAlphaBlend") {
+        let node = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
+        if matches!(property, "nativeColorBlend" | "nativeAlphaBlend") {
+            let color = node["nativeColorBlend"].as_str().ok_or("missing native color blend")?;
+            let alpha = node["nativeAlphaBlend"].as_str().ok_or("missing native alpha blend")?;
+            if matches!(color, "ADD" | "MULTIPLY") && alpha != "OVER" {
+                return Err("legacy ADD and MULTIPLY ignore alpha composition. Choose ADD_R2 or MULTIPLY_R2 first".into());
+            }
+            let mode = crate::native_scene::native_blend_mode(color, alpha)?;
+            node["blend_mode"] = json!(mode);
+            node.as_object_mut().ok_or("missing material")?.remove("alphaBlend");
+        }
         crate::render::check_blend(node, id.into(), node_type)?;
     }
     validate_model(&candidate)?;

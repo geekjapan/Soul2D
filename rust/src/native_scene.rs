@@ -1114,7 +1114,7 @@ fn premultiply_png_texture(data: Vec<u8>) -> Result<Vec<u8>, String> {
 /// which do not read the alpha composition (the Blend mode page of the Cubism Editor manual,
 /// <https://docs.live2d.com/en/cubism-editor-manual/blend-mode/>): `ADD` is a mode of `native_blend` that skips
 /// it, and `MULTIPLY` is the Multiply of INX, which keeps the alpha of what lies below.
-fn native_blend_mode(color: &str, alpha: &str) -> Result<&'static str, String> {
+pub(crate) fn native_blend_mode(color: &str, alpha: &str) -> Result<&'static str, String> {
     match (color, alpha) {
         ("NORMAL", "OVER") => Ok("Normal"),
         ("MULTIPLY", _) => {
@@ -2062,6 +2062,32 @@ mod tests {
         let red = model["nodes"]["children"].as_array().unwrap().iter().find(|node| node["uuid"] == id);
         let mode = red.expect("the red mesh is a node")["blend_mode"].as_str().unwrap().to_owned();
         Ok((mode, rendered_pixel(&scene, &model)))
+    }
+
+    #[test]
+    fn imported_composition_changes_the_rendered_pixel_and_keeps_the_color_pair() {
+        let mut scene = grouped_preview_scene();
+        set_source_draw_order(&mut scene, "blue-mesh", 400);
+        set_source_draw_order(&mut scene, "red-mesh", 600);
+        for source in scene.source["sources"].as_array_mut().unwrap() {
+            if source["guid"] == "red-mesh" {
+                source["forms"][0]["opacity"] = json!(1.0);
+            } else if source["guid"] == "blue-mesh" {
+                source["forms"][0]["opacity"] = json!(0.5);
+            }
+        }
+        let model = crate::native_convert::to_inx(&scene, true).unwrap().model;
+        let id = source_id(&scene, "red-mesh") as u32;
+        assert_eq!(rendered_pixel(&scene, &model), [255,0,0,255]);
+        let (over, _) = crate::nodes::set_property(&model, id, "nativeColorBlend", &json!("MULTIPLY_R2")).unwrap();
+        assert_eq!(rendered_pixel(&scene, &over), [128,0,0,255]);
+        let (atop, _) = crate::nodes::set_property(&over, id, "nativeAlphaBlend", &json!("ATOP")).unwrap();
+        assert_eq!(rendered_pixel(&scene, &atop), [0,0,0,128]);
+        assert!(crate::nodes::set_property(&atop, id, "nativeColorBlend", &json!("MULTIPLY")).is_err());
+        assert!(crate::nodes::set_property(&atop, id, "nativeAlphaBlend", &json!("UNKNOWN")).is_err());
+        let (restored, _) = crate::nodes::set_property(&atop, id, "nativeAlphaBlend", &json!("OVER")).unwrap();
+        let (restored, _) = crate::nodes::set_property(&restored, id, "nativeColorBlend", &json!("NORMAL")).unwrap();
+        assert_eq!(restored, model);
     }
 
     #[test]

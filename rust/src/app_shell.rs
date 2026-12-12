@@ -418,7 +418,9 @@ impl Session {
             return Ok(());
         }
         let sections = self.document.sections_with_textures(blobs)?;
-        self.commit_with_sections(merged.model.clone(), sections)
+        let mut candidate = merged.model.clone();
+        crate::deformers::ensure_part_arrays(&mut candidate);
+        self.commit_with_sections(candidate, sections)
     }
 
     /// `import.inp`: the INP/INX file becomes a new, unsaved project (D `incImportINP`).
@@ -796,9 +798,6 @@ impl Session {
         let part = crate::nodes::find_node_mut(&mut merged.model, id).ok_or("the snapshot Part was not made")?;
         part["opacity"] = json!(opacity);
         part["zsort"] = json!(front);
-        // The import halves odd sizes down, which would shift the quad by half a pixel.
-        let (half_x, half_y) = (width as f64 / 2.0, height as f64 / 2.0);
-        part["mesh"]["verts"] = json!([-half_x, -half_y, -half_x, half_y, half_x, -half_y, half_x, half_y]);
         part["transform"]["scale"] = json!([unit_x, unit_y]);
         self.commit_merged(&merged)?;
         Ok(json!({ "created": merged.created, "parent": root, "width": width, "height": height }))
