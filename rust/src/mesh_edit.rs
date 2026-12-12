@@ -1225,13 +1225,20 @@ impl Spline {
         add(scale(a2, s), scale(b1, t))
     }
 
-    /// `findClosestPointOffset`. D computes `bestIdx - 1` in `uint`, so a point whose nearest sample is
-    /// the first one gets a left bound near 1.07e8 and an offset far past the path end; callers treat
-    /// that as "off the path" and leave the vertex alone. The wrapping subtraction keeps that behaviour.
+    /// Search both sides of the nearest sample within the open path. Endpoints stay pinned
+    /// even when a different segment of a self-intersecting spline passes through one.
     fn closest_offset(&self, point: Vec2) -> f64 {
         let n = self.points.len();
-        if n < 2 {
+        if n < 2 || point == self.points[0] {
             return 0.0;
+        }
+        if point == self.points[n - 1] {
+            return (n - 1) as f64;
+        }
+        if n == 2 {
+            let [dx, dy] = sub(self.points[1], self.points[0]);
+            let [x, y] = sub(point, self.points[0]);
+            return ((x * dx + y * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
         }
         let res = self.resolution as f64;
         let mut best = (0usize, f64::INFINITY);
@@ -1241,10 +1248,9 @@ impl Spline {
                 best = (i, dist);
             }
         }
-        let best_idx = best.0 as u32;
         let dist = |p: Vec2| (point[0] - p[0]).hypot(point[1] - p[1]);
-        let mut left = 0.0f64.max(f64::from(best_idx.wrapping_sub(1)) / res);
-        let mut right = ((n - 1) as f64).min(f64::from(best_idx + 1) / res);
+        let mut left = best.0.saturating_sub(1) as f64 / res;
+        let mut right = ((n - 1) as f64).min((best.0 + 1) as f64 / res);
         let mut left_point = self.eval(left);
         let mut right_point = self.eval(right);
         const EPSILON: f64 = 0.0001;
@@ -1258,15 +1264,11 @@ impl Spline {
                 left_point = self.eval(left);
             }
         }
-        if left == 0.0 {
-            return 0.0;
-        }
-        if right == (n - 1) as f64 {
-            return right;
-        }
         let (dx, dy) = (right_point[0] - left_point[0], right_point[1] - left_point[1]);
         let t = ((point[0] - left_point[0]) * dx + (point[1] - left_point[1]) * dy) / (dx * dx + dy * dy);
-        left * (1.0 - t) + right * t
+        if !t.is_finite() { return best.0 as f64 / res; }
+        let projected = left + (right - left) * t.clamp(0.0, 1.0);
+        if dist(self.eval(projected)) < best.1 { projected } else { best.0 as f64 / res }
     }
 }
 

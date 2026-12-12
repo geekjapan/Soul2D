@@ -574,7 +574,7 @@ fn path_deform_follows_a_translated_path_and_leaves_the_path_start_alone() {
     assert!(close(positions[0], [10.0, 5.0], 2e-3), "{positions:?}");
     assert!(close(positions[1], [11.0, 7.0], 2e-3), "{positions:?}");
     assert!(close(positions[2], [15.0, 2.0], 2e-3), "{positions:?}");
-    // Its nearest sample is the first one: D's uint underflow puts it off the path, so it stays.
+    // The point projects beyond the first endpoint.
     assert_eq!(positions[3], [-1.0, 1.0]);
 
     // Only selected vertices move; the identity target changes nothing.
@@ -590,6 +590,26 @@ fn path_deform_follows_a_translated_path_and_leaves_the_path_start_alone() {
     assert!(path_deform(&mut some, &[], &path, &path[..2], 10).is_err());
     assert!(path_deform(&mut some, &[], &path, &path, 0).is_err());
     assert!(path_deform(&mut some, &[5], &path, &path, 10).is_err());
+}
+
+#[test]
+fn path_deform_keeps_exact_endpoints_and_moves_interior_vertices_near_the_first_sample() {
+    for (path, resolution) in [
+        (vec![[1.0, 2.0], [5.0, 6.0]], 1),
+        (vec![[1.0, 0.0], [301.0, 0.0]], 40),
+        (vec![[1.0, 0.0], [301.0, 0.0], [601.0, 0.0]], 1),
+    ] {
+        let lifted: Vec<_> = path.iter().map(|p| [p[0], p[1] + 10.0]).collect();
+        let mut points = [path[0], [3.0, 4.0], *path.last().unwrap()];
+        path_deform(&mut points, &[], &path, &lifted, resolution).unwrap();
+        assert!(close(points[1], [3.0, 14.0], 1e-7), "{points:?}");
+        assert_eq!(points[0], path[0]);
+        assert_eq!(points[2], *path.last().unwrap());
+    }
+    let path = [[1.0, 2.0], [6.0, 8.0], [9.0, 18.0], [3.0, 4.0]];
+    let mut endpoints = [path[0], path[3]];
+    path_deform(&mut endpoints, &[], &path, &path.map(|[x, y]| [x, y + 10.0]), 40).unwrap();
+    assert_eq!(endpoints, [path[0], path[3]]);
 }
 
 #[test]
