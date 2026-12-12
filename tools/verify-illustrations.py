@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Make and evaluate local CC0 split references. Only source.png goes to the proposing client."""
+
+import argparse
+import base64
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / "out/rust/debug"
+quality = runpy.run_path(str(ROOT / "tools/verify-part-split-quality.py"))
+decode = quality["REAL"].decode_png
+digest = quality["digest"]
+ARCHIVE = "ff08976d4b93c10cca1e2d67a99588fa82e63737676be543d6f5929606c13b93"
+URL = "https://opengameart.org/content/modular-character-pack"
+THRESHOLD = 0.90
+SPRITES = (
+    "tint1_leg", "pantsBrown_short", "blackShoe1", "tint1_hand", "tint1_arm", "blueArm_short", "pantsBrown1",
+    "tint1_neck", "tint4_neck", "blueShirt1", "pineShirt1", "tint1_head", "tint4_head", "eyeBlue_large",
+    "eyeBlack_large", "mouth_happy", "mouth_glad", "blackMan5", "brown1Man2",
+)
+
+
+def write(path, result):
+    path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def prepare(archive, example, out):
+    assert digest(archive) == ARCHIVE, "expected Kenney's pinned CC0 character pack"
+    out.mkdir(parents=True, exist_ok=False)
+    sprites = out / "sprites"
+    sprites.mkdir()
+    with zipfile.ZipFile(archive) as assets:
+        for name in SPRITES:
+            matches = [item for item in assets.infolist() if item.filename.startswith("PNG/")
+                       and Path(item.filename).name == name + ".png"]
+            assert len(matches) == 1 and matches[0].file_size < 100_000
+            (sprites / (name + ".png")).write_bytes(assets.read(matches[0]))
+    subprocess.run([example, sprites, out / "reference"], check=True)
+    receipt = {"creator": "Kenney", "license": "CC0", "url": URL, "archiveSha256": ARCHIVE,
+               "perPartThreshold": THRESHOLD, "references": {}}
+    for layout in ["bust", "full"]:
+        ref = out / "reference" / layout
+        receipt["references"][layout] = {item.name: digest(item) for item in ref.iterdir()}
+    write(out / "protocol.json", receipt)
+
+
+def score(ref, masks, require_pass=False):
+    """Count all pixels in the union for each exact name, including false positives on transparency."""
+    names = json.loads((ref / "names.json").read_text(encoding="utf-8"))
+    w, h, channels, truth = decode((ref / "owners.png").read_bytes())
+    assert channels == 1 and len(set(names)) == len(names)
+    assert set(truth) == set(range(len(names) + 1))  # 0 is the transparent background.
+    predicted = {}
+    hits = bytearray(w*h)
+    for name, png in masks.items():
+        pw, ph, channels, weights = decode(png)
+        assert (w, h, 1) == (pw, ph, channels)
+        predicted[name] = bytes(v >= 128 for v in weights)
+        for i, value in enumerate(predicted[name]):
+            hits[i] += value
+    rows = {}
+    for owner, name in enumerate(names, 1):
+        selected = predicted.get(name, bytes(w*h))
+        intersection = sum(label == owner and bit for label, bit in zip(truth, selected))
+        union = truth.count(owner) + sum(selected) - intersection
+        rows[name] = {"intersection": intersection, "union": union, "iou": intersection / union}
+    result = {"parts": rows, "extra": sorted(set(predicted) - set(names)),
+              "wrongCoverage": sum(n != int(bool(label)) for n, label in zip(hits, truth)),
+              "minimumIoU": min(row["iou"] for row in rows.values())}
+    result["passed"] = (not result["extra"] and result["wrongCoverage"] == 0 and result["minimumIoU"] >= THRESHOLD)
+    if require_pass:
+        assert result["passed"], result
+    return result
+
+
+def reconstruction(ref, rendered):
+    w, h, channels, source = decode((ref / "source.png").read_bytes())
+    rw, rh, rc, composed = decode(rendered)
+    assert (w, h, channels) == (rw, rh, rc) == (w, h, 4)
+    if source != composed:
+        count = sum(source[i:i+4] != composed[i:i+4] for i in range(0, len(source), 4))
+        raise AssertionError(f"{count} RGBA pixels changed in {ref.name}")
+    return {"pixels": w*h, "rgbaDifferences": 0,
+            "renderSha256": hashlib.sha256(rendered).hexdigest()}
+
+
+def image(client, command, args=None):
+    if command == "read":
+        item = client.read(args)
+        data = item["blob"]
+    else:
+        result = client.rpc("tools", "call", command, "--json", json.dumps(args or {}))
+        assert not result.get("isError"), command
+        data = next(i["data"] for i in result["content"] if i.get("type") == "image")
+    return base64.b64decode(data, validate=True)
+
+
+def refuse(client, tool, args):
+    try:
+        client.call(tool, args)
+    except RuntimeError:
+        return
+    raise AssertionError(f"{tool} should have refused the request")
+
+
+def evaluate(client, ref, proposal, dest, *, reviewed):
+    report = client.call("split_propose", proposal)
+    assert report["unclaimedPixels"] == report["multiplyClaimedPixels"] == 0
+    assert report["reviewRequired"] and report["provider"] == "local-v1"
+    overlay = image(client, "split_overlay")
+    dest.with_suffix(".png").write_bytes(overlay)
+    masks = {p["name"]: image(client, "read", "resource://soul2d/part-split/masks/" + p["name"])
+             for p in report["parts"]}
+    result = score(ref, masks, require_pass=reviewed)
+    result["overlaySha256"] = hashlib.sha256(overlay).hexdigest()
+    write(dest.with_suffix(".json"), result)
+    return report, result
+
+
+def skeleton(client, parts, render):
+    """INX fitting is separate from split application. Check every source and a moving parameter."""
+    root = client.call("node_create", {"className":"DepthRigRoot", "name":"Skeleton"})["created"][0]["uuid"]
+    client.call("rig_add_skeleton", {"root":root})
+    bones = {b["boneId"]:b["uuid"] for b in client.call("rig_list_bones", {"root":root})["items"]}
+    assert len(bones) == 19
+    client.call("rig_set_constraint", {"bone":bones["Head"], "constraint":{"allowParentToTargets":True}})
+    mapping = {p["id"]:bones.get(p["name"], bones["Head"]) for p in parts}
+    for target, bone in mapping.items():
+        client.call("rig_add_source", {"root":root, "target":target, "bone":bone})
+    client.call("rig_fit_human", {"root":root})
+    params = client.call("rig_add_standard_parameters", {"root":root})
+    assert [p["name"] for p in params] == ["Face::Yaw-Pitch", "Face::Roll", "Body::Yaw-Pitch", "Body::Roll"]
+    snapshot = client.call("snapshot")
+    rig = next(n for n in snapshot["model"]["nodes"]["children"] if n["uuid"] == root)
+    assert {b["target"]:b["sourceBoneUuids"] for b in rig["bindings"]} == {k:[v] for k,v in mapping.items()}
+    assert all(len(b["vertexWeights"][0]) > 4 and set(b["vertexWeights"][0]) == {1} for b in rig["bindings"])
+    roll = params[1]["uuid"]
+    rest = image(client, "render", render)
+    client.call("value_set", {"id":roll, "value":[1,0]})
+    moved = image(client, "render", render)
+    assert moved != rest
+    client.call("value_set", {"id":roll, "value":[0,0]})
+    assert image(client, "render", render) == rest
+    return roll, rest, moved
+
+
+def check(args, layout):
+    from contextlib import closing
+    core = runpy.run_path(str(ROOT / "tools/verify-acp-agent.py"))["Core"]
+    ref = args.out / "reference" / layout
+    selected = json.loads((ROOT / "tools/fixtures/illustrations/reviewed.json").read_text(encoding="utf-8"))
+    assert selected["sha256"] == ARCHIVE
+    dest = args.out / layout
+    dest.mkdir()
+    result = {"input":digest(ref / "source.png"), "mode":"scripted replay of reviewed markers",
+              "provider":"local-v1", "scope":"test session", "network":False, "billable":False}
+    with closing(core(args.core, args.njc, local_illustration=True)) as client:
+        blank = client.call("new")
+        opening = client.call("split_open", {"path":str((ref / "source.png").resolve())})
+        w, h = opening["width"], opening["height"]
+        render = {"width":w, "height":h, "bounds":[-(w//2), -(h//2), w-w//2, h-h//2]}
+        assert image(client, "read", "resource://soul2d/part-split/source") == (ref / "source.png").read_bytes()
+        providers = client.call("illustration_providers")["providers"]
+        assert len(providers) == 1 and providers[0]["enabled"] and not providers[0]["network"]
+        command = {"provider":"local-v1", "draftRevision":opening["revision"],
+                   "expectedRevision":blank["revision"], "padding":2}
+        refuse(client, "split_propose", dict(command, provider="remote", layout=layout))
+        refuse(client, "split_propose", dict(command, layout=layout, consent=True))
+        refuse(client, "split_propose", dict(command, layout=layout, expectedRevision=blank["revision"]-1))
+        auto, result["before"] = evaluate(client, ref, dict(command, layout=layout), dest / "auto", reviewed=False)
+        refuse(client, "split_propose", dict(command, layout=layout))
+        updated = dict(command, draftRevision=auto["revision"], markers=selected[layout])
+        reviewed, result["after"] = evaluate(client, ref, updated, dest / "reviewed", reviewed=True)
+        plan = client.read("resource://soul2d/part-split/plan")
+        assert not plan["applied"] and plan["draftRevision"] == reviewed["revision"]
+        write(dest / "plan.json", plan["plan"])
+        apply = {"expectedRevision":plan["documentRevision"], "draftRevision":plan["draftRevision"],
+                 "automesh":{"algorithm":"grid"}}
+        refuse(client, "split_apply", apply)
+        refuse(client, "split_apply", dict(apply, reviewed=True, draftRevision=auto["revision"]))
+        refuse(client, "split_apply", dict(apply, reviewed=True, expectedRevision=0))
+        assert client.call("snapshot")["model"] == blank["model"]
+        # Simulated human side of this controlled fixture. The editor's ACP endpoint always refuses apply.
+        committed = client.call("split_apply", dict(apply, reviewed=True))
+        assert committed["automesh"] == {"meshed":len(selected[layout]), "skipped":[]}
+        split = client.call("snapshot")
+        assert split["partSplit"]["applied"] and split["history"]["count"] == split["history"]["position"] == 1
+        assert split["revision"] == blank["revision"] + 1
+        stacked = image(client, "render", render)
+        result["reconstruction"] = reconstruction(ref, stacked)
+        assert client.call("undo")["model"] == blank["model"]
+        assert client.call("redo")["model"] == split["model"]
+        assert image(client, "render", render) == stacked
+        client.call("save", {"path":str((dest / "split.inx").resolve())})
+        roll, rest, moved = skeleton(client, committed["created"], render)
+        assert rest == stacked, f"{layout} neutral rig changed pixels"
+        client.call("save", {"path":str((dest / "rigged.inx").resolve())})
+    with closing(core(args.core, args.njc)) as client:
+        assert not client.call("illustration_providers")["providers"][0]["enabled"]
+        client.call("new")
+        client.call("split_open", {"path":plan["plan"]["source"]["path"]})
+        refuse(client, "split_propose", dict(command, layout=layout))
+        client.call("split_close")
+        replay = json.loads((dest / "plan.json").read_text(encoding="utf-8"))
+        client.call("split_apply", {"plan":replay, "expectedRevision":1, "reviewed":True,
+                                    "automesh":{"algorithm":"grid"}})
+        assert client.call("snapshot")["model"] == split["model"]
+        assert image(client, "render", render) == stacked
+        client.call("open", {"path":str((dest / "rigged.inx").resolve())})
+        assert image(client, "render", render) == rest, f"{layout} rest changed after reopening"
+        pose = dict(render, values={str(roll):[1,0]})
+        assert image(client, "render", pose) == moved, f"{layout} Head rotation changed after reopening"
+    result["meshCount"] = len(committed["created"])
+    result["replayed"] = True
+    result["reopenedPoseSha256"] = hashlib.sha256(moved).hexdigest()
+    write(dest / "result.json", result)
+    print(f"{layout}: {len(selected[layout])} Parts, minimum reviewed IoU {result['after']['minimumIoU']:.6f}, "
+          "exact RGBA reconstruction, history, replay and rigged reopen passed", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path, help="local CC0 Kenney_characterPack_1.zip")
+    parser.add_argument("--example", type=Path, default=BIN / "examples/split-reference")
+    parser.add_argument("--core", type=Path, default=BIN / "soul2d-core")
+    parser.add_argument("--njc", type=Path, default=BIN / "njc")
+    parser.add_argument("--prepare-only", action="store_true")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    prepare(args.archive, args.example, args.out)
+    print("Prepared independent reference labels for a bust and full body")
+    if not args.prepare_only:
+        for layout in ["bust", "full"]:
+            check(args, layout)
+
+
+if __name__ == "__main__":
+    main()

@@ -96,6 +96,8 @@ pub(crate) struct CpuTexture {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
+    // Keep a high precision base level for native-size sampling of premultiplied RGBA16 PNGs.
+    rgba16: Option<Vec<u16>>,
 }
 
 #[derive(Clone, Copy)]
@@ -210,8 +212,9 @@ impl RenderContext<'_> {
         let blob = self.textures.get(texture_index).ok_or_else(|| {
             format!("Part node {node_id} refers to missing texture slot {texture_index}")
         })?;
-        let decoded = decode_texture(blob, texture_index)?;
-        self.reserve_memory(decoded.rgba.len() as u64)?;
+        let decoded = decode_for_drawing(blob, texture_index, true)?;
+        let high = decoded.rgba16.as_ref().map_or(0, |pixels| pixels.len() as u64 * 2);
+        self.reserve_memory(decoded.rgba.len() as u64 + high)?;
         self.decoded_textures.insert(texture_index, decoded);
         Ok(())
     }
@@ -795,8 +798,11 @@ fn render_png_composited(
     let mut bytes = Vec::with_capacity(canvas.len());
     for pixel in canvas.chunks_exact(4) {
         let alpha = pixel[3].clamp(0.0, 1.0);
+        let alpha_byte = (alpha * 255.0).round() as u8;
         let unpremultiply = |component: f32| {
-            if alpha == 0.0 {
+            // Subpixel interpolation can leave a tiny positive value in a transparent texel.
+            // Do not amplify its rounding noise into RGB when the output alpha is zero.
+            if alpha_byte == 0 {
                 0
             } else {
                 ((component / alpha).clamp(0.0, 1.0) * 255.0).round() as u8
@@ -806,7 +812,7 @@ fn render_png_composited(
             unpremultiply(pixel[0]),
             unpremultiply(pixel[1]),
             unpremultiply(pixel[2]),
-            (alpha * 255.0).round() as u8,
+            alpha_byte,
         ]);
     }
     let image = RgbaImage::from_raw(width, height, bytes)
@@ -3603,17 +3609,30 @@ fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>,
 }
 
 pub(crate) fn decode_texture(blob: &TextureBlob, slot: usize) -> Result<CpuTexture, String> {
-    let mut texture = decode_stored_texture(blob, slot)?;
+    decode_for_drawing(blob, slot, false)
+}
+
+fn decode_for_drawing(blob: &TextureBlob, slot: usize, keep_precision: bool) -> Result<CpuTexture, String> {
+    let mut texture = decode_stored(blob, slot, keep_precision)?;
     // Textures are drawn as premultiplied, where a fully transparent texel has no colour. Colour bleed
     // (`tool.rebleed_textures`) stores some there for other consumers; drawn as is it would add a halo.
     for pixel in texture.rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] == 0) {
         pixel[..3].fill(0);
+    }
+    if let Some(high) = &mut texture.rgba16 {
+        for pixel in high.chunks_exact_mut(4).filter(|p| p[3] == 0) {
+            pixel[..3].fill(0);
+        }
     }
     Ok(texture)
 }
 
 /// The pixels of a texture as they are stored, with whatever colour its fully transparent texels hold.
 pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<CpuTexture, String> {
+    decode_stored(blob, slot, false)
+}
+
+fn decode_stored(blob: &TextureBlob, slot: usize, keep_precision: bool) -> Result<CpuTexture, String> {
     let format = match blob.tag {
         0 => ImageFormat::Png,
         1 => ImageFormat::Tga,
@@ -3631,8 +3650,7 @@ pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<C
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|error| format!("could not decode texture slot {slot}: {error}"))?
-        .into_rgba8();
+        .map_err(|error| format!("could not decode texture slot {slot}: {error}"))?;
     let pixels = u64::from(image.width()) * u64::from(image.height());
     if image.width() == 0 || image.height() == 0 || pixels > MAX_TEXTURE_PIXELS {
         return Err(format!(
@@ -3640,7 +3658,12 @@ pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<C
         ));
     }
     let (width, height) = (image.width(), image.height());
-    Ok(CpuTexture { width, height, rgba: image.into_raw() })
+    let (rgba, rgba16) = if keep_precision && image.as_rgba16().is_some() {
+        (image.to_rgba8().into_raw(), Some(image.into_rgba16().into_raw()))
+    } else {
+        (image.into_rgba8().into_raw(), None)
+    };
+    Ok(CpuTexture { width, height, rgba, rgba16 })
 }
 
 struct AlphaTest<'a> {
@@ -4071,7 +4094,7 @@ fn mip_chain(base: &CpuTexture) -> Vec<CpuTexture> {
                 }
             }
         }
-        chain.push(CpuTexture { width, height, rgba });
+        chain.push(CpuTexture { width, height, rgba, rgba16: None });
     }
 }
 
@@ -4114,6 +4137,9 @@ fn texel(texture: &CpuTexture, x: i64, y: i64) -> [f32; 4] {
         return [0.0; 4];
     }
     let offset = (y as usize * texture.width as usize + x as usize) * 4;
+    if let Some(high) = &texture.rgba16 {
+        return std::array::from_fn(|component| f32::from(high[offset + component]) / 65535.0);
+    }
     std::array::from_fn(|component| f32::from(texture.rgba[offset + component]) / 255.0)
 }
 
@@ -4351,12 +4377,12 @@ mod tests {
 
     #[test]
     fn mip_levels_halve_with_a_box_filter_down_to_one_texel() {
-        let base = CpuTexture { width: 4, height: 2, rgba: [0u8, 40, 80, 120].repeat(8) };
+        let base = CpuTexture { width: 4, height: 2, rgba: [0u8, 40, 80, 120].repeat(8), rgba16: None };
         let chain = mip_chain(&base);
         let sizes: Vec<_> = chain.iter().map(|level| (level.width, level.height)).collect();
         assert_eq!(sizes, [(2, 1), (1, 1)]);
         assert_eq!(chain[1].rgba, [0, 40, 80, 120]);
-        let odd = CpuTexture { width: 3, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255] };
+        let odd = CpuTexture { width: 3, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255], rgba16: None };
         assert_eq!(mip_chain(&odd)[0].rgba, [128, 128, 128, 255], "the last odd column is dropped, as in GL");
     }
 
@@ -4390,6 +4416,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![255, 0, 0, 255],
+            rgba16: None,
         };
         assert_eq!(sample(&texture, 0.0, 0.5), [0.5, 0.0, 0.0, 0.5]);
         assert_eq!(sample(&texture, f64::MAX, 0.5), [0.0; 4]);

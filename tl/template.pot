@@ -104,6 +104,50 @@ msgstr ""
 msgid "Add Parameter"
 msgstr ""
 
+#: rust/src/editor_part_split.rs:51
+msgid "Allow local-v1 for this session"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:54
+msgid "Offline processing only. No uploads or charges."
+msgstr ""
+
+#: rust/src/editor_part_split.rs:59
+msgid "Illustration path"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:61
+msgid "Open split source"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:119
+msgid "Extend behind opaque parts"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:120
+msgid "Propose bust parts"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:122
+msgid "Propose full body parts"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:141
+msgid "Preview all parts before applying. Magenta marks generated pixels."
+msgstr ""
+
+#: rust/src/editor_part_split.rs:149
+msgid "generated"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:221
+msgid "Mesh each new part"
+msgstr ""
+
+#: rust/src/editor_part_split.rs:233
+msgid "Close split draft"
+msgstr ""
+
 #: rust/src/editor_physics_groups.rs:160
 msgid "No physics settings in this CMO3"
 msgstr ""
@@ -159,7 +203,7 @@ msgstr ""
 msgid "Don't Save"
 msgstr ""
 
-#: rust/src/editor_shell.rs:64 rust/src/editor_ui.rs:13735 rust/src/editor_windows.rs:1849 rust/src/editor_windows.rs:2224 rust/src/editor_windows.rs:2949
+#: rust/src/editor_shell.rs:64 rust/src/editor_ui.rs:13736 rust/src/editor_windows.rs:1849 rust/src/editor_windows.rs:2224 rust/src/editor_windows.rs:2949
 msgid "Cancel"
 msgstr ""
 
@@ -239,11 +283,11 @@ msgstr ""
 msgid "Name"
 msgstr ""
 
-#: rust/src/editor_ui.rs:5445 rust/src/editor_ui.rs:13559
+#: rust/src/editor_ui.rs:5445 rust/src/editor_ui.rs:13560
 msgid "Apply"
 msgstr ""
 
-#: rust/src/editor_ui.rs:5454 rust/src/editor_ui.rs:13732
+#: rust/src/editor_ui.rs:5454 rust/src/editor_ui.rs:13733
 msgid "Discard"
 msgstr ""
 
@@ -403,103 +447,103 @@ msgstr ""
 msgid "New"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8803
-msgid "Create linked animation"
-msgstr ""
-
-#: rust/src/editor_ui.rs:8804
-msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
-msgstr ""
-
-#: rust/src/editor_ui.rs:8812
+#: rust/src/editor_ui.rs:8805
 msgid "Undo"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8818
+#: rust/src/editor_ui.rs:8811
 msgid "Redo"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8890
+#: rust/src/editor_ui.rs:8817
+msgid "Create linked animation"
+msgstr ""
+
+#: rust/src/editor_ui.rs:8818
+msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
+msgstr ""
+
+#: rust/src/editor_ui.rs:8891
 msgid "Brush strokes"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8956 rust/src/editor_ui/can3_linked.rs:267
+#: rust/src/editor_ui.rs:8957 rust/src/editor_ui/can3_linked.rs:267
 msgid "Linked preview"
 msgstr ""
 
-#: rust/src/editor_ui.rs:9763 rust/src/editor_windows.rs:1876 rust/src/editor_windows.rs:4079
+#: rust/src/editor_ui.rs:9764 rust/src/editor_windows.rs:1876 rust/src/editor_windows.rs:4079
 msgid "Edit"
 msgstr ""
 
-#: rust/src/editor_ui.rs:11170
+#: rust/src/editor_ui.rs:11171
 msgid "Media tracks"
 msgstr ""
 
-#: rust/src/editor_ui.rs:11176
+#: rust/src/editor_ui.rs:11177
 msgid "Pause and step to a whole frame to edit media tracks."
 msgstr ""
 
-#: rust/src/editor_ui.rs:11662
+#: rust/src/editor_ui.rs:11663
 msgid "Forced"
 msgstr ""
 
-#: rust/src/editor_ui.rs:12908
+#: rust/src/editor_ui.rs:12909
 msgid "Ignore"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13487 rust/src/editor_ui.rs:13489 rust/src/editor_windows.rs:1506
+#: rust/src/editor_ui.rs:13488 rust/src/editor_ui.rs:13490 rust/src/editor_windows.rs:1506
 msgid "Language"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13527
+#: rust/src/editor_ui.rs:13528
 msgid "Auto-rename"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13528
+#: rust/src/editor_ui.rs:13529
 msgid "Re-translate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13529
+#: rust/src/editor_ui.rs:13530
 msgid "Plan"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13562
+#: rust/src/editor_ui.rs:13563
 msgid "Cancel merge plan"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13572 rust/src/editor_windows.rs:4160
+#: rust/src/editor_ui.rs:13573 rust/src/editor_windows.rs:4160
 msgid "Tools"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13655
+#: rust/src/editor_ui.rs:13656
 msgid "Allow Transparency"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13671
+#: rust/src/editor_ui.rs:13672
 msgid "Loops"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13673
+#: rust/src/editor_ui.rs:13674
 msgid "Lock to Animation Framerate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13684 rust/src/editor_ui.rs:13687
+#: rust/src/editor_ui.rs:13685 rust/src/editor_ui.rs:13688
 msgid "Codec"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13720
+#: rust/src/editor_ui.rs:13721
 msgid "Restore Autosave"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13729
+#: rust/src/editor_ui.rs:13730
 msgid "Restore"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13967
+#: rust/src/editor_ui.rs:13968
 msgid "New Project"
 msgstr ""
 
-#: rust/src/editor_ui.rs:14060
+#: rust/src/editor_ui.rs:14061
 msgid "Recover unsaved documents"
 msgstr ""
 

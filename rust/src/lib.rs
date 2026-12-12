@@ -308,6 +308,8 @@ pub struct Session {
     depth_draw: depth_session::State,
     /// The part split draft (source image and part plans); outside the document and its history.
     part_split: part_split::State,
+    /// The host alone can enable local illustration proposals for this Session.
+    local_illustration: bool,
     #[cfg(test)]
     pub(crate) fail_save_after_staging: bool,
 }
@@ -348,6 +350,7 @@ impl Session {
         let video = std::mem::take(&mut self.video);
         let motion_sync = std::mem::take(&mut self.motion_sync);
         let config_dir = self.config_dir.take();
+        let local_illustration = self.local_illustration;
         *self = Self::from_document(document, revision, file_path, file_baseline);
         self.gpu_probe = gpu_probe;
         self.scene_ambient = scene_ambient;
@@ -355,6 +358,7 @@ impl Session {
         self.video = video;
         self.motion_sync = motion_sync;
         self.config_dir = config_dir;
+        self.local_illustration = local_illustration;
     }
 
     pub fn handle_request(&mut self, request: &Value) -> Value {
@@ -817,6 +821,7 @@ impl Session {
             deform_partial: Vec::new(),
             depth_draw,
             part_split: part_split::State::default(),
+            local_illustration: false,
             #[cfg(test)]
             fail_save_after_staging: false,
         }
@@ -1231,6 +1236,8 @@ impl Session {
             "depth.draw.diagnostics" => self.op_depth_draw_diagnostics(request),
             "depth.draw.display" => self.op_depth_draw_display(request),
             "depth.draw.select" => self.op_depth_draw_select(request),
+            "illustration.providers" => self.op_illustration_providers(),
+            "split.propose" => self.op_split_propose(request),
             "split.open" => self.op_split_open(request),
             "split.part.set" => self.op_split_part_set(request),
             "split.part.remove" => self.op_split_part_remove(request),

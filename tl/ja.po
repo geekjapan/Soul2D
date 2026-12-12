@@ -5177,6 +5177,50 @@ msgstr "線のキーを追加"
 msgid "Remove stroke key"
 msgstr "線のキーを削除"
 
+#: rust/src/editor_part_split.rs
+msgid "Allow local-v1 for this session"
+msgstr "このセッションで local-v1 を許可"
+
+#: rust/src/editor_part_split.rs
+msgid "Offline processing only. No uploads or charges."
+msgstr "オフラインで処理します。画像の送信や課金はありません。"
+
+#: rust/src/editor_part_split.rs
+msgid "Illustration path"
+msgstr "イラストのパス"
+
+#: rust/src/editor_part_split.rs
+msgid "Open split source"
+msgstr "分割する画像を開く"
+
+#: rust/src/editor_part_split.rs
+msgid "Extend behind opaque parts"
+msgstr "不透明なパーツの裏側まで延長"
+
+#: rust/src/editor_part_split.rs
+msgid "Propose bust parts"
+msgstr "バストアップの分割案を作る"
+
+#: rust/src/editor_part_split.rs
+msgid "Propose full body parts"
+msgstr "全身の分割案を作る"
+
+#: rust/src/editor_part_split.rs
+msgid "Preview all parts before applying. Magenta marks generated pixels."
+msgstr "適用前に全パーツをプレビューしてください。赤紫の部分は補完した画素です。"
+
+#: rust/src/editor_part_split.rs
+msgid "generated"
+msgstr "補完"
+
+#: rust/src/editor_part_split.rs
+msgid "Mesh each new part"
+msgstr "各パーツにメッシュを作成"
+
+#: rust/src/editor_part_split.rs
+msgid "Close split draft"
+msgstr "分割案を閉じる"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

@@ -25,7 +25,7 @@ const READ_ONLY: &[&str] = &[
     "bounds", "render_packet", "live2d_runtime_inspect", "merge_psd_plan", "merge_kra_plan", "snapshot", "parameters", "nodes_list",
     "object_find", "parameter_get", "animation_record_status", "scene_overlap", "evaluate", "scene_evaluate", "scene_geometry", "texture_get", "history_summary", "depth_list",
     "extdata_get", "export_video_status", "rig_list_bones", "rig_pick_bone", "rig_overlay", "rig_gpu_offsets",
-    "cv_analyze", "split_plan", "split_components", "split_mask_inspect", "split_overlay", "automesh_preset_list", "physics_preset_list", "live2d_physics3_preset_list", "animation_bookmark_parameters",
+    "cv_analyze", "illustration_providers", "split_plan", "split_components", "split_mask_inspect", "split_overlay", "automesh_preset_list", "physics_preset_list", "live2d_physics3_preset_list", "animation_bookmark_parameters",
     "animation_controller_read", "animation_motionsync_status",
     "animation_form_read", "stroke_read",
     "animation_template_list",
@@ -68,6 +68,7 @@ const IMPORT: &[&str] = &[
 
 /// D `ngManifestEffectSlug` value for the tools whose effect is known by name.
 pub fn effect_of(tool: &str) -> Option<&'static str> {
+    if matches!(tool, "split_propose" | "split_part_set") { return Some("session-state"); }
     if matches!(tool, "editor_coding_agent_prompt_set" | "editor_live2d_objects_discard"
         | "editor_live2d_forms_discard" | "editor_motion3_discard" | "editor_flip_pairing_cancel"
         | "editor_flip_pairing_open" | "editor_flip_pairing_edit") { return Some("editor-state"); }

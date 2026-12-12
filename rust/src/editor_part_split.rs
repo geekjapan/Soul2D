@@ -1,3 +1,4 @@
+use crate::editor_ui::tr;
 use eframe::egui;
 use serde_json::{json, Value};
 use soul2d_core::editor_controller::EditorController;
@@ -16,6 +17,9 @@ struct Presented {
 /// owns only the selected part name, user feedback and the decoded preview texture.
 #[derive(Default)]
 pub(crate) struct PartSplitReview {
+    source_path: String,
+    extend_under: u32,
+    automesh: bool,
     /// `split.plan` result keyed by the draft revision it was read at; the Err variant is cached too.
     read: Option<(u64, Result<Value, String>)>,
     /// Preview texture for the selected part name (`None` = all parts), refreshed when either changes.
@@ -37,10 +41,33 @@ impl PartSplitReview {
         let draft_revision = draft["revision"].as_u64().unwrap_or(0);
         let document_revision = snapshot["revision"].as_u64().unwrap_or(0);
         let applied = draft["applied"].as_bool().unwrap_or(false);
+        let open = draft["open"] == true;
         let frame = ui.ctx().cumulative_frame_nr();
-        if snapshot["documentFormat"] != "inx" || draft["open"].as_bool() != Some(true) {
+        if snapshot["documentFormat"] != "inx" {
             self.reset();
-            ui.label("Open a split source first (split.open).");
+            return false;
+        }
+        let mut enabled = controller.with_session(|session| session.local_illustration_enabled());
+        if ui.checkbox(&mut enabled, tr("Allow local-v1 for this session")).changed() {
+            controller.with_session(|session| session.set_local_illustration_provider(enabled));
+        }
+        ui.weak(tr("Offline processing only. No uploads or charges."));
+        if !open {
+            self.presented = None;
+            self.read = None;
+            self.overlay = None;
+            ui.label(tr("Illustration path"));
+            ui.text_edit_singleline(&mut self.source_path);
+            if ui.button(tr("Open split source")).clicked() {
+                let reply = controller.core_request(&json!({"op":"split.open","path":self.source_path.trim()}));
+                if reply["succeeded"] == true {
+                    self.source_path.clear();
+                    self.feedback.clear();
+                } else {
+                    self.feedback = reply["message"].as_str().unwrap_or("split.open failed").into();
+                }
+            }
+            if !self.feedback.is_empty() { ui.label(&self.feedback); }
             return false;
         }
 
@@ -88,14 +115,39 @@ impl PartSplitReview {
         ));
         if parts.is_empty() {
             ui.label("The draft has no parts yet.");
+            if enabled {
+                ui.add(egui::Slider::new(&mut self.extend_under, 0..=32).text(tr("Extend behind opaque parts")));
+                let layout = if ui.button(tr("Propose bust parts")).clicked() {
+                    Some("bust")
+                } else if ui.button(tr("Propose full body parts")).clicked() {
+                    Some("full")
+                } else {
+                    None
+                };
+                if let Some(layout) = layout {
+                    let response = controller.core_request(&json!({
+                        "op":"split.propose","provider":"local-v1","draftRevision":draft_revision,"expectedRevision":document_revision,
+                        "layout":layout,"padding":2,"extendUnder":self.extend_under
+                    }));
+                    self.feedback = response["message"].as_str().unwrap_or_default().to_owned();
+                }
+            }
+            if !self.feedback.is_empty() { ui.label(&self.feedback); }
             self.presented = None;
             return false;
+        }
+        let review = plan["reviewRequired"] == true;
+        if review {
+            ui.label(tr("Preview all parts before applying. Magenta marks generated pixels."));
         }
         for part in &parts {
             let name = part["name"].as_str().unwrap_or("?");
             let pixels = part["pixels"].as_u64().unwrap_or(0);
             let bbox = &part["bbox"];
-            let row = format!("{name}: {pixels} px at {bbox}");
+            let mut row = format!("{name}: {pixels} px at {bbox}");
+            if let Some(count) = part["generatedPixels"].as_u64().filter(|&v| v > 0) {
+                row.push_str(&format!(" (+{count} {})", tr("generated")));
+            }
             if ui
                 .selectable_label(self.selected.as_deref() == Some(name), row)
                 .clicked()
@@ -165,15 +217,21 @@ impl PartSplitReview {
                 }
             });
         }
+        let previewed = self.overlay.as_ref().is_some_and(|(which, _)| which.is_none());
+        ui.checkbox(&mut self.automesh, tr("Mesh each new part"));
         if applied {
             ui.label("This plan is already applied — its Parts are in the document (Undo restores the state before it).");
         } else if ui
-            .add_enabled(armed && parts.iter().all(|part| part["pixels"].as_u64().unwrap_or(0) > 0),
+            .add_enabled(armed && (!review || previewed) && parts.iter().all(|part| part["pixels"].as_u64().unwrap_or(0) > 0),
                 egui::Button::new("Apply reviewed split"))
             .on_hover_text("Adds the reviewed Parts to the document in one undo step")
             .clicked()
         {
-            action = Some(json!({"op": "split.apply"}));
+            action = Some(json!({"op":"split.apply", "expectedRevision":document_revision,
+                "draftRevision":draft_revision, "reviewed":true, "automesh":self.automesh}));
+        }
+        if ui.add_enabled(armed, egui::Button::new(tr("Close split draft"))).clicked() {
+            action = Some(json!({"op":"split.close"}));
         }
 
         if let Some(which) = preview {
@@ -300,6 +358,25 @@ mod tests {
     fn left_right(rig: &mut Rig) {
         rig.set("Left", [0, 0, 4, 8]);
         rig.set("Right", [4, 0, 4, 8]);
+    }
+
+    #[test]
+    fn local_proposal_needs_opt_in_and_a_preview_of_the_current_draft() {
+        let mut rig = Rig::new("split-provider");
+        assert!(find(&rig.draw(), Role::Button, "Propose bust parts").is_none());
+        rig.click(Role::CheckBox, "Allow local-v1 for this session");
+        rig.click(Role::Button, "Propose bust parts");
+        assert_eq!(rig.controller.snapshot()["partSplit"]["parts"], 6);
+        let rev = rig.controller.snapshot()["revision"].clone();
+        rig.draw();
+        rig.click(Role::Button, "Apply reviewed split");
+        assert_eq!(rig.controller.snapshot()["revision"], rev);
+        rig.click(Role::Button, "Preview all parts");
+        rig.draw();
+        rig.click(Role::Button, "Apply reviewed split");
+        assert_eq!(rig.controller.snapshot()["partSplit"]["applied"], true);
+        rig.click(Role::CheckBox, "Allow local-v1 for this session");
+        assert!(!rig.controller.with_session(|s| s.local_illustration_enabled()));
     }
 
     #[test]

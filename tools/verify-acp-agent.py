@@ -919,9 +919,11 @@ EDITOR_FAMILY = {
 
 
 class Core:
-    def __init__(self, binary, njc):
+    def __init__(self, binary, njc, *, local_illustration=False):
         self.njc = njc
-        self.process = subprocess.Popen([binary, "--mcp-port", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        options = ["--illustration-provider", "local-v1"] if local_illustration else []
+        self.process = subprocess.Popen([binary, *options, "--mcp-port", "0"], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True)
         self.url = None
         self.token = None
         deadline = time.time() + 30

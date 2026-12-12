@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
+mod provider;
 use std::path::Path;
 
 const PLAN_VERSION: u64 = 1;
@@ -139,6 +140,13 @@ pub enum MaskStep {
         #[serde(default)]
         mode: Mode,
     },
+    /// One label in a replayable partition. Each seed group belongs to a different label.
+    RegionV1 {
+        seeds: Vec<Vec<[u32; 2]>>,
+        label: u8,
+        #[serde(default)]
+        mode: Mode,
+    },
     /// Euclidean grow of the claimed pixels by `radius`; the result is binary.
     Grow { radius: u32 },
     /// Euclidean shrink of the claimed pixels by `radius`; the result is binary.
@@ -157,6 +165,15 @@ pub struct PartSpec {
     /// Transparent pixels around the visible box of the texture (room for automesh and filtering).
     #[serde(default)]
     pub padding: u32,
+    /// Grow color behind opaque upper Parts only. Generated pixels never count as visible masks.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub extend_under: u32,
+}
+
+fn is_zero(value: &u32) -> bool { *value == 0 }
+
+fn needs_review(parts: &[PartSpec]) -> bool {
+    parts.iter().any(|p| p.extend_under > 0 || p.steps.iter().any(|s| matches!(s, MaskStep::RegionV1 { .. })))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -277,6 +294,8 @@ pub(crate) struct State {
     parts: Vec<PartSpec>,
     /// Counts every change of the draft.
     revision: u64,
+    /// Only for an unchanged marker proposal. No source paths or externally mutable raster steps.
+    labels: Option<Vec<u8>>,
 }
 
 impl State {
@@ -300,6 +319,7 @@ impl State {
     }
 
     fn touch(&mut self) {
+        self.labels = None;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -344,6 +364,7 @@ fn check_radius(radius: u32) -> Result<(), String> {
 fn check_step(step: &MaskStep, width: u32, height: u32) -> Result<(), String> {
     match step {
         MaskStep::Alpha { .. } | MaskStep::Part { .. } => Ok(()),
+        MaskStep::RegionV1 { seeds, label, .. } => provider::check(seeds, *label, width, height),
         MaskStep::Raster { path, .. } => {
             if path.is_empty() { Err("raster path must not be empty".into()) } else { Ok(()) }
         }
@@ -427,6 +448,9 @@ fn validate(parts: &[PartSpec], width: u32, height: u32) -> Result<(), String> {
         }
         if part.padding > MAX_PADDING {
             return Err(fail(format!("padding must be 0 to {MAX_PADDING}")));
+        }
+        if part.extend_under > MAX_RADIUS {
+            return Err(fail(format!("extendUnder must be 0 to {MAX_RADIUS}")));
         }
         for step in &part.steps {
             check_step(step, width, height).map_err(fail)?;
@@ -706,6 +730,7 @@ fn evaluate_part<'a>(
     spec: &PartSpec,
     referenced: impl Fn(&str) -> &'a [u8],
     budget: &mut WorkBudget,
+    partition: &mut provider::Partition,
 ) -> Result<Vec<u8>, String> {
     let (width, height) = (source.width as usize, source.height as usize);
     let count = source.len();
@@ -722,6 +747,7 @@ fn evaluate_part<'a>(
         }
         let (selection, mode): (Cow<[u8]>, Mode) = match step {
             MaskStep::Alpha { threshold, mode } => (select(count, |i| source.alpha(i) > *threshold).into(), *mode),
+            MaskStep::RegionV1 { seeds, label, mode } => (partition.mask(source, seeds, *label, budget)?.into(), *mode),
             MaskStep::Component { point, threshold, mode } => {
                 (flood(width, height, *point, |i| source.alpha(i) > *threshold, budget)?.into(), *mode)
             }
@@ -788,12 +814,14 @@ fn evaluate_all(source: &Source, parts: &[PartSpec], budget: &mut WorkBudget) ->
         return Err("too many parts for an image this large".into());
     }
     let mut masks: Vec<Vec<u8>> = vec![Vec::new(); parts.len()];
+    let mut partition = provider::Partition::default();
     for index in topological_order(parts)? {
         let mask = evaluate_part(
             source,
             &parts[index],
             |name| parts.iter().position(|part| part.name == name).map_or(&[][..], |at| &masks[at]),
             budget,
+            &mut partition,
         )?;
         masks[index] = mask;
     }
@@ -861,7 +889,7 @@ fn statistics(source: &Source, parts: &[PartSpec], masks: &[Vec<u8>], budget: &m
             }
         }
     }
-    let rows: Vec<Value> = parts
+    let mut rows: Vec<Value> = parts
         .iter()
         .zip(masks)
         .enumerate()
@@ -893,7 +921,16 @@ fn statistics(source: &Source, parts: &[PartSpec], masks: &[Vec<u8>], budget: &m
             })
         })
         .collect();
-    Ok(json!({"parts": rows, "unclaimedPixels": unclaimed, "multiplyClaimedPixels": shared}))
+    let mut stats = json!({"unclaimedPixels": unclaimed, "multiplyClaimedPixels": shared});
+    if needs_review(parts) {
+        let fills = provider::fills(source, parts, masks, budget)?;
+        for (row, fill) in rows.iter_mut().zip(fills) {
+            row["generatedPixels"] = json!(fill.copies.len());
+        }
+        stats["reviewRequired"] = json!(true);
+    }
+    stats["parts"] = Value::Array(rows);
+    Ok(stats)
 }
 
 // ------------------------------------------------------------------------------------------------ textures
@@ -918,11 +955,18 @@ fn texture_size(name: &str, visible: [u32; 4], padding: u32) -> Result<(i64, i64
 ///
 /// The padding stays fully zero: a premultiplied texel with alpha 0 and colour would be added to the light behind it
 /// by the renderer, so colour bleed (as `tool.rebleed_textures` writes it) would show as a halo around the Part.
+#[cfg(test)]
 fn part_image(source: &Source, spec: &PartSpec, mask: &[u8]) -> Result<ImageFile, String> {
+    image_and_provenance(source, spec, mask, &provider::Fill::default()).map(|(image, _)| image)
+}
+
+fn image_and_provenance(source: &Source, spec: &PartSpec, mask: &[u8], fill: &provider::Fill)
+    -> Result<(ImageFile, Option<Value>), String> {
     let visible_box = texture_box(source, mask).ok_or_else(|| format!("part {:?} selects no visible pixels", spec.name))?;
     let [x0, y0, w, h] = visible_box;
-    let (tex_w, tex_h) = texture_size(&spec.name, visible_box, spec.padding)?;
-    let pad = i64::from(spec.padding);
+    let padding = spec.padding.max(spec.extend_under);
+    let (tex_w, tex_h) = texture_size(&spec.name, visible_box, padding)?;
+    let pad = i64::from(padding);
     let (left, top) = (i64::from(x0) - pad, i64::from(y0) - pad);
     let mut pixels = vec![0u8; (tex_w * tex_h) as usize * 4];
     for y in y0..y0 + h {
@@ -930,13 +974,31 @@ fn part_image(source: &Source, spec: &PartSpec, mask: &[u8]) -> Result<ImageFile
             let index = y as usize * source.width as usize + x as usize;
             let alpha = visible(source.alpha(index), mask[index]);
             let out = (((i64::from(y) - top) * tex_w + (i64::from(x) - left)) * 4) as usize;
-            for c in 0..3 {
-                pixels[out + c] = (u32::from(source.rgba[index * 4 + c]) * u32::from(alpha) / 255) as u8;
-            }
+            pixels[out..out + 3].copy_from_slice(&source.rgba[index * 4..index * 4 + 3]);
             pixels[out + 3] = alpha;
         }
     }
-    let raw = image::RgbaImage::from_raw(tex_w as u32, tex_h as u32, pixels).ok_or("texture size mismatch")?;
+    let provenance = fill.paint(source, left, top, tex_w, &mut pixels, spec.extend_under);
+    let precise = needs_review(std::slice::from_ref(spec)) && pixels.chunks_exact(4).any(|p| (1..255).contains(&p[3]));
+    let raw = if precise {
+        // At alpha=1 the 16-bit premultiplied channel still has 258 possible values. This retains
+        // every original 8-bit straight color at texel centers, even around fine antialiased lines.
+        let mut high = Vec::with_capacity(pixels.len());
+        for p in pixels.chunks_exact(4) {
+            let alpha = u32::from(p[3]) * 257;
+            high.extend(p[..3].iter().map(|&c| ((u32::from(c) * alpha + 127) / 255) as u16));
+            high.push(alpha as u16);
+        }
+        image::DynamicImage::ImageRgba16(
+            image::ImageBuffer::from_raw(tex_w as u32, tex_h as u32, high).ok_or("texture size mismatch")?)
+    } else {
+        for p in pixels.chunks_exact_mut(4) {
+            let alpha = u32::from(p[3]);
+            for c in &mut p[..3] { *c = (u32::from(*c) * alpha / 255) as u8; }
+        }
+        image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(tex_w as u32, tex_h as u32, pixels).ok_or("texture size mismatch")?)
+    };
     let mut png = Cursor::new(Vec::new());
     raw.write_to(&mut png, image::ImageFormat::Png).map_err(|error| error.to_string())?;
     // Same centring as layer imports: integer halves of the texture and of the document.
@@ -944,14 +1006,14 @@ fn part_image(source: &Source, spec: &PartSpec, mask: &[u8]) -> Result<ImageFile
         left + tex_w / 2 - i64::from(source.width / 2),
         top + tex_h / 2 - i64::from(source.height / 2),
     ];
-    Ok(ImageFile {
+    Ok((ImageFile {
         name: spec.name.clone(),
         stem: spec.name.clone(),
         width: tex_w as u32,
         height: tex_h as u32,
         texture: Texture { tag: TEXTURE_PNG, data: png.into_inner() },
         trans: [trans[0] as f64, trans[1] as f64, 0.0],
-    })
+    }, provenance))
 }
 
 /// Refuses a plan whose textures apply could not create: each one within the size limits, all together within
@@ -961,7 +1023,7 @@ fn check_textures(source: &Source, parts: &[PartSpec], masks: &[Vec<u8>], budget
     let mut total = 0u64;
     for (spec, mask) in parts.iter().zip(masks) {
         if let Some(visible_box) = texture_box(source, mask) {
-            let (width, height) = texture_size(&spec.name, visible_box, spec.padding)?;
+            let (width, height) = texture_size(&spec.name, visible_box, spec.padding.max(spec.extend_under))?;
             total += (width * height) as u64;
         }
     }
@@ -973,7 +1035,7 @@ fn check_textures(source: &Source, parts: &[PartSpec], masks: &[Vec<u8>], budget
     Ok(())
 }
 
-fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<Vec<ImageFile>, String> {
+fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<(Vec<ImageFile>, Vec<Option<Value>>), String> {
     if parts.is_empty() {
         return Err("the plan has no parts".into());
     }
@@ -981,10 +1043,14 @@ fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<Vec<ImageFile>, S
     let mut budget = new_budget(source);
     let masks = evaluate_all(source, parts, &mut budget)?;
     check_textures(source, parts, &masks, &mut budget)?;
-    parts.iter().zip(&masks).map(|(spec, mask)| part_image(source, spec, mask)).collect()
+    let fills = provider::fills(source, parts, &masks, &mut budget)?;
+    let images = parts.iter().zip(&masks).zip(&fills).map(|((spec, mask), fill)|
+        image_and_provenance(source, spec, mask, fill)).collect::<Result<Vec<_>, _>>()?;
+    Ok(images.into_iter().unzip())
 }
 
-fn overlay_png(source: &Source, masks: &[Vec<u8>], only: Option<usize>, budget: &mut WorkBudget) -> Result<Vec<u8>, String> {
+fn overlay_png(source: &Source, masks: &[Vec<u8>], only: Option<usize>, budget: &mut WorkBudget,
+    fills: &[provider::Fill]) -> Result<Vec<u8>, String> {
     let (width, height) = (source.width as usize, source.height as usize);
     // The grey base costs 1 visit per pixel; each drawn mask looks at four neighbours per pixel and blends: 5.
     let drawn = only.map_or(masks.len(), |_| 1) as u64;
@@ -1011,6 +1077,12 @@ fn overlay_png(source: &Source, masks: &[Vec<u8>], only: Option<usize>, budget: 
                 let base = u32::from(out[index * 4 + c]);
                 out[index * 4 + c] = ((base * (255 - weight) + u32::from(tint[c]) * weight) / 255) as u8;
             }
+        }
+    }
+    for (_, fill) in fills.iter().enumerate().filter(|(at, _)| only.is_none_or(|only| only == *at)) {
+        for &[index, _] in &fill.copies {
+            let pos = index as usize * 4;
+            out[pos..pos + 4].copy_from_slice(&[255, 0, 205, 255]);
         }
     }
     let raw = image::RgbaImage::from_raw(source.width, source.height, out).ok_or("overlay size mismatch")?;
@@ -1288,8 +1360,13 @@ impl Session {
             SplitImage::Mask(name) => {
                 let index = self.part_split.parts.iter().position(|part| part.name == name)
                     .ok_or_else(|| format!("part {name:?} was not found"))?;
-                let mut masks = evaluate_all(source, &self.part_split.parts, &mut budget)?;
-                (Cow::Owned(masks.swap_remove(index)), image::ExtendedColorType::L8)
+                let mask = if let Some(labels) = &self.part_split.labels {
+                    charge(&mut budget, source.len() as u64)?;
+                    select(source.len(), |i| labels[i] as usize == index)
+                } else {
+                    evaluate_all(source, &self.part_split.parts, &mut budget)?.swap_remove(index)
+                };
+                (Cow::Owned(mask), image::ExtendedColorType::L8)
             }
         };
         charge(&mut budget, source.len() as u64)?;
@@ -1325,13 +1402,26 @@ impl Session {
     pub(crate) fn op_split_part_set(&mut self, request: &Value) -> Result<Value, String> {
         let state = &self.part_split;
         let source = state.source()?;
+        if request.get("expectedRevision").is_some() && request["expectedRevision"].as_u64() != Some(self.revision) {
+            return Err("split part document revision conflict".into());
+        }
+        if request.get("draftRevision").is_some() && request["draftRevision"].as_u64() != Some(state.revision) {
+            return Err("split part draft revision conflict".into());
+        }
         let name = req_str(request, "name")?.to_owned();
         let steps: Vec<MaskStep> = serde_json::from_value(request.get("steps").cloned().ok_or("steps is required")?)
             .map_err(|error| format!("steps: {error}"))?;
         let padding = opt_u32(request, "padding")?.unwrap_or(0);
         let index = opt_u32(request, "index")?.map(|index| index as usize);
         let mut parts = state.parts.clone();
-        let spec = PartSpec { name, steps, padding };
+        let extend_under = opt_u32(request, "extendUnder")?.unwrap_or(0);
+        let spec = PartSpec { name, steps, padding, extend_under };
+        if needs_review(std::slice::from_ref(&spec)) {
+            self.require_illustration_provider(provider::NAME)?;
+            if request["draftRevision"].as_u64() != Some(state.revision) || request["expectedRevision"].as_u64() != Some(self.revision) {
+                return Err("local region edits require the current expectedRevision and draftRevision".into());
+            }
+        }
         let existing = parts.iter().position(|part| part.name == spec.name);
         let at = match (existing, index) {
             (Some(at), None) => {
@@ -1462,7 +1552,8 @@ impl Session {
         };
         let mut budget = new_budget(source);
         let masks = evaluate_all(source, parts, &mut budget)?;
-        let png = overlay_png(source, &masks, only, &mut budget)?;
+        let fills = provider::fills(source, parts, &masks, &mut budget)?;
+        let png = overlay_png(source, &masks, only, &mut budget, &fills)?;
         Ok(json!({
             "png": base64::engine::general_purpose::STANDARD.encode(png),
             "width": source.width,
@@ -1482,6 +1573,22 @@ impl Session {
     /// ONE undo step. `automesh` (`true`, or an `automesh.generate` request) meshes each new Part in the same step.
     pub(crate) fn op_split_apply(&mut self, request: &Value) -> Result<Value, String> {
         self.require_inx("split.apply")?;
+        let replay = request.get("plan").is_some_and(|v| !v.is_null());
+        if request.get("expectedRevision").is_some() && request["expectedRevision"].as_u64() != Some(self.revision) {
+            return Err("split application document revision conflict".into());
+        }
+        if !replay && request.get("draftRevision").is_some()
+            && request["draftRevision"].as_u64() != Some(self.part_split.revision) {
+            return Err("split application draft revision conflict".into());
+        }
+        let require_review = |parts: &[PartSpec]| -> Result<(), String> {
+            if needs_review(parts) && (request["reviewed"] != true
+                || request["expectedRevision"].as_u64() != Some(self.revision)
+                || (!replay && request["draftRevision"].as_u64() != Some(self.part_split.revision))) {
+                return Err("review the split overlay first, then pass reviewed, expectedRevision and the draftRevision for an open draft".into());
+            }
+            Ok(())
+        };
         let automesh = match request.get("automesh") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => None,
             Some(Value::Bool(true)) => Some(json!({"algorithm": "contour"})),
@@ -1494,10 +1601,11 @@ impl Session {
             }
             Some(_) => return Err("automesh must be a boolean or an automesh.generate request".into()),
         };
-        let (images, plan) = match request.get("plan") {
+        let ((images, provenance), plan) = match request.get("plan") {
             None | Some(Value::Null) => {
                 let state = &self.part_split;
                 let source = state.source()?;
+                require_review(&state.parts)?;
                 (render_parts(source, &state.parts)?, Plan::of_draft(source, &state.parts))
             }
             Some(plan) => {
@@ -1505,6 +1613,7 @@ impl Session {
                 if plan.version != PLAN_VERSION {
                     return Err(format!("plan version must be {PLAN_VERSION}"));
                 }
+                require_review(&plan.parts)?;
                 let source = load_source(&plan.source.path)?;
                 if (source.width, source.height) != (plan.source.width, plan.source.height) {
                     return Err(format!(
@@ -1524,6 +1633,12 @@ impl Session {
             Some(value) => value.as_u64().and_then(crate::valid_id).ok_or("parent must be a node UUID")?,
         };
         let mut merged = model_import::add_image_parts(&self.document.model, &self.model_textures(), parent, &images)?;
+        for (&id, generated) in merged.created.iter().zip(provenance) {
+            if let Some(info) = generated {
+                let part = crate::nodes::find_node_mut(&mut merged.model, id).ok_or("missing split Part")?;
+                part["soul2dGenerated"] = info;
+            }
+        }
         let (mut meshed, mut skipped) = (0, Vec::new());
         if let Some(options) = automesh {
             let blobs = crate::app_shell::blobs(&merged.textures);
@@ -1727,11 +1842,11 @@ mod tests {
     }
 
     fn spec(name: &str, steps: Value) -> PartSpec {
-        PartSpec { name: name.into(), steps: serde_json::from_value(steps).unwrap(), padding: 0 }
+        PartSpec { name: name.into(), steps: serde_json::from_value(steps).unwrap(), padding: 0, extend_under: 0 }
     }
 
     fn eval(source: &Source, spec: &PartSpec) -> Vec<u8> {
-        evaluate_part(source, spec, |_| &[], &mut WorkBudget::new(source.len() as u64 * WORK_PER_PIXEL)).unwrap()
+        evaluate_part(source, spec, |_| &[], &mut new_budget(source), &mut provider::Partition::default()).unwrap()
     }
 
     fn claimed(source: &Source, steps: Value) -> Vec<(usize, usize)> {
@@ -1954,7 +2069,7 @@ mod tests {
         let source = Source { path: "big.png".into(), width: side, height: side, crc32: 0, rgba: vec![0; (side * side * 4) as usize] };
         let steps = json!([{"op": "box", "rect": [0, 0, side, side]}, {"op": "grow", "radius": 1}]);
         let budget = &mut WorkBudget::new(u64::MAX);
-        let error = evaluate_part(&source, &spec("big", steps), |_| &[], budget).unwrap_err();
+        let error = evaluate_part(&source, &spec("big", steps), |_| &[], budget, &mut provider::Partition::default()).unwrap_err();
         assert!(error.contains("clip the mask with a box"), "{error}");
     }
 
@@ -2099,10 +2214,10 @@ mod tests {
         // Pixel 0 and 3 touch an unclaimed neighbour: outline in the tint [230, 25, 75]. Pixel 1 is untouched.
         // Pixel 2 has coverage 128 and no unclaimed neighbour: weight 128 * 45 / 100 = 57 of the tint.
         let masks = [vec![255, 0, 128, 255]];
-        let png = overlay_png(&source, &masks, None, &mut new_budget(&source)).unwrap();
+        let png = overlay_png(&source, &masks, None, &mut new_budget(&source), &[]).unwrap();
         let decoded = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(decoded.as_raw(), &[230, 25, 75, 255, 0, 0, 0, 255, 249, 203, 214, 255, 230, 25, 75, 255]);
-        let error = overlay_png(&source, &masks, None, &mut WorkBudget::new(5)).unwrap_err();
+        let error = overlay_png(&source, &masks, None, &mut WorkBudget::new(5), &[]).unwrap_err();
         assert!(error.contains("split work limit"), "{error}");
     }
 

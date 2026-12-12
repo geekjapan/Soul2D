@@ -350,6 +350,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("history_summary", &[
         "History",
     ]),
+    ("illustration_providers", &[
+        "Part split review",
+    ]),
     ("import_folder", &[
         "File > Import > Import Image Folder",
         "File > Import > Import Image Folder...",
@@ -682,10 +685,20 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("split_apply", &[
         "Part split review",
     ]),
+    ("split_close", &[
+        "Part split review",
+    ]),
     ("split_open", &[
         "Node tree",
+        "Part split review",
+    ]),
+    ("split_overlay", &[
+        "Part split review",
     ]),
     ("split_plan", &[
+        "Part split review",
+    ]),
+    ("split_propose", &[
         "Part split review",
     ]),
     ("stroke_create", &[

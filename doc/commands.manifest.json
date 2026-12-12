@@ -14531,6 +14531,25 @@
       ]
     },
     {
+      "description": "Read the host's configured illustration providers and consent. A client cannot grant consent.",
+      "effect": "-",
+      "guiEntry": [
+        "Part split review"
+      ],
+      "headless_ok": true,
+      "id": "illustration_providers",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Inspect an 8-bit image or run the RGBA color-bleed padding transform without changing the session.",
       "effect": "-",
       "headless_ok": true,
@@ -22730,7 +22749,7 @@
       ]
     },
     {
-      "description": "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step.",
+      "description": "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step. For regions or edge extension, only apply after human review with reviewed=true, expectedRevision and (except for plan replay) draftRevision. ACP must leave application to the user.",
       "effect": "import",
       "guiEntry": [
         "Part split review"
@@ -22750,6 +22769,16 @@
               }
             ]
           },
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
           "parent": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -22757,6 +22786,9 @@
           },
           "plan": {
             "type": "object"
+          },
+          "reviewed": {
+            "type": "boolean"
           }
         },
         "required": [],
@@ -22770,6 +22802,9 @@
     {
       "description": "Drop the split draft source and parts.",
       "effect": "session-state",
+      "guiEntry": [
+        "Part split review"
+      ],
       "headless_ok": true,
       "id": "split_close",
       "inputSchema": {
@@ -22836,7 +22871,8 @@
       "description": "Open a PNG, TGA, JPEG or PSD illustration as the part split draft source and clear its parts. A PSD is flattened: its visible layers are composited (groups, opacity, clipping and the Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Subtract, LinearBurn, LinearLight, Hue and Color blend modes; other modes draw as Normal) and the merged image stored in the file is not used. A PSD without layers is refused. The picture is limited to 8192 pixels a side and 16 megapixels. Does not touch the document or its history.",
       "effect": "session-state",
       "guiEntry": [
-        "Node tree"
+        "Node tree",
+        "Part split review"
       ],
       "headless_ok": true,
       "id": "split_open",
@@ -22860,6 +22896,9 @@
     {
       "description": "A PNG of the split source with each part tinted and outlined; with part, only that one.",
       "effect": "-",
+      "guiEntry": [
+        "Part split review"
+      ],
       "headless_ok": true,
       "id": "split_overlay",
       "inputSchema": {
@@ -22925,13 +22964,28 @@
       ]
     },
     {
-      "description": "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). Returns the part's statistics.",
+      "description": "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). A regionV1 step retained from a proposal or nonzero extendUnder also needs local-v1 opt-in and the current expectedRevision and draftRevision. Returns the part's statistics.",
       "effect": "session-state",
       "headless_ok": true,
       "id": "split_part_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "extendUnder": {
+            "maximum": 32,
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "minimum": 0,
             "type": "integer"
@@ -22982,6 +23036,93 @@
         "additionalProperties": true,
         "properties": {},
         "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Propose a replacement split draft with local-v1. Requires host opt-in and the current expectedRevision and draftRevision. Choose layout bust or full, or pass named marker groups ordered back to front, with visible [x,y] pixels. Returned markers are editable for a second pass. Review the overlay before applying. Optional extendUnder fills only behind opaque upper Parts and marks generated pixels in magenta.",
+      "effect": "session-state",
+      "guiEntry": [
+        "Part split review"
+      ],
+      "headless_ok": true,
+      "id": "split_propose",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "extendUnder": {
+            "maximum": 32,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "enum": [
+              "bust",
+              "full"
+            ]
+          },
+          "markers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 256,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "padding": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "expectedRevision",
+          "draftRevision"
+        ],
         "type": "object"
       },
       "mcpExposed": true,

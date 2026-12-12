@@ -25,6 +25,8 @@ consent and native GUI acceptance remain pending. Source and mask PNG resources 
 | Tool | Purpose and minimum arguments |
 | --- | --- |
 | `split_open` | `{path}` PNG, TGA, JPEG, or a PSD flattened from its visible layers (a PSD without layers is refused; clipping is the importer's hard clip; one whose decoded layers exceed 640 MiB is refused for memory). 8192 px a side, 16 MP. Clears the draft's parts; leaves the document alone. |
+| `illustration_providers` | `{}` read host consent and capabilities. Never try to grant permission through a tool. |
+| `split_propose` | `{provider:"local-v1", expectedRevision, draftRevision, layout:"bust"}` or `"full"`. To correct, supply `markers:[{name,points:[[x,y]]}]` in place of layout. The overlay marks hidden `extendUnder` pixels in magenta. |
 | `split_overlay` | `{part?}` read only image. |
 | `split_components` | `{threshold?, offset?}` read only; alpha > threshold (default 0), four-connected islands, 32 per page in row-major seed order. Returns `components:[{seed,pixels,bbox}]`, exact `totalComponents`, `nextOffset` or null. Every page rescans the source; keep the same source and threshold. |
 | `split_mask_inspect` | `{path}` read only; inspect a source-sized grayscale-8 PNG and return its canonical raster `step`, `width`, `height`. Pass the step to `split_part_set`. Keep the mask file unchanged for every evaluation/replay; this runs no model. |
@@ -32,7 +34,7 @@ consent and native GUI acceptance remain pending. Source and mask PNG resources 
 | `split_part_order` | `{names}` a permutation, back to front. |
 | `split_part_remove` | `{name}` refused while another part refers to it. |
 | `split_plan` | `{}` read only. |
-| `split_apply` | `{automesh?: true \| {algorithm}, parent?, plan?}` |
+| `split_apply` | `{automesh?: true \| {algorithm}, parent?, plan?}`. For local regions and edge extension require human review, `reviewed:true`, `expectedRevision` and the current `draftRevision` (omitted for replay). Leave application to the person in ACP. |
 | `split_close` | `{}` drop the draft. |
 
 ## Gotchas
