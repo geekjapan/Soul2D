@@ -65,6 +65,7 @@ def verify(args, folder):
                 original, rendered = folder / f"source-{i}.png", folder / f"runtime-{i}.png"
                 a = TOOLS["render"](source, original, bounds, values=pose)
                 b = TOOLS["render"](runtime, rendered, bounds, values=pose)
+                metrics.update(sourcePng=a, runtimePng=b)
                 metrics["identicalPng"] = a == b
                 if args.pixels:
                     metrics["rgba"] = TOOLS["pixels"](original, rendered)
@@ -82,6 +83,14 @@ def verify(args, folder):
         assert all(m["vertices"] == 3246 for m in rows)
         assert summary["maxDisplacement"] <= .02 and summary["maxOpacity"] <= .00001
         assert summary["orderDifferences"] == 0 and summary["maxZSort"] == 0
+        for key in ("sourcePng", "runtimePng"):
+            assert len({m[key] for m in rows if key in m}) == 4, f"{key} poses did not all change"
+        if args.pixels:
+            for row in rows:
+                if "rgba" in row:
+                    diff = row["rgba"]
+                    assert diff["maxOpaque"] <= 1 and diff["maxAlpha"] <= 2, row
+                    assert max(diff["overBlack"], diff["overWhite"]) <= 2, row
 
 
 if __name__ == "__main__":
@@ -90,7 +99,7 @@ if __name__ == "__main__":
     parser.add_argument("model", type=Path, help="model3.json from the same model revision")
     parser.add_argument("--core", type=Path, default=ROOT / "out/rust/debug/soul2d-core")
     parser.add_argument("--pixels", action="store_true", help="Compare rendered RGBA samples using ImageMagick")
-    parser.add_argument("--check-arch", action="store_true", help="Check CC0 Arch-chan geometry and order limits")
+    parser.add_argument("--check-arch", action="store_true", help="Check CC0 Arch-chan geometry, order and render limits")
     parser.add_argument("--output", type=Path, help="New directory to keep measurements, images and clip")
     options = parser.parse_args()
     if options.output:

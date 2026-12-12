@@ -242,6 +242,9 @@ maximum in all four pairs was (149, 239), with samples `[0, 0, 36, 1]` and `[0, 
 by at most one level. The maximum alpha differences were 1, 1, 1 and 2. Compositing the straight
 8-bit samples over black gave maximum differences of 1, 2, 2 and 2. Over white the maximum was 2
 in every image. These are separate measurements in encoded RGB, rounded to the nearest byte.
+The command above requires four distinct renders per input, a maximum difference of one
+level on opaque pairs and at most two levels for alpha and for both background composites.
+The report records straight-channel differences separately, including faint edge pixels.
 The underlying reason for the raw differences is unresolved. Both readers use Soul2D's evaluator
 and renderer. The comparison does not establish Cubism parity.
 
@@ -251,6 +254,11 @@ matched the scaled CPU renders within one level per channel. The first two trans
 5,889 and 5,842 viewport pixels by more than eight levels. Returning to zero reproduced the first
 viewport. The check also exercises playback, looping, pause and failed reattachment by path and GUID.
 It does not compare translucent edges or measure playback frame rate.
+
+A second run used an isolated package with only six files. It contained the manifest, MOC3,
+one texture, the display information, one expression and the physics data. The folder had
+no CMO3. All four viewport hashes and four CPU render hashes matched the first run. After
+pausing and checking the document history, all six inputs still matched their original bytes.
 
 The CPU preview keeps up to 64 MiB of decoded textures and mip levels per immutable scene. Replacing
 the scene drops them. Unused levels yield space to current draws within the renderer's 640 MiB
