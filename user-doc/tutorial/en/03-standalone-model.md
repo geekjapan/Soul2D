@@ -85,7 +85,12 @@ edited the model since you read it. Read the Part again before retrying.
 
 Use **File > Import > Import Live2D model...** and select a
 `.model3.json` that you have permission to edit. Its `.moc3` and PNGs
-must be available below the same directory. Under **Two-axis poses**,
+must be available in the same directory or a subdirectory. **File > Open**
+points you to the import menu if you select either runtime file there.
+Over MCP, use `import_model3` for an editable copy or `live2d_model_attach`
+for a preview in the current CAN3. Both take the `.model3.json` path.
+
+Under **Two-axis poses**,
 start with **Add midpoints**. For a turn or expression that changes too
 abruptly between keys, try **Add quarter steps**. It increases the
 number of editable poses and the file size. **Original keys** samples

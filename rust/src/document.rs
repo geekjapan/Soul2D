@@ -117,6 +117,10 @@ impl Document {
         }
         if bytes.len() < 12 || &bytes[..8] != MAGIC {
             return Err(match live2d_runtime_kind(bytes) {
+                Some((kind @ (".model3.json" | ".moc3"), _)) => format!(
+                    "Live2D {kind} belongs to a runtime package. Select its .model3.json in \
+                     File > Import > Import Live2D model (import.model3) or attach it to a CAN3 with live2d.model.attach."
+                ),
                 Some((kind, Some(operation))) => {
                     format!("this is a Live2D {kind} file, not a document; load it with {operation}")
                 }
@@ -548,10 +552,7 @@ mod tests {
     fn open_names_live2d_runtime_files() {
         let message = |bytes: &[u8]| Document::parse(bytes).err().unwrap();
         for (bytes, expected) in [
-            (&b"MOC3\x00\x00\x00\x00\x05\x00\x00\x00"[..], "this is a Live2D .moc3 file; Soul2D does not read it"),
-            (br#"{"Version":3,"FileReferences":{"Moc":"a.moc3"}}"#,
-                "this is a Live2D .model3.json file; Soul2D does not read it"),
-            (br#"{"Version":3,"Parameters":[],"ParameterGroups":[],"Parts":[]}"#,
+            (&br#"{"Version":3,"Parameters":[],"ParameterGroups":[],"Parts":[]}"#[..],
                 "this is a Live2D .cdi3.json file; Soul2D does not read it"),
             (br#"{"Version":3,"Meta":{"UserDataCount":0},"UserData":[]}"#,
                 "this is a Live2D .userdata3.json file; Soul2D does not read it"),
@@ -570,6 +571,17 @@ mod tests {
             (b"plain text, long enough", "invalid INP/INX magic or truncated header"),
         ] {
             assert_eq!(message(bytes), expected);
+        }
+        for (bytes, kind) in [
+            (&b"MOC3\x00\x00\x00\x00\x05\x00\x00\x00"[..], ".moc3"),
+            (br#"{"Version":3,"FileReferences":{"Moc":"a.moc3"}}"#, ".model3.json"),
+        ] {
+            let guidance = message(bytes);
+            assert!(guidance.starts_with(&format!("Live2D {kind} ")));
+            for hint in ["Select its .model3.json", "File > Import > Import Live2D model",
+                         "import.model3", "live2d.model.attach"] {
+                assert!(guidance.contains(hint), "{guidance}");
+            }
         }
     }
 }

@@ -74,6 +74,10 @@ python3 tools/verify-model-workflow.py --output out/model-demo
 
 **File > Import > Import Live2D model...** で、編集権限のある `.model3.json` を選びます。
 参照先の `.moc3` と PNG は同じディレクトリ内かその配下に置いてください。
+**File > Open** で `.model3.json` または `.moc3` を選ぶと、インポート先のメニューを案内します。
+MCP で編集用のコピーを作るには `import_model3`、開いている CAN3 でプレビューするには
+`live2d_model_attach` を使います。どちらも `.model3.json` のパスを指定します。
+
 **2軸のポーズ** では、まず **中点を追加** で取り込みます。
 顔の向きや表情がキーの間で急に変わる場合は **4分割点を追加** を試します。
 編集できるポーズが増え、ファイルも大きくなります。**元のキー** は中間点を増やさず、

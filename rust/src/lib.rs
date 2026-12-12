@@ -1643,6 +1643,10 @@ impl Session {
         let parameters = scene.parameters().to_vec();
         let path = path.to_owned();
         let defaults = native_parameter_defaults(&parameters)?;
+        if runtime_references.is_some() {
+            // Do not replace a working attachment until the candidate can evaluate its rest pose.
+            scene.render_model_with_parts(&defaults, &BTreeMap::new())?;
+        }
         self.native_attachment_id = self.native_attachment_id.checked_add(1).ok_or("model attachment counter exhausted")?;
         self.native_playback.model = Some(native_playback::AttachedModel {
             scene,

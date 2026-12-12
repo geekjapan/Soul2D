@@ -285,13 +285,18 @@ impl Reader<'_> {
             return Err("a .moc3 section the file needs has no offset".into());
         }
         let slice = self.bytes.get(start..start + ID_BYTES * count).ok_or("a .moc3 ID table runs past the end of the file")?;
+        let mut seen = HashSet::new();
         slice.chunks_exact(ID_BYTES).map(|id| {
             let end = id.iter().position(|byte| *byte == 0).filter(|end| *end > 0)
                 .ok_or("a .moc3 ID is empty or not NUL-terminated")?;
             if id[end..].iter().any(|byte| *byte != 0) {
                 return Err("a .moc3 ID slot is not zero-padded".to_owned());
             }
-            String::from_utf8(id[..end].to_vec()).map_err(|_| "a .moc3 ID is not UTF-8".to_owned())
+            let name = std::str::from_utf8(&id[..end]).map_err(|_| "a .moc3 ID is not UTF-8".to_owned())?;
+            if !seen.insert(name) {
+                return Err(format!(".moc3 ID {name} is listed twice in the same table"));
+            }
+            Ok(name.to_owned())
         }).collect()
     }
 }
@@ -498,6 +503,39 @@ impl RuntimeGuids {
     fn part(&self, id: &str) -> String {
         self.parts.get(id).cloned().unwrap_or_else(|| format!("moc3-part-{id}"))
     }
+}
+
+/// Prove every ancestor chain terminates, including invisible branches and rotations.
+/// The parent entries have already passed the index bounds check.
+fn validate_parents(parents: &[Option<usize>], kind: &str) -> Result<(), String> {
+    let mut visiting = vec![false; parents.len()];
+    let mut depths = vec![0; parents.len()];
+    let mut path = Vec::new();
+    for start in 0..parents.len() {
+        let mut next = Some(start);
+        let mut depth = 0;
+        while let Some(at) = next {
+            if depths[at] > 0 {
+                depth = depths[at];
+                break;
+            }
+            if visiting[at] {
+                return Err(format!("the .moc3 {kind} hierarchy is cyclic"));
+            }
+            visiting[at] = true;
+            path.push(at);
+            next = parents[at];
+        }
+        while let Some(at) = path.pop() {
+            depth += 1;
+            if depth > crate::native_scene::MAX_DEFORMER_DEPTH {
+                return Err(format!("the .moc3 {kind} hierarchy is too deep"));
+            }
+            depths[at] = depth;
+            visiting[at] = false;
+        }
+    }
+    Ok(())
 }
 
 /// `at` as an index below `len`, or `None` for -1 when `optional`.
@@ -904,14 +942,10 @@ pub(crate) fn runtime_scene(
     let parameter_ids = reader.ids(PARAMETER_IDS, parameters)?;
     let (max, min, default, repeat) = (reader.decimals(PARAMETER_MAX, parameters)?, reader.decimals(PARAMETER_MIN, parameters)?,
         reader.decimals(PARAMETER_DEFAULT, parameters)?, reader.ints(PARAMETER_REPEAT, parameters)?);
-    let mut seen = HashSet::new();
     let mut parameter_list = Vec::with_capacity(parameters);
     for (at, id) in parameter_ids.iter().enumerate() {
         if !(min[at] <= default[at] && default[at] <= max[at]) {
             return Err(format!("parameter {id} has its default outside its range"));
-        }
-        if !seen.insert(id.as_str()) {
-            return Err(format!("parameter {id} is listed twice"));
         }
         parameter_list.push(Parameter {
             guid: guids.parameter(id), id: id.clone(), name: id.clone(), minimum: min[at], maximum: max[at],
@@ -988,8 +1022,10 @@ pub(crate) fn runtime_scene(
     let part_guid = |at: Option<usize>| at.map_or(RUNTIME_ROOT_PART.to_owned(), |at| part_guids[at].clone());
     let mut sources = Vec::new();
     let mut part_sources = Vec::with_capacity(parts);
-    for at in 0..parts {
-        let parent = index(part_parent[at], parts, true, "part parent")?;
+    let parents = part_parent.into_iter().map(|parent| index(parent, parts, true, "part parent"))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_parents(&parents, "Part")?;
+    for (at, parent) in parents.into_iter().enumerate() {
         children[parent.map_or(parts, |parent| parent)].push(part_guids[at].clone());
         let mut forms = Vec::new();
         for (slot, keyform) in range(part_kf_begin[at], part_kf_count[at], part_keyforms, "part keyform")?.enumerate() {
@@ -1032,6 +1068,7 @@ pub(crate) fn runtime_scene(
     }
     let deformer_parents: Vec<Option<usize>> = (0..deformers)
         .map(|at| index(deformer_parent[at], deformers, true, "deformer parent")).collect::<Result<_, _>>()?;
+    validate_parents(&deformer_parents, "deformer")?;
     // Whether a rotation deformer lies under another: then its scale is stored as it is, else divided by the
     // pixels per unit. Every sampled rotation deformer followed this rule.
     let under_rotation = |mut at: usize| -> Result<bool, String> {
@@ -1393,6 +1430,11 @@ pub(crate) fn runtime_scene(
     if keyforms.unlisted_bindings > 0 {
         warnings.push(format!("{} blend-shape binding(s) name an entry no parameter carries; they are left out", keyforms.unlisted_bindings));
     }
+    // A GUID supplied by a CAN3 can also collide with an ID generated for another runtime source.
+    let mut identities = HashSet::new();
+    if sources.iter().any(|source| !identities.insert(source.guid.as_str())) {
+        return Err("the .moc3 runtime source GUIDs are ambiguous".into());
+    }
     let texture_records = textures.iter().enumerate().map(|(at, (name, data))| Ok(Texture {
         guid: format!("moc3-texture-{at}"), name: name.clone(), image_entry: name.clone(), image_size: png_size(data)?,
         image_to_logical: None, wrap_mode: "CLAMP_TO_BORDER".into(), min_filter: "LINEAR_MIPMAP_LINEAR".into(),
@@ -1740,6 +1782,17 @@ mod tests {
         let (scene, _) = runtime_scene(&inverted.bytes(), "m", &[], &RuntimeGuids::default()).unwrap();
         let SourceData::ArtMesh { invert_clipping_mask, .. } = &mesh(&scene).data else { panic!() };
         assert!(invert_clipping_mask);
+    }
+
+    #[test]
+    fn every_runtime_parent_chain_must_terminate_within_the_preview_depth() {
+        validate_parents(&[Some(2), Some(0), None, Some(2)], "deformer").unwrap();
+        for parents in [&[Some(0)][..], &[None, Some(2), Some(1)]] {
+            assert!(validate_parents(parents, "deformer").unwrap_err().contains("cyclic"));
+        }
+        let chain: Vec<_> = (0..=crate::native_scene::MAX_DEFORMER_DEPTH).map(|i| i.checked_sub(1)).collect();
+        validate_parents(&chain[..chain.len() - 1], "deformer").unwrap();
+        assert!(validate_parents(&chain, "deformer").unwrap_err().contains("too deep"));
     }
 
     #[test]
@@ -2142,7 +2195,29 @@ mod tests {
             "name":"Unsaved","expectedRevision":initial["revision"]}));
         let attach = json!({"op":"live2d.model.attach","path":manifest,"resourceGuid":"res-guid"});
         let old = call(&mut session, attach.clone());
-        let current = call(&mut session, attach);
+        let current = call(&mut session, attach.clone());
+        call(&mut session, json!({"op":"live2d.animation.seek","sceneGuid":"scene-guid","frame":5}));
+        let playing = session.snapshot();
+        let picture = render(&mut session);
+        let offset = |bytes: &[u8], slot: usize| {
+            let i = TABLE + 4 * slot;
+            u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize
+        };
+        let mut duplicate = Fixture { second_mesh:true, ..fixture() }.bytes();
+        let start = offset(&duplicate, MESH_IDS);
+        duplicate.copy_within(start..start + ID_BYTES, start + ID_BYTES);
+        let mut cycle = fixture().bytes();
+        let at = offset(&cycle, PART_PARENT);
+        cycle[at..at + 4].copy_from_slice(&0i32.to_le_bytes());
+        for (bad, reason) in [(duplicate, "listed twice"), (cycle, "cyclic")] {
+            std::fs::write(source.join("model.moc3"), bad).unwrap();
+            let refused = session.handle_request(&attach);
+            assert_eq!(refused["succeeded"], false, "{refused}");
+            assert!(refused["message"].as_str().unwrap().contains(reason), "{refused}");
+            assert_eq!(session.snapshot(), playing);
+            assert_eq!(render(&mut session), picture);
+        }
+        std::fs::write(source.join("model.moc3"), fixture().bytes()).unwrap();
         let frames = [0, 5, 10, 119];
         let originals = frames.map(|frame| {
             call(&mut session, json!({"op":"live2d.animation.seek","sceneGuid":"scene-guid","frame":frame}));

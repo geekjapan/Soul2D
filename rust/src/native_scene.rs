@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
-const MAX_DEFORMER_DEPTH: usize = 64;
+pub(crate) const MAX_DEFORMER_DEPTH: usize = 64;
 /// How far above its origin, in the units of its parent warp, a rotation deformer samples that warp to find the angle
 /// the warp turns it by. Cubism Core 6.0.1 vertex positions match with 0.1 and not with 0.01 or 1.
 const WARP_ROTATION_PROBE: f64 = 0.1;
