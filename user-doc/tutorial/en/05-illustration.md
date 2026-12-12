@@ -47,3 +47,16 @@ meshing, plan replay and the supported front view of a glTF model.
 4. Preview `Face::Turn X` and `Hair::Sway` individually. Return each slider to zero and reopen the saved
    model to check the rest pose. The fitted grids and controls share one Undo. You can also use the
    [manual modeling workflow](03-standalone-model.md) with local processing turned off.
+
+## Check the result
+
+Compare the neutral pose with the original at the same size. Then move the limbs and look for
+gaps at the joints. A perfect neutral image can still have pixels assigned to the wrong part.
+For example, the full-body test initially assigned 1,041 pixels from other parts to the pelvis
+and missed 365 pelvis pixels. After review those counts fell to 45 and 121. Overlap with the
+artist's visible region (IoU) went from 57.41% to 92.80%.
+
+The [before and after table](../../../doc/illustration-quality.md) covers seven bust and twenty
+full-body regions. Each reached at least 90% IoU after review and both neutral renders matched the
+original RGBA pixels exactly. These results apply to the two examples. Other poses, clothes and
+overlaps may need different corrections.
