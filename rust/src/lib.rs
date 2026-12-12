@@ -5049,7 +5049,11 @@ impl Session {
             .and_then(Value::as_u64)
             .map(|value| value as usize);
         let candidate = nodes::move_nodes(&self.document.model, &ids, parent, index)?;
-        let moved = ids.clone();
+        let result = json!({ "moved": ids, "parent": parent, "index": index });
+        // Refreshing a bound grid also writes preview state, even for a no-op.
+        if candidate == self.document.model {
+            return Ok(result);
+        }
         // D NodeMoveAction reparents and rewrites translation. It does not
         // rewrite rig bindings or regenerate "deform" for a rig node. A
         // non-rig node in the same request still marks its deform targets.
@@ -5068,7 +5072,7 @@ impl Session {
         } else {
             self.commit_targets(candidate, &planar)?;
         }
-        Ok(json!({ "moved": moved, "parent": parent, "index": index }))
+        Ok(result)
     }
 
     fn op_node_delete(&mut self, request: &Value) -> Result<Value, String> {
