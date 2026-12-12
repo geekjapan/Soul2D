@@ -2,6 +2,8 @@ use serde_json::{json, Value};
 
 use crate::Session;
 
+pub mod browser;
+
 pub const FILE_OP_BLOCKED_MESSAGE: &str = "Apply or discard the draft before file operations";
 pub const UNSAVED_REPLACEMENT_MESSAGE: &str =
     "Save the current document before replacing it";

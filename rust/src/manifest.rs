@@ -68,6 +68,7 @@ const IMPORT: &[&str] = &[
 
 /// D `ngManifestEffectSlug` value for the tools whose effect is known by name.
 pub fn effect_of(tool: &str) -> Option<&'static str> {
+    if let Some(effect) = crate::editor_controller::browser::effect(tool) { return Some(effect); }
     if matches!(tool, "deformer_recognize" | "deformer_recognition_read") { return Some("-"); }
     if matches!(tool, "split_propose" | "split_part_set") { return Some("session-state"); }
     if matches!(tool, "editor_coding_agent_prompt_set" | "editor_live2d_objects_discard"
@@ -87,7 +88,7 @@ pub fn effect_of(tool: &str) -> Option<&'static str> {
 /// takes `expectedRevision` (the host refuses the call when the document moved on, so the call edits it) or
 /// whose operation reaches a document-replacing sink, `editor-state` for the remaining editor tools, and
 /// `session-state` for a tool whose operation changes the session without reaching a sink.
-fn effect_from_schema(tool: &str, schema: &Value) -> Option<&'static str> {
+pub(crate) fn effect_from_schema(tool: &str, schema: &Value) -> Option<&'static str> {
     if schema["properties"].get("expectedRevision").is_some() || DOCUMENT_EDIT.contains(&tool) {
         Some("document-edit")
     } else if EDITOR_TOOLS.contains(&tool) {

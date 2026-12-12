@@ -398,6 +398,7 @@ impl RemoteObjectDiscard {
 }
 
 enum PanelDiscardOutcome {
+    Browser(&'static str),
     Forms(crate::editor_live2d_forms::FormsDiscardOutcome),
     Motion3(crate::editor_motion3::Motion3DiscardOutcome),
     FlipCancelled,
@@ -436,6 +437,7 @@ impl PanelDiscardOutcome {
         let state = match self {
             Self::Forms(outcome) => return outcome.value(),
             Self::Motion3(outcome) => return outcome.value(),
+            Self::Browser(state) => state,
             Self::FlipCancelled => "cancelled",
             Self::FlipApplied => "applied", Self::FlipOpened => "opened", Self::FlipSnapshotReady => "snapshot_ready",
             Self::FlipSaved => "saved", Self::FlipSaveRefused => "save_refused", Self::FlipSaveUnknown => "save_unknown",
@@ -954,6 +956,16 @@ fn browser_document(controller: &EditorController) -> crate::editor_agent::Objec
     }
 }
 
+fn browser_keys(snapshot: &Value, name: &str, seek: f64) -> [Option<crate::editor_windows::BrowserTimeline>; 2] {
+    [KEY_ALL, UNKEY_ALL].map(|op| {
+        let (playhead, from_preview) = timeline_playhead(snapshot, name, seek);
+        let view = timeline_view(snapshot, name)?;
+        let request = timeline_all_keys_request(&view, name, playhead, op)?;
+        Some(crate::editor_windows::BrowserTimeline { name:name.to_owned(), fallback:(!from_preview).then_some(seek),
+            playhead, from_preview, request })
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserActionResult { Succeeded, PromptOpened, TargetFailed, TargetResultUnknown }
 
@@ -987,7 +999,7 @@ struct EditorView<'a> {
     #[cfg(test)]
     browser_transitions_for_test: &'a mut Vec<crate::editor_agent::ObjectDiscardDocument>,
     object_discard: &'a mut RemoteObjectDiscard,
-    panel_discards: &'a mut [RemotePanelDiscard; 6],
+    panel_discards: &'a mut [RemotePanelDiscard; 7],
     remote_quit: &'a mut RemoteQuit,
     agent_cancel: &'a mut RemoteAgentCancel,
     agent_cancel_target: Option<crate::editor_agent::CancelTarget>,
@@ -1218,6 +1230,15 @@ impl EditorView<'_> {
             let expected = ||args["expectedInputIdentity"].as_str().filter(|text|!text.is_empty())
                 .ok_or("expectedInputIdentity must be a nonempty string");
             let input = match message["params"]["name"].as_str() {
+                Some(tool) if soul2d_core::editor_controller::browser::effect(tool).is_some() => {
+                    let request = soul2d_core::editor_controller::browser::Request::parse(tool, args)?;
+                    if controller.snapshot()["revision"].as_u64() != Some(request.revision) {
+                        return Err("Browser operation refused: stale_document".into());
+                    }
+                    let keys = browser_keys(controller.snapshot(), self.animation_name, *self.seek_frame);
+                    PanelDiscardInput::Browser(self.windows.capture_browser_target(request, controller, &keys)
+                        .map_err(|reason|format!("Browser operation refused: {}", reason.state()))?)
+                }
                 Some("editor_live2d_forms_discard") => PanelDiscardInput::Forms(self.forms.capture_discard_target(
                     FormsInputAction::parse(args["action"].as_str().ok_or("action must be a string")?)
                         .ok_or("Unknown Forms input action")?, expected()?, controller.snapshot())
@@ -1375,7 +1396,9 @@ impl EditorView<'_> {
         let read_only = matches!(message["method"].as_str(), Some("tools/list" | "resources/list" | "resources/templates/list" | "resources/read" | "ping" | "initialize"))
             || (message["method"] == "tools/call" && message["params"]["name"].as_str()
                 .is_some_and(|name| soul2d_core::manifest::effect_of(name) == Some("-")));
-        let is_panel_discard = matches!(message["params"]["name"].as_str(),
+        let browser_operation = message["params"]["name"].as_str()
+            .is_some_and(|name| soul2d_core::editor_controller::browser::effect(name).is_some());
+        let is_panel_discard = browser_operation || matches!(message["params"]["name"].as_str(),
             Some("editor_live2d_forms_discard" | "editor_motion3_discard" | "editor_flip_pairing_cancel"
                 | "editor_flip_pairing_open" | "editor_flip_pairing_read" | "editor_flip_pairing_edit" | "editor_flip_pairing_save"));
         if !is_quit && !read_only && !is_panel_discard { self.remote_quit.cancel("new_operation"); }
@@ -1427,7 +1450,10 @@ impl EditorView<'_> {
         let response = controller.mcp_request_with_prepared(message, matches!(&origin, McpOrigin::Agent(_)), &mut |call, prepared| {
             attachment_request |= matches!(call["op"].as_str(), Some("live2d.model.attach" | "live2d.animation.attach"));
             if let McpOrigin::Agent(approval) = &mut origin {
-                if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
+                if call["op"] == "editor.command.browser.set" && call["open"] == false {
+                    return Err("Use editor_command_browser_edit with action close and the current Browser identity.".into());
+                }
+                if browser_operation || matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
                     | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) {
                     let target = panel_discard_target.clone()?;
                     approval.reserve_input_discard(&target, panel_discard_continuing)?;
@@ -1629,7 +1655,7 @@ impl EditorView<'_> {
                 send_receipt = Some((sender, admitted.clone()));
                 return Ok(admitted);
             }
-            if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
+            if browser_operation || matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
                 | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) {
                 let target = panel_discard_target.clone()?;
                 let lane = target.input.lane();
@@ -1642,6 +1668,23 @@ impl EditorView<'_> {
                 let action = target.input.action();
                 let key = target.input.result_key();
                 let lane_name = target.input.lane_name();
+                if let crate::editor_agent::PanelDiscardInput::Browser(input) = &target.input {
+                    if let soul2d_core::editor_controller::browser::Operation::Read {section, offset, ..} = &input.operation {
+                        if browser_document(controller) != target.document || *self.closing
+                            || self.ctx.input(|input|input.viewport().close_requested()) {
+                            return Err("Browser read refused: stale_document".into());
+                        }
+                        let page = self.windows.browser_page(input,target.document.revision);
+                        let outcome = PanelDiscardOutcome::Browser(if page.is_ok() {"snapshot_ready"} else {"refused"});
+                        self.panel_discards[lane] = RemotePanelDiscard::Finished {attempt,action,outcome};
+                        let page = page?;
+                        return Ok(json!({"commandBrowserContent":{
+                            "asOf":{"revision":target.document.revision,"viewIdentity":input.identity},
+                            "section":section,"encoding":"base64-json-utf8","offset":offset,"nextOffset":page.next_offset,
+                            "done":page.done,"base64":base64::engine::general_purpose::STANDARD.encode(page.bytes)},
+                            "commandBrowserOperation":self.panel_discards[lane].state()}));
+                    }
+                }
                 if let crate::editor_agent::PanelDiscardInput::FlipOperation(input) = &target.input {
                     if let soul2d_core::editor_controller::FlipOperation::Read {offset, max_bytes} = input.operation {
                         if *self.closing || self.ctx.input(|input|input.viewport().close_requested()) {
@@ -2747,6 +2790,8 @@ impl EditorView<'_> {
         state["flipPairingCancel"] = self.panel_discards[4].state();
         state["flipPairingView"] = json!({"identity":self.windows.flip_view_identity()});
         state["flipPairingOperation"] = self.panel_discards[5].state();
+        state["commandBrowserView"] = self.windows.browser_view_state();
+        state["commandBrowserOperation"] = self.panel_discards[6].state();
         state
     }
 }
@@ -2782,7 +2827,7 @@ pub struct EditorApp {
     agent_start: RemoteAgentLaunch,
     agent_new_session: RemoteAgentLaunch,
     object_discard: RemoteObjectDiscard,
-    panel_discards: [RemotePanelDiscard; 6],
+    panel_discards: [RemotePanelDiscard; 7],
     agent_draft: RemoteAgentDraft,
     agent_send: RemoteAgentSend,
     #[cfg(test)]
@@ -3436,6 +3481,7 @@ impl EditorApp {
                 crate::editor_agent::PanelDiscardInput::Motion3(input) => self.motion3.check_discard_target(input, self.controller.snapshot()),
                 crate::editor_agent::PanelDiscardInput::Flip(input) => self.windows.check_flip_cancel_target(input),
                 crate::editor_agent::PanelDiscardInput::FlipOperation(input) => self.windows.check_flip_view(&input.view),
+                crate::editor_agent::PanelDiscardInput::Browser(input) => self.windows.check_browser_target(input),
             };
             let mut failure = if self.controller.snapshot()["revision"].as_u64() != Some(target.document.revision)
                 || self.controller.project_path() != target.document.path.as_deref() { Some(PanelDiscardOutcome::StaleDocument) }
@@ -3470,6 +3516,7 @@ impl EditorApp {
                     crate::editor_agent::PanelDiscardInput::Flip(input) => self.windows.cancel_flip_if_current(input)
                         .map(|()|PanelDiscardOutcome::FlipCancelled),
                     crate::editor_agent::PanelDiscardInput::FlipOperation(input) => Ok(self.execute_flip_operation(ctx, &target, input)),
+                    crate::editor_agent::PanelDiscardInput::Browser(input) => self.execute_remote_browser(ctx, &target, input),
                 };
                 self.sync_panel_drafts();
                 result.unwrap_or_else(PanelDiscardOutcome::Input)
@@ -3477,6 +3524,28 @@ impl EditorApp {
             self.agent.invalidate_panel_discard(&target, false);
             self.panel_discards[lane] = RemotePanelDiscard::Finished { attempt, action:target.input.action(), outcome };
         }
+    }
+
+    fn execute_remote_browser(&mut self, ctx:&egui::Context, target:&crate::editor_agent::PanelDiscardTarget,
+        input:&crate::editor_windows::BrowserTarget) -> Result<PanelDiscardOutcome,crate::editor_input_epoch::InputRefusal> {
+        if self.browser_pending.is_some() || self.close_sent || self.remote_quit.active()
+            || editor_view!(self,ctx).dialog_waits() || self.windows.other_quit_pending(&self.tools.store) {
+            return Ok(PanelDiscardOutcome::Browser("unavailable"));
+        }
+        if browser_document(&self.controller) != target.document || !self.agent.panel_discard_status(target,true) {
+            return Ok(PanelDiscardOutcome::ConsentInvalid);
+        }
+        let Some(request)=self.windows.browser_command(ctx,input,&target.document)? else {
+            return Ok(PanelDiscardOutcome::Browser("applied"));
+        };
+        let result = self.apply_browser_request(ctx,request,crate::editor_windows::CloseObservation::default());
+        Ok(PanelDiscardOutcome::Browser(match result {
+            Some(BrowserActionResult::Succeeded) => "applied",
+            Some(BrowserActionResult::PromptOpened) => "prompt_opened",
+            Some(BrowserActionResult::TargetFailed) => "target_failed",
+            Some(BrowserActionResult::TargetResultUnknown) => "result_unknown",
+            None => "stale_target",
+        }))
     }
 
     fn execute_flip_operation(&mut self, ctx: &egui::Context, target: &crate::editor_agent::PanelDiscardTarget,
@@ -8404,12 +8473,7 @@ impl EditorApp {
     }
 
     fn browser_key_captures(&self) -> [Option<crate::editor_windows::BrowserTimeline>; 2] {
-        [KEY_ALL, UNKEY_ALL].map(|op| {
-            let (request, playhead) = self.all_keys_request(op)?;
-            let (_, from_preview) = timeline_playhead(self.controller.snapshot(), &self.animation_name, self.seek_frame);
-            Some(crate::editor_windows::BrowserTimeline {name:self.animation_name.clone(),fallback:(!from_preview).then_some(self.seek_frame),
-                playhead,from_preview,request})
-        })
+        browser_keys(self.controller.snapshot(), &self.animation_name, self.seek_frame)
     }
 
     fn apply_browser_request(&mut self, ctx: &egui::Context, request: crate::editor_windows::NativeBrowserRequest,
@@ -9224,6 +9288,7 @@ impl eframe::App for EditorApp {
         frame_close.merge(self.finish_close_requests(ctx, host_effect, confirmation_pending));
         frame_close.merge(self.finish_remote_quit(ctx));
         self.finish_object_discard(ctx);
+        if frame_close.issued { self.panel_discards[6].close(&mut self.agent); }
         self.finish_panel_discards(ctx);
         if frame_close.issued {
             if let Some(request) = self.browser_pending.take() { self.windows.reject_browser(&request,"Window close issued"); }
@@ -30633,8 +30698,22 @@ mod editor_state_tests {
         (harness,request)
     }
 
+    mod remote_browser {
+        use super::*;
+        include!("editor_ui/browser_tests.rs");
+    }
+
     #[test]
     fn command_browser_all_fourteen_finite_actions_capture_then_activate_through_app() {
+        exercise_browser_actions(false);
+    }
+
+    #[test]
+    fn command_browser_all_fourteen_actions_through_remote_prepared_requests() {
+        exercise_browser_actions(true);
+    }
+
+    fn exercise_browser_actions(remote:bool) {
         use crate::editor_test_support::{has, texts};
         use egui::accesskit::Role;
         let ids = ["FileCommand.NewFile","FileCommand.ShowOpenFileDialog","FileCommand.ShowSaveFileDialog",
@@ -30644,7 +30723,7 @@ mod editor_state_tests {
         let actual: std::collections::BTreeSet<_> = crate::editor_windows::action_entries().into_iter().map(|entry|entry.id).collect();
         assert_eq!(actual,ids.iter().map(|id|id.to_string()).collect());
         for id in ids {
-            let mut app = app(&format!("browser-finite-{id}"));
+            let mut app = app(&format!("browser-finite-{remote}-{id}"));
             let saved = app.controller.project_path().unwrap().to_owned();
             let wrong = saved.with_file_name("wrong-toolbar-save.inp");
             app.file_path = wrong.display().to_string();
@@ -30666,12 +30745,22 @@ mod editor_state_tests {
                 }
                 _ => {}
             }
-            let (mut harness,request) = queue_native_browser_action(&mut app,id);
+            let (mut harness,request) = if remote {
+                remote_browser::open_select(&mut app,id);
+                (crate::editor_test_support::Harness::new(),None)
+            } else {
+                let (harness,request) = queue_native_browser_action(&mut app,id);
+                (harness,Some(request))
+            };
             let before = app.controller.snapshot().clone();
             let settings = std::fs::read(app.tools.store_path.as_ref().unwrap()).ok();
-            let result = app.apply_browser_request(&harness.ctx,request,Default::default());
             let prompt = matches!(id,"FileCommand.ShowOpenFileDialog" | "FileCommand.ShowSaveFileAsDialog");
-            assert_eq!(result,Some(if prompt {BrowserActionResult::PromptOpened} else {BrowserActionResult::Succeeded}),"{id}");
+            if let Some(request) = request {
+                let result = app.apply_browser_request(&harness.ctx,request,Default::default());
+                assert_eq!(result,Some(if prompt {BrowserActionResult::PromptOpened} else {BrowserActionResult::Succeeded}),"{id}");
+            } else {
+                remote_browser::run_selected(&mut app,id,if prompt {"prompt_opened"} else {"applied"});
+            }
             let keeps_open = matches!(id,"EditCommand.ShowCommandBrowserWindow" | "PaletteCommand.ListCommand");
             assert_eq!(app.windows.command_browser_open(),keeps_open,"{id}");
             assert!(app.browser_pending.is_none(),"consumed work retained by App: {id}");
@@ -31148,7 +31237,12 @@ mod editor_state_tests {
         let mut approval = HostApproval::default();
         let mut message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"editor_command_browser_set","arguments":{"open":false}}});
-        assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], false);
+        let retained = state(&mut app);
+        let refused = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("editor_command_browser_edit"));
+        assert_eq!(state(&mut app), retained);
+        call(&mut app, "editor_command_browser_set", json!({"open":false}));
         assert_eq!(state(&mut app)["windows"]["commandBrowser"], false);
         approval.set_active(true);
         let protected = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",

@@ -12537,7 +12537,442 @@
       ]
     },
     {
-      "description": "Action: open or close the Command Browser, as Edit > Command Browser, its shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated open preserves the current search, selection, argument draft and result; closing clears them. Retained across document replacement, layout reset and listener restart; closed on process restart. Editor only, all document formats. No document, history or settings write; no ACP host approval is needed.",
+      "description": "Edit the retained Browser. Search and arguments take literal text. Select takes the exact visible id. Refresh reloads tools, close discards this owner. Search and selection may replace arguments. Use the current view identity and revision. Each ACP occurrence needs Allow once. After the reply, poll commandBrowserOperation and read the new identity.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Command Browser > Search, select, Arguments, Refresh or Close"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "search"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "select"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "arguments"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "refresh"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "close"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "search",
+              "select",
+              "arguments",
+              "refresh",
+              "close"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "action"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Read one explicit page of catalogue, selection, search, arguments, prepared call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value describes a separate direct tools/call under the original caller's authority. Every ACP page needs its own Allow once. No execution, automatic retry, history or general state disclosure.",
+      "effect": "-",
+      "guiEntry": [
+        "Command Browser > Search, command list, Arguments and Result"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxBytes": {
+            "maximum": 16384,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "enum": [
+              "catalogue",
+              "selection",
+              "search",
+              "arguments",
+              "prepared",
+              "result"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "section"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Copy the captured node selection through the selected native command into the editor clipboard. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "session-state",
+      "guiEntry": [
+        "Command Browser > Run Command > Copy"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_copy",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "NodeCommand.CopyNode"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected native Undo, Redo, Cut, Paste, Key All or Unkey All command. The history, clipboard or captured timeline must still match after local reply delivery. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Command Browser > Run Command > Undo, Redo, Cut, Paste, Key All or Unkey All"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "EditCommand.Undo",
+              "EditCommand.Redo",
+              "NodeCommand.CutNode",
+              "NodeCommand.PasteNode",
+              "AnimationCommand.KeyAll",
+              "AnimationCommand.UnkeyAll"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected native New command. Keep native unsaved-work and draft decisions. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "project-reset",
+      "guiEntry": [
+        "Command Browser > Run Command > New"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_new",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.NewFile"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Save the current project using the selected native Save command and captured path, or open Save As for an unnamed document. Existing draft and file checks apply. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "file-write",
+      "guiEntry": [
+        "Command Browser > Run Command > Save"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_save",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.ShowSaveFileDialog"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected visible native Open, Save As, Settings, Browser or Palette command. Opening a dialog does not choose a file. Poll commandBrowserOperation. ACP needs Allow once. Identified editor requests only.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Command Browser > Run Command > Open, Save As, Settings, Command Browser or Palette"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_view",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.ShowOpenFileDialog",
+              "FileCommand.ShowSaveFileAsDialog",
+              "EditCommand.ShowSettingsWindow",
+              "EditCommand.ShowCommandBrowserWindow",
+              "PaletteCommand.ListCommand"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Action: open or close the Command Browser, as Edit > Command Browser, its shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated open preserves the current search, selection, argument draft and result; closing clears them. Retained across document replacement, layout reset and listener restart; closed on process restart. Editor only, all document formats. ACP can open directly. For ACP close use editor_command_browser_edit with the current identity and approval.",
       "effect": "editor-state",
       "guiEntry": [
         "Command Browser > Close window; Escape",

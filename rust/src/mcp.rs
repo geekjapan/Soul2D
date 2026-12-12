@@ -107,6 +107,9 @@ const OBJECT_NAMES_CSV_URI: &str = "resource://soul2d/object/names-csv";
 pub(crate) const EDITOR_TOOLS: &[&str] = &[
     "editor_flip_pairing_cancel",
     "editor_flip_pairing_open", "editor_flip_pairing_read", "editor_flip_pairing_edit", "editor_flip_pairing_save",
+    "editor_command_browser_read", "editor_command_browser_edit", "editor_command_browser_run_view",
+    "editor_command_browser_run_edit", "editor_command_browser_run_copy", "editor_command_browser_run_new",
+    "editor_command_browser_run_save",
     "editor_live2d_objects_discard",
     "editor_live2d_forms_discard", "editor_motion3_discard",
     "editor_quit", "editor_coding_agent_cancel", "editor_coding_agent_stop", "editor_coding_agent_set", "editor_coding_agent_start", "editor_coding_agent_new_session", "editor_coding_agent_prompt_set", "editor_coding_agent_send",
@@ -393,6 +396,12 @@ fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
         "editor_about_set" => json!({"op":"editor.about.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
         "editor_welcome_set" => json!({"op":"editor.welcome.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
         "editor_command_browser_set" => json!({"op":"editor.command.browser.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
+        name if crate::editor_controller::browser::effect(name).is_some() => {
+            crate::editor_controller::browser::Request::parse(name, arguments)?;
+            let mut call = arguments.clone();
+            call["op"] = json!(name.replacen("editor_command_browser_", "editor.command.browser.", 1));
+            call
+        }
         "editor_texture_viewer_load" => json!({"op":"editor.texture.viewer.load"}),
         "editor_texture_viewer_set" => {
             let open = args["open"].as_bool().ok_or("open must be a boolean")?;
@@ -1026,6 +1035,23 @@ fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String>
 pub(crate) fn echoed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let names: Vec<String> = names.into_iter().take(8).map(|name| name.chars().take(64).collect()).collect();
     names.join(", ")
+}
+
+/// Validate the selected tool using the same argument checks as an ordinary call. Keep the public
+/// arguments intact, especially aliases. File and Session checks still run on the original transport.
+pub(crate) fn prepare_browser_tool(name: &str, arguments: Value) -> Result<Value, String> {
+    check_declared_arguments(name, &arguments)?;
+    let schema = tools().into_iter().find(|tool| tool["name"] == name)
+        .ok_or("the selected tool is unavailable")?;
+    let effect = crate::manifest::effect_of(name)
+        .or_else(||crate::manifest::effect_from_schema(name, &schema["inputSchema"]))
+        .ok_or("the selected tool has no declared effect")?;
+    if EDITOR_TOOLS.contains(&name) {
+        editor_tool_request(name, &arguments)?;
+    } else if name != crate::mcp_aliases::SCOPE_TOOL && name != "ViewCommand_CaptureLiveScreenshot" {
+        tool_request(name, &arguments)?;
+    }
+    Ok(json!({"name":name,"arguments":arguments,"effect":effect}))
 }
 
 fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
@@ -5825,11 +5851,34 @@ flip-pair partners. The clipboard is used up.",
              lang, UIScale), new, open and import_psd. Editor only, all document formats. No document, history or \
              settings write; no ACP host approval is needed.",
             closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
+        tool("editor_command_browser_read", "Read one explicit page of catalogue, selection, search, arguments, prepared \
+             call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply \
+             contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value \
+             describes a separate direct tools/call under the original caller's authority. Every ACP page needs \
+             its own Allow once. No execution, automatic retry, history or general state disclosure.",
+             browser_schema("read")),
+        tool("editor_command_browser_edit", "Edit the retained Browser. Search and arguments take literal text. Select \
+             takes the exact visible id. Refresh reloads tools, close discards this owner. Search and selection may \
+             replace arguments. Use the current view identity and revision. Each ACP occurrence needs Allow once. \
+             After the reply, poll commandBrowserOperation and read the new identity.", browser_schema("edit")),
+        tool("editor_command_browser_run_view", "Run the selected visible native Open, Save As, Settings, Browser or \
+             Palette command. Opening a dialog does not choose a file. Poll commandBrowserOperation. ACP needs \
+             Allow once. Identified editor requests only.", browser_schema("run_view")),
+        tool("editor_command_browser_run_edit", "Run the selected native Undo, Redo, Cut, Paste, Key All or Unkey All \
+             command. The history, clipboard or captured timeline must still match after local reply delivery. \
+             Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_edit")),
+        tool("editor_command_browser_run_copy", "Copy the captured node selection through the selected native command \
+             into the editor clipboard. Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_copy")),
+        tool("editor_command_browser_run_new", "Run the selected native New command. Keep native unsaved-work and \
+             draft decisions. Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_new")),
+        tool("editor_command_browser_run_save", "Save the current project using the selected native Save command and \
+             captured path, or open Save As for an unnamed document. Existing draft and file checks apply. Poll \
+             commandBrowserOperation. ACP needs Allow once.", browser_schema("run_save")),
         tool("editor_command_browser_set", "Action: open or close the Command Browser, as Edit > Command Browser, its \
              shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated \
              open preserves the current search, selection, argument draft and result; closing clears them. Retained \
              across document replacement, layout reset and listener restart; closed on process restart. Editor only, \
-             all document formats. No document, history or settings write; no ACP host approval is needed.",
+             all document formats. ACP can open directly. For ACP close use editor_command_browser_edit with the current identity and approval.",
             closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
         tool("editor_texture_viewer_load", "Action: load the selected Part's textures into the already-open Texture Viewer, \
              sharing its Load textures operation. Refuses a closed viewer, pending load or selection that is not a Part. \
@@ -6124,6 +6173,49 @@ fn psd_depth_properties() -> Vec<(&'static str, Value)> {
         ("layers", json!({ "type": "array", "items": layer })),
         ("disabledGrids", json!({ "type": "array", "items": integer_schema() })),
     ]
+}
+
+fn browser_schema(operation: &str) -> Value {
+    use crate::editor_controller::browser::{PAGE_LIMIT,ROUTES,SECTIONS};
+    let mut properties = vec![
+        ("expectedRevision", json!({"type":"integer","minimum":0,"maximum":u64::MAX-1})),
+        ("expectedViewIdentity", json!({"type":"string","minLength":1})),
+    ];
+    let mut required=vec!["expectedRevision","expectedViewIdentity"];
+    match operation {
+        "read" => {
+            properties.extend([("section",json!({"type":"string","enum":SECTIONS})),
+                ("offset",json!({"type":"integer","minimum":0})),
+                ("maxBytes",json!({"type":"integer","minimum":1,"maximum":PAGE_LIMIT}))]);
+            required.push("section");
+        }
+        "edit" => {
+            properties.extend([("action",json!({"type":"string","enum":["search","select","arguments","refresh","close"]})),
+                ("text",string_schema()),("id",string_schema())]);
+            required.push("action");
+        }
+        _ => {
+            let name=format!("editor_command_browser_{operation}");
+            let ids=ROUTES.iter().find(|r|r.0==name).expect("declared Browser operation").2;
+            properties.push(("id",json!({"type":"string","enum":ids})));
+            required.push("id");
+        }
+    }
+    let mut schema=closed_schema(&properties,&required);
+    if operation=="edit" {
+        schema["oneOf"]=Value::Array(["search","select","arguments","refresh","close"].into_iter().map(|action|{
+            let mut fields=properties[..2].to_vec();
+            fields.push(("action",json!({"const":action})));
+            match action {
+                "search"|"arguments"=>fields.push(("text",string_schema())),
+                "select"=>fields.push(("id",string_schema())),
+                _=>{}
+            }
+            let required:Vec<_>=fields.iter().map(|p|p.0).collect();
+            closed_schema(&fields,&required)
+        }).collect());
+    }
+    schema
 }
 
 fn flip_operation_schema(operation: &str) -> Value {

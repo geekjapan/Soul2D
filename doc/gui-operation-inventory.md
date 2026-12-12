@@ -62,6 +62,13 @@ every GUI action is covered.
 | Soul2D About | Help > About | `editor_about_set {open:true}` | Editor state `windows.about:true` | Shared operation; session-only visibility, all document formats |
 | Soul2D close About | About > Close window | `editor_about_set {open:false}` | Editor state `windows.about:false` | Shared operation; idempotent, no settings write |
 | Soul2D Command Browser | Edit > Command Browser; command-browser shortcut | `editor_command_browser_set {open:true}` | Editor state `windows.commandBrowser:true` | Shared operation; repeated open and browser self-open retain its current inputs/results |
+| Soul2D retained Browser inspection | Command Browser > Search, command list, Arguments and Result | `editor_command_browser_read` | Explicit `commandBrowserContent` page | Prepared tool calls keep their original authority |
+| Soul2D retained Browser editing | Command Browser > Search, select, Arguments, Refresh or Close | `editor_command_browser_edit` | Editor state `commandBrowserOperation` | Exact revision and Browser identity |
+| Soul2D Browser dialogs | Command Browser > Run Command > Open, Save As, Settings, Command Browser or Palette | `editor_command_browser_run_view` | Window state and operation outcome | Dialog decisions stay separate |
+| Soul2D Browser edits | Command Browser > Run Command > Undo, Redo, Cut, Paste, Key All or Unkey All | `editor_command_browser_run_edit` | Operation outcome, document and history | Shared native execution |
+| Soul2D Browser clipboard | Command Browser > Run Command > Copy | `editor_command_browser_run_copy` | Clipboard and operation outcome | Captured node selection |
+| Soul2D Browser New | Command Browser > Run Command > New | `editor_command_browser_run_new` | Document or unsaved-work decision | No automatic discard |
+| Soul2D Browser Save | Command Browser > Run Command > Save | `editor_command_browser_run_save` | Document or path prompt | Captured project path |
 | Soul2D close Command Browser | Command Browser > Close window; Escape | `editor_command_browser_set {open:false}` | Editor state `windows.commandBrowser:false` | Shared operation; clears browser payload, native dismissal suppresses same-draw activation/refresh |
 | Soul2D configuration address | View > Open Configuration Folder | `editor_address_dialog {action:"open", target:"configuration"}` | Editor state `windows.addressDialog` | Shared operation; settings parent path, no file manager launch |
 | Soul2D documentation address | Help > Online Documentation | `editor_address_dialog {action:"open", target:"online_documentation"}` | Same dialog state | Shared operation; no browser launch |

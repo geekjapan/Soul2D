@@ -181,6 +181,27 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("editor_coding_agent_stop", &[
         "Coding agent > Stop",
     ]),
+    ("editor_command_browser_edit", &[
+        "Command Browser > Search, select, Arguments, Refresh or Close",
+    ]),
+    ("editor_command_browser_read", &[
+        "Command Browser > Search, command list, Arguments and Result",
+    ]),
+    ("editor_command_browser_run_copy", &[
+        "Command Browser > Run Command > Copy",
+    ]),
+    ("editor_command_browser_run_edit", &[
+        "Command Browser > Run Command > Undo, Redo, Cut, Paste, Key All or Unkey All",
+    ]),
+    ("editor_command_browser_run_new", &[
+        "Command Browser > Run Command > New",
+    ]),
+    ("editor_command_browser_run_save", &[
+        "Command Browser > Run Command > Save",
+    ]),
+    ("editor_command_browser_run_view", &[
+        "Command Browser > Run Command > Open, Save As, Settings, Command Browser or Palette",
+    ]),
     ("editor_command_browser_set", &[
         "Command Browser > Close window; Escape",
         "Edit > Command Browser",

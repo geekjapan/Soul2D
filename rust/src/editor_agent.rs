@@ -454,6 +454,9 @@ impl AcpInvocation {
 
 impl HostApproval {
     pub(crate) fn covers(call: &Value) -> bool {
+        if let Some(op) = call["op"].as_str().filter(|op| op.starts_with("editor.command.browser.")) {
+            return soul2d_core::editor_controller::browser::effect(&op.replace('.', "_")).is_some();
+        }
         if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
             | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) { return true; }
         matches!(call["op"].as_str(), Some("editor.quit" | "editor.coding_agent.stop" | "editor.coding_agent.set" | "editor.coding_agent.new_session" | "editor.coding_agent.prompt.set" | "editor.live2d.objects.discard" | "editor.panel.set" | "editor.settings.set" | "editor.shortcut.set" |
@@ -606,11 +609,17 @@ impl HostApproval {
         }
         if matches!(target, ApprovalTarget::Settings(None)) { return Ok(()) }
         let tool = call["op"].as_str().unwrap_or_default().replace('.', "_");
-        let effect = soul2d_core::manifest::effect_of(&tool).filter(|effect| matches!(*effect, "file-write" | "project-reset" | "import" | "application-lifecycle")
+        let effect = soul2d_core::manifest::effect_of(&tool).filter(|effect| {
+            if let ApprovalTarget::PanelDiscard(PanelDiscardTarget { input: PanelDiscardInput::Browser(input), .. }) = &target {
+                return input.operation.effect() == *effect
+                    && soul2d_core::editor_controller::browser::effect(&tool) == Some(*effect);
+            }
+            matches!(*effect, "file-write" | "project-reset" | "import" | "application-lifecycle")
             || (*effect == "editor-state" && matches!(target, ApprovalTarget::CodingAgentDraft(_) | ApprovalTarget::ObjectDiscard(_) | ApprovalTarget::PanelDiscard(_)))
             || matches!(&target, ApprovalTarget::PanelDiscard(target) if matches!(&target.input,
                 PanelDiscardInput::FlipOperation(input) if matches!((&input.operation,*effect),
-                    (FlipOperation::Read {..},"-") | (FlipOperation::Save,"document-edit")))))
+                    (FlipOperation::Read {..},"-") | (FlipOperation::Save,"document-edit"))))
+        })
             .ok_or("The operation effect is missing from the command manifest")?;
         if let Some(request) = &self.request {
             if matches!(request.decision, ApprovalDecision::AllowedOnce) {
@@ -715,6 +724,7 @@ impl HostApproval {
                     ui.label(format!("Document: {}   Revision: {}", target.document.path.as_ref().map(|path|path.display().to_string())
                         .unwrap_or_else(|| "Unsaved".into()), target.document.revision));
                     ui.label(match &target.input {
+                        PanelDiscardInput::Browser(input) => input.review(),
                         PanelDiscardInput::Forms(input) => match input.action() {
                             soul2d_core::editor_controller::FormsInputAction::DiscardMain => "Discard the retained main form inputs only.",
                             soul2d_core::editor_controller::FormsInputAction::ReloadForm => "Reload the current form, replacing its retained main, form and source settings inputs.",
@@ -739,11 +749,11 @@ impl HostApproval {
                                 "Normalize a cloned proposal and store FlipConfig in this Session. If the proposal is empty, Save removes the stored key, including after a malformed read. Changed bytes add one undo entry; identical bytes do not. This does not save the source file.",
                         },
                     });
-                    if matches!(&target.input, PanelDiscardInput::FlipOperation(_)) {
+                    if matches!(&target.input, PanelDiscardInput::FlipOperation(_) | PanelDiscardInput::Browser(_)) {
                         ui.label("Caller-proposed arguments only (JSON string escapes preserve literal text):");
                         let mut proposed = request.call.clone();
                         for key in ["op", "expectedRevision", "expectedViewIdentity"] {
-                            proposed.as_object_mut().expect("validated Flip call").remove(key);
+                            proposed.as_object_mut().expect("validated editor call").remove(key);
                         }
                         let quoted = serde_json::to_string(&proposed).unwrap_or_default();
                         let mut shown = quoted.as_str();
@@ -752,7 +762,12 @@ impl HostApproval {
                                 .desired_width(400.0).interactive(false));
                         });
                         ui.label("Allow this original call once, even for empty, identical, disabled or invalid private targets. Each Read page needs its own approval and returns its snapshot on this continuation; snapshot_ready means produced locally, not received by the peer.");
-                        ui.label("Mutations follow exact successful local reply delivery and final view, document, invocation and Close/Quit checks. Save releases only the confirmed current owner; refusal or unknown outcome keeps inputs. No automatic retry, dialog answers, other-panel discard or permission changes.");
+                        if let PanelDiscardInput::Browser(input) = &target.input {
+                            if let Some(path) = input.destination() { ui.label(format!("Save to {path}")); }
+                            ui.label("Changes require successful local reply delivery and final checks of the same view, project and active request. A prepared tool needs its own direct call and permissions.");
+                        } else {
+                            ui.label("Mutations follow exact successful local reply delivery and final view, document, invocation and Close/Quit checks. Save releases only the confirmed current owner; refusal or unknown outcome keeps inputs. No automatic retry, dialog answers, other-panel discard or permission changes.");
+                        }
                     } else {
                         ui.label(if matches!(&target.input, PanelDiscardInput::Flip(_)) {
                             "Allow this original request once. Execution follows local reply delivery and final input, document and invocation checks. Only this captured owner is cancelled. No automatic retry."
@@ -1127,24 +1142,29 @@ pub(crate) enum PanelDiscardInput {
     Motion3(crate::editor_motion3::Motion3DiscardTarget),
     Flip(crate::editor_windows::FlipCancelTarget),
     FlipOperation(crate::editor_windows::FlipOperationTarget),
+    Browser(crate::editor_windows::BrowserTarget),
 }
 
 impl PanelDiscardInput {
     pub(crate) fn action(&self) -> &'static str {
         match self { Self::Forms(input) => input.action().name(), Self::Motion3(input) => input.action().name(),
+            Self::Browser(input) => input.operation.action(),
             Self::Flip(_) => "cancel", Self::FlipOperation(input) => input.operation.name() }
     }
     fn review_label(&self) -> &str {
         match self { Self::Forms(input) => input.review_label(), Self::Motion3(input) => input.review_label(),
+            Self::Browser(_) => "the captured Command Browser view",
             Self::Flip(_) => "the captured retained Flip Pairing window", Self::FlipOperation(_) => "the captured Flip Pairing view" }
     }
     pub(crate) fn result_key(&self) -> &'static str {
         match self { Self::Forms(_) => "live2dFormDiscard", Self::Motion3(_) => "motion3Discard",
+            Self::Browser(_) => "commandBrowserOperation",
             Self::Flip(_) => "flipPairingCancel", Self::FlipOperation(_) => "flipPairingOperation" }
     }
     pub(crate) fn lane_name(&self) -> &'static str {
         match self {
             Self::Forms(_) => "forms", Self::Flip(_) | Self::FlipOperation(_) => "flip",
+            Self::Browser(_) => "browser",
             Self::Motion3(input) => match input.action() {
                 soul2d_core::editor_controller::Motion3InputAction::DiscardPoint
                 | soul2d_core::editor_controller::Motion3InputAction::ReloadPoint => "point",
@@ -1159,6 +1179,7 @@ impl PanelDiscardInput {
             Self::Forms(_) => 0,
             Self::Flip(_) => 4,
             Self::FlipOperation(_) => 5,
+            Self::Browser(_) => 6,
             Self::Motion3(input) => match input.action() {
                 soul2d_core::editor_controller::Motion3InputAction::DiscardPoint
                 | soul2d_core::editor_controller::Motion3InputAction::ReloadPoint => 1,
