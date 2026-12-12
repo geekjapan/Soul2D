@@ -3293,7 +3293,11 @@ mod tests {
         let deform = ok(&call(&mut session, &json!({"op":"snapshot"})))["model"]["param"].clone();
         assert_ne!(deform, raised);
         assert_eq!(deform[0]["bindings"][0], raised[0]["bindings"][0]);
-        assert_eq!(deform[0]["bindings"][1]["values"][0][0][0], json!([-10.0, 0.0]));
+        let offset = deform[0]["bindings"][1]["values"][0][0][0].as_array().unwrap();
+        assert_eq!(offset.len(), 2);
+        // The quarter turn uses platform trigonometry. Windows can round the X offset one ULP lower.
+        assert!((offset[0].as_f64().unwrap() + 10.0).abs() <= 10.0 * f64::EPSILON, "{offset:?}");
+        assert_eq!(offset[1], 0.0);
         assert_eq!(ok(&call(&mut session, &json!({"op":"node.get","id":rig_id})))["bindings"], bindings);
         assert_eq!(
             ok(&call(&mut session, &json!({"op":"node.get","id":grid_id})))["transform"]["trans"][2],
