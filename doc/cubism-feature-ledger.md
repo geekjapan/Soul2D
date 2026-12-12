@@ -303,6 +303,12 @@ describes these candidates. They are outside the 5.3.04 baseline. The states bel
 distinguish related code from implementation of the successor feature. All six
 successor vendor workflows remain **UNTESTED**. No expired alpha is run.
 
+The [2026-12-12 release check](cubism-53-research.md#release-check-on-2026-12-12)
+found a 5.3 maintenance release. For NEXT01 through NEXT06, successor CMO3
+and CAN3 reader checks remain **NOT_RUN** without a licensed successor file.
+Matching runtime evaluation is **NOT_RUN** for NEXT01. Check the other rows
+in the Editor, including save and reopen where the operation changes a file.
+
 | ID | Candidate | Implemented related behavior | Missing behavior or evidence |
 | --- | --- | --- | --- |
 | NEXT01 | Model parameter controllers and SDK export | INX animation controllers in `controller.rs` | Model-controller source authoring, `.paramctrl3.json` export and matching SDK evaluation are **MISSING**. ANI18 remains separate. |

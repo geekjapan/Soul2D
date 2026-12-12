@@ -1092,7 +1092,7 @@ the supported primary targets and constraints. These records remain
 intact in the original CAFF/XML and are required for equivalent animation.
 
 The published-formula prerequisite for ellipse/SNS evaluation remains open after
-a primary-source review on 2026-11-07. The official
+primary-source reviews on 2026-11-07 and 2026-12-12. The official
 [extended-interpolation manual](https://docs.live2d.com/en/cubism-editor-manual/extended-interpolation/)
 describes generated intermediate keyforms and linear runtime interpolation;
 the [interpolation-type manual](https://docs.live2d.com/en/cubism-editor-manual/extended-type/)
@@ -1107,6 +1107,15 @@ exactly `0.03`. That boundary needs clarification before it becomes an acceptanc
 rule. Metadata preservation and already-generated linear forms do not establish
 ellipse/SNS generation or evaluation support. The remaining prerequisite is
 tracked by [Issue #14](https://github.com/geekjapan/Soul2D/issues/14#issuecomment-6701920738).
+
+Before enabling generation, require independent reference values for an
+asymmetric three-key arc, a flat or repeated point, a change of parameter
+range, the first and last segments, and a mixed-axis grid. Each case needs
+the inserted parameter positions, form coordinates and boundary rules.
+Check the ellipse scale and the SNS endpoint neighborhood separately.
+Refuse an unsupported axis even when another axis is selected or no generated
+forms are present. The regression `native_keyform_edits_reject_nonlinear_axes_without_generated_forms`
+exercises the latter condition through Session and MCP.
 
 Accepted primary-reader evidence is
 `build/verification/cmo-source-r3sheq3h/result.json`: four models, 1,261 sources,
