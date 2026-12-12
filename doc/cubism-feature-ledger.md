@@ -357,6 +357,15 @@ and CAN3 reader checks remain **NOT_RUN** without a licensed successor file.
 Matching runtime evaluation is **NOT_RUN** for NEXT01. Check the other rows
 in the Editor, including save and reopen where the operation changes a file.
 
+The independent regression
+`future_source_versions_preserve_unfamiliar_records_and_refuse_incompatible_shapes`
+uses synthetic XML versions 900000001 and 900000002. It adds a nested unknown
+record to each fixture, edits a known field, and checks its preservation on
+reopen. Replacing a required form or project type must fail without losing
+unsaved edits. These invented versions describe the reader's behavior when
+the input changes. Verify any real successor schema with a licensed file
+before listing support here.
+
 | ID | Candidate | Implemented related behavior | Missing behavior or evidence |
 | --- | --- | --- | --- |
 | NEXT01 | Model parameter controllers and SDK export | INX animation controllers in `controller.rs` | Model-controller source authoring, `.paramctrl3.json` export and matching SDK evaluation are **MISSING**. ANI18 remains separate. |

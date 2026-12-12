@@ -681,6 +681,92 @@ fn native_delete_composes_with_an_unsaved_copy_and_reparent() {
 }
 
 #[test]
+fn future_source_versions_preserve_unfamiliar_records_and_refuse_incompatible_shapes() {
+    // Deliberately synthetic. No version number or element below describes a particular vendor release.
+    let dir = temp_dir();
+    let opaque = "<FutureExample xs.n='extra'><f xs.n='weight'>0.1234500</f><Extra flag='1'/></FutureExample>";
+    let model = native_artmesh_xml("<f xs.n='opacity'>1</f>")
+        .replace("401000004", "900000001")
+        .replace("</CModelSource>", &format!("{opaque}</CModelSource>"));
+    let animation = include_str!("fixtures/can3-key-editor.xml").replace("503030001", "900000002")
+        .replace("</CAnimation>", &format!("{opaque}</CAnimation>"));
+    for (suffix, xml, version, invalid, mut edit) in [
+        ("cmo3", &model, json!("900000001"), model.replace("CArtMeshForm", "CFutureForm"),
+            json!({"op":"live2d.form.set_opacity","sourceGuid":"mesh-guid","formGuid":"form-guid",
+                "coordinateType":"Canvas","opacity":0.75})),
+        ("can3", &animation, json!(900000002), animation.replace("CAnimation", "CFutureProject"),
+            json!({"op":"live2d.animation.scene.set","sceneGuid":"scene-guid","name":"A new scene name"})),
+    ] {
+        let path = dir.join(format!("source.{suffix}"));
+        let copy = dir.join(format!("saved.{suffix}"));
+        let untouched = dir.join(format!("unchanged.{suffix}"));
+        let broken = dir.join(format!("incompatible.{suffix}"));
+        let bytes = authoring_bytes(xml);
+        fs::write(&path, &bytes).unwrap();
+        fs::write(&broken, authoring_bytes(&invalid)).unwrap();
+        let mut session = Session::new();
+        let opened = result(&request(&mut session, json!({"op":"open","path":path}))).clone();
+        assert_eq!(opened["model"]["fileFormatVersion"], version);
+        result(&request(&mut session, json!({"op":"save","path":untouched,"mark_saved":false})));
+        assert_eq!(fs::read(&untouched).unwrap(), bytes);
+        edit["expectedRevision"] = opened["revision"].clone();
+        result(&request(&mut session, edit));
+        let edited = session.snapshot();
+        assert!(edited["modified"].as_bool().unwrap());
+        assert_eq!(request(&mut session, json!({"op":"open","path":broken}))["succeeded"], false);
+        assert_eq!(session.snapshot(), edited);
+        result(&request(&mut session, json!({"op":"save","path":copy,"mark_saved":false})));
+        assert!(saved_main_xml(&copy).contains(opaque));
+        let read = request(&mut Session::new(), json!({"op":"open","path":copy}));
+        assert_eq!(result(&read)["model"], edited["model"]);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unsupported_extended_interpolation_keeps_the_source_readable_and_writes_no_guess() {
+    let dir = temp_dir();
+    let source = dir.join("curves.cmo3");
+    let output = dir.join("output.inx");
+    for mode in ["ELLIPSE", "SNS_CURVE"] {
+        let copy = dir.join(format!("copy-{mode}.cmo3"));
+        let xml = native_morph_artmesh_xml("", "").replace("xs.n='extendedInterpolationType' v='LINEAR'",
+            &format!("xs.n='extendedInterpolationType' v='{mode}'"))
+            .replace("xs.n='insertPointCount'>0", "xs.n='insertPointCount'>20");
+        let bytes = authoring_bytes(&xml);
+        fs::write(&source, &bytes).unwrap();
+        let mut session = Session::new();
+        let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let axis = &opened["model"]["sources"][0]["grid"]["axes"][0];
+        assert_eq!(axis["extendedInterpolation"], mode);
+        assert_eq!(axis["insertPointCount"], 20);
+        for value in [-1.0, 0.0, 0.03, 1.0] {
+            for op in ["live2d.authoring.linear_weights","live2d.authoring.primary_forms","live2d.authoring.morph_forms"] {
+                let failed = request(&mut session,json!({"op":op,"sourceGuid":"mesh-guid",
+                    "parameterValues":{"ParamTest":value}}));
+                assert_eq!(failed["succeeded"], false, "{op} {value}");
+                assert!(failed["message"].as_str().unwrap().contains("interpolation"), "{failed}");
+            }
+        }
+        for op in [json!({"op":"live2d.convert.inx","path":output}), json!({"op":"render.packet"})] {
+            assert_eq!(request(&mut session,op)["succeeded"], false);
+        }
+        assert!(!output.exists());
+        assert_eq!(session.snapshot(), opened);
+        result(&request(&mut session, json!({"op":"save","path":copy,"mark_saved":false})));
+        assert_eq!(fs::read(&copy).unwrap(), bytes);
+        let malformed = xml.replace("xs.n='extendedInterpolationScale'>1", "xs.n='extendedInterpolationScale'>NaN");
+        let invalid = dir.join("invalid.cmo3");
+        fs::write(&invalid, authoring_bytes(&malformed)).unwrap();
+        let failed = request(&mut session, json!({"op":"open","path":invalid}));
+        assert!(failed["message"].as_str().unwrap().contains("extendedInterpolationScale"), "{failed}");
+        assert_eq!(session.snapshot(), opened);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn native_legacy_linear_grid_without_extended_fields_can_be_edited() {
     let directory = temp_dir();
     let source = directory.join("legacy.cmo3");

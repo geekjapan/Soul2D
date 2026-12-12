@@ -1144,6 +1144,16 @@ Refuse an unsupported axis even when another axis is selected or no generated
 forms are present. The regression `native_keyform_edits_reject_nonlinear_axes_without_generated_forms`
 exercises the latter condition through Session and MCP.
 
+`unsupported_extended_interpolation_keeps_the_source_readable_and_writes_no_guess`
+also checks queries at both endpoints and between keys, conversion, rendering,
+a non-finite scale and unchanged source bytes. For new INX work, choose
+`Nearest`, `Linear` or `Cubic` on the binding with `binding_set_interpolation`.
+Nearest switches at the midpoint. Linear joins adjacent samples. Cubic
+uses neighboring keys on each axis and clamps indices at the ends.
+Add explicit poses to control a curved trajectory. These choices apply
+only to the artist's INX keys. They never rebuild an imported ellipse or
+SNS cache.
+
 Accepted primary-reader evidence is
 `build/verification/cmo-source-r3sheq3h/result.json`: four models, 1,261 sources,
 7,281 primary forms, all three five-axis 243-cell grids, and five failure controls.
