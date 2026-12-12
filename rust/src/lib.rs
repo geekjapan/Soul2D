@@ -3702,14 +3702,15 @@ impl Session {
 
     /// Automatic deformer generation (issue #163) without part recognition: `roles` maps role names of
     /// `deformers::HUMANOID_ROLES` to mesh UUIDs, and the humanoid GridDeformer tree is built under `parent`
-    /// (default the root) as one undo step.
+    /// (default the closest shared parent) as one undo step.
     fn op_deformer_generate_humanoid(&mut self, request: &Value) -> Result<Value, String> {
         let roles: BTreeMap<String, Vec<u32>> = serde_json::from_value(request.get("roles").cloned().unwrap_or(Value::Null))
             .map_err(|_| "roles must map role names to arrays of node UUIDs".to_string())?;
         let parent = match request.get("parent") {
-            Some(value) => value.as_u64().and_then(valid_id).ok_or("parent must be a node UUID")?,
-            None => self.document.model["nodes"]["uuid"].as_u64().and_then(valid_id).ok_or("the model has no root")?,
+            Some(value) => Some(value.as_u64().and_then(valid_id).ok_or("parent must be a node UUID")?),
+            None => None,
         };
+        let parent = deformers::humanoid_parent(&self.document.model, parent, &roles)?;
         let margin = request.get("margin").map(|value| finite_number(value, "margin")).transpose()?.unwrap_or(0.05);
         let divisions = match request.get("divisions") {
             Some(value) => value.as_u64().and_then(|value| usize::try_from(value).ok()).ok_or("divisions must be a count")?,

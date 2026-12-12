@@ -220,6 +220,50 @@ def recognition(client, ref, dest, parts, render, rest):
     return stats, poses, roles
 
 
+def bust_recognition_checks(client, dest, parts, render):
+    """Fitting must preserve inherited visibility and the draw order of overlapping Parts."""
+    source = {"path":str((dest / "split.inx").resolve())}
+    ids = {p["name"]:p["id"] for p in parts}
+    head, eye = ids["Head"], ids["Eye.L"]
+    tool = "deformer_accept_recognition"
+
+    def review(before, *names, divisions=4):
+        return {"provider":"local-v1", "expectedRevision":before["revision"], "reviewed":True,
+                "controls":True, "divisions":divisions, "assignments":[{"node":ids[n], "name":n} for n in names]}
+
+    def contains_eye(node):
+        return node["uuid"] == eye or any(contains_eye(c) for c in node.get("children", []))
+
+    def hidden_eye():
+        client.call("open", source)
+        client.call("node_move", {"nodes":[eye], "parent":head})
+        client.call("node_enabled_set", {"id":head, "enabled":False})
+        return client.call("snapshot")
+
+    before = hidden_eye()
+    rest = image(client, "render", render)
+    accepted = client.call(tool, review(before, "Eye.L"))
+    assert [p["node"] for p in accepted["parts"]] == [eye]
+    assert contains_eye(client.call("node_get", {"id":head}))
+    assert image(client, "render", render) == rest
+
+    before = hidden_eye()
+    refuse(client, tool, review(before, "Head", "Eye.L"))
+    assert client.call("snapshot") == before
+
+    client.call("open", source)
+    client.call("node_transform", {"id":eye, "translation":[0,-24,0]})
+    rest = image(client, "render", render)
+    accepted = client.call(tool, review(client.call("snapshot"), "Head"))
+    assert [p["node"] for p in accepted["parts"]] == [head]
+    assert image(client, "render", render) == rest, "tied zsort changed the visible eye"
+
+    client.call("open", source)
+    before = client.call("snapshot")
+    refuse(client, tool, review(before, "Head", divisions=1))
+    assert client.call("snapshot") == before
+
+
 def check(args, layout):
     from contextlib import closing
     core = runpy.run_path(str(ROOT / "tools/verify-acp-agent.py"))["Core"]
@@ -269,6 +313,8 @@ def check(args, layout):
         assert image(client, "render", render) == stacked
         client.call("save", {"path":str((dest / "split.inx").resolve())})
         result["recognition"], poses, roles = recognition(client, ref, dest, committed["created"], render, stacked)
+        if layout == "bust":
+            bust_recognition_checks(client, dest, committed["created"], render)
         client.call("open", {"path":str((dest / "split.inx").resolve())})
         roll, rest, moved = skeleton(client, committed["created"], render)
         assert rest == stacked, f"{layout} neutral rig changed pixels"

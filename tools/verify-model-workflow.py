@@ -99,6 +99,7 @@ def create(client, output):
     assert snapshot(client)["model"] == meshed
     client.call("redo")
     assert snapshot(client)["model"] == rigged
+    assert draw(client, output / "rigged.png", size=(128, 160)) == original
 
     client.call("parameter_create_standard")
     params = {param["name"]: param["uuid"] for param in snapshot(client)["model"]["param"]}
@@ -149,6 +150,8 @@ def run(args, output):
         client.call("open", {"path": str(output / "model.inx")})
         assert snapshot(client)["model"] == model
         assert playback(client, output, "reopened") == expected
+        client.call("animation_seek", {"name": "Turn", "frame": 6})
+        assert draw(client, output / "neutral.png", size=(128, 160)) == original
         path = output / "turn.gif"
         saved = client.call("export_gif", {"animation": "Turn", "camera": "Portrait", "framerate": 24,
                                           "path": str(path), "transparency": True})

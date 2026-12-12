@@ -744,14 +744,28 @@ pub fn grid(
         scales.sort_by(|a, b| a.total_cmp(b));
         scales
     };
-    let rows: Vec<f32> = sorted(&options.scale_y, options.y_segments)
+    let mut rows: Vec<f32> = sorted(&options.scale_y, options.y_segments)
         .iter()
         .map(|&y| (min_y * (1.0 - y) + max_y * y) - c[1])
         .collect();
-    let columns: Vec<f32> = sorted(&options.scale_x, options.x_segments)
+    let mut columns: Vec<f32> = sorted(&options.scale_x, options.x_segments)
         .iter()
         .map(|&x| (min_x * (1.0 - x) + max_x * x) - c[0])
         .collect();
+    // A fractional margin on a thin shape can miss the last texel. Part UVs use the exact
+    // half-size, so extend only the automatic margin lines to cover the outer pixel edges.
+    let cover_edges = |axis: &mut [f32], low: f32, high: f32, size: u32| {
+        let half = size as f32 / 2.0;
+        let last = axis.len() - 1;
+        axis[0] = axis[0].min(low - half);
+        axis[last] = axis[last].max(high + 1.0 - half);
+    };
+    if options.margin > 0.0 && options.scale_x.is_none() {
+        cover_edges(&mut columns, min_x, max_x, width);
+    }
+    if options.margin > 0.0 && options.scale_y.is_none() {
+        cover_edges(&mut rows, min_y, max_y, height);
+    }
     let mut vertices = Vec::with_capacity(rows.len() * columns.len());
     for &y in &rows {
         for &x in &columns {

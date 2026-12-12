@@ -3,7 +3,7 @@ use crate::depths::finite_depth_or_zero;
 use crate::nodes::{self, find_node};
 use crate::{finite_number, validate_model};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_DEFORM_OUTPUT_VALUES: usize = 1_000_000;
 const AXIS_TOLERANCE: f64 = 1e-4;
@@ -893,6 +893,54 @@ pub(crate) const HUMANOID_ROLES: &[(&str, Option<&str>)] = &[
     ("Back Hair", Some("Head")),
 ];
 
+/// Insert above the selected meshes but inside their closest shared group. This keeps a
+/// semi-transparent PSD group or an unchecked parent in the drawing path.
+pub(crate) fn humanoid_parent(
+    model: &Value, requested: Option<u32>, roles: &std::collections::BTreeMap<String, Vec<u32>>,
+) -> Result<u32, String> {
+    if let Some(id) = requested { return Ok(id); }
+    let selected: HashSet<_> = roles.values().flatten().copied().collect();
+    fn visit(node: &Value, selected: &HashSet<u32>, parent: &mut Option<u32>) -> usize {
+        let mut count = 0;
+        for child in node["children"].as_array().into_iter().flatten() {
+            count += visit(child, selected, parent);
+        }
+        if let Some(id) = node["uuid"].as_u64().and_then(crate::valid_id) {
+            if count == selected.len() && parent.is_none() { *parent = Some(id); }
+            count += usize::from(selected.contains(&id));
+        }
+        count
+    }
+    let mut parent = None;
+    if selected.is_empty() { return Err("give at least one mesh to a role".into()); }
+    visit(&model["nodes"], &selected, &mut parent);
+    parent.ok_or_else(|| "a selected mesh has no shared parent or was not found".into())
+}
+
+/// Equal accumulated draw orders are resolved by traversal order within each composite.
+/// Track disabled groups as well so fitting a rig cannot reveal a hidden layer.
+fn layer_order(root: &Value, ranks: &mut HashMap<u32, usize>) -> Result<Vec<(Option<u32>, u32)>, String> {
+    fn walk(node: &Value, parent_z: f64, scope: Option<u32>, ranks: &mut HashMap<u32, usize>,
+        layers: &mut Vec<(Option<u32>, f64, u32)>) -> Result<(), String> {
+        let id = node["uuid"].as_u64().and_then(crate::valid_id).ok_or("a layer has no UUID")?;
+        let z = parent_z + node["zsort"].as_f64().unwrap_or(0.0);
+        let composite = matches!(node["type"].as_str(), Some("Composite" | "DynamicComposite"));
+        ranks.insert(id, ranks.len());
+        if composite || matches!(node["type"].as_str(), Some("Part" | "Mask" | "MeshGroup")) {
+            layers.push((scope, z, id));
+        }
+        let scope = if composite || node["enabled"] == false { Some(id) } else { scope };
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, z, scope, ranks, layers)?;
+        }
+        Ok(())
+    }
+    let mut layers = Vec::new();
+    walk(root, 0.0, None, ranks, &mut layers)?;
+    layers.sort_by(|a,b| a.0.cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
+    Ok(layers.into_iter().map(|(scope, _, id)| (scope, id)).collect())
+}
+
 /// Builds the humanoid GridDeformer tree under `parent`: role `r` becomes GridDeformer "Warp r" holding the meshes
 /// `roles[r]` and the grids of its generated child roles, sized to the rest bounds of every mesh under it plus
 /// `margin` (a fraction of the larger extent) with `divisions` cells per axis. A role with nothing under it is not
@@ -937,6 +985,8 @@ pub(crate) fn generate_humanoid(
     }
     let mut candidate = model.clone();
     let mut grids: Vec<(&str, u32)> = Vec::new();
+    let mut ranks = HashMap::new();
+    let original = layer_order(&model["nodes"], &mut ranks)?;
     for (role, up) in HUMANOID_ROLES.iter().filter(|(role, _)| generated.contains(role)) {
         let parent = up.and_then(|up| grids.iter().find(|(name, _)| *name == up)).map_or(parent, |(_, id)| *id);
         let (next, created) =
@@ -948,6 +998,19 @@ pub(crate) fn generate_humanoid(
             candidate = nodes::move_nodes(&candidate, ids, id, None)?;
         }
         grids.push((role, id));
+    }
+    // A new grid occupies the place of its first original child. When two roles
+    // interleave at one z value, a single subtree may not be able to retain that order.
+    for id in grids.iter().rev().map(|(_, id)| *id).chain([parent]) {
+        let group = nodes::find_node_mut(&mut candidate, id).ok_or("missing generated grid parent")?;
+        let children = group["children"].as_array_mut().ok_or("missing grid children")?;
+        let rank = |node: &Value| node["uuid"].as_u64().and_then(crate::valid_id)
+            .and_then(|key| ranks.get(&key)).copied().unwrap_or(usize::MAX);
+        children.sort_by_key(rank);
+        if let Some(first) = children.first() { ranks.insert(id, rank(first)); }
+    }
+    if layer_order(&candidate["nodes"], &mut HashMap::new())? != original {
+        return Err("rigging would change visibility or draw order. Fit one group at a time or set distinct zsort values".into());
     }
     for (_, id) in grids.iter().rev() {
         let grid = find_node(&candidate, *id).ok_or("a created GridDeformer was not found")?;
@@ -1056,6 +1119,9 @@ pub(crate) fn turn_offsets(node: &Value, horizontal: bool, amount: f64, flip: bo
         return Err("amount must be at least 0 and below 0.5".into());
     }
     let (axis_x, axis_y) = (grid_axis(node, "grid_axis_x")?, grid_axis(node, "grid_axis_y")?);
+    if amount > 0.0 && (axis_x.len() < 3 || axis_y.len() < 3) {
+        return Err("a face turn needs at least two grid divisions on each axis".into());
+    }
     let normal = |axis: &[f64], at: f64| {
         let (low, high) = (axis[0], axis[axis.len() - 1]);
         (2.0 * (at - low) / (high - low) - 1.0, (high - low) / 2.0)

@@ -27,6 +27,10 @@ in another process. You can move the INX on its own.
 
 ## Start from your own layers
 
+Choose a PSD with at least one pixel layer. If only the flattened preview
+is available, import stops and keeps the current document and its Undo
+history. A hidden layer still counts as a layer.
+
 1. Separate the artwork into Parts that can move independently. Give
    left and right eyes distinct names. Keep a copy of the original PSD.
 2. Use **File > Import > Import PSD...**. Check the layer order and
@@ -42,6 +46,12 @@ in another process. You can move the INX on its own.
 5. Save under a new `.inx` name. Reopen it, adjust a key and try Undo
    before animating the parameters. Add a Camera that includes the hair
    at both extremes before exporting.
+
+Automatic rigging starts inside the closest group shared by the selected
+Parts. Fit one group at a time if the selection crosses hidden or offscreen
+groups. If fitting would change the stacking order of overlapping Parts,
+set distinct draw orders and retry. Use at least two grid divisions on
+each axis for a face turn.
 
 ## Repeat the example through MCP
 

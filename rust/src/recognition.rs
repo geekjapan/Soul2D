@@ -376,15 +376,11 @@ impl Session {
             return Err("review one to 256 mesh assignments before generating deformers".into());
         }
         let mut candidate = self.document.model.clone();
-        let parent = req.parent.unwrap_or(Self::request_id(&candidate["nodes"], "uuid")?);
         let mut roles: BTreeMap<String, Vec<u32>> = BTreeMap::new();
         let mut seen = BTreeSet::new();
         let mut names = BTreeSet::new();
         let rename = req.rename.unwrap_or(false);
         let locked = nodes::locked_ids(&candidate);
-        if locked.contains(&parent) {
-            return Err(format!("parent {parent} is locked"));
-        }
         for a in &req.assignments {
             if !seen.insert(a.node) {
                 return Err("a mesh can have only one accepted identity".into());
@@ -402,6 +398,10 @@ impl Session {
                 return Err("renaming requires unique part names".into());
             }
             roles.entry(role.into()).or_default().push(a.node);
+        }
+        let parent = deformers::humanoid_parent(&candidate, req.parent, &roles)?;
+        if locked.contains(&parent) {
+            return Err(format!("parent {parent} is locked"));
         }
         if rename {
             walk(&candidate["nodes"], &mut |node| {
@@ -483,6 +483,34 @@ mod tests {
         json!({"op":"deformer.accept_recognition","provider":"local-v1","expectedRevision":revision,
             "reviewed":true,"controls":true,"rename":true,
             "assignments":[{"node":2,"name":"Head"},{"node":3,"name":"HairFront"}]})
+    }
+
+    #[test]
+    fn fitting_respects_group_opacity_visibility_and_tied_layer_order() {
+        let mut session = portrait();
+        let mut model = session.document.model.clone();
+        let layers = model["nodes"]["children"].take();
+        model["nodes"]["children"] = json!([{"uuid":8,"type":"DynamicComposite","name":"Foreground",
+            "enabled":true,"opacity":0.5,"children":layers}]);
+        session = Session::from_document(crate::Document::new(model.clone()), 0, None, None);
+        session.set_local_illustration_provider(true);
+        let mut request = review(0);
+        request["assignments"] = json!([{"node":2,"name":"Head"}]);
+        for (field, value) in [("parent", 1), ("divisions", 1)] {
+            let mut bad = request.clone();
+            bad[field] = json!(value);
+            assert!(session.op_deformer_accept_recognition(&bad).is_err(), "{bad}");
+            assert_eq!(session.document.model, model);
+            assert_eq!(session.revision, 0);
+        }
+        let result = session.op_deformer_accept_recognition(&request).unwrap();
+        let group = nodes::find_node(&session.document.model, 8).unwrap();
+        assert_eq!(group["opacity"], 0.5);
+        assert_eq!(group["children"][0]["uuid"], result["grids"][0]["node"]);
+        assert_eq!(group["children"][1]["uuid"], 3);
+        assert!(nodes::find_node(&session.document.model, 2).is_some());
+        assert_eq!(session.handle_request(&json!({"op":"undo"}))["succeeded"], true);
+        assert_eq!(session.document.model, model);
     }
 
     #[test]
