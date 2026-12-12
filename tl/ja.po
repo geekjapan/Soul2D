@@ -4934,8 +4934,8 @@ msgid "Link files"
 msgstr "ファイルをリンク"
 
 #: rust/src/editor_ui/can3_linked.rs
-msgid "Link a CMO3 model, PNG or JPEG image or guide, or WAV sound."
-msgstr "CMO3 モデル、PNG・JPEG の画像やガイド、WAV 音声をリンクします。"
+msgid "Link a model3.json or CMO3 model, PNG or JPEG image or guide, or WAV sound."
+msgstr "model3.json・CMO3 モデル、PNG・JPEG の画像やガイド、WAV 音声をリンクします。"
 
 #: rust/src/editor_ui/can3_linked.rs
 msgid "Link another CMO3 model or PNG/JPEG image using an existing resource as a template."
@@ -5312,6 +5312,82 @@ msgstr "4分割点を追加"
 #: rust/src/editor_windows.rs
 msgid "More samples can improve intermediate poses and increase the INX file size."
 msgstr "サンプルを増やすと、中間ポーズの精度が上がる場合があります。INX のファイルサイズも大きくなります。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Animated INX copy"
+msgstr "アニメーション付き INX のコピー"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Browse..."
+msgstr "参照..."
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Check conversion"
+msgstr "変換内容を確認"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Choose an unused .inx path"
+msgstr "未使用の .inx ファイル名を指定してください"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Conversion details"
+msgstr "変換の詳細"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Export animated INX"
+msgstr "アニメーション付き INX を書き出す"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "INX copy written"
+msgstr "INX のコピーを書き出しました"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Lanes"
+msgstr "レーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Model curves are sampled per frame. Physics, controllers, events and media are skipped."
+msgstr "モデルのカーブはフレームごとにサンプリングします。物理演算、コントローラー、イベント、メディアは書き出しません。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Scenes"
+msgstr "シーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Skipped scenes"
+msgstr "除外したシーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "This copy has no animated lanes."
+msgstr "このコピーには動きのあるレーンがありません。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Uses the attached model and current scenes. Keeps the animation open and the source files unchanged."
+msgstr "接続中のモデルと現在のシーンを使います。アニメーションは開いたままで、元ファイルは変更しません。"
+
+#: rust/src/editor_agent.rs
+msgid "Create an editable INX copy"
+msgstr "編集可能な INX のコピーを作成"
+
+#: rust/src/editor_agent.rs
+msgid "Animation input"
+msgstr "入力アニメーション"
+
+#: rust/src/editor_agent.rs
+msgid "Attached model"
+msgstr "接続中のモデル"
+
+#: rust/src/editor_ui.rs
+msgid "Attach a model to this track's resource before adding curves."
+msgstr "カーブを追加する前に、このトラックのリソースにモデルを接続してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Create a Soul2D animation project to add curves to a runtime model."
+msgstr "ランタイムモデルにカーブを追加するには、Soul2D のアニメーションプロジェクトを作成してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Use Refresh Part choices to read the attached model's Part IDs."
+msgstr "「Refresh Part choices」で接続中のモデルのパーツ ID を読み取ります。"
 
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"

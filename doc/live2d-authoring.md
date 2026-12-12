@@ -84,7 +84,7 @@ in a clean session. Soul2D writes a version marker and uses its own linked proje
 This workflow is independent of Cubism Editor. Saving and reopening in Soul2D is the supported round trip.
 It does not establish vendor acceptance or field-for-field compatibility.
 
-Link explicit files with `live2d.animation.resource.add` (CMO3), `image_resource.add` (static PNG or JPEG),
+Link explicit files with `live2d.animation.resource.add` (CMO3 or runtime `.model3.json`), `image_resource.add` (static PNG or JPEG),
 `guide_resource.add` (static PNG or JPEG) or `sound_resource.add` (local RIFF/WAVE). The resource GUID
 selects the family for `live2d.animation.track.add`. Fresh Image, Guide and Sound tracks need no donor track.
 A visual track starts with empty scalar and point channels. Sound starts with a 0 dB fixed volume.
@@ -369,7 +369,8 @@ active document. Embedded MCP exposes `Live2DCommand_AnimationKeySet`; Rust stdi
 MCP exposes `live2d_animation_key_set` with the same fields. `live2d_animation_scene_set` and
 `live2d_animation_scene_add` rename, retime and add scenes (see `doc/rust-migration.md`, ANI05).
 `live2d_animation_resource_add` links a CMO3 as a new linked-model resource (ANI01, #210). Import edits copy the
-file's own resource entry with a fresh identity and absolute path. New Soul2D projects can create the first link.
+file's own resource entry with a fresh identity and absolute path. New Soul2D projects can create the first link
+and also accept runtime packages. A runtime link validates the referenced model and textures before committing.
 `live2d_animation_track_add` then places the model in a scene.
 `live2d_animation_image_resource_add {imagePath, expectedRevision}` adds a linked Image resource
 using an owned resource template in imported files. It validates a bounded static PNG or JPEG,
@@ -431,7 +432,10 @@ Inline inherited identity and cache fields are supported; additional owners, ali
 are refused. The editor's source tree offers the same anchor-value draft for all three PartOpacity arrays,
 with the exact map key retained in underscore drafts and displayed beside the selected attribute ID.
 `live2d_animation_curve_add` accepts exactly one of `parameterId` and `partId`, plus `modelPath` naming
-the CMO3 source. A new Part curve uses its Part GUID, typed `CPartId` identity and range `[0,1]`.
+the CMO3 source. In a Soul2D animation project, the exact path of an attached `.model3.json` also works
+when the track uses the attached resource. Pass the snapshot's `nativePlayback.attachmentId` as
+`expectedAttachmentId` to guard against reattachment and use `nativePlayback.runtimeParts` for Part IDs.
+Runtime targets come from the loaded model. A new Part curve uses its Part GUID, typed `CPartId` identity and range `[0,1]`.
 Re-adding an original Part curve preserves its stored identity representation, range and opaque fields;
 the CMO3 Part GUID must still match. An absent or inline null parts-visible effect is created as owned storage.
 A new parameter curve stores the parameter's default as `baseValue`; a re-added original keeps what it stored.
@@ -490,8 +494,9 @@ active-source resource readback and save/reopen through embedded HTTP MCP.
 `live2d.animation.bindings` is a read-only Session query; stdio MCP exposes
 `live2d_animation_bindings` and the editor's embedded MCP and command browser
 expose `Live2DCommand_AnimationBindings`. It requires a nonempty `modelPath` to
-an explicit CMO3 file and a nonempty `resourceGuid` selecting one linked-model
-resource. An optional `path` reads an explicit CAN3 file; omitting it reads the
+an explicit CMO3 or `.model3.json` file and a nonempty `resourceGuid` selecting one linked-model
+resource. Runtime GUIDs are reconstructed from the CAN3 channels for the selected resource.
+An optional `path` reads an explicit CAN3 file. Omitting it reads the
 active CAN3 document's canonical projection, so a path-less query fails while
 INX or CMO3 is active. An explicitly present empty, null, or non-string `path`
 also fails. Stored `sourceFile` paths, basenames, and names are never searched
@@ -2243,8 +2248,15 @@ and the small Agent panel still clips permission and prompt controls.
 
 ## CMO3 to INX conversion
 
-`live2d.convert.inx {path?, animation?, resourceGuid?}` writes the active CMO3 as an INX model in the lossy
-mode `doc/format-conversion-map.md` describes: the default pose is the node tree
+For an active CAN3, use [the attached model workflow](format-conversion-map.md#active-can3-and-its-attached-model--animated-inx).
+That workflow can start with a runtime package alone. For repeated comparisons of large models,
+both `live2d.animation.seek` and `animation.seek` accept `compact:true`. The reply includes `revision`,
+`documentFormat`, `values` and either `nativePlayback.active` or `animation`. The usual full snapshot
+remains available through the snapshot resource.
+
+`live2d.convert.inx {path?, animation?, resourceGuid?, combineAxes?, gridSubdivisions?, expectedRevision?}`
+writes the active CMO3 as an INX model in the lossy mode described in `doc/format-conversion-map.md`.
+With the default independent axes, the default pose is the node tree
 and every native parameter is a one-axis INX parameter whose keys hold baked
 vertex offsets. Single-parameter keys reproduce the CMO3 exactly on the four
 samples; combined poses add in INX and differ (worst 38 to 3,062 px on the

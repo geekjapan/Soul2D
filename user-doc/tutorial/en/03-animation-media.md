@@ -60,3 +60,21 @@ then **Add CAN3 track**. The resource determines whether it is a Model, Image, G
 Set **Preview file** and choose **Use file** for each image or guide. Preview images are session-only.
 Audio is shown as a dB level. Imported CAN3 Sound tracks retain fixed volume only.
 Use INX for vertex keys and video output.
+
+## Animate a runtime model without a CMO3
+
+1. Choose **Create linked animation**. In **Link files**, enter the path of a permitted
+   `.model3.json` in **Resource path** and click **Link Model**. Keep the referenced
+   `.moc3` and PNGs together. Add a model track with **Add CAN3 track**.
+2. In **Live2D native preview**, enter the same manifest path. Select the track's resource
+   under **Resource binding** and click **Attach linked file**. Repeat this attachment when
+   you reopen the project. Soul2D does not open a stored path automatically.
+3. Under **New CAN3 model curve**, select the track and a parameter. Choose **Add CAN3 curve**,
+   then add two keys with different values and move the playhead between them. For a Part,
+   select **PartOpacity** and **Refresh Part choices**. Use values from 0 to 1.
+4. Save the animation project to retain the original curves. For an independent model and
+   animation, [export an animated INX](03-standalone-model.md#save-a-model-and-its-animation-together).
+
+Soul2D projects can store the IDs created for runtime packages. For an imported CAN3, attach a
+matching runtime model to play the existing curves or export an INX. Adding new curves directly
+to such a source requires a CMO3.

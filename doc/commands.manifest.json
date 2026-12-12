@@ -3289,7 +3289,7 @@
       ]
     },
     {
-      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to one explicit CMO3 without changing the active session. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
+      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to an explicit CMO3 or .model3.json without changing the active session. For runtime packages, GUIDs are reconstructed from the CAN3's IDs and matching curves. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
       "effect": "-",
       "headless_ok": true,
       "id": "Live2DCommand_AnimationBindings",
@@ -8714,7 +8714,7 @@
       ]
     },
     {
-      "description": "Preview an animation frame without changing document history.",
+      "description": "Preview an animation frame without changing document history. Set compact:true for just revision, documentFormat, values and animation.",
       "effect": "session-state",
       "guiEntry": [
         "Animation controls"
@@ -8724,6 +8724,9 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "frame": {
             "type": "number"
           },
@@ -15465,7 +15468,7 @@
       ]
     },
     {
-      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to one explicit CMO3 without changing the active session. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
+      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to an explicit CMO3 or .model3.json without changing the active session. For runtime packages, GUIDs are reconstructed from the CAN3's IDs and matching curves. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
       "effect": "-",
       "guiEntry": [
         "Live2D runtime panels"
@@ -15634,7 +15637,7 @@
       ]
     },
     {
-      "description": "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and a CMO3 modelPath. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
+      "description": "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and modelPath. Use a CMO3, or in a Soul2D animation project use nativePlayback.modelPath for the runtime model attached to this track's resource and supply its attachmentId as expectedAttachmentId. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > New CAN3 curve > Parameter > target > Add CAN3 curve",
@@ -15658,6 +15661,10 @@
           }
         ],
         "properties": {
+          "expectedAttachmentId": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "expectedRevision": {
             "minimum": 0,
             "type": "integer"
@@ -16313,7 +16320,7 @@
       ]
     },
     {
-      "description": "Link an explicit readable CMO3 to the active CAN3 document. Returns a snapshot with resourceGuid for live2d_animation_track_add. Soul2D projects create the first link without a template. Imported files need an existing supported Model resource layout. The model stays external.",
+      "description": "Link a CMO3 to a CAN3 or a .model3.json runtime package to a Soul2D animation project. Checks the referenced model and textures. Use live2d_model_attach separately for playback and runtime curve editing. Returns a snapshot with resourceGuid for live2d_animation_track_add. Soul2D projects create the first link without a template. Imported files need an existing supported Model resource layout. The model stays external.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > Link files > Link Model",
@@ -16487,13 +16494,16 @@
       ]
     },
     {
-      "description": "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write; multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels.",
+      "description": "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write. Multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels. Set compact:true for just revision, documentFormat, values and nativePlayback.active.",
       "effect": "session-state",
       "headless_ok": true,
       "id": "live2d_animation_seek",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "frame": {
             "type": "number"
           },
@@ -17213,8 +17223,11 @@
       ]
     },
     {
-      "description": "Convert the active CMO3 document to an INX model: the default pose becomes the node tree with the CMO3 textures, and every parameter becomes a one-axis INX parameter whose keys hold the vertex offsets of the pose at that key, so each single-parameter key looks the same. Lossy: warp and rotation deformers, Glue and blend shapes are baked into those offsets, combined poses add by default. Set combineAxes:true to sample disjoint two-axis sources into linked editable grids. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked key span within the reported budget. See baked.linkedGrids, notConverted.unpairedAxes and higherOrderSources for coverage. Physics and blend-shape constraints are omitted. CAN3 animations require the animation argument. the answer lists these counts under baked and notConverted. Keyed ArtMesh and offscreen-Part draw order and opacity become zSort and opacity bindings of the same parameter (a node whose opacity is keyed by several parameters multiplies them). With animation, every scene of that CAN3 that drives the model (resourceGuid picks the model resource when the CAN3 has several) becomes an INX animation of frame-exact Linear keyframes sampled by the CAN3 player, with Bezier handles baked. Each Part with opacity curves becomes a 0..1 \"<Part> opacity\" parameter whose opacity bindings reach the nodes the Part fades, driven by one lane per scene; a Part that fades no drawn node is counted as not converted, and so is a Part when a node it fades already has an opacity binding and is drawn at opacity 0 at the default pose. Between keys the INX draw order interpolates linearly where the CMO3 rounds to whole draw orders, so ties between meshes can resolve differently mid-key. Known projected Image, Sound and Guide tracks are omitted and listed in animations.notConverted.knownCan3Tracks with feature, direction and scene/track/resource owner identities, including empty curves and skipped scenes. This inventory does not cover unknown CAN3 semantics. With path, also create the INX atomically at an unused destination. History is unchanged.",
+      "description": "Create an editable INX copy of the current CMO3, optionally with an explicit animation (CAN3 path), or of the current CAN3 with its attached CMO3 or runtime model3 package. For active CAN3 omit animation. resourceGuid selects the resource for a supplied CAN3 and must match the current attachment for an active CAN3. Use expectedRevision and, for active CAN3, expectedAttachmentId from nativePlayback. Omit path to preview the loss report or supply an unused path to write atomically. No history change. Meshes and textures are embedded. Warp, rotation, Glue and blend shapes bake to keys. Physics, controller logic and events are omitted. combineAxes defaults to true for runtime models and false for CMO3. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked span. Check baked.linkedGrids, notConverted, animations.skippedScenes and animations.notConverted. Selected model scenes are sampled at integer frames into Linear parameter and supported Part opacity lanes. Bezier handles are baked. Draw order, opacity, colors and combined poses can differ between keys. Image, Sound and Guide omissions are listed in knownCan3Tracks. Uninspected features are listed by category only.",
       "effect": "file-write",
+      "guiEntry": [
+        "Outline > Live2D native preview > Animated INX copy > Check conversion / Export animated INX"
+      ],
       "headless_ok": true,
       "id": "live2d_convert_inx",
       "inputSchema": {
@@ -17225,6 +17238,16 @@
           },
           "combineAxes": {
             "type": "boolean"
+          },
+          "expectedAttachmentId": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
           },
           "gridSubdivisions": {
             "enum": [

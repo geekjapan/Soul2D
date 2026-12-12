@@ -8426,7 +8426,13 @@ fn animation_clock_loops_clamps_and_rejects_invalid_steps_without_editing_histor
     let before = session.snapshot();
     assert_eq!(request(&mut session, json!({"op":"animation.advance","dt":0}))["succeeded"], false);
     assert_eq!(session.snapshot(), before);
-    result(&request(&mut session, json!({"op":"animation.seek","name":"Clock","frame":0})));
+    for compact in [json!(null), json!(1), json!("true")] {
+        let invalid = json!({"op":"animation.seek","name":"Clock","frame":5,"compact":compact});
+        assert_eq!(request(&mut session, invalid)["succeeded"], false);
+        assert_eq!(session.snapshot(), before);
+    }
+    let seek = request(&mut session, json!({"op":"animation.seek","name":"Clock","frame":0}));
+    assert_eq!(result(&seek), &session.snapshot());
     for (dt, expected) in [(0.15625, 1.25), (0.40625, 4.5), (0.125, 5.5), (0.0625, 2.0), (2.0, 2.0)] {
         let advanced = request(&mut session, json!({"op":"animation.advance","dt":dt}));
         assert_eq!(result(&advanced)["animation"]["frame"], expected);

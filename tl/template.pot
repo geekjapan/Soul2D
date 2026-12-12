@@ -24,6 +24,18 @@ msgstr ""
 msgid "DynamicComposite"
 msgstr ""
 
+#: rust/src/editor_agent.rs:792
+msgid "Create an editable INX copy"
+msgstr ""
+
+#: rust/src/editor_agent.rs:795
+msgid "Animation input"
+msgstr ""
+
+#: rust/src/editor_agent.rs:799
+msgid "Attached model"
+msgstr ""
+
 #: rust/src/editor_live2d_forms.rs:83
 msgid "A bend needs a form with distinct vertices."
 msgstr ""
@@ -100,7 +112,7 @@ msgstr ""
 msgid "Bend along path"
 msgstr ""
 
-#: rust/src/editor_live2d_objects.rs:449 rust/src/editor_ui.rs:7058
+#: rust/src/editor_live2d_objects.rs:449 rust/src/editor_ui.rs:7116
 msgid "Add Parameter"
 msgstr ""
 
@@ -211,7 +223,7 @@ msgstr ""
 msgid "Save path"
 msgstr ""
 
-#: rust/src/editor_shell.rs:48 rust/src/editor_ui.rs:8912 rust/src/editor_windows.rs:2209
+#: rust/src/editor_shell.rs:48 rust/src/editor_ui.rs:8970 rust/src/editor_ui/animated_inx.rs:41 rust/src/editor_windows.rs:2209
 msgid "Browse..."
 msgstr ""
 
@@ -223,352 +235,432 @@ msgstr ""
 msgid "Don't Save"
 msgstr ""
 
-#: rust/src/editor_shell.rs:64 rust/src/editor_ui.rs:13867 rust/src/editor_windows.rs:1859 rust/src/editor_windows.rs:2251 rust/src/editor_windows.rs:2989
+#: rust/src/editor_shell.rs:64 rust/src/editor_ui.rs:13925 rust/src/editor_windows.rs:1859 rust/src/editor_windows.rs:2251 rust/src/editor_windows.rs:2989
 msgid "Cancel"
 msgstr ""
 
-#: rust/src/editor_ui.rs:3217 rust/src/editor_ui.rs:7019
+#: rust/src/editor_ui.rs:3252 rust/src/editor_ui/animated_inx.rs:68
+msgid "INX copy written"
+msgstr ""
+
+#: rust/src/editor_ui.rs:3261 rust/src/editor_ui.rs:7077
 msgid "Parameters"
 msgstr ""
 
-#: rust/src/editor_ui.rs:3217
+#: rust/src/editor_ui.rs:3261
 msgid "Warnings"
 msgstr ""
 
-#: rust/src/editor_ui.rs:3219
+#: rust/src/editor_ui.rs:3263
 msgid "Save the editable model as a new INX project."
 msgstr ""
 
-#: rust/src/editor_ui.rs:3983
+#: rust/src/editor_ui.rs:4027
 msgid "Show all"
 msgstr ""
 
-#: rust/src/editor_ui.rs:3986
+#: rust/src/editor_ui.rs:4030
 msgid "Hide all"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4121
+#: rust/src/editor_ui.rs:4165
 msgid "Nodes"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4152
+#: rust/src/editor_ui.rs:4196
 msgid "Create"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4183 rust/src/editor_ui.rs:6706
+#: rust/src/editor_ui.rs:4227 rust/src/editor_ui.rs:6764
 msgid "Copy"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4187
+#: rust/src/editor_ui.rs:4231
 msgid "Cut"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4191 rust/src/editor_ui.rs:6719
+#: rust/src/editor_ui.rs:4235 rust/src/editor_ui.rs:6777
 msgid "Paste"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4195 rust/src/editor_ui.rs:6724
+#: rust/src/editor_ui.rs:4239 rust/src/editor_ui.rs:6782
 msgid "Delete"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4417
+#: rust/src/editor_ui.rs:4461
 msgid "Create animation"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4427 rust/src/editor_ui/media_tracks.rs:126 rust/src/editor_ui/media_tracks.rs:296
+#: rust/src/editor_ui.rs:4471 rust/src/editor_ui/media_tracks.rs:126 rust/src/editor_ui/media_tracks.rs:296
 msgid "Reset media fields"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4459
+#: rust/src/editor_ui.rs:4503
 msgid "Frames"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4469
+#: rust/src/editor_ui.rs:4513
 msgid "Additive"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4470
+#: rust/src/editor_ui.rs:4514
 msgid "Weight"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4472
+#: rust/src/editor_ui.rs:4516
 msgid "Framerate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:4517
+#: rust/src/editor_ui.rs:4561
 msgid "Lock playback to animation framerate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:5411 rust/src/editor_ui.rs:7149
+#: rust/src/editor_ui.rs:4800
+msgid "Attach a model to this track's resource before adding curves."
+msgstr ""
+
+#: rust/src/editor_ui.rs:4801
+msgid "Create a Soul2D animation project to add curves to a runtime model."
+msgstr ""
+
+#: rust/src/editor_ui.rs:4815
+msgid "Use Refresh Part choices to read the attached model's Part IDs."
+msgstr ""
+
+#: rust/src/editor_ui.rs:5469 rust/src/editor_ui.rs:7207
 msgid "Name"
 msgstr ""
 
-#: rust/src/editor_ui.rs:5575 rust/src/editor_ui.rs:13691
+#: rust/src/editor_ui.rs:5633 rust/src/editor_ui.rs:13749
 msgid "Apply"
 msgstr ""
 
-#: rust/src/editor_ui.rs:5584 rust/src/editor_ui.rs:13864
+#: rust/src/editor_ui.rs:5642 rust/src/editor_ui.rs:13922
 msgid "Discard"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6675
+#: rust/src/editor_ui.rs:6733
 msgid "Edit..."
 msgstr ""
 
-#: rust/src/editor_ui.rs:6684
+#: rust/src/editor_ui.rs:6742
 msgid "To 2D"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6687 rust/src/editor_windows.rs:1855
+#: rust/src/editor_ui.rs:6745 rust/src/editor_windows.rs:1855
 msgid "Repeat"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6694
+#: rust/src/editor_ui.rs:6752
 msgid "Flip X"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6695
+#: rust/src/editor_ui.rs:6753
 msgid "Flip Y"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6696 rust/src/editor_ui.rs:6700 rust/src/editor_ui.rs:6912
+#: rust/src/editor_ui.rs:6754 rust/src/editor_ui.rs:6758 rust/src/editor_ui.rs:6970
 msgid "Mirror Horizontally"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6697 rust/src/editor_ui.rs:6914
+#: rust/src/editor_ui.rs:6755 rust/src/editor_ui.rs:6972
 msgid "Mirror Vertically"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6699
+#: rust/src/editor_ui.rs:6757
 msgid "Flip"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6702
+#: rust/src/editor_ui.rs:6760
 msgid "Mirrored Autofill"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6720
+#: rust/src/editor_ui.rs:6778
 msgid "Paste and Horizontal Flip"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6721
+#: rust/src/editor_ui.rs:6779
 msgid "Duplicate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6722
+#: rust/src/editor_ui.rs:6780
 msgid "Duplicate and Horizontal Flip"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6728
+#: rust/src/editor_ui.rs:6786
 msgid "Link X to..."
 msgstr ""
 
-#: rust/src/editor_ui.rs:6729
+#: rust/src/editor_ui.rs:6787
 msgid "Link Y to .."
 msgstr ""
 
-#: rust/src/editor_ui.rs:6731
+#: rust/src/editor_ui.rs:6789
 msgid "Link parameter to..."
 msgstr ""
 
-#: rust/src/editor_ui.rs:6741
+#: rust/src/editor_ui.rs:6799
 msgid "Set Starting Position"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6761
+#: rust/src/editor_ui.rs:6819
 msgid "Add Keyframe"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6762
+#: rust/src/editor_ui.rs:6820
 msgid "Copy Keyframe"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6763
+#: rust/src/editor_ui.rs:6821
 msgid "Paste Keyframe"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6908
+#: rust/src/editor_ui.rs:6966
 msgid "Unset"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6909
+#: rust/src/editor_ui.rs:6967
 msgid "Set to current"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6910
+#: rust/src/editor_ui.rs:6968
 msgid "Reset"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6911
+#: rust/src/editor_ui.rs:6969
 msgid "Invert"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6916
+#: rust/src/editor_ui.rs:6974
 msgid "Flip Deform"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6919
+#: rust/src/editor_ui.rs:6977
 msgid "Symmetrize Deform"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6924 rust/src/editor_ui.rs:6942
+#: rust/src/editor_ui.rs:6982 rust/src/editor_ui.rs:7000
 msgid "Set from mirror"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6926
+#: rust/src/editor_ui.rs:6984
 msgid "Horizontally"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6927
+#: rust/src/editor_ui.rs:6985
 msgid "Vertically"
 msgstr ""
 
-#: rust/src/editor_ui.rs:6928
+#: rust/src/editor_ui.rs:6986
 msgid "Diagonally"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7023
+#: rust/src/editor_ui.rs:7081
 msgid "Filter, search for specific parameters"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7050
+#: rust/src/editor_ui.rs:7108
 msgid "Add 1D Parameter (0..1)"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7051
+#: rust/src/editor_ui.rs:7109
 msgid "Add 1D Parameter (-1..1)"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7052
+#: rust/src/editor_ui.rs:7110
 msgid "Add 2D Parameter (0..1)"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7053
+#: rust/src/editor_ui.rs:7111
 msgid "Add 2D Parameter (-1..+1)"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7054
+#: rust/src/editor_ui.rs:7112
 msgid "Add Mouth Shape"
 msgstr ""
 
-#: rust/src/editor_ui.rs:7151
+#: rust/src/editor_ui.rs:7209
 msgid "Rename"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8908
+#: rust/src/editor_ui.rs:8966
 msgid "Path"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8917 rust/src/editor_windows.rs:2158
+#: rust/src/editor_ui.rs:8975 rust/src/editor_windows.rs:2158
 msgid "Open"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8925
+#: rust/src/editor_ui.rs:8983
 msgid "New"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8930
+#: rust/src/editor_ui.rs:8988
 msgid "Undo"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8936
+#: rust/src/editor_ui.rs:8994
 msgid "Redo"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8942
+#: rust/src/editor_ui.rs:9000
 msgid "Create linked animation"
 msgstr ""
 
-#: rust/src/editor_ui.rs:8943
+#: rust/src/editor_ui.rs:9001
 msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
 msgstr ""
 
-#: rust/src/editor_ui.rs:9016
+#: rust/src/editor_ui.rs:9074
 msgid "Part recognition"
 msgstr ""
 
-#: rust/src/editor_ui.rs:9021
+#: rust/src/editor_ui.rs:9079
 msgid "Brush strokes"
 msgstr ""
 
-#: rust/src/editor_ui.rs:9087 rust/src/editor_ui/can3_linked.rs:267
+#: rust/src/editor_ui.rs:9145 rust/src/editor_ui/can3_linked.rs:267
 msgid "Linked preview"
 msgstr ""
 
-#: rust/src/editor_ui.rs:9895 rust/src/editor_windows.rs:1886 rust/src/editor_windows.rs:4137
+#: rust/src/editor_ui.rs:9953 rust/src/editor_windows.rs:1886 rust/src/editor_windows.rs:4137
 msgid "Edit"
 msgstr ""
 
-#: rust/src/editor_ui.rs:11302
+#: rust/src/editor_ui.rs:11360
 msgid "Media tracks"
 msgstr ""
 
-#: rust/src/editor_ui.rs:11308
+#: rust/src/editor_ui.rs:11366
 msgid "Pause and step to a whole frame to edit media tracks."
 msgstr ""
 
-#: rust/src/editor_ui.rs:11794
+#: rust/src/editor_ui.rs:11852
 msgid "Forced"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13040
+#: rust/src/editor_ui.rs:13098
 msgid "Ignore"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13619 rust/src/editor_ui.rs:13621 rust/src/editor_windows.rs:1516
+#: rust/src/editor_ui.rs:13677 rust/src/editor_ui.rs:13679 rust/src/editor_windows.rs:1516
 msgid "Language"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13659
+#: rust/src/editor_ui.rs:13717
 msgid "Auto-rename"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13660
+#: rust/src/editor_ui.rs:13718
 msgid "Re-translate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13661
+#: rust/src/editor_ui.rs:13719
 msgid "Plan"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13694
+#: rust/src/editor_ui.rs:13752
 msgid "Cancel merge plan"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13704 rust/src/editor_windows.rs:4218
+#: rust/src/editor_ui.rs:13762 rust/src/editor_windows.rs:4218
 msgid "Tools"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13787
+#: rust/src/editor_ui.rs:13845
 msgid "Allow Transparency"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13803
+#: rust/src/editor_ui.rs:13861
 msgid "Loops"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13805
+#: rust/src/editor_ui.rs:13863
 msgid "Lock to Animation Framerate"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13816 rust/src/editor_ui.rs:13819
+#: rust/src/editor_ui.rs:13874 rust/src/editor_ui.rs:13877
 msgid "Codec"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13852
+#: rust/src/editor_ui.rs:13910
 msgid "Restore Autosave"
 msgstr ""
 
-#: rust/src/editor_ui.rs:13861
+#: rust/src/editor_ui.rs:13919
 msgid "Restore"
 msgstr ""
 
-#: rust/src/editor_ui.rs:14099
+#: rust/src/editor_ui.rs:14157
 msgid "New Project"
 msgstr ""
 
-#: rust/src/editor_ui.rs:14193
+#: rust/src/editor_ui.rs:14251
 msgid "Recover unsaved documents"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:22
+msgid "Animated INX copy"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:23
+msgid "Uses the attached model and current scenes. Keeps the animation open and the source files unchanged."
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:25
+msgid "Model curves are sampled per frame. Physics, controllers, events and media are skipped."
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:26 rust/src/editor_windows.rs:2186
+msgid "Two-axis poses"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:29 rust/src/editor_windows.rs:2188
+msgid "Independent axes"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:30 rust/src/editor_windows.rs:2189
+msgid "Original keys"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:31 rust/src/editor_windows.rs:2190
+msgid "Add midpoints"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:32 rust/src/editor_windows.rs:2191
+msgid "Add quarter steps"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:39
+msgid "Choose an unused .inx path"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:51
+msgid "Check conversion"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:54
+msgid "Export animated INX"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:71
+msgid "Scenes"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:72
+msgid "Lanes"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:72
+msgid "Skipped scenes"
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:74
+msgid "This copy has no animated lanes."
+msgstr ""
+
+#: rust/src/editor_ui/animated_inx.rs:76
+msgid "Conversion details"
 msgstr ""
 
 #: rust/src/editor_ui/can3_linked.rs:170
@@ -592,7 +684,7 @@ msgid "Link files"
 msgstr ""
 
 #: rust/src/editor_ui/can3_linked.rs:241
-msgid "Link a CMO3 model, PNG or JPEG image or guide, or WAV sound."
+msgid "Link a model3.json or CMO3 model, PNG or JPEG image or guide, or WAV sound."
 msgstr ""
 
 #: rust/src/editor_ui/can3_linked.rs:243
@@ -1281,26 +1373,6 @@ msgstr ""
 
 #: rust/src/editor_windows.rs:2185
 msgid "Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."
-msgstr ""
-
-#: rust/src/editor_windows.rs:2186
-msgid "Two-axis poses"
-msgstr ""
-
-#: rust/src/editor_windows.rs:2188
-msgid "Independent axes"
-msgstr ""
-
-#: rust/src/editor_windows.rs:2189
-msgid "Original keys"
-msgstr ""
-
-#: rust/src/editor_windows.rs:2190
-msgid "Add midpoints"
-msgstr ""
-
-#: rust/src/editor_windows.rs:2191
-msgid "Add quarter steps"
 msgstr ""
 
 #: rust/src/editor_windows.rs:2193

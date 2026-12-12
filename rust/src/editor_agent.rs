@@ -402,6 +402,11 @@ pub(crate) enum ApprovalTarget {
     PanelDiscard(PanelDiscardTarget),
     Settings(Option<PathBuf>),
     Output(PathBuf),
+    AnimatedInx {
+        output: PathBuf,
+        animation: Option<PathBuf>,
+        attachment: Option<(String, String, u64)>,
+    },
     Outputs(Vec<PathBuf>),
     ExternalProcess(soul2d_core::export::VideoConsent),
     Collection(soul2d_core::export::CollectionPlan),
@@ -466,7 +471,7 @@ impl HostApproval {
                 "physics.preset.delete" | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" |
                 "animation.template.save" | "animation.template.delete"))
             || (matches!(call["op"].as_str(), Some("render" | "animation.onion" | "live2d.cdi3.export" |
-                "live2d.physics3.export" | "live2d.userdata3.export")) && call["path"].as_str().is_some())
+                "live2d.physics3.export" | "live2d.userdata3.export" | "live2d.convert.inx")) && call["path"].as_str().is_some())
             || soul2d_core::editor_controller::replaces_document(call) || call["op"] == "editor.recovery.restore"
     }
 
@@ -604,7 +609,8 @@ impl HostApproval {
                 return Err("The destination or document changed; request the operation again".into());
             }
         }
-        if call["op"] == "save" && document.as_ref().is_some_and(|document| document.draft_dirty) {
+        if matches!(call["op"].as_str(), Some("save" | "live2d.convert.inx"))
+            && document.as_ref().is_some_and(|document| document.draft_dirty) {
             return Err(soul2d_core::editor_controller::FILE_OP_BLOCKED_MESSAGE.into());
         }
         if matches!(target, ApprovalTarget::Settings(None)) { return Ok(()) }
@@ -781,6 +787,19 @@ impl HostApproval {
                 ApprovalTarget::Output(path) => {
                     let kind = if path.is_dir() { "Output folder" } else { "Output file" };
                     ui.label(format!("{kind}: {}", path.display()));
+                },
+                ApprovalTarget::AnimatedInx { output, animation, attachment } => {
+                    ui.label(crate::editor_ui::tr("Create an editable INX copy"));
+                    ui.label(output.display().to_string());
+                    if let Some(path) = animation {
+                        ui.label(crate::editor_ui::tr("Animation input"));
+                        ui.label(path.display().to_string());
+                    }
+                    if let Some((path, guid, id)) = attachment {
+                        ui.label(crate::editor_ui::tr("Attached model"));
+                        ui.label(path);
+                        ui.label(format!("{guid} (#{id})"));
+                    }
                 },
                 ApprovalTarget::Outputs(paths) => {
                     ui.label(format!("Output files: {}", paths.len()));
@@ -4105,7 +4124,8 @@ mod tests {
     fn parked_document_file_calls_expire_without_executing() {
         for (tool, event) in ["save", "render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
-            "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export", "texture.export"]
+            "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export",
+            "live2d.convert.inx", "texture.export"]
             .into_iter().flat_map(|tool|
             ["cancel", "done", "disconnect", "stop", "timeout", "edit", "draft", "replace"]
                 .into_iter().map(move |event| (tool, event))) {
@@ -4114,6 +4134,9 @@ mod tests {
             let mut document = ApprovalDocument { revision: 1, draft_dirty: false, path: None };
             let path = std::env::temp_dir().join("soul2d-host-approval-test-output");
             let (call, target) = match tool {
+                "live2d.convert.inx" => (json!({"op":tool,"path":path}), ApprovalTarget::AnimatedInx {
+                    output: path, animation: None, attachment: Some(("model.model3.json".into(), "asset".into(), 1)),
+                }),
                 "export.collect" | "depth.draw.export_png" => (json!({"op":tool,"dir":path}), ApprovalTarget::Output(path.clone())),
                 "texture.export" => (json!({"op":tool,"directory":path}), ApprovalTarget::Output(path.clone())),
                 "export.frames" => (json!({"op":tool,"path":path}), ApprovalTarget::Outputs(vec![soul2d_core::normalize_target_path(&path).unwrap()])),

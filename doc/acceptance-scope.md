@@ -61,7 +61,7 @@ missing implementation or fixtures.
 | --- | --- |
 | CMO3 and CAN3 back to their source formats | Persist supported edits and preserve unrelated source and opaque container data. |
 | INX to INX | Preserve supported model and animation semantics, images, and unknown data. |
-| CMO3 with linked CAN3 to INX | Preserve the declared hierarchy, geometry, parameters, and animation mapping. |
+| CMO3 or runtime model3 with linked CAN3 to INX | Preserve the declared hierarchy, geometry, parameters and animation mapping. Report the effects that were sampled or omitted. |
 | INX to CMO3 with CAN3 | Outside scope. Keep the model and its editable animation in INX. |
 
 See the [conversion map](format-conversion-map.md) for documented losses.

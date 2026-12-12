@@ -185,6 +185,10 @@ in list order. ren_ja's 24 offscreen Parts, their masks, blends and opacities ma
 
 ## Attachment refusal checks
 
+Inspection, attachment and import require the integer 3 when a `.model3.json` declares
+`Version`. A missing field remains accepted for older unversioned packages. The manifest
+version is independent of the version in the referenced binary.
+
 The reader accepts header version bytes 1, 2, 3, 5 and 6. Any other value, including 4, produces an
 error identifying the supplied version and the supported versions. An unsuccessful attachment preserves
 the active model and timeline frame.

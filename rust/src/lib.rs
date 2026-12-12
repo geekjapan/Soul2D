@@ -246,6 +246,8 @@ pub struct Session {
     authoring_scene: Option<authoring_scene::ParsedScene>,
     native_scene: Option<native_scene::NativeScene>,
     native_playback: native_playback::State,
+    // Attachments can be replaced at the same path without advancing the document revision.
+    native_attachment_id: u64,
     runtime_values: BTreeMap<u32, [f64; 2]>,
     native_runtime_values: BTreeMap<String, f64>,
     // shortcut: CMO3 clips are session-only; persist them when the native motion registry can round-trip.
@@ -395,6 +397,35 @@ impl Session {
         mcp::handle_mcp(self, request, |_, call| { guard(call)?; Ok(None) }, |_, _| {})
     }
 
+    fn animation_position(&self) -> Option<Value> {
+        self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
+            PreviewTimeline::Animation { name, frame, .. } => Some(json!({"name": name, "frame": frame})),
+            _ => None,
+        })
+    }
+
+    fn native_position(&self) -> Option<Value> {
+        self.native_playback.active.as_ref().map(|preview| json!({
+            "sceneGuid": preview.scene_guid, "frame": preview.frame, "clockFrame": preview.clock_frame,
+            "fps": preview.fps, "durationFrames": preview.duration_frames,
+            "poseSignals": preview.pose_signals, "partOpacities": preview.part_opacities
+        }))
+    }
+
+    // Scrubbing a large baked project should not require transferring its entire mesh and key grids per frame.
+    fn seek_response(&self, compact: bool) -> Value {
+        if !compact { return self.snapshot(); }
+        let mut result = json!({"revision":self.revision, "documentFormat":self.document.format()});
+        if self.document.is_native() || self.document.is_animation() {
+            result["values"] = json!(self.effective_native_playback_values().unwrap_or_else(|_| self.native_runtime_values.clone()));
+            result["nativePlayback"] = json!({"active":self.native_position()});
+        } else {
+            result["values"] = values_json(self.effective_values());
+            result["animation"] = json!(self.animation_position());
+        }
+        result
+    }
+
     pub fn snapshot(&self) -> Value {
         let native_context = self.document.is_native() || self.document.is_animation();
         let native_source = self.native_model_source();
@@ -413,10 +444,7 @@ impl Session {
             "physics": self.physics_snapshot(),
             "nativePose": self.native_pose.as_ref().map(native_pose::Runtime::snapshot),
             "nativePhysics": self.native_physics.as_ref().map(native_physics::Runtime::snapshot),
-            "animation": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::Animation { name, frame, .. } => Some(json!({"name": name, "frame": frame})),
-                _ => None,
-            }),
+            "animation": self.animation_position(),
             "playlist": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
                 PreviewTimeline::Playlist { name, time } => Some(json!({"name": name, "time": time})),
                 _ => None,
@@ -500,14 +528,7 @@ impl Session {
                     .map(|model| model.resource_guid.clone())
             };
             let model_name = native_source.and_then(|source| source["name"].as_str());
-            let active = self.native_playback.active.as_ref().map(|preview| {
-                json!({
-                    "sceneGuid": preview.scene_guid, "frame": preview.frame,
-                    "clockFrame": preview.clock_frame,
-                    "fps": preview.fps, "durationFrames": preview.duration_frames,
-                    "poseSignals": preview.pose_signals, "partOpacities": preview.part_opacities
-                })
-            });
+            let active = self.native_position();
             let mut warnings = Vec::new();
             if let Some(warning) = self.part_opacity_binding_warning() {
                 warnings.push(warning);
@@ -535,8 +556,13 @@ impl Session {
                 "expressionWeight": expressions["weight"],
                 "parameters": native_parameters, "warnings": warnings
             });
-            if playback["resourceGuid"].is_null() {
-                playback["resourceGuid"] = Value::Null;
+            if let Some(model) = &self.native_playback.model {
+                playback["attachmentId"] = json!(self.native_attachment_id);
+                if model.runtime_references.is_some() {
+                    playback["runtimeParts"] = Value::Array(model.scene.source()["sources"].as_array().into_iter()
+                        .flatten().skip(1).filter(|part| part["data"]["type"] == "Part")
+                        .map(|part| json!({"id":part["id"], "guid":part["guid"]})).collect());
+                }
             }
             snapshot["nativePlayback"] = playback;
         }
@@ -772,6 +798,7 @@ impl Session {
             authoring_scene: None,
             native_scene: None,
             native_playback: native_playback::State::default(),
+            native_attachment_id: 0,
             runtime_values,
             native_runtime_values,
             native_motions: BTreeMap::new(),
@@ -883,6 +910,8 @@ impl Session {
             | "live2d.authoring.inspect"
                     | "live2d.animation.attach"
                     | "live2d.model.attach"
+                    | "live2d.convert.inx"
+                    | "live2d.runtime.inspect"
                     | "live2d.animation.list"
                     | "live2d.animation.seek"
                     | "live2d.animation.advance"
@@ -1581,13 +1610,12 @@ impl Session {
         let path = required_string(request, "path")?;
         let requested = optional_request_string(request, "resourceGuid")?;
         let resource_guid = native_playback::select_resource(&self.document.model, requested)?;
-        let mut runtime_warnings = Vec::new();
-        let scene = if path.to_ascii_lowercase().ends_with(".model3.json") || path.to_ascii_lowercase().ends_with(".moc3") {
+        let runtime = path.to_ascii_lowercase();
+        let (scene, runtime_warnings, runtime_references) = if runtime.ends_with(".model3.json") || runtime.ends_with(".moc3") {
             // A runtime model stores IDs only: its scene takes the GUIDs the CAN3's curves use for them.
             let guids = moc3::RuntimeGuids::from_animation(&self.document.model, &resource_guid)?;
-            let (scene, warnings) = moc3::attach(path, &guids)?;
-            runtime_warnings = warnings;
-            scene
+            let (scene, warnings, omitted) = moc3::attach(path, &guids)?;
+            (scene, warnings, Some(omitted))
         } else {
             let bytes = read_bounded_file(path, 256 * 1024 * 1024, "CMO3")?;
             let model = Document::parse(&bytes)?;
@@ -1597,15 +1625,17 @@ impl Session {
             let container = model
                 .native_container()
                 .ok_or("CMO3 container is missing")?;
-            native_scene::NativeScene::parse(container)?
+            (native_scene::NativeScene::parse(container)?, Vec::new(), None)
         };
         animation_source::bindings(&self.document.model, scene.source(), &resource_guid)?;
         let parameters = scene.parameters().to_vec();
         let path = path.to_owned();
         let defaults = native_parameter_defaults(&parameters)?;
+        self.native_attachment_id = self.native_attachment_id.checked_add(1).ok_or("model attachment counter exhausted")?;
         self.native_playback.model = Some(native_playback::AttachedModel {
             scene,
             warnings: runtime_warnings.clone(),
+            runtime_references,
             path,
             resource_guid,
         });
@@ -1674,6 +1704,7 @@ impl Session {
     }
 
     fn op_native_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_seek(request)?;
         let scene_guid = required_string(request, "sceneGuid")?;
         let frame = request["frame"]
             .as_f64()
@@ -1719,7 +1750,7 @@ impl Session {
         self.native_motion_preview = None;
         self.native_physics = physics;
         self.native_pose = pose;
-        Ok(self.snapshot())
+        Ok(self.seek_response(compact))
     }
 
     fn op_native_animation_advance(&mut self, request: &Value) -> Result<Value, String> {
@@ -2009,14 +2040,38 @@ impl Session {
         let candidate = if delete {
             animation_source::delete_curve(&self.document.model, request)?
         } else {
-            required_string(request, "modelPath")?;
-            let source = self.op_authoring(&json!({
-                "op": "live2d.authoring.read",
-                "path": request["modelPath"],
-            }))?;
+            let path = required_string(request, "modelPath")?;
+            let from_file;
+            let source = if path.to_ascii_lowercase().ends_with(".model3.json") {
+                if self.document.model["soul2dAnimationVersion"] != 1 {
+                    return Err("runtime model curves require a Soul2D animation project".into());
+                }
+                let model = self.native_playback.model.as_ref()
+                    .filter(|model| model.runtime_references.is_some() && model.path == path)
+                    .ok_or("attach this .model3.json to the selected model resource before adding curves")?;
+                let matches = self.document.model["scenes"].as_array().into_iter().flatten()
+                    .filter(|scene| scene["guid"] == request["sceneGuid"])
+                    .flat_map(|scene| scene["tracks"].as_array().into_iter().flatten())
+                    .any(|track| track["guid"] == request["trackGuid"] && track["resourceGuid"] == model.resource_guid);
+                if !matches { return Err("the selected track does not use the attached model resource".into()); }
+                if request.get("expectedAttachmentId").is_some_and(|id| id.as_u64() != Some(self.native_attachment_id)) {
+                    return Err("the attached model changed before curve creation".into());
+                }
+                let source = model.scene.source();
+                if request.get("partId").is_some() && request["partId"] == source["sources"][0]["id"] {
+                    return Err("the synthetic runtime root has no Part curve".into());
+                }
+                source
+            } else {
+                if request.get("expectedAttachmentId").is_some() {
+                    return Err("expectedAttachmentId requires an attached runtime model".into());
+                }
+                from_file = self.op_authoring(&json!({"op":"live2d.authoring.read", "path":path}))?;
+                &from_file
+            };
             animation_source::add_curve(&self.document.model,
                 self.document.animation_initial().ok_or("curve editing requires an active CAN3 source")?,
-                request, &source)?
+                request, source)?
         };
         self.commit_model(candidate)?;
         Ok(self.snapshot())
@@ -2137,8 +2192,21 @@ impl Session {
             ResourceKind::Image | ResourceKind::Guide => validated_linked_image(path)?,
             ResourceKind::Sound => PathBuf::from(export::wav_file(path)?),
             ResourceKind::Model => {
-                self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
-                std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+                if path.to_ascii_lowercase().ends_with(".model3.json") {
+                    if self.document.model["soul2dAnimationVersion"] != 1 {
+                        return Err("linking a runtime package requires a Soul2D animation project".into());
+                    }
+                    let absolute = std::fs::canonicalize(path).map_err(|_| "modelPath cannot be resolved")?;
+                    let path = absolute.to_str().ok_or("modelPath is not valid UTF-8")?;
+                    if !path.to_ascii_lowercase().ends_with(".model3.json") {
+                        return Err("the resolved manifest must end in .model3.json".into());
+                    }
+                    moc3::attach(path, &moc3::RuntimeGuids::default())?;
+                    absolute
+                } else {
+                    self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
+                    std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+                }
             }
         };
         let absolute = absolute.to_str().ok_or_else(|| format!("{path_key} is not valid UTF-8"))?;
@@ -2193,10 +2261,12 @@ impl Session {
                 "path": path,
             }))?,
         };
-        let model = self.op_authoring(&json!({
-            "op": "live2d.authoring.read",
-            "path": model_path,
-        }))?;
+        if model_path.to_ascii_lowercase().ends_with(".model3.json") {
+            let guids = moc3::RuntimeGuids::from_animation(&animation, resource_guid)?;
+            let (scene, _, _) = moc3::attach(model_path, &guids)?;
+            return animation_source::bindings(&animation, scene.source(), resource_guid);
+        }
+        let model = self.op_authoring(&json!({"op": "live2d.authoring.read", "path": model_path}))?;
         animation_source::bindings(&animation, &model, resource_guid)
     }
 
@@ -2535,35 +2605,67 @@ impl Session {
         Ok(document)
     }
 
-    /// `live2d.convert.inx`: the active CMO3 as an INX model (issue #146, the approved lossy mode). The answer is
-    /// the loss report of `native_convert`; with `path`, the INX is also written there.
+    /// Bake an editable copy of the active model or of the model explicitly bound to the current animation.
     fn op_convert_inx(&mut self, request: &Value) -> Result<Value, String> {
-        if !self.document.is_native() {
-            return Err("live2d.convert.inx needs an active CMO3 document".into());
+        if let Some(revision) = request.get("expectedRevision") {
+            if revision.as_u64() != Some(self.revision) {
+                return Err("INX conversion revision conflict".into());
+            }
         }
-        let sampling = native_convert::AxisSampling::parse(request, false)?;
-        let mut converted = native_convert::to_inx(self.active_native_scene()?, sampling)?;
-        let mut report = converted.report.clone();
-        if request.get("animation").is_some() {
-            let can3 = required_string(request, "animation")?;
-            let animation = animation_source::read(&caff::CaffDocument::parse(&read_regular_file(can3, "animation")?)?)?;
-            let resource = match request.get("resourceGuid") {
-                None | Some(Value::Null) => None,
-                Some(guid) => Some(guid.as_str().ok_or("resourceGuid must be a string")?),
+        let resource = match request.get("resourceGuid") {
+            None | Some(Value::Null) => None,
+            Some(guid) => Some(guid.as_str().ok_or("resourceGuid must be a string")?),
+        };
+        let converted = if self.document.is_animation() {
+            if request.get("animation").is_some() {
+                return Err("the active CAN3 already supplies the animation".into());
+            }
+            let model = self.native_playback.model.as_ref().ok_or("attach a model to the active CAN3 before conversion")?;
+            if resource.is_some_and(|guid| guid != model.resource_guid) {
+                return Err("resourceGuid does not match the attached model".into());
+            }
+            if request.get("expectedAttachmentId").is_some_and(|id| id.as_u64() != Some(self.native_attachment_id)) {
+                return Err("the attached model changed before INX conversion".into());
+            }
+            let runtime = model.runtime_references.is_some();
+            let sampling = native_convert::AxisSampling::parse(request, runtime)?;
+            let mut converted = native_convert::to_inx(&model.scene, sampling)?;
+            if let Some(omitted) = &model.runtime_references {
+                converted.report["notConverted"]["runtimeReferences"] = json!(omitted);
+                converted.report["warnings"].as_array_mut().ok_or("missing conversion warnings")?
+                    .extend(model.warnings.iter().cloned().map(Value::String));
+            }
+            converted.report["attachmentId"] = json!(self.native_attachment_id);
+            converted.with_animation(&self.document.model, Some(&model.resource_guid), &model.scene, runtime)?
+        } else if self.document.is_native() {
+            if request.get("expectedAttachmentId").is_some() {
+                return Err("expectedAttachmentId requires an active CAN3 and an attached model".into());
+            }
+            let animation = if request.get("animation").is_some() {
+                let can3 = required_string(request, "animation")?;
+                Some(animation_source::read(&caff::CaffDocument::parse(&read_regular_file(can3, "animation")?)?)?)
+            } else {
+                if resource.is_some() {
+                    return Err("resourceGuid requires a CAN3 animation".into());
+                }
+                None
             };
-            let source = self.native_model_source().ok_or("native model source is missing")?;
-            let mut model = std::mem::take(&mut converted.model);
-            // `to_inx` above filled the scene cache, which lets the scene and the model source be shared borrows.
-            let scene = self.native_scene.as_ref().ok_or("native scene cache is missing")?;
-            let animations = native_convert::add_can3_animations(&mut model, &animation, source, resource, scene, &converted)?;
-            converted.model = model;
-            report["notConverted"]["can3Animations"] = json!(animations["scenes"] == 0);
-            report["animations"] = animations;
-        }
+            let sampling = native_convert::AxisSampling::parse(request, false)?;
+            let scene = self.active_native_scene()?;
+            let converted = native_convert::to_inx(scene, sampling)?;
+            match animation {
+                Some(animation) => converted.with_animation(&animation, resource, scene, false)?,
+                None => converted,
+            }
+        } else {
+            return Err("live2d.convert.inx needs an active CMO3 or CAN3 document".into());
+        };
+        validate_model(&converted.model)?;
+        let mut report = converted.report;
+        report["revision"] = json!(self.revision);
         if request.get("path").is_some() {
             let path = required_string(request, "path")?;
             let target = normalized_export_target(path, Path::new(path), self.file_path.as_deref(), "live2d.convert.inx")?;
-            validate_model(&converted.model)?;
             let bytes = model_import::inx_bytes(&converted.model, &converted.textures)?;
             write_atomic(&target, &bytes, false)?;
             report["path"] = json!(path);
@@ -2988,11 +3090,12 @@ impl Session {
     }
 
     fn op_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_seek(request)?;
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
         self.animation_preview = Some(self.animation_frame(name, frame)?);
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.seek_response(compact))
     }
 
     fn animation_frame(&self, name: &str, frame: f64) -> Result<AnimationPreview, String> {
@@ -7630,6 +7733,11 @@ fn required_string<'a>(request: &'a Value, key: &str) -> Result<&'a str, String>
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{key} must be a string"))
+}
+
+fn compact_seek(request: &Value) -> Result<bool, String> {
+    request.get("compact").map(|v| v.as_bool().ok_or_else(|| "compact must be a boolean".to_owned()))
+        .transpose().map(Option::unwrap_or_default)
 }
 
 fn optional_request_string<'a>(request: &'a Value, key: &str) -> Result<Option<&'a str>, String> {

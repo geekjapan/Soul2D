@@ -169,6 +169,61 @@ per pair matched at every RGBA pixel, including the intermediate face pose
 that previously differed at 55 of 115,200 pixels. There is still positional
 error between keys. These sweeps exercise two controls at a time.
 
+### Active CAN3 and its attached model → animated INX
+
+Open the animation, choose its model resource and call `live2d_model_attach`
+with a CMO3 or `.model3.json` and the chosen `resourceGuid`. In a new
+Soul2D animation project, `live2d_animation_resource_add` accepts a runtime
+package. Link it, create a track and attach it before adding curves.
+For a new runtime curve, use the exact attached `modelPath`, the track on that
+resource and an ID from `nativePlayback.parameters` or `nativePlayback.runtimeParts`.
+Pass `nativePlayback.attachmentId` as `expectedAttachmentId`. The synthetic
+root is excluded. Runtime-only channel identifiers are local to Soul2D
+projects. They are never added to an imported CAN3 by this operation.
+
+With a CAN3 active, call `live2d_convert_inx` without `animation`. It uses
+the applied document edits and the already loaded model, including embedded
+texture data. It ignores transient pose, expression, physics and playback state.
+Runtime models default to linked axes. CMO3 defaults to independent axes.
+Preview the report without `path`. To write an independent copy, pass an
+unused path and the preview's `revision` and `attachmentId` as `expectedRevision`
+and `expectedAttachmentId`. Reattaching even the same file changes the latter.
+The document, its history, preview and source bytes stay intact.
+
+The report uses the lossy mapping below. `animations.resourceGuid` identifies
+the only model included. `animations.direction` is `model3+CAN3 -> INX` for a
+runtime package. Inspect `animations.skippedScenes`, `lanes`, `partOpacityLanes`,
+`animations.notConverted` and `notConverted.runtimeReferences` for omissions.
+The `uninspected` categories list unsupported capabilities without asserting
+their presence. Keep the source files for native hierarchy, deformer, controller,
+event, media, physics and unknown data. No reverse writer is implied.
+
+Use the [same package](#measure-an-imported-model) for a standalone HTTP MCP check.
+
+```sh
+python3 -I tools/verify-model-animation.py "$model" --pixels --output out/turn
+```
+
+The 2026-12-12 check started a blank project and linked only the runtime
+package. It keyed Angle X from −30 to 30, Angle Y from 30 to −30, and
+Eyes opacity from 1 to 0.5 over 17 frames at 24 fps. It undid and redid
+the last key, saved the CAN3 and explicitly reattached the model in a
+second process. Conversion with four intervals per source span yielded
+three editable lanes with 51 keys. The report listed DisplayInfo,
+Expressions and Physics as omitted references.
+
+A third process reopened the INX. All 17 frames matched in topology,
+order, zSort and opacity across 29 Parts. All 3,246 vertex positions
+matched on every even frame. The largest intermediate difference was
+0.623168 model units. Frames 0, 4, 8, 12 and 16 had identical PNG bytes
+and identical decoded RGBA values at 240 × 480.
+
+With the same INX, the core's one-line JSON replies for frames 0, 8 and
+16 were 12,418,114, 12,418,112 and 12,418,115 bytes respectively. Adding
+`compact:true` to `animation.seek` reduced these to 689, 687 and 690 bytes
+with the same values, frame, revision and format. This measures the
+JSONL response including its newline, before any HTTP or MCP framing.
+
 ## CMO3 → INX, lossy mode
 
 Approved by the owner on 2026-10-20 (the standing instruction to follow the

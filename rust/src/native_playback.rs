@@ -13,6 +13,8 @@ pub(crate) struct AttachedAnimation {
 pub(crate) struct AttachedModel {
     pub(crate) scene: crate::native_scene::NativeScene,
     pub(crate) warnings: Vec<String>,
+    /// Extra file references of a runtime package. None for a CMO3 attachment.
+    pub(crate) runtime_references: Option<Vec<String>>,
     pub(crate) path: String,
     pub(crate) resource_guid: String,
 }

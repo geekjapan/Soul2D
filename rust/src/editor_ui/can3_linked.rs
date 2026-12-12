@@ -238,7 +238,7 @@ impl EditorApp {
         ui.collapsing(tr("Link files"), |ui| {
             let owned = self.controller.snapshot()["model"]["soul2dAnimationVersion"] == 1;
             if owned {
-                ui.label(tr("Link a CMO3 model, PNG or JPEG image or guide, or WAV sound."));
+                ui.label(tr("Link a model3.json or CMO3 model, PNG or JPEG image or guide, or WAV sound."));
             } else {
                 ui.label(tr("Link another CMO3 model or PNG/JPEG image using an existing resource as a template."));
             }

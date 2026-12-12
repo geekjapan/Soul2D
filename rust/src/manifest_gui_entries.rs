@@ -512,6 +512,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "CAN3 Outline > New CAN3 curve > PartOpacity > Refresh Part choices",
         "Live2D panels",
     ]),
+    ("live2d_convert_inx", &[
+        "Outline > Live2D native preview > Animated INX copy > Check conversion / Export animated INX",
+    ]),
     ("live2d_delete", &[
         "Live2D panels",
     ]),

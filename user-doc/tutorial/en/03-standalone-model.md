@@ -90,3 +90,16 @@ For a Part or offscreen group with imported blend settings, the Inspector
 shows the original color and alpha modes. For independent alpha control,
 choose `MULTIPLY_R2` or `ADD_R2`. Switch alpha back to `OVER` before
 selecting legacy `MULTIPLY` or `ADD`.
+
+## Save a model and its animation together
+
+Open the CAN3 or [make a linked animation](03-animation-media.md#animate-a-runtime-model-without-a-cmo3).
+In **Live2D native preview**, attach a `.model3.json` or CMO3 to the intended resource.
+Open **Animated INX copy**. Choose how densely to sample two-axis poses and click **Check conversion**.
+Check the lane count, skipped scenes and **Conversion details**. Finish pending edits, select an unused
+`.inx` path and click **Export animated INX**. The current document stays open.
+
+The copy embeds the model, textures and the selected resource's motion, including applied changes
+you have not saved. It samples parameter and supported Part opacity curves on whole frames. Other
+model resources, media, controllers, events and physics stay out of the copy. Check the timing,
+Part visibility and intermediate poses when you reopen it. Keep the original files for further editing.

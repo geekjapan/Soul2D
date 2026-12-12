@@ -1,3 +1,4 @@
+mod animated_inx;
 mod can3_linked;
 mod media_tracks;
 mod recognition;
@@ -114,6 +115,7 @@ struct Can3CurveDraft {
     expected_revision: u64,
     resource_guid: String,
     model_path: String,
+    runtime_attachment: Option<u64>,
     kind: Can3CurveKind,
     target_id: String,
 }
@@ -1060,6 +1062,7 @@ struct EditorView<'a> {
     can3_part_choices: &'a mut Can3PartChoices,
     native_resource_guid: &'a mut String,
     native_asset_path: &'a mut String,
+    animated_inx: &'a mut animated_inx::Panel,
     expression_name: &'a mut String,
     motion3: &'a mut crate::editor_motion3::Motion3Panel,
     part_split_review: &'a mut crate::editor_part_split::PartSplitReview,
@@ -1147,6 +1150,7 @@ macro_rules! editor_view {
             can3_part_choices: &mut $app.can3_part_choices,
             native_resource_guid: &mut $app.native_resource_guid,
             native_asset_path: &mut $app.native_asset_path,
+            animated_inx: &mut $app.animated_inx,
             expression_name: &mut $app.expression_name,
             motion3: &mut $app.motion3,
             part_split_review: &mut $app.part_split_review,
@@ -1591,6 +1595,35 @@ impl EditorView<'_> {
                         }
                         Some("save") => ApprovalTarget::Output(soul2d_core::normalize_target_path(
                             Path::new(call["path"].as_str().ok_or("File writes need an output path")?))?),
+                        Some("live2d.convert.inx") => {
+                            let raw = call["path"].as_str().ok_or("INX export needs an output path")?;
+                            let output = soul2d_core::normalized_export_target(raw, Path::new(raw),
+                                approval_document.as_ref().and_then(|doc| doc.path.as_deref()), "live2d.convert.inx")?;
+                            let snapshot = approval_snapshot.as_ref().ok_or("Missing document snapshot")?;
+                            let (animation, attachment) = match snapshot["documentFormat"].as_str() {
+                                Some("live2d.can3") => {
+                                    if call.get("animation").is_some() {
+                                        return Err("The active CAN3 already supplies the animation".into());
+                                    }
+                                    let link = &snapshot["nativePlayback"];
+                                    let path = link["modelPath"].as_str().ok_or("Attach a model to this CAN3 first")?;
+                                    let guid = link["resourceGuid"].as_str().ok_or("Missing resource GUID")?;
+                                    let id = link["attachmentId"].as_u64().ok_or("Missing attachment ID")?;
+                                    (None, Some((path.to_owned(), guid.to_owned(), id)))
+                                }
+                                Some("live2d.cmo3") => {
+                                    let animation = if let Some(file) = call.get("animation") {
+                                        let input = std::fs::canonicalize(file.as_str().ok_or("Expected a CAN3 path")?)
+                                            .map_err(|error| format!("Could not resolve CAN3 input: {error}"))?;
+                                        if !input.is_file() { return Err("The CAN3 must be a regular file".into()); }
+                                        Some(input)
+                                    } else { None };
+                                    (animation, None)
+                                }
+                                _ => return Err("Open a CMO3 or CAN3 to export a Live2D model".into()),
+                            };
+                            ApprovalTarget::AnimatedInx { output, animation, attachment }
+                        }
                         Some(op @ ("render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
                             "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" |
                             "live2d.cdi3.export" |
@@ -1904,6 +1937,7 @@ impl EditorView<'_> {
         }
         if attachment_request && response.as_ref().is_none_or(|reply| reply["result"]["isError"] == false) {
             *self.can3_part_choices = Can3PartChoices::default();
+            *self.animated_inx = animated_inx::Panel::default();
         }
         if controller.snapshot()["nativePlayback"]["modelPath"] != before_model {
             *self.preview_bounds = None;
@@ -2555,6 +2589,7 @@ impl EditorView<'_> {
         *self.can3_part_choices = Can3PartChoices::default();
         self.native_resource_guid.clear();
         self.native_asset_path.clear();
+        *self.animated_inx = animated_inx::Panel::default();
         self.motion3.reset();
         self.part_split_review.reset();
         *self.strokes = strokes::Panel::default();
@@ -2946,6 +2981,7 @@ pub struct EditorApp {
     last_tick: Option<Instant>,
     preview_bounds: Option<(u64, Value)>,
     native_asset_path: String,
+    animated_inx: animated_inx::Panel,
     pose_path: String,
     native_resource_guid: String,
     native_scene_guid: String,
@@ -3085,6 +3121,7 @@ impl EditorApp {
             last_tick: None,
             preview_bounds: None,
             native_asset_path: String::new(),
+            animated_inx: animated_inx::Panel::default(),
             pose_path: String::new(),
             native_resource_guid: String::new(),
             native_scene_guid: String::new(),
@@ -3192,7 +3229,7 @@ impl EditorApp {
         if replaces {
             self.controller.allow_replace_unsaved(self.discarding);
         }
-        if request["op"] == "save" {
+        if request["op"] == "save" || (request["op"] == "live2d.convert.inx" && request.get("path").is_some()) {
             if let Some(reason) = self.native_save_refusal(request["path"].as_str().unwrap_or_default()) {
                 self.notice = reason.into();
                 return BrowserActionResult::TargetFailed;
@@ -3207,6 +3244,13 @@ impl EditorApp {
             if matches!(request["op"].as_str(), Some("live2d.model.attach" | "live2d.animation.attach")) {
                 self.preview_bounds = None;
                 self.can3_part_choices = Can3PartChoices::default();
+                self.animated_inx = animated_inx::Panel::default();
+            }
+            if request["op"] == "live2d.convert.inx" {
+                self.animated_inx.report = response["result"].clone();
+                if request.get("path").is_some() {
+                    self.notice = tr("INX copy written").into();
+                }
             }
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
@@ -3228,7 +3272,7 @@ impl EditorApp {
                 let document = browser_document(&self.controller);
                 editor_view!(self, &egui::Context::default(), execution.as_deref_mut()).observe_browser_document(&document);
             }
-        } else if replaces {
+        } else if replaces || request["op"] == "live2d.convert.inx" {
             self.notice = response["message"].as_str().unwrap_or("request failed").to_owned();
         }
         self.viewport.reconcile_views(self.controller.snapshot());
@@ -4695,6 +4739,9 @@ impl EditorApp {
 
     fn can3_curve_form(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let snapshot = self.controller.snapshot();
+        let runtime_parts = snapshot["nativePlayback"].get("runtimeParts").cloned();
+        let runtime_attachment = runtime_parts.as_ref().and_then(|_| snapshot["nativePlayback"]["attachmentId"].as_u64());
+        let supports_curves = runtime_parts.is_none() || snapshot["model"]["soul2dAnimationVersion"] == 1;
         let revision = snapshot["revision"].as_u64().unwrap_or_default();
         let model_path = snapshot["nativePlayback"]["modelPath"].as_str().unwrap_or_default().to_owned();
         let resource_guid = snapshot["nativePlayback"]["resourceGuid"].as_str().unwrap_or_default().to_owned();
@@ -4737,7 +4784,7 @@ impl EditorApp {
                     .map(|track| Can3CurveDraft { scene_guid:self.native_scene_guid.clone(),
                         track_guid:self.can3_curve_track_guid.clone(), expected_revision:revision,
                         resource_guid:track["resourceGuid"].as_str().unwrap_or_default().to_owned(), model_path:model_path.clone(),
-                        kind:Can3CurveKind::Parameter, target_id:String::new() });
+                        runtime_attachment, kind:Can3CurveKind::Parameter, target_id:String::new() });
             }
             let Some(draft) = self.can3_curve_draft.as_mut() else {
                 ui.label("Add a CAN3 track before adding a curve.");
@@ -4747,9 +4794,11 @@ impl EditorApp {
             ui.label(format!("Target: scene {}, track {}, resource {}", draft.scene_guid, draft.track_guid, draft.resource_guid));
             let stale = draft.expected_revision != revision || draft.scene_guid != self.native_scene_guid
                 || draft.track_guid != self.can3_curve_track_guid || draft.model_path != model_path
+                || draft.runtime_attachment != runtime_attachment
                 || !tracks.iter().any(|track| track["guid"] == draft.track_guid && track["resourceGuid"] == draft.resource_guid);
             let bound = !model_path.is_empty() && !resource_guid.is_empty() && draft.resource_guid == resource_guid;
-            if !bound { ui.label("Explicitly attach a CMO3 to this track's linked resource before adding curves."); }
+            if !bound { ui.label(tr("Attach a model to this track's resource before adding curves.")); }
+            if !supports_curves { ui.label(tr("Create a Soul2D animation project to add curves to a runtime model.")); }
             if stale { ui.label("CAN3, selection or attachment changed; discard and review the curve form again."); }
             let old_kind = draft.kind;
             let label = ui.label("New curve kind");
@@ -4763,7 +4812,7 @@ impl EditorApp {
             if draft.kind == Can3CurveKind::PartOpacity {
                 load_parts = ui.add_enabled(bound && !stale, egui::Button::new("Refresh Part choices")).clicked();
                 if self.can3_part_choices.source.as_ref() != Some(&source) {
-                    ui.label("Read Part IDs from the explicitly attached CMO3 with Refresh Part choices.");
+                    ui.label(tr("Use Refresh Part choices to read the attached model's Part IDs."));
                 }
                 ui.label("New PartOpacity curves require a nonempty Part ID without ':'.");
             }
@@ -4780,11 +4829,12 @@ impl EditorApp {
                 }).response.labelled_by(label.id);
             if choices.is_empty() { ui.label("No target choices are available for this curve kind."); }
             ui.horizontal(|ui| {
-                if ui.add_enabled(enabled && !stale && bound && choices.iter().any(|(id,_)| id == &draft.target_id),
+                if ui.add_enabled(enabled && supports_curves && !stale && bound && choices.iter().any(|(id,_)| id == &draft.target_id),
                     egui::Button::new("Add CAN3 curve")).clicked()
                 {
                     let mut add = json!({"op":"live2d.animation.curve.add", "sceneGuid":draft.scene_guid,
                         "trackGuid":draft.track_guid, "modelPath":draft.model_path,"expectedRevision":draft.expected_revision});
+                    if let Some(id) = draft.runtime_attachment { add["expectedAttachmentId"] = json!(id); }
                     add[match draft.kind { Can3CurveKind::Parameter => "parameterId", Can3CurveKind::PartOpacity => "partId" }] = json!(draft.target_id);
                     request = Some(add);
                 }
@@ -4793,11 +4843,14 @@ impl EditorApp {
         });
         if load_parts {
             self.can3_part_choices = Can3PartChoices::default();
-            let result = self.controller.core_request(&json!({"op":"live2d.authoring.read", "path":model_path}));
-            if result["succeeded"] == true {
+            let parts = runtime_parts.or_else(|| {
+                let mut result = self.controller.core_request(&json!({"op":"live2d.authoring.read", "path":model_path}));
+                (result["succeeded"] == true).then(|| result["result"]["sources"].take())
+            });
+            if let Some(parts) = parts {
                 self.can3_part_choices.source = Some(source);
-                self.can3_part_choices.parts = result["result"]["sources"].as_array().into_iter().flatten()
-                    .filter(|part| part["data"]["type"] == "Part"
+                self.can3_part_choices.parts = parts.as_array().into_iter().flatten()
+                    .filter(|part| (runtime_attachment.is_some() || part["data"]["type"] == "Part")
                         && part["id"].as_str().is_some_and(|id| !id.is_empty() && !id.contains(':')))
                     .filter_map(|part| Some((part["id"].as_str()?.to_owned(),
                         format!("{} ({})", part["id"].as_str()?, part["guid"].as_str()?))))
@@ -5263,6 +5316,11 @@ impl EditorApp {
         ui.separator();
         let scenes = preview["scenes"].as_array().cloned().unwrap_or_default();
         let attached = preview["resourceGuid"].is_string();
+        if is_animation && attached {
+            if let Some(request) = self.animated_inx.draw(ui, self.controller.snapshot()) {
+                self.command(request);
+            }
+        }
         ui.collapsing("Pose3", |ui| {
             ui.label("Pose file path (.pose3.json)");
             ui.text_edit_singleline(&mut self.pose_path);
@@ -27514,6 +27572,88 @@ mod editor_state_tests {
             assert_eq!(response["result"]["isError"], tool != "animation_onion", "{tool}: {response}");
             assert_eq!(document(&app), before);assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn animated_inx_gui_reports_before_writing_and_leaves_the_can3_open() {
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        let name = "gui-animated-inx";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        let source = can3_curve_attach(&mut app, name);
+        let output = source.with_file_name("new.inx");
+        let before = app.controller.snapshot().clone();
+        app.animated_inx.path = output.display().to_string();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1200.0, 1800.0);
+        let mut click = |app: &mut EditorApp, role, label: &str| {
+            harness.click(role, label, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.native_preview_controls(ui, true));
+            });
+        };
+        click(&mut app, Role::Button, "Animated INX copy");
+        click(&mut app, Role::RadioButton, "Add quarter steps");
+        click(&mut app, Role::Button, "Check conversion");
+        let mut report = app.animated_inx.report.clone();
+        assert_eq!(report["animations"]["lanes"], 1, "{} {report}", app.notice);
+        assert_eq!(report["animations"]["direction"], "CMO3+CAN3 -> INX");
+        assert!(!output.exists());
+        click(&mut app, Role::Button, "Export animated INX");
+        report["path"] = json!(output);
+        assert_eq!(app.animated_inx.report, report);
+        let bytes = std::fs::read(&output).unwrap();
+        click(&mut app, Role::Button, "Export animated INX");
+        assert_ne!(app.notice, "INX copy written");
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        assert_eq!(app.controller.snapshot(), &before);
+        app.command(json!({"op":"open","path":output}));
+        assert_eq!(app.controller.snapshot()["model"]["animations"]["Scene"]["length"], 120);
+        assert!(app.animated_inx.path.is_empty());
+        assert!(app.animated_inx.report.is_null());
+    }
+
+    #[test]
+    fn animated_inx_acp_authorizes_one_output_and_rechecks_replaced_attachments() {
+        use crate::editor_agent::HostApproval;
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        let name = "acp-animated-inx";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        let source = can3_curve_attach(&mut app, name);
+        let output = source.with_file_name("approved.inx");
+        let settings = app.tools.store_path.clone();
+        let mut harness = Harness::new();
+        let mut message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"live2d_convert_inx","arguments":{}}});
+        let mut approval = HostApproval::default();
+        approval.set_active(true);
+        let dry = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(dry["result"]["isError"], false, "{dry}");
+        message["params"]["arguments"]["path"] = json!(output);
+        let initial = app.controller.snapshot().clone();
+        for replace in [true, false] {
+            let mut approval = HostApproval::default();
+            approval.set_active(true);
+            let review = agent_rpc(&mut app, &mut approval, &message).unwrap();
+            assert_eq!(review["result"]["isError"], true, "{review}");
+            assert!(!output.exists());
+            harness.click(Role::Button, "Allow once", |ctx| approval.show(ctx, settings.as_deref()));
+            if replace {
+                app.command(json!({"op":"live2d.model.attach","path":source,"resourceGuid":"res-guid"}));
+                let current = app.controller.snapshot();
+                assert_eq!(current["revision"], initial["revision"]);
+                assert_ne!(current["nativePlayback"]["attachmentId"], initial["nativePlayback"]["attachmentId"]);
+            }
+            let reply = agent_rpc(&mut app, &mut approval, &message).unwrap();
+            assert_eq!(reply["result"]["isError"], replace, "{reply}");
+            assert_eq!(output.exists(), !replace);
+            if !replace {
+                message["params"]["arguments"]["path"] = json!(source.with_file_name("other.inx"));
+                assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], true);
+                assert!(!source.with_file_name("other.inx").exists());
+            }
+        }
+        assert_eq!(app.controller.snapshot()["model"], initial["model"]);
     }
 
     #[test]

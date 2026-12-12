@@ -418,18 +418,32 @@ struct Clip {
     part_columns: BTreeMap<String, Vec<f64>>,
 }
 
+impl Converted {
+    pub(crate) fn with_animation(
+        mut self, animation: &Value, resource: Option<&str>, scene: &NativeScene, runtime: bool,
+    ) -> Result<Self, String> {
+        let direction = if runtime { "model3+CAN3 -> INX" } else { "CMO3+CAN3 -> INX" };
+        let mut model = std::mem::take(&mut self.model);
+        let clips = add_can3_animations(&mut model, animation, resource, scene, &self, direction)?;
+        self.model = model;
+        self.report["notConverted"]["can3Animations"] = json!(clips["scenes"] == 0);
+        self.report["animations"] = clips;
+        Ok(self)
+    }
+}
+
 /// Adds one INX animation per scene of a CAN3 that drives the converted model: the scene is sampled at every
 /// frame with the CAN3 player, so the lanes are frame-exact Linear keyframes and the Bezier handles are baked.
 /// A Part with opacity curves becomes a 0..1 parameter (see `part_opacity_parameters`) that the scene drives with
 /// one lane; a Part that fades no node cannot be a parameter and is counted as not converted.
 /// Returns the animation report.
-pub(crate) fn add_can3_animations(
+fn add_can3_animations(
     model: &mut Value,
     animation: &Value,
-    model_source: &Value,
     resource_guid: Option<&str>,
     scene: &NativeScene,
     converted: &Converted,
+    direction: &str,
 ) -> Result<Value, String> {
     let resource = crate::native_playback::select_resource(animation, resource_guid)?;
     let scenes = animation["scenes"].as_array().ok_or("animation scenes are missing")?;
@@ -448,7 +462,7 @@ pub(crate) fn add_can3_animations(
             for track in clip[field].as_array().into_iter().flatten() {
                 known_can3_tracks.push(json!({
                     "feature": feature,
-                    "direction": "CMO3+CAN3 -> INX",
+                    "direction": direction,
                     "owner": {
                         "sceneGuid": guid, "sceneName": clip["name"],
                         "trackGuid": track["guid"], "trackName": track["name"],
@@ -470,7 +484,7 @@ pub(crate) fn add_can3_animations(
         let mut part_columns: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for frame in 0..frames {
             let sampled =
-                crate::native_playback::sample(animation, model_source, &resource, guid, frame as f64, &converted.defaults)?;
+                crate::native_playback::sample(animation, scene.source(), &resource, guid, frame as f64, &converted.defaults)?;
             for (id, value) in &sampled.values {
                 columns.entry(id.clone()).or_insert_with(|| vec![f64::NAN; frames as usize])[frame as usize] = *value;
             }
@@ -518,6 +532,9 @@ pub(crate) fn add_can3_animations(
         let mut key = clip.name.clone();
         if animations.contains_key(&key) {
             key = format!("{} ({})", clip.name, clip.guid);
+            while animations.contains_key(&key) {
+                key.push_str(" (copy)");
+            }
         }
         animations.insert(key, json!({
             "length": clip.frames, "timestep": (1.0 / clip.fps) as f32, "additive": false, "animationWeight": 1.0,
@@ -525,6 +542,8 @@ pub(crate) fn add_can3_animations(
         }));
     }
     Ok(json!({
+        "resourceGuid": resource,
+        "direction": direction,
         "scenes": scenes.len() - skipped.len(),
         "lanes": lanes_written,
         "keyframes": keyframes_written,
@@ -534,6 +553,7 @@ pub(crate) fn add_can3_animations(
         "notConverted": {
             "partOpacityLanes": part_not_converted, "curvesOfUnknownParameters": unknown_parameters,
             "knownCan3Tracks": known_can3_tracks,
+            "uninspected": ["formAnimation", "controllers", "events", "unknownXml"],
         },
         "bezierHandles": "baked into frame-exact Linear keyframes",
     }))

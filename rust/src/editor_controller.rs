@@ -277,10 +277,11 @@ pub enum NodeAction<'a> {
     },
 }
 
-/// Check draft and unsaved-document gates for new, open, recovery, import, save and INP export operations.
+/// Check draft and unsaved-document gates for new, open, recovery, import, save and project exports.
 pub fn file_op_gate(dirty_draft: bool, modified: bool, request: &Value) -> Result<(), String> {
     let replaces = replaces_document(request) || request["op"] == "editor.recovery.restore";
-    if !replaces && !matches!(request["op"].as_str(), Some("save" | "export.inp")) {
+    let writes_inx = request["op"] == "live2d.convert.inx" && request.get("path").is_some();
+    if !replaces && !writes_inx && !matches!(request["op"].as_str(), Some("save" | "export.inp")) {
         return Ok(());
     }
     if dirty_draft {

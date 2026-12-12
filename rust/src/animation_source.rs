@@ -334,7 +334,7 @@ pub(crate) fn add_curve(
     strict_keys(
         request,
         "live2d.animation.curve.add",
-        &["op", "expectedRevision", "sceneGuid", "trackGuid", "modelPath", "parameterId", "partId"],
+        &["op", "expectedRevision", "expectedAttachmentId", "sceneGuid", "trackGuid", "modelPath", "parameterId", "partId"],
     )?;
     if model["format"] != "live2d.animation.source.v1" {
         return Err("curve editing requires a CAN3 source model".into());
