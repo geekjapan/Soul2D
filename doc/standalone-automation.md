@@ -72,6 +72,15 @@ revision stayed at 2 and the history at entry 1 of 1. This checks the clock and 
 Run the editor tests matching `playback_control` for scene selection, Motion3 selection, revision
 and target refusals, pausing, resuming, whole frames and stopping at the end of a scene.
 
+The inventory review also checked 11 MCP calls in a fresh production editor on X11.
+After each call, the corresponding field of `resource://soul2d/editor/state` agreed with
+the tool reply and the entire document snapshot stayed unchanged. The five view controls were
+`editor_camera_set` (mirror on and off), `editor_viewport_set` (change and reset background),
+`editor_grid_set` (spacing and RGBA color), `editor_guides_set` (snap, default and line colors,
+memos and recoloring) and `editor_timeline_zoom_set` (2, 0.5, 10 and 1). The Point tool test
+`a_dragged_vertex_adheres_to_a_guide_and_shows_it_attached_until_release` covers snapping.
+Zoom 1 restores the normal scale. Fitting a specific work area automatically remains unavailable.
+
 ## Repeat the verification
 
 Build the three binaries. Run the scripted checks separately. Use an isolated settings directory and

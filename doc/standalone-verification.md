@@ -193,7 +193,7 @@ for the independently editable INX comparison.
 ### 2. Operate the shared document
 
 [The operation audit](../tools/verify-operation-inventory.py) reconciled 1,932 rows against 633
-manifest tools. There were 1,391 routes, 94 limited mappings, 441 reference entries, two containers,
+manifest tools. There were 1,402 routes, 105 limited mappings, 419 reference entries, two containers,
 three human actions and one resource. A route can cover multiple rows. The count measures inventory
 coverage and makes no claim of an individual agent test per row.
 

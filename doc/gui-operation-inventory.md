@@ -266,7 +266,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | 組み込み用ファイル書き出し > 物理演算設定の書き出し |  | PHY01 | live2d_physics3_export | covered (live2d_physics3_export); tracked (PHY01, #236) |
 | 組み込み用ファイル書き出し > モーションファイル書き出し | Ctrl+Alt+Shift+S | EXP08 | motion3_export | covered (motion3_export) |
 | 環境設定 |  | UI01 | editor_settings_get, editor_settings_set | covered (editor_settings_set) |
-| キーボードショートカット | Ctrl+Alt+Shift+K | UI11 |  | absent as a dialog; Soul2D binds in Settings > Shortcuts, `editor_settings_get` lists and `editor_shortcut_set` rebinds (#99 section 2) |
+| キーボードショートカット | Ctrl+Alt+Shift+K | UI11 | editor_settings_get, editor_shortcut_set | bounded (editor_shortcut_set) list and change bindings in Settings > Shortcuts |
 | 外部アプリケーション連携設定 |  | API01 |  | no counterpart (Editor product); API01 is an accepted mapping onto MCP tools |
 | モデルの統計情報 |  |  | model_statistics | covered (model_statistics) |
 | キャンバス設定 |  |  | bounds, editor_camera_fit | absent; INX has no canvas size, the camera frames the model |
@@ -301,7 +301,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | ガイド > 中央にガイドを追加 |  | UI05 | editor_guides_set | covered (editor_guides_set) |
 | ガイド > 選択されている頂点の座標にガイドを追加 |  | UI05 | editor_guides_set, scene_geometry | covered (editor_guides_set); the client reads the vertex from scene_geometry |
 | ガイド > ガイド(モデリングビュー)の設定 |  | UI05 | editor_guides_set | covered (editor_guides_set) |
-| ガイド > 移動する頂点をガイドへ吸着する |  | UI05 |  | absent; no snapping option |
+| ガイド > 移動する頂点をガイドへ吸着する |  | UI05 | editor_guides_set | bounded (editor_guides_set) show and snap enable adhesion during INX Point tool drags |
 | アートメッシュの頂点を表示 |  |  | editor_viewport_set | covered (editor_viewport_set) |
 | アートメッシュの頂点番号を表示 |  |  |  | absent |
 | 親デフォーマからはみ出した頂点をハイライト |  | GEO14 | deformer_validate | covered (deformer_validate) as a read, not a highlight |
@@ -471,9 +471,9 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | タイムライン <インジケーター> > 次のオニオンスキンマーカーに進む | Ctrl+Shift+K | ANI22 | animation_seek | covered (animation_seek); onion frames come from editor_onion_set |
 | タイムライン <インジケーター> > ワークエリアの開始点に設定 |  | ANI22 | animation_set | covered (animation_set); loop start |
 | タイムライン <インジケーター> > ワークエリアの終了点に設定 |  | ANI22 | animation_set | covered (animation_set); loop end |
-| タイムライン > ワークエリアの全体表示 | Shift+F |  |  | absent; timeline zoom is panel state |
-| タイムライン > シーンの全体表示 |  |  |  | absent; timeline zoom is panel state |
-| タイムライン > 拡大・縮小をリセット |  |  |  | absent; timeline zoom is panel state |
+| タイムライン > ワークエリアの全体表示 | Shift+F |  | editor_timeline_zoom_set | absent as a work-area fit action. Only the absolute zoom is adjustable |
+| タイムライン > シーンの全体表示 |  |  | editor_timeline_zoom_set | absent as an automatic fit. Only the absolute zoom is adjustable |
+| タイムライン > 拡大・縮小をリセット |  |  | editor_timeline_zoom_set | covered (editor_timeline_zoom_set) zoom 1 restores the default display multiplier |
 | フェード > フェードイン・アウトの設定 |  | ANI16 | motion3_fade_set | covered (motion3_fade_set) on Motion3; tracked (ANI16) on INX |
 | フェード > 他のシーンにフェードイン・アウトの設定を反映 |  | ANI16 | motion3_fade_set | covered (motion3_fade_set); once per motion |
 | パラメータコントローラ > パラメータコントローラの計算ユニット設定 |  | ANI18 | animation_controller_set | covered (animation_controller_set) |
@@ -774,7 +774,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | パーツ > (オフスクリーン描画設定時) 乗算色 | REN07 | Inspector_Apply_CompositeTint | covered (Inspector_Apply_CompositeTint) |
 | パーツ > (オフスクリーン描画設定時) スクリーン色 | REN08 | Inspector_Apply_CompositeScreenTint | covered (Inspector_Apply_CompositeScreenTint) |
 | パーツ > (オフスクリーン描画設定時) カラーブレンド |  | Inspector_Apply_CompositeBlendingMode | covered (Inspector_Apply_CompositeBlendingMode) |
-| パーツ > (オフスクリーン描画設定時) アルファブレンド |  |  | absent |
+| パーツ > (オフスクリーン描画設定時) アルファブレンド |  | node_property_set, live2d_source_set | bounded (node_property_set) alphaBlend on an INX Composite or alphaComposition on a supported CMO3 Part |
 | 変形パス > 線変形の幅 | GEO19 |  | tracked (GEO19, #169) |
 | 変形パス > 線変形の硬さ | GEO19 |  | tracked (GEO19, #169) |
 | 変形パス > 折れ線 | GEO19 | deformer_set, deformer_define_vertices | bounded (deformer_define_vertices) control vertices and supported INX curve types. No Cubism polyline flag |
@@ -965,7 +965,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | 再生やタイムラインの移動 > リピート | ANI22 | editor_playback_control, animation_set | covered (editor_playback_control) for preview, animation_set for stored loop bounds |
 | 再生やタイムラインの移動 > 速度 | ANI22 |  | absent; playback speed |
 | トラックおよびプロパティ > トラック |  | snapshot | covered (snapshot) as a read |
-| トラックおよびプロパティ > トラック > トラックの複製 |  |  | absent |
+| トラックおよびプロパティ > トラック > トラックの複製 |  | live2d_animation_track_duplicate | bounded (live2d_animation_track_duplicate) CAN3 Image, supported Guide and Sound tracks in the same scene and parent group |
 | トラックおよびプロパティ > トラック > トラックの削除 |  | animation_image_delete, animation_audio_delete | covered (animation_image_delete) |
 | トラックおよびプロパティ > トラック > トラック名の編集 |  |  | absent |
 | トラックおよびプロパティ > トラック > ファイル名を利用 |  |  | absent |
@@ -984,7 +984,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 倍率X・Y | ANI04 | animation_image_set, animation_group_set, live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 回転(度) | ANI04 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 傾き | ANI04 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
-| トラックおよびプロパティ > 配置 ＆ 不透明度 > アンカーポイント | ANI04 |  | absent |
+| トラックおよびプロパティ > 配置 ＆ 不透明度 > アンカーポイント | ANI04 | live2d_animation_point_set | bounded (live2d_animation_point_set) existing CAN3 Image and supported Guide anchor keys |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > 不透明度 | ANI04 | animation_image_set, animation_group_set | covered (animation_image_set) |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > アートパスの幅の倍率 | GEO06 | live2d_animation_key_set, live2d_animation_key_add, live2d_animation_key_delete | bounded (live2d_animation_key_set) use supported CAN3 Image or Guide visual channel IDs, including scale, rotate, shear and artPathWidth |
 | トラックおよびプロパティ > 配置 ＆ 不透明度 > コマ打ち | ANI24 | animation_frame_step | covered (animation_frame_step) |
@@ -1002,7 +1002,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | タイムライン(ドープシート表示) > トラック |  | snapshot | covered (snapshot) as a read |
 | タイムライン(ドープシート表示) > キーフレーム | ANI07 | animation_key_set | covered (animation_key_set) |
 | タイムライン(ドープシート表示) > インジケーター | ANI22 | animation_seek | covered (animation_seek) |
-| タイムライン(ドープシート表示) > タイムラインのズーム |  |  | absent; panel state |
+| タイムライン(ドープシート表示) > タイムラインのズーム |  | editor_timeline_zoom_set | covered (editor_timeline_zoom_set) absolute zoom 0.5 to 10 |
 | タイムライン(ドープシート表示) > 間隔調整 | ANI07 |  | tracked (ANI07) |
 | タイムライン(ドープシート表示) > グリッドの表示 |  |  | absent; panel state |
 | タイムライン(ドープシート表示) > 0フレームより前を編集 |  |  | absent |
@@ -1017,7 +1017,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | タイムライン(グラフエディタ表示) > オ－トスムーズ | ANI08 | animation_lane_set | covered (animation_lane_set); Cubic |
 | タイムライン(グラフエディタ表示) > ステップ | ANI08 | animation_lane_set | covered (animation_lane_set); Stepped |
 | タイムライン(グラフエディタ表示) > インバースステップ | ANI08 |  | absent |
-| タイムライン(グラフエディタ表示) > ベジェ | ANI08 |  | tracked (ANI08) |
+| タイムライン(グラフエディタ表示) > ベジェ | ANI08 | animation_lane_set, live2d_animation_curve_type_set, live2d_animation_handle_set | bounded (animation_lane_set) Bezier on INX lanes or BEZIER with explicit handles on supported CAN3 curves |
 
 ### シーンパレット (Scene palette)
 
@@ -1121,7 +1121,7 @@ Current counts are generated from the rows by `tools/verify-operation-inventory.
 | Tools > Import Session Data... | ToolCommand_ShowImportSessionDataDialog | tool_import_session_data | covered (tool_import_session_data) |
 | Tools > Premultiply Textures | ToolCommand_PremultTexture | tool_premultiply_textures | covered (tool_premultiply_textures) |
 | Tools > Rebleed Textures | ToolCommand_RebleedTexture | tool_rebleed_textures | covered (tool_rebleed_textures) |
-| Tools > Regenerate Mipmaps | ToolCommand_RegenerateMipmaps |  | absent; no mipmaps on the CPU path |
+| Tools > Regenerate Mipmaps | ToolCommand_RegenerateMipmaps |  | absent as a command. The CPU renderer builds required mip levels on demand |
 | Tools > Generate Fake Layer Names | ToolCommand_GenerateFakeLayerName | tool_generate_fake_layer_names | covered (tool_generate_fake_layer_names) |
 | Tools > Attempt Repair Puppet | ToolCommand_AttemptRepairPuppet | tool_repair | covered (tool_repair) |
 | Tools > Regenerate Node IDs | ToolCommand_RegenerateNodeIDs | tool_regenerate_node_ids | covered (tool_regenerate_node_ids) |
@@ -1390,7 +1390,7 @@ Current counts are generated from the rows by `tools/verify-operation-inventory.
 | PsdDepthDialogCommand_SetPsdDepthDialogTargetEnabled | depth_import_psd_plan, depth_import_psd | covered (depth_import_psd); the dialog state became call arguments |
 | ToolCommand_AnimEditMode | editor_tool_set | covered (editor_tool_set) |
 | ToolCommand_ModelEditMode | editor_tool_set | covered (editor_tool_set) |
-| ToolCommand_RegenerateMipmaps |  | absent; no mipmaps on the CPU path |
+| ToolCommand_RegenerateMipmaps |  | absent as a command. The CPU renderer builds required mip levels on demand |
 | ToolCommand_ShowImportSessionDataDialog | tool_import_session_data | covered (tool_import_session_data) |
 | VertexToolMode_AltBezierDeform | deformer_bezier_warp, deform_edit | covered (deformer_bezier_warp); one-time grid deform is not ported (migration map) |
 | VertexToolMode_AltGridDeform | deformer_bezier_warp, deform_edit | covered (deformer_bezier_warp); one-time grid deform is not ported (migration map) |
@@ -1441,11 +1441,11 @@ The animation-side dialogs follow in the next section.
 | ウィンドウ > インスペクタパレットのデフォーマ欄に所属パーツ名を表示する |  |  | absent; panel display |
 | ウィンドウ > デフォーマパレットにパーツパレットのラベル色を反映する |  |  | absent; nodes have no label colour |
 | ウィンドウ > サムネイルアイコンの背景色 |  |  | absent; display style |
-| ビューエリア > キャンバスの背景色 |  |  | absent; display style |
+| ビューエリア > キャンバスの背景色 |  | editor_viewport_set | bounded (editor_viewport_set) session RGB background. No checkerboard settings |
 | ビューエリア > 濃い色との差 |  |  | absent; display style |
 | ビューエリア > チェック柄サイズ |  |  | absent; display style |
 | ビューエリア > 色 |  |  | absent; display style |
-| ビューエリア > リセット |  |  | absent; display style |
+| ビューエリア > リセット |  | editor_viewport_set | bounded (editor_viewport_set) reset the viewport background to black with [0,0,0] |
 | ビューエリア > 一時的なスナップショット | UI07 | sketch_snapshot | covered (sketch_snapshot) |
 | ビューエリア > モデリングの解像度 | UI07 | sketch_snapshot | covered (sketch_snapshot); size argument |
 | ビューエリア > アニメーションの解像度 | UI07 | sketch_snapshot | covered (sketch_snapshot); size argument |
@@ -1508,7 +1508,7 @@ The animation-side dialogs follow in the next section.
 | 設定ダイアログ > パラメータ | PAR17 | deformer_generate_sway | covered (deformer_generate_sway); `parameter` |
 | 設定ダイアログ > 選択をパラメータパレットと同期 |  |  | absent; panel state |
 | 設定ダイアログ > 推定のタイプ | PAR17 |  | absent; no estimate presets |
-| 設定ダイアログ > 推定のタイプ > 髪揺れ | PAR17 |  | absent |
+| 設定ダイアログ > 推定のタイプ > 髪揺れ | PAR17 | deformer_generate_sway | bounded (deformer_generate_sway) use a GridDeformer over the hair with explicit settings |
 | 設定ダイアログ > 推定のタイプ > 角度Zによる垂れ下がりを生成 | PAR17 |  | absent |
 | 設定ダイアログ > 支点の位置 | PAR17 | deformer_generate_sway | covered (deformer_generate_sway); pivot side |
 | 設定ダイアログ > 揺れを左右反転 | PAR17 | deformer_generate_sway | covered (deformer_generate_sway); sign of the amplitude |
@@ -1516,7 +1516,7 @@ The animation-side dialogs follow in the next section.
 | 設定ダイアログ > 揺れの設定の調整 > 揺れの大きさ(横) | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
 | 設定ダイアログ > 揺れの設定の調整 > 揺れの大きさ(縦) | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
 | 設定ダイアログ > 揺れの設定の調整 > 柔らかさ | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
-| 設定ダイアログ > 揺れの設定の調整 > 拡大・縮小 | PAR17 |  | absent |
+| 設定ダイアログ > 揺れの設定の調整 > 拡大・縮小 | PAR17 | deformer_generate_sway | bounded (deformer_generate_sway) zoom scales the horizontal offset from the centre line |
 | 設定ダイアログ > 左右の設定値を同期 |  |  | absent; dialog state |
 | 設定ダイアログ > 設定値を変更したら自動でキーフォームを更新 |  |  | absent; dialog state |
 | 設定ダイアログ > キーフォームを更新 | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
@@ -1662,7 +1662,7 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 | パラメータリスト > パラメータをデフォルト値に戻す | PHY01 | values_reset | covered (values_reset) |
 | パラメータリスト > パラメータグループの全展開・集約 | PHY01 |  | absent; panel state |
 | パラメータリスト > パラメータ | PHY01 | parameters, value_set | covered (value_set) |
-| ビューエリア > 背景色の設定 |  |  | absent; display style |
+| ビューエリア > 背景色の設定 |  | editor_viewport_set | covered (editor_viewport_set) background RGB in the shared viewport |
 | ビューエリア > 表示倍率 |  | editor_camera_set | covered (editor_camera_set) |
 | ビューエリア > 拡大 |  | editor_camera_set | covered (editor_camera_set) |
 | ビューエリア > 縮小 |  | editor_camera_set | covered (editor_camera_set) |
@@ -1834,7 +1834,7 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 | Field | Ledger | Soul2D command | Status |
 |---|---|---|---|
 | グリッド設定 > 間隔 | UI06 | editor_grid_set | covered (editor_grid_set) |
-| グリッド設定 > 色 | UI06 |  | absent; display style |
+| グリッド設定 > 色 | UI06 | editor_grid_set | covered (editor_grid_set) colour is unmultiplied RGBA |
 
 ### ガイド設定 (Guides)
 
@@ -1842,13 +1842,13 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 |---|---|---|---|
 | ガイド設定 > 元に戻す | UI05 | editor_guides_set | covered (editor_guides_set); not a document edit, no undo |
 | ガイド設定 > やり直す | UI05 | editor_guides_set | covered (editor_guides_set) |
-| ガイド設定 > 全てのガイドの色を変更 | UI05 |  | absent; display style |
-| ガイド設定 > ガイド線のデフォルト色 | UI05 |  | absent; display style |
+| ガイド設定 > 全てのガイドの色を変更 | UI05 | editor_guides_set | covered (editor_guides_set) replay the lines array with each colour replaced |
+| ガイド設定 > ガイド線のデフォルト色 | UI05 | editor_guides_set | covered (editor_guides_set) colour supplies the default for new lines |
 | ガイド設定 > No | UI05 | editor_guides_set | covered (editor_guides_set); index |
 | ガイド設定 > 種別 | UI05 | editor_guides_set | covered (editor_guides_set); horizontal or vertical |
 | ガイド設定 > 位置 | UI05 | editor_guides_set | covered (editor_guides_set) |
-| ガイド設定 > 色 | UI05 |  | absent; display style |
-| ガイド設定 > メモ | UI05 |  | absent |
+| ガイド設定 > 色 | UI05 | editor_guides_set | covered (editor_guides_set) change a line's colour in the lines array |
+| ガイド設定 > メモ | UI05 | editor_guides_set | covered (editor_guides_set) change a line's memo in the lines array |
 | ガイド設定 > 新規ガイド | UI05 | editor_guides_set | covered (editor_guides_set) |
 | ガイド設定 > 削除 | UI05 | editor_guides_set | covered (editor_guides_set) |
 
@@ -2101,7 +2101,7 @@ The view area, toolbar and view features follow in the next section.
 | 表示設定 > ラベルの配置 > 右揃え |  |  | absent; display style |
 | 表示設定 > ポップアップの位置を保持 |  |  | absent; panel state |
 | 表示設定 > デフォルトでピン留めする |  |  | absent; panel state |
-| 表示設定 > トラック複製時も保持 | ANI09 |  | absent; no track duplicate |
+| 表示設定 > トラック複製時も保持 | ANI09 | live2d_animation_track_duplicate | absent for label popup preferences. Supported CAN3 tracks can be duplicated |
 | 表示設定 > ポップアップの不透明度 |  |  | absent; display style |
 | 表示設定 > ラベルの不透明度 |  |  | absent; display style |
 | 表示設定 > ラベルの表示倍率 |  |  | absent; display style |
@@ -2315,14 +2315,14 @@ Current counts are generated from the rows by `tools/verify-operation-inventory.
 | フォームアニメーションビュー > アニメーションプレビューの表示／非表示 | ANI19 | animation_form_read | covered (animation_form_read) as a read |
 | 描画順スライダー > 描画順スライダー | REN01 | node_property_set | covered (node_property_set); zsort |
 | 描画順スライダー > 描画順スライダーをロック |  |  | absent; panel state |
-| ビューの制御 > 背景色の変更 |  |  | absent; display style |
+| ビューの制御 > 背景色の変更 |  | editor_viewport_set | covered (editor_viewport_set) background RGB in the shared viewport |
 | ビューの制御 > 表示倍率 |  | editor_camera_set | covered (editor_camera_set); zoom |
 | ビューの制御 > 拡縮スライダー |  | editor_camera_set | covered (editor_camera_set) |
 | ビューの制御 > ［-］／［+］ |  | editor_camera_set | covered (editor_camera_set) |
 | ビューの制御 > 原寸表示 |  | editor_camera_set | covered (editor_camera_set); zoom 1 |
 | ビューの制御 > 全体表示 |  | editor_camera_fit | covered (editor_camera_fit) |
 | ビューの制御 > フォーカス表示 | UI04 | editor_camera_fit | covered (editor_camera_fit); `nodes` |
-| ビューの制御 > キャンバスの反転 |  |  | absent; no mirrored view |
+| ビューの制御 > キャンバスの反転 |  | editor_camera_set | covered (editor_camera_set) mirror changes the horizontal view only |
 | ビューの制御 > オニオンスキン | UI08 | editor_onion_set | covered (editor_onion_set) |
 | ビューの制御 > マルチビュー設定 | UI02 | view_list | absent; one viewport, views switch with view_select |
 | ビューの制御 > ディバイダ |  |  | absent; panel state |
@@ -2330,7 +2330,7 @@ Current counts are generated from the rows by `tools/verify-operation-inventory.
 | 基本操作 > ［Space］+［ドラッグ］ |  | editor_camera_set | covered (editor_camera_set); centre |
 | 基本操作 > ［Space］+［Shift］+［ドラッグ］ |  | editor_camera_set | covered (editor_camera_set) |
 | 基本操作 > ［Ctrl］+［Space］+［ドラッグ］ |  | editor_camera_set | covered (editor_camera_set); zoom |
-| 基本操作 > ［R］ キャンバス反転 |  |  | absent; no mirrored view |
+| 基本操作 > ［R］ キャンバス反転 |  | editor_camera_set | covered (editor_camera_set) mirror changes the horizontal view only |
 | 基本操作 > ［R］+［ドラッグ］ 回転 |  |  | absent; the viewport does not rotate |
 | 基本操作 > ［R］+［Shift］+［ドラッグ］ |  |  | absent; the viewport does not rotate |
 | 基本操作 > ［R］+［ダブルクリック］ |  |  | absent; the viewport does not rotate |
@@ -2346,7 +2346,7 @@ Current counts are generated from the rows by `tools/verify-operation-inventory.
 | 基本操作 > ［E］／［W］+［ダブルクリック］ |  |  | absent |
 | 基本操作 > 選択状態を隠す |  | editor_viewport_set | covered (editor_viewport_set) |
 | 基本操作 > カーソル位置のオブジェクト名を表示 |  |  | absent; viewport hint |
-| 基本操作 > ショートカット | UI11 |  | absent as a dialog; the Settings window's Shortcuts pane and `editor_shortcut_set` cover rebinding |
+| 基本操作 > ショートカット | UI11 | editor_settings_get, editor_shortcut_set | bounded (editor_shortcut_set) list and change bindings in Settings > Shortcuts |
 
 ### ツールバー (Toolbar)
 
