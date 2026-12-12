@@ -18,7 +18,7 @@ model or texture is required or uploaded.
 | `a_pro_size_cmo3_large_textures_render_and_roundtrip` | Four 2048x2048 RGBA textures, 64 MiB decoded pixels; actual rendering with a distinct checked colour in each region, opacity edit, undo/redo, save/reopen, unchanged PNG entries and source bytes |
 | `a_pro_size_cmo3_keyed_parameters_and_dense_forms_roundtrip` | 512 meshes with two independent three-key axes each, plus one mesh with three nine-key axes. All 1,027 parameters are sampled together across 5,337 forms; checked interpolated positions/weights, two vertex edits, undo/redo, stale-edit refusal, new-session save/reopen and unchanged image/opaque data. |
 | `a_capacity_native_texture_limits_refuse_without_state_changes` | Valid PNGs at 8193x1 and 4097x4096 exercise dimension and decoder-allocation refusal. State/history/source remain unchanged; a normal file still opens and renders afterward. |
-| `a_capacity_native_source_limits_preserve_unsaved_edits` | With an unsaved opacity edit, try to open seven over-budget documents. Check each refusal, the complete session snapshot, and the original bytes. Undo, redo, save a copy and reopen it. |
+| `a_capacity_native_source_limits_preserve_unsaved_edits` | With an unsaved opacity edit, try to open seven over-budget documents and request two oversized renders. Check each refusal, the complete session snapshot, and the original bytes. Render a smaller preview, undo, redo, save a copy and reopen it. |
 
 The last four tests are ignored in the ordinary parallel suite and run explicitly
 and sequentially in capacity CI. Large images are decoded during rendering;
@@ -272,6 +272,13 @@ with 100,001 entries, 64 MiB plus one byte of expanded XML, and separate CMO3
 and CAN3 node overruns. It also tries 5,000,002 position scalars and two
 references to the same 32 MiB plus one byte name. Copied text is charged
 per use even when the XML stores it once.
+
+The edited model has two nested Parts with offscreen drawing. A 4097×4096
+render exceeds the output pixel limit. At 4096×4096, the output meets that
+limit, but the 256 MiB canvas and two 272 MiB layers would need 800 MiB.
+The renderer refuses the second layer under the 640 MiB budget. Neither
+refusal writes a PNG. The next 32×32 render must show half the original
+alpha, within one byte of rounding after doubling each pixel's alpha.
 
 ## Scope
 
