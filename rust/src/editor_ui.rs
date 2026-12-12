@@ -4414,7 +4414,7 @@ impl EditorApp {
     fn inx_preview_controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("INX runtime preview");
         ui.label("Preview values and playback are not saved edits.");
-        let snapshot = self.controller.snapshot().clone();
+        let snapshot = self.controller.shared_snapshot();
         let mut ambient = [0, 1, 2].map(|channel| {
             snapshot["scene"]["ambientLight"][channel].as_f64().unwrap_or(1.0) as f32
         });
@@ -4433,14 +4433,7 @@ impl EditorApp {
         let mut parameters = Vec::new();
         collect(&snapshot["model"]["param"], &mut parameters);
         self.lightweight.checkbox(ui);
-        match self.lightweight.frozen(self.controller.playing()) {
-            Some(values) => {
-                let mut shown = snapshot.clone();
-                shown["values"] = values.clone();
-                self.parameters_section(ui, &shown);
-            }
-            None => self.parameters_section(ui, &snapshot),
-        }
+        self.parameters_section(ui, &snapshot);
         ui.separator();
         let names: Vec<String> = snapshot["model"]["animations"]
             .as_object()
@@ -6502,6 +6495,7 @@ struct AnimationContext {
 
 struct ParamDrawContext<'a> {
     snapshot: &'a Value,
+    values: &'a Value,
     view: &'a ParameterView,
     /// Every group, unfiltered, for the "Move to group" menu.
     groups: Vec<(u32, String)>,
@@ -6524,7 +6518,11 @@ fn group_choices(list: &Value) -> Vec<(u32, String)> {
 }
 
 fn value_pair(snapshot: &Value, id: u32) -> [f64; 2] {
-    pair_of(&snapshot["values"][id.to_string()]).unwrap_or([0.0, 0.0])
+    parameter_value(&snapshot["values"], id)
+}
+
+fn parameter_value(values: &Value, id: u32) -> [f64; 2] {
+    pair_of(&values[id.to_string()]).unwrap_or([0.0, 0.0])
 }
 
 fn draw_parameter(
@@ -6538,7 +6536,7 @@ fn draw_parameter(
 ) {
     let list = &cx.snapshot["model"]["param"];
     let Some(parameter) = find_plain(list, row.id) else { return };
-    let value = value_pair(cx.snapshot, row.id);
+    let value = parameter_value(cx.values, row.id);
     ui.push_id((row.id, armed_view), |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&row.name).strong());
@@ -6893,7 +6891,7 @@ fn draw_armed_bindings(
 ) {
     let list = &cx.snapshot["model"]["param"];
     let Some(parameter) = find_plain(list, row.id) else { return };
-    let Some((key, _)) = closest_keypoint(parameter, value_pair(cx.snapshot, row.id)) else { return };
+    let Some((key, _)) = closest_keypoint(parameter, parameter_value(cx.values, row.id)) else { return };
     let rows = binding_rows(parameter, key, &cx.snapshot["model"]["nodes"], list);
     state
         .selected_bindings
@@ -7452,8 +7450,11 @@ impl EditorApp {
             }
         };
         let mut out = ParamUiOutput::default();
+        let frozen = self.lightweight.frozen(self.controller.playing()).cloned();
+        let values = frozen.as_ref().unwrap_or(&snapshot["values"]);
         let cx = ParamDrawContext {
             snapshot,
+            values,
             view: &view,
             groups: group_choices(list),
             animation: &animation,
@@ -7473,7 +7474,7 @@ impl EditorApp {
                 self.parameters.armed = None;
             } else if let Some(parameter) = find_plain(list, id) {
                 self.parameters.armed = Some(id);
-                if let Some(request) = arm_request(parameter, value_pair(snapshot, id)) {
+                if let Some(request) = arm_request(parameter, parameter_value(values, id)) {
                     self.command(request);
                 }
             }
@@ -7483,8 +7484,8 @@ impl EditorApp {
         }
         for action in out.actions {
             // Each action sees the list the previous one produced.
-            let list = self.controller.snapshot()["model"]["param"].clone();
-            match parameter_request(&action, &list) {
+            let list = &self.controller.snapshot()["model"]["param"];
+            match parameter_request(&action, list) {
                 Ok(request) => {
                     if self.command_ok(request) {
                         self.after_parameter_action(&action);
@@ -8033,6 +8034,7 @@ mod parameter_panel_tests {
     ) -> ParamDrawContext<'a> {
         ParamDrawContext {
             snapshot,
+            values: &snapshot["values"],
             view,
             groups: group_choices(&snapshot["model"]["param"]),
             animation,
@@ -8883,8 +8885,8 @@ impl eframe::App for EditorApp {
         for request in window_frame.requests {
             self.apply_window_request_observed(ctx, request, frame_close);
         }
-        let depth_snapshot = self.controller.snapshot().clone();
-        for request in self.psd_depth.show(ctx, &depth_snapshot) {
+        let depth_requests = self.psd_depth.show(ctx, self.controller.snapshot());
+        for request in depth_requests {
             let response = self.controller.core_request(&request);
             self.preview_dirty = true;
             self.psd_depth.deliver(&request, &response);
@@ -8934,7 +8936,7 @@ impl eframe::App for EditorApp {
                     Some(timestep) => whole_frames(&mut self.frame_carry, elapsed, timestep),
                     None => Some(elapsed),
                 };
-                if let Some(response) = dt.and_then(|dt| self.controller.tick(dt, self.looping)) {
+                if let Some(response) = dt.and_then(|dt| self.controller.tick_viewport(dt, self.looping)) {
                     self.preview_dirty |= response["succeeded"].as_bool() == Some(true);
                 }
             }
@@ -9062,9 +9064,9 @@ impl eframe::App for EditorApp {
                                 None => {}
                             }
                             ui.separator();
-                            let inspected = self.controller.snapshot().clone();
                             let selected = self.controller.selected_node();
-                            for request in crate::editor_inspector::inspector_section(ui, &inspected, selected) {
+                            let requests = crate::editor_inspector::inspector_section(ui, self.controller.snapshot(), selected);
+                            for request in requests {
                                 self.command(request);
                             }
                             ui.separator();

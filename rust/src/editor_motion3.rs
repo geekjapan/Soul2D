@@ -500,7 +500,7 @@ impl Motion3Panel {
     pub(crate) fn discard_if_current(&mut self, target:&Motion3DiscardTarget, controller:&mut EditorController)
         -> Result<Motion3DiscardOutcome, InputRefusal>
     {
-        let snapshot = controller.snapshot().clone();
+        let snapshot = controller.shared_snapshot();
         self.check_discard_target(target, &snapshot)?;
         let old = (self.point_epoch, self.bindings_epoch, self.motion_epoch, self.chooser_epoch);
         self.error.clear();
@@ -884,7 +884,7 @@ impl Motion3Panel {
 
     /// Draws the panel. `looping` is the editor's shared Loop flag for previews.
     pub fn show(&mut self, ui: &mut egui::Ui, controller: &mut EditorController, looping: &mut bool) -> Outcome {
-        let snapshot = controller.snapshot().clone();
+        let snapshot = controller.shared_snapshot();
         self.sync(&snapshot);
         let mut outcome = Outcome::default();
         let busy = snapshot["deformPending"].as_bool() == Some(true);

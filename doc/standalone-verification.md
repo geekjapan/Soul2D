@@ -114,6 +114,9 @@ includes the GUI steps and the command to keep a copy of the project and GIF.
 [The media check](../tools/verify-animation-media.py) creates keyed geometry, image motion,
 a guide and a WAV with volume changes. It verifies the sampled channels, Undo/Redo, reopening
 and decoded video and audio. A second document exercises linked image, guide and sound tracks.
+Across two local runs before and after the preview changes, the decoded RGB bytes
+of all 60 frames at 128 × 64 matched, as did the 8,192 decoded mono samples at 8 kHz.
+This compares the two exports on one host. Vorbis itself is lossy.
 [Playback and export](live2d-authoring.md#animation-editing-without-cubism) distinguish editor
 guides from delivered frames. Linked-project volume keys belong to Soul2D. Imported CAN3 sound
 tracks retain fixed volume.
@@ -130,6 +133,14 @@ Separate runs with a runtime package and a CMO3 each produced three lanes and 51
 The largest vertex difference was 0.623168 units. All five images per run matched the
 corresponding input. Inspect the loss report before exporting. Keep the source
 for unconverted behavior such as physics, controller logic and events.
+
+[The desktop replay](../tools/verify-editor-model3.py) opens the exported file by itself.
+In both the debug and release editors, all 42,197 opaque samples across four views
+matched the CPU render within one RGB level. Returning to frame zero restored the
+entire viewport. Each run captured three distinct images during playback and twice
+read the same image after pausing.
+The project bytes, history and clean state were unchanged. This exercises the transport
+and visible poses. It does not measure sustained frame rate.
 
 ### 12. Change a deformer parent
 

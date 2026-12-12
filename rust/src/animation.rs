@@ -12,6 +12,13 @@ pub const MAX_SEQUENCE_FILES: usize = 4096;
 /// Most group tracks a clip takes.
 pub const MAX_TRACK_GROUPS: usize = 32;
 
+pub(crate) fn loop_markers(clip: &Value, length: f32) -> (f32, f32) {
+    let marker = |key: &str, fallback: f32| clip.get(key).and_then(Value::as_f64)
+        .map(|value| value as f32).filter(|value| *value > 0.0 && *value + 1.0 < length)
+        .unwrap_or(fallback);
+    (marker("leadIn", 0.0), marker("leadOut", length))
+}
+
 pub(crate) fn apply(model: &Value, request: &Value, op: &str) -> Result<Value, String> {
     let mut candidate = model.clone();
     match op {

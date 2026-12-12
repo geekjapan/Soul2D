@@ -89,6 +89,15 @@ simulated **Allow once** for a new file in the isolated fixture directory. The w
 the same report and produced the same INX bytes as the independent HTTP run. The editor remained
 paused at frame 8 with the original model, history, clean flag and revision 2.
 
+A separate editor opened only the exported INX in a fresh directory. In 12 further local ACP
+requests, the operator read state and history, called `animation_seek` at zero, then used
+`animation_advance` for 8/24, 8/24 and 1/24 seconds with looping enabled. Each compact reply
+contained the 37 parameter values, playhead, format and revision. At frames 0, 8, 16 and 0
+the operator rendered into the reply at 759 × 410 using the desktop test's bounds.
+All four PNGs matched the corresponding [desktop test](../tools/verify-editor-model3.py)
+renders byte for byte. The loop restored all 37 initial values. History stayed empty at revision
+1, the INX bytes were unchanged and the editor exited normally.
+
 ## Repeat the verification
 
 Build the three binaries. Run the scripted checks separately. Use an isolated settings directory and

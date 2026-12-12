@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 
 use crate::Session;
@@ -433,7 +435,7 @@ pub enum DraftView<'a> {
 
 pub struct EditorController {
     session: Session,
-    snapshot: Value,
+    snapshot: Arc<Value>,
     draft: Option<EditDraft>,
     status: String,
     playing: Option<PlaybackTarget>,
@@ -504,7 +506,7 @@ enum PlaybackTarget {
 impl EditorController {
     pub fn new() -> Self {
         let session = Session::new();
-        let snapshot = session.snapshot();
+        let snapshot = Arc::new(session.snapshot());
         Self {
             session,
             snapshot,
@@ -529,6 +531,11 @@ impl EditorController {
 
     pub fn snapshot(&self) -> &Value {
         &self.snapshot
+    }
+
+    /// Panels may dispatch an edit while still displaying the original values for this frame.
+    pub fn shared_snapshot(&self) -> Arc<Value> {
+        Arc::clone(&self.snapshot)
     }
 
     pub fn status(&self) -> &str {
@@ -586,6 +593,29 @@ impl EditorController {
     }
 
     pub fn tick(&mut self, dt: f64, looping: bool) -> Option<Value> {
+        self.tick_inner(dt, looping, false)
+    }
+
+    /// The window already holds a snapshot and only checks success while advancing the playhead.
+    pub fn tick_viewport(&mut self, mut dt: f64, looping: bool) -> Option<Value> {
+        // If every repaint takes an entire loop, advancing by elapsed time always lands on
+        // the first frame. Show one frame per repaint in that case. Explicit steps keep their dt.
+        if let (true, Some(PlaybackTarget::Inx(name))) = (looping, &self.playing) {
+            let clip = &self.snapshot["model"]["animations"][name];
+            if let (Some(length), Some(step)) = (clip["length"].as_f64(), clip["timestep"].as_f64()) {
+                let (start, end) = crate::animation::loop_markers(clip, length as f32);
+                let frame = self.snapshot["animation"]["frame"].as_f64().unwrap_or(0.0);
+                if dt.is_finite() && step > 0.0 && end > start && frame >= f64::from(start)
+                    && (dt as f32) / (step as f32) >= end - start
+                {
+                    dt = step;
+                }
+            }
+        }
+        self.tick_inner(dt, looping, true)
+    }
+
+    fn tick_inner(&mut self, dt: f64, looping: bool, compact: bool) -> Option<Value> {
         self.physics_stepped_in_tick = false;
         let (op, valid) = match self.playing.as_ref()? {
             PlaybackTarget::Inx(name) => (
@@ -615,9 +645,11 @@ impl EditorController {
             && self.playback_physics
             && self.snapshot["documentFormat"] == "inx"
             && has_assigned_physics(&self.snapshot["model"]["nodes"]);
-        let mut response = self.session.handle_request(&json!({
-            "op":op, "dt":dt, "loop":looping,
-        }));
+        let mut request = json!({"op":op, "dt":dt, "loop":looping});
+        if compact && op == "animation.advance" {
+            request["compact"] = Value::Bool(true);
+        }
+        let mut response = self.session.handle_request(&request);
         if restep && response["succeeded"].as_bool() == Some(true) {
             let stepped = self.session.handle_request(&json!({"op":"physics.step", "dt":dt}));
             self.physics_stepped_in_tick = stepped["succeeded"].as_bool() == Some(true);
@@ -625,7 +657,7 @@ impl EditorController {
                 response = stepped;
             }
         }
-        self.refresh();
+        self.refresh_preview();
         let ended = match self.playing.as_ref() {
             Some(PlaybackTarget::Inx(name)) => {
                 self.snapshot["animation"]["frame"].as_f64().unwrap_or(0.0).round() + 1.0
@@ -1250,7 +1282,7 @@ impl EditorController {
             self.draft = None;
             self.selection.clear();
         }
-        self.refresh();
+        self.refresh_after(request);
         self.note(&response);
         response
     }
@@ -1310,8 +1342,10 @@ impl EditorController {
                 .as_ref()
                 .is_some_and(|response| response["result"]["isError"].as_bool() == Some(false));
             self.reconcile_playback(&command, succeeded || response.is_none());
+            self.refresh_after(&command);
+        } else {
+            self.refresh();
         }
-        self.refresh();
         if replaced {
             self.draft = None;
             self.selection.clear();
@@ -1414,8 +1448,28 @@ impl EditorController {
         self.snapshot["modified"].as_bool() == Some(true)
     }
 
+    fn refresh_after(&mut self, request: &Value) {
+        match request["op"].as_str() {
+            Some("render" | "bounds" | "scene.geometry" | "scene.evaluate" | "animation.seek" | "animation.advance") =>
+                self.refresh_preview(),
+            _ => self.refresh(),
+        }
+    }
+
+    /// A playback tick or read-only preview leaves the document and selection intact.
+    /// Never reuse an old model across edits, document replacement or a borrowed panel snapshot.
+    fn refresh_preview(&mut self) {
+        if let Some(current) = Arc::get_mut(&mut self.snapshot) {
+            let mut fresh = self.session.snapshot_state();
+            fresh["model"] = current["model"].take();
+            *current = fresh;
+        } else {
+            self.refresh();
+        }
+    }
+
     fn refresh(&mut self) {
-        self.snapshot = self.session.snapshot();
+        self.snapshot = Arc::new(self.session.snapshot());
         if self.snapshot["documentFormat"].as_str() != Some("inx") {
             self.selection.clear();
         } else {
@@ -1432,7 +1486,7 @@ impl EditorController {
         if !self.playing() {
             return;
         }
-        let current = self.session.snapshot();
+        let current = self.session.snapshot_state();
         let changed = [
             "revision",
             "animation",
@@ -1551,6 +1605,92 @@ fn find_node(value: &Value, id: u64) -> Option<&Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_viewport_keeps_a_short_inx_loop_moving_without_changing_explicit_steps() {
+        let mut editor = EditorController::new();
+        for request in [
+            json!({"op":"animation.create", "name":"Turn"}),
+            json!({"op":"animation.set", "name":"Turn", "length":17, "timestep":1.0 / 24.0}),
+        ] {
+            assert_eq!(editor.core_request(&request)["succeeded"], true);
+        }
+        assert_eq!(editor.play("Turn")["succeeded"], true);
+        let initial = editor.snapshot()["history"].clone();
+        for (elapsed, expected) in [(1.1, 1.0), (1.6, 2.0), (1.3, 3.0), (1.1, 4.0), (0.125, 7.0)] {
+            let response = editor.tick_viewport(elapsed, true).unwrap();
+            let frame = response["result"]["animation"]["frame"].as_f64().unwrap();
+            assert!((frame - expected).abs() < 1e-5, "{frame} vs {expected}");
+            assert_eq!(editor.snapshot()["history"], initial);
+        }
+        assert_eq!(editor.tick(1.1, true).unwrap()["result"]["animation"]["frame"], 0.0);
+        let end = editor.tick_viewport(1.1, false).unwrap();
+        assert_eq!(end["result"]["animation"]["frame"], 16.0);
+        assert!(!editor.playing());
+        let edited = editor.core_request(&json!({"op":"animation.set", "name":"Turn",
+            "length":10, "timestep":0.125, "leadIn":2, "leadOut":6}));
+        assert_eq!(edited["succeeded"], true);
+        assert_eq!(editor.play("Turn")["succeeded"], true);
+        for (elapsed, expected) in [(0.25, 2.0), (0.5, 3.0), (0.7, 4.0), (0.5, 5.0), (0.5, 2.0)] {
+            let response = editor.tick_viewport(elapsed, true).unwrap();
+            assert_eq!(response["result"]["animation"]["frame"], expected);
+        }
+    }
+
+    #[test]
+    fn panels_keep_their_snapshot_while_playback_reuses_only_the_unchanged_model() {
+        let mut controller = EditorController::new();
+        let panel = controller.shared_snapshot();
+        assert!(Arc::ptr_eq(&panel, &controller.shared_snapshot()));
+        let created = controller.core_request(&json!({"op":"animation.create","name":"Turn"}));
+        assert_eq!(created["succeeded"], true);
+        assert!(panel["model"]["animations"]["Turn"].is_null());
+        let before = controller.shared_snapshot();
+        assert!(before["model"]["animations"]["Turn"].is_object());
+        assert!(!Arc::ptr_eq(&panel, &before));
+        assert_eq!(controller.play("Turn")["succeeded"], true);
+        assert!(before["animation"].is_null());
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        let model = &controller.snapshot()["model"]["nodes"] as *const Value;
+        let full = controller.tick(0.01, true).unwrap();
+        assert_eq!(full["succeeded"], true);
+        assert_eq!(&full["result"], controller.snapshot());
+        assert_eq!(model, &controller.snapshot()["model"]["nodes"] as *const Value);
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        let playing = controller.shared_snapshot();
+        let previous = playing["animation"].clone();
+        let compact = controller.tick_viewport(0.02, true).unwrap();
+        assert_eq!(compact["succeeded"], true);
+        assert_eq!(compact["result"]["animation"], controller.snapshot()["animation"]);
+        assert!(compact["result"].get("model").is_none());
+        assert_ne!(controller.snapshot()["animation"], previous);
+        assert_eq!(playing["animation"], previous);
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        let seek = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{
+            "name":"animation_seek", "arguments":{"name":"Turn", "frame":3, "compact":true}
+        }});
+        let response = controller.mcp_request(&seek).unwrap();
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        assert_eq!(controller.snapshot()["animation"]["frame"], 3.0);
+        let mut advance = json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{
+            "name":"animation_advance", "arguments":{"dt":0.01, "compact":true}
+        }});
+        let response = controller.mcp_request(&advance).unwrap();
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        let state = &response["result"]["structuredContent"];
+        assert!(state.get("model").is_none());
+        assert_eq!(state["animation"], controller.snapshot()["animation"]);
+        assert!(state["animation"]["frame"].as_f64().unwrap() > 3.0);
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        let paused = controller.shared_snapshot();
+        advance["params"]["arguments"]["compact"] = json!("true");
+        assert_eq!(controller.mcp_request(&advance).unwrap()["result"]["isError"], true);
+        assert_eq!(controller.snapshot(), paused.as_ref());
+        assert_eq!(controller.core_request(&json!({"op":"undo"}))["succeeded"], true);
+        assert_eq!(controller.snapshot(), &controller.session.snapshot());
+        assert!(controller.snapshot()["model"]["animations"]["Turn"].is_null());
+    }
 
     fn replacement_controller(revision: u64) -> EditorController {
         let mut controller = EditorController::new();

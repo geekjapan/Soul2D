@@ -1,9 +1,10 @@
 use crate::bone_deform::{self, Mat4};
-use crate::document::TextureBlob;
+use crate::document::{InxSections, TextureBlob};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Write};
+use std::sync::{Arc, Weak};
 
 const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_TEXTURE_PIXELS: u64 = 16 * 1024 * 1024;
@@ -132,6 +133,29 @@ impl NativeTextures {
 }
 
 const MAX_PREVIEW_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Poses and mesh edits share an immutable texture section. A weak reference identifies
+/// that allocation without keeping discarded history or the original image bytes alive.
+#[derive(Default)]
+pub(crate) struct InxPreview {
+    owner: Weak<InxSections>,
+    cache: PreviewCache,
+}
+
+impl InxPreview {
+    pub(crate) fn render_png(
+        &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform, sections: &Arc<InxSections>,
+        size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
+    ) -> Result<Vec<u8>, String> {
+        let owner = Arc::downgrade(sections);
+        if !self.owner.ptr_eq(&owner) {
+            self.cache = PreviewCache::default();
+            self.owner = owner;
+        }
+        render_png_composited(evaluated, geometry, &sections.textures, size[0], size[1], bounds, ambient,
+            false, None, Some(&mut self.cache))
+    }
+}
 
 #[derive(Default)]
 struct PreviewCache {
@@ -4352,6 +4376,38 @@ mod tests {
         part["textures"] = json!([texture, u32::MAX, u32::MAX]);
         part["zsort"] = json!(zsort);
         part
+    }
+
+    #[test]
+    fn inx_preview_reuses_pixels_until_texture_replacement_undo_or_redo() {
+        let mut part = render_part(2, json!(0), 0);
+        part["textureMipmaps"] = json!(true);
+        let view = scene(part);
+        let geometry = crate::scene_deform::evaluate(&view, &BTreeMap::new()).unwrap();
+        let bounds = [0.0, 0.0, 8.0, 8.0];
+        let sections = |texture| Arc::new(InxSections { tail: Vec::new(), textures: vec![texture] });
+        let red = sections(red_texture([200, 0, 0, 255]));
+        let green = sections(red_texture([0, 160, 0, 255]));
+        let draw = |cache: &mut InxPreview, input: &Arc<InxSections>, light: f32| {
+            cache.render_png(&view, &geometry, input, [4, 4], bounds, [light; 3])
+        };
+        let mut cache = InxPreview::default();
+        let first = draw(&mut cache, &red, 1.0).unwrap();
+        let base = cache.cache.pixels[&0].rgba.as_ptr();
+        let level = cache.cache.chains[&0][0].rgba.as_ptr();
+        assert_eq!(pixel(&draw(&mut cache, &red, 0.5).unwrap(), 1, 1), [100, 0, 0, 255]);
+        assert_eq!(cache.cache.pixels[&0].rgba.as_ptr(), base);
+        assert_eq!(cache.cache.chains[&0][0].rgba.as_ptr(), level);
+        let replaced = draw(&mut cache, &green, 1.0).unwrap();
+        assert_eq!(pixel(&replaced, 1, 1), [0, 160, 0, 255]);
+        assert_eq!(draw(&mut cache, &red, 1.0).unwrap(), first);
+        assert_eq!(draw(&mut cache, &green, 1.0).unwrap(), replaced);
+        assert_eq!(Arc::strong_count(&green), 1);
+        drop(green);
+        assert!(cache.owner.upgrade().is_none());
+        let invalid = sections(TextureBlob { tag: 0, data: vec![0] });
+        assert!(draw(&mut cache, &invalid, 1.0).is_err());
+        assert_eq!(draw(&mut cache, &red, 1.0).unwrap(), first);
     }
 
     #[test]

@@ -117,6 +117,11 @@ def measure(args, output):
         animation = doc["model"]["animations"]["Turn"]
         assert animation["length"] == len(FRAMES) and abs(animation["timestep"] - 1 / 24) < 1e-7
         assert len(animation["lanes"]) == 3
+        start = client.call("animation_seek", dict(name="Turn", frame=0, compact=True))
+        advanced = client.call("animation_advance", dict(dt=8 * animation["timestep"], compact=True))
+        assert advanced == client.call("animation_seek", dict(name="Turn", frame=8, compact=True))
+        assert advanced["values"] != start["values"] and advanced["revision"] == doc["revision"]
+        assert set(advanced) == {"documentFormat", "revision", "values", "animation"}
         for frame in FRAMES:
             state = client.call("animation_seek", dict(name="Turn", frame=frame, compact=True))
             assert state["animation"] == {"name": "Turn", "frame": frame} and "model" not in state

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check desktop playback of a local model3 package inside a private 1600x1000 Xvfb server."""
+"""Check desktop playback of the CC0 model3 package or its animated INX on private 1600x1000 Xvfb."""
 
 import argparse
 import contextlib
@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import time
@@ -42,7 +43,7 @@ def changed(a, b, threshold=8):
     return sum(max(abs(a[i + k] - b[i + k]) for k in range(3)) > threshold for i in range(0, len(a), 3))
 
 
-def interior(path, viewport, points, rect):
+def interior(path, viewport, points, rect, step=2):
     """Compare opaque regions with the core at the same bounds, allowing for linear window scaling."""
     scale = min(1.0, 768.0 / max(points))
     w, h = (math.floor(x * scale + .5) for x in points)
@@ -51,11 +52,16 @@ def interior(path, viewport, points, rect):
     assert len(rgba) == w * h * 4
     width, height = rect[2] - rect[0], rect[3] - rect[1]
     count, matched, bases, maximum = 0, 0, set(), 0
-    for y in range(1, height - 1, 2):
+    # The editor's right edge is fixed. A fractional panel width shifts the left edge
+    # relative to the first whole pixel included in the captured rectangle.
+    left = width - points[0]
+    for y in range(1, height - 1, step):
         v = (y + .5) * h / height - .5
         fy = v - math.floor(v)
-        for x in range(1, width - 1, 2):
-            u = (x + .5) * w / width - .5
+        for x in range(1, width - 1, step):
+            u = (x + .5 - left) * w / points[0] - .5
+            if not (0 <= u < w - 1 and 0 <= v < h - 1):
+                continue
             fx = u - math.floor(u)
             i = (math.floor(v) * w + math.floor(u)) * 4
             j = i + 4 * w
@@ -77,15 +83,11 @@ def interior(path, viewport, points, rect):
     return dict(samples=count, matched=matched, colors=len(bases), maxChannel=maximum)
 
 
-def check(peer, model, run, report):
-    original = peer.snapshot()
-    assert original["documentFormat"] == "live2d.can3" and not original["modified"]
-    rev = original["revision"]
-    peer.op("live2d_model_attach", path=str(model), resourceGuid="res-guid")
+def check_views(peer, run, report, frames, seek, *, inx=False):
     peer.op("editor_viewport_set", background=list(BG), vertices=False, bounds=False, orientation=False)
     peer.op("editor_grid_set", show=False)
     peer.op("editor_guides_set", show=False)
-    peer.op("live2d_animation_seek", sceneGuid="scene-guid", frame=0)
+    seek(0)
     camera = peer.op("editor_camera_fit")["camera"]
     camera = peer.op("editor_camera_set", zoom=camera["zoom"] * .88, mirror=False)["camera"]
     points = camera["viewSize"]
@@ -96,12 +98,8 @@ def check(peer, model, run, report):
     report["camera"] = camera
     rect, stages = None, []
     report["poses"] = []
-    for frame in (0, 5, 10, 0):
-        peer.op("live2d_animation_seek", sceneGuid="scene-guid", frame=frame)
-        snapshot = peer.snapshot()
-        active = snapshot["nativePlayback"]["active"]
-        assert active["sceneGuid"] == "scene-guid" and active["frame"] == frame
-        assert snapshot["nativePlayback"]["resourceGuid"] == "res-guid"
+    for frame in frames:
+        active = seek(frame)
         name = f"stage-{len(stages)}-frame-{frame}"
         png = run / f"{name}-render.png"
         peer.op("render", path=str(png), width=w, height=h, bounds=[cx-dx, cy-dy, cx+dx, cy+dy])
@@ -114,7 +112,7 @@ def check(peer, model, run, report):
                 rect, _ = NATIVE["viewport"](1600, 1000, rgb, points)
                 report["rect"] = rect
             crop = region(rgb, rect)
-            stats = interior(png, crop, points, rect)
+            stats = interior(png, crop, points, rect, step=1 if inx else 2)
             if (stats["samples"] >= 5000 and stats["matched"] >= .99 * stats["samples"]
                     and stats["colors"] >= 400 and (not stages or changed(crop, stages[-1]) >= 20)):
                 break
@@ -122,13 +120,33 @@ def check(peer, model, run, report):
                 raise AssertionError(f"frame {frame} did not appear: {stats}")
         else:
             raise AssertionError(f"capture deadline at frame {frame}")
-        assert peer.snapshot()["nativePlayback"]["active"] == active
+        if not inx:
+            assert peer.snapshot()["nativePlayback"]["active"] == active
         report["poses"].append(dict(frame=frame, capture=observation, interior=stats, render=PEER.digest(png),
                                     viewport=hashlib.sha256(crop).hexdigest()))
         stages.append(crop)
         print(frame, stats, flush=True)
     report["changedPixels"] = [changed(stages[a], stages[b]) for a, b in [(0, 1), (1, 2), (0, 2), (0, 3)]]
     assert min(report["changedPixels"][:3]) >= 20 and report["changedPixels"][3] == 0
+    assert len({p["render"] for p in report["poses"]}) == 3
+    assert report["poses"][0]["render"] == report["poses"][-1]["render"]
+
+
+def check(peer, model, run, report):
+    original = peer.snapshot()
+    assert original["documentFormat"] == "live2d.can3" and not original["modified"]
+    rev = original["revision"]
+    peer.op("live2d_model_attach", path=str(model), resourceGuid="res-guid")
+
+    def seek(frame):
+        peer.op("live2d_animation_seek", sceneGuid="scene-guid", frame=frame)
+        snapshot = peer.snapshot()
+        active = snapshot["nativePlayback"]["active"]
+        assert active["sceneGuid"] == "scene-guid" and active["frame"] == frame
+        assert snapshot["nativePlayback"]["resourceGuid"] == "res-guid"
+        return active
+
+    check_views(peer, run, report, (0, 5, 10, 0), seek)
     # A bad reattachment must leave the active resource, current pose and timeline intact.
     before = peer.snapshot()
     for path, guid in [(run / "missing.model3.json", "res-guid"), (model, "unknown")]:
@@ -153,6 +171,41 @@ def check(peer, model, run, report):
     report.update(clock=clocks, paused=after["nativePlayback"]["active"]["clockFrame"], revision=rev)
 
 
+def check_inx(peer, project, run, report):
+    doc = PEER.state(peer)["document"]
+    assert doc["format"] == "inx" and doc["path"] == str(project) and not doc["modified"]
+    history = peer.op("history_summary")
+
+    def seek(frame):
+        state = peer.op("animation_seek", name="Turn", frame=frame, compact=True)
+        assert state["revision"] == doc["revision"] and "model" not in state
+        assert state["animation"] == {"name": "Turn", "frame": frame}
+
+    check_views(peer, run, report, (0, 8, 16, 0), seek, inx=True)
+
+    def render(name):
+        path = run / f"{name}.png"
+        peer.op("render", path=str(path), width=240, height=480, bounds=[0, 0, 3508, 4960])
+        return PEER.digest(path)
+
+    # Read actual frames during playback without transferring the multi-megabyte rig every tick.
+    live = peer.op("editor_playback_control", action="play", expectedRevision=doc["revision"],
+                   animation="Turn", loop=True)
+    assert live["transport"]["playing"] and live["transport"]["loop"]
+    moving = report["playing"] = []
+    for i in range(8):
+        moving.append(render(f"playing-{i}"))
+        if len(set(moving)) >= 3:
+            break
+    assert len(set(moving)) >= 3, moving
+    stopped = peer.op("editor_playback_control", action="pause", expectedRevision=doc["revision"])
+    assert not stopped["transport"]["playing"]
+    paused = render("paused")
+    assert render("still") == paused
+    assert PEER.state(peer)["document"] == doc and peer.op("history_summary") == history
+    report.update(paused=paused, revision=doc["revision"])
+
+
 @contextlib.contextmanager
 def editor_session(editor, run, project=None):
     """Start one production editor with isolated settings, a private display and an MCP transcript."""
@@ -173,26 +226,42 @@ def editor_session(editor, run, project=None):
             peer = PEER.Mcp(proc, wire)
             peer.rpc("initialize", {})
             yield peer
+            assert not PEER.state(peer)["document"]["modified"]
+            quit_reply = peer.op("editor_quit")["quit"]
+            assert quit_reply["state"] == "accepted" and quit_reply["attempt"] > 0, quit_reply
+            assert proc.wait(timeout=10) == 0, "editor did not exit cleanly"
         finally:
-            PEER.HARNESS.stop_owned(proc)
+            if proc.poll() is None:
+                PEER.HARNESS.stop_owned(proc)
 
 
 def verify(editor, model, run):
-    clip = POSES["clip"](run, "ParamAngleX", 30)
+    inx = model.suffix.lower() == ".inx"
+    if inx:
+        folder = run / "standalone"
+        folder.mkdir()
+        clip = folder / "turn.inx"
+        shutil.copyfile(model, clip)
+    else:
+        clip = POSES["clip"](run, "ParamAngleX", 30)
     report = dict(status="FAIL", editor=PEER.digest(editor), model=PEER.digest(model), clip=PEER.digest(clip))
     try:
         with editor_session(editor, run, clip) as peer:
-            check(peer, model, run, report)
-            assert report["clip"] == PEER.digest(clip) and report["model"] == PEER.digest(model)
-            report["status"] = "PASS"
+            if inx:
+                check_inx(peer, clip, run, report)
+                assert list(folder.iterdir()) == [clip]
+            else:
+                check(peer, model, run, report)
+        assert report["clip"] == PEER.digest(clip) and report["model"] == PEER.digest(model)
+        report["status"] = "PASS"
     finally:
         (run / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("PASS. Changed pixels", report["changedPixels"], "clock", report["clock"], "paused", report["paused"])
+    print("PASS. Changed pixels", report["changedPixels"], "paused", report["paused"])
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("model", type=Path, help="Local CC0 Arch-chan model3.json with its referenced files")
+    p.add_argument("model", type=Path, help="Local Arch-chan model3.json package or verify-model-animation.py's turn.inx")
     p.add_argument("--editor", type=Path, default=ROOT / "out/rust/debug/soul2d-editor")
     p.add_argument("--output", type=Path, help="New directory for the clip, screenshots, MCP transcript and report")
     args = p.parse_args()

@@ -8567,6 +8567,11 @@ fn animation_clock_loops_clamps_and_rejects_invalid_steps_without_editing_histor
     for (dt, expected) in [(0.15625, 1.25), (0.40625, 4.5), (0.125, 5.5), (0.0625, 2.0), (2.0, 2.0)] {
         let advanced = request(&mut session, json!({"op":"animation.advance","dt":dt}));
         assert_eq!(result(&advanced)["animation"]["frame"], expected);
+        assert_eq!(result(&advanced), &session.snapshot());
+        let short = request(&mut session, json!({"op":"animation.advance","dt":0,"compact":true}));
+        let full = result(&advanced);
+        assert_eq!(result(&short), &json!({"revision":full["revision"],"documentFormat":"inx",
+            "values":full["values"],"animation":full["animation"]}));
         assert_eq!(session.snapshot()["model"], before["model"]);
         assert_eq!(session.snapshot()["revision"], before["revision"]);
     }
@@ -8575,6 +8580,7 @@ fn animation_clock_loops_clamps_and_rejects_invalid_steps_without_editing_histor
     for invalid in [json!({"op":"animation.advance","dt":-1}),
         json!({"op":"animation.advance","dt":-1e-100}),
         json!({"op":"animation.advance","dt":1e100}),
+        json!({"op":"animation.advance","dt":1,"compact":"yes"}),
         json!({"op":"animation.advance","dt":0,"loop":1})] {
         assert_eq!(request(&mut session, invalid)["succeeded"], false);
         assert_eq!(session.snapshot(), preview);
@@ -9285,6 +9291,10 @@ fn a_playlist_plays_clips_in_turn_and_a_scene_group_blends_them() {
     // The group lasts as long as B: A overwrites halfway to 10, then B adds half of its 20.
     assert_eq!(angle(&mut session, json!({"op":"animation.playlist.seek","name":"P","time":1.5})), (1.5, 15.0));
     assert_eq!(angle(&mut session, json!({"op":"animation.advance","dt":2.0})), (0.5, 10.0), "it loops after 3 s");
+    let brief = request(&mut session, json!({"op":"animation.advance","dt":1,"compact":true}));
+    assert_eq!(result(&brief)["playlist"], json!({"name":"P", "time":1.5}));
+    assert_eq!(result(&brief)["values"], session.snapshot()["values"]);
+    assert!(result(&brief).get("model").is_none());
     assert_eq!(angle(&mut session, json!({"op":"animation.advance","dt":9.0,"loop":false})), (3.0, 15.0));
     assert_eq!(request(&mut session, json!({"op":"animation.scene_group.delete","name":"G"}))["message"],
         "scene group \"G\" is in playlist \"P\"");

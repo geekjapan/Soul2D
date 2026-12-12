@@ -243,6 +243,7 @@ enum PreviewTimeline {
 
 pub struct Session {
     document: Document,
+    inx_preview: render::InxPreview,
     authoring_scene: Option<authoring_scene::ParsedScene>,
     native_scene: Option<native_scene::NativeScene>,
     native_playback: native_playback::State,
@@ -397,11 +398,14 @@ impl Session {
         mcp::handle_mcp(self, request, |_, call| { guard(call)?; Ok(None) }, |_, _| {})
     }
 
-    fn animation_position(&self) -> Option<Value> {
-        self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-            PreviewTimeline::Animation { name, frame, .. } => Some(json!({"name": name, "frame": frame})),
-            _ => None,
-        })
+    fn write_preview_position(&self, state: &mut Value) {
+        let Some(preview) = &self.animation_preview else { return };
+        match &preview.timeline {
+            PreviewTimeline::Animation { name, frame, .. } => state["animation"] = json!({"name": name, "frame": frame}),
+            PreviewTimeline::Playlist { name, time } => state["playlist"] = json!({"name": name, "time": time}),
+            PreviewTimeline::RandomPose(pose) => state["randomPose"] = pose.summary(),
+            PreviewTimeline::Motion3 { .. } => {}
+        }
     }
 
     fn native_position(&self) -> Option<Value> {
@@ -413,7 +417,7 @@ impl Session {
     }
 
     // Scrubbing a large baked project should not require transferring its entire mesh and key grids per frame.
-    fn seek_response(&self, compact: bool) -> Value {
+    fn preview_response(&self, compact: bool) -> Value {
         if !compact { return self.snapshot(); }
         let mut result = json!({"revision":self.revision, "documentFormat":self.document.format()});
         if self.document.is_native() || self.document.is_animation() {
@@ -421,12 +425,19 @@ impl Session {
             result["nativePlayback"] = json!({"active":self.native_position()});
         } else {
             result["values"] = values_json(self.effective_values());
-            result["animation"] = json!(self.animation_position());
+            self.write_preview_position(&mut result);
         }
         result
     }
 
     pub fn snapshot(&self) -> Value {
+        let mut snapshot = self.snapshot_state();
+        snapshot["model"] = self.document.model.clone();
+        snapshot
+    }
+
+    // The editor can refresh playback and history without serializing all the model's key grids.
+    fn snapshot_state(&self) -> Value {
         let native_context = self.document.is_native() || self.document.is_animation();
         let native_source = self.native_model_source();
         let native_parameters = native_source
@@ -438,21 +449,14 @@ impl Session {
             .unwrap_or_else(|_| self.native_runtime_values.clone());
         let mut snapshot = json!({
             "documentFormat": self.document.format(),
-            "model": self.document.model,
             "values": if native_context { json!(effective_native) }
                 else { values_json(self.effective_values()) },
             "physics": self.physics_snapshot(),
             "nativePose": self.native_pose.as_ref().map(native_pose::Runtime::snapshot),
             "nativePhysics": self.native_physics.as_ref().map(native_physics::Runtime::snapshot),
-            "animation": self.animation_position(),
-            "playlist": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::Playlist { name, time } => Some(json!({"name": name, "time": time})),
-                _ => None,
-            }),
-            "randomPose": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::RandomPose(pose) => Some(pose.summary()),
-                _ => None,
-            }),
+            "animation": null,
+            "playlist": null,
+            "randomPose": null,
             "motion3": if self.document.is_native() {
                 self.native_motion_preview.as_ref().map(|preview| with_fade(json!({"name": preview.name,
                     "time": preview.time, "clipEnd": preview.clip_end,
@@ -566,6 +570,7 @@ impl Session {
             }
             snapshot["nativePlayback"] = playback;
         }
+        self.write_preview_position(&mut snapshot);
         snapshot
     }
 
@@ -795,6 +800,7 @@ impl Session {
             .collect();
         Self {
             document,
+            inx_preview: render::InxPreview::default(),
             authoring_scene: None,
             native_scene: None,
             native_playback: native_playback::State::default(),
@@ -1415,7 +1421,11 @@ impl Session {
             _ => Err(format!("unknown operation: {op}")),
         };
         match result {
-            Ok(result) => json!({ "succeeded": true, "status": "ok", "result": result }),
+            Ok(result) => {
+                let mut response = json!({ "succeeded": true, "status": "ok" });
+                response["result"] = result;
+                response
+            }
             Err(message) => error(&message),
         }
     }
@@ -1704,7 +1714,7 @@ impl Session {
     }
 
     fn op_native_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
-        let compact = compact_seek(request)?;
+        let compact = compact_preview(request)?;
         let scene_guid = required_string(request, "sceneGuid")?;
         let frame = request["frame"]
             .as_f64()
@@ -1750,7 +1760,7 @@ impl Session {
         self.native_motion_preview = None;
         self.native_physics = physics;
         self.native_pose = pose;
-        Ok(self.seek_response(compact))
+        Ok(self.preview_response(compact))
     }
 
     fn op_native_animation_advance(&mut self, request: &Value) -> Result<Value, String> {
@@ -3090,12 +3100,12 @@ impl Session {
     }
 
     fn op_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
-        let compact = compact_seek(request)?;
+        let compact = compact_preview(request)?;
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
         self.animation_preview = Some(self.animation_frame(name, frame)?);
         self.reset_physics();
-        Ok(self.seek_response(compact))
+        Ok(self.preview_response(compact))
     }
 
     fn animation_frame(&self, name: &str, frame: f64) -> Result<AnimationPreview, String> {
@@ -3123,6 +3133,7 @@ impl Session {
     }
 
     fn op_animation_advance(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_preview(request)?;
         let dt = finite_number(request.get("dt").ok_or("dt not provided")?, "dt")?;
         if dt < 0.0 || !(dt as f32).is_finite() {
             return Err("animation dt must be finite, nonnegative, and fit in f32".into());
@@ -3138,13 +3149,13 @@ impl Session {
             let time = if looping && duration > 0.0 { (time + seconds) % duration } else { (time + seconds).min(duration) };
             self.animation_preview = Some(self.playlist_frame(&name, time)?);
             self.physics_output = None;
-            return Ok(self.snapshot());
+            return Ok(self.preview_response(compact));
         }
         if let PreviewTimeline::RandomPose(pose) = &preview.timeline {
             // A random pose does not loop: `loop` is accepted for the INX animation it shares this operation with.
             self.animation_preview = Some(self.random_pose_frame(pose.advanced(seconds)?)?);
             self.physics_output = None;
-            return Ok(self.snapshot());
+            return Ok(self.preview_response(compact));
         }
         let PreviewTimeline::Animation { name, time: old_time, .. } = &preview.timeline else {
             return Err("the current preview is not an INX animation".into());
@@ -3152,16 +3163,14 @@ impl Session {
         let animation = &self.document.model["animations"][name];
         let length = animation["length"].as_f64().ok_or("animation length is missing")? as f32;
         let timestep = animation["timestep"].as_f64().ok_or("animation timestep is missing")? as f32;
-        let marker = |key: &str, fallback: f32| animation.get(key).and_then(Value::as_f64)
-            .map(|value| value as f32).filter(|value| *value > 0.0 && *value + 1.0 < length)
-            .unwrap_or(fallback);
+        let (lead_in, lead_out) = animation::loop_markers(animation, length);
         let mut time = old_time + dt;
         let mut frame = time / timestep;
         if !time.is_finite() || !frame.is_finite() {
             return Err("animation time is not finite".into());
         }
-        if looping && frame >= marker("leadOut", length) {
-            time = marker("leadIn", 0.0) * timestep;
+        if looping && frame >= lead_out {
+            time = lead_in * timestep;
             frame = time / timestep;
         }
         if !looping && frame.round() + 1.0 >= length {
@@ -3172,7 +3181,7 @@ impl Session {
         if let PreviewTimeline::Animation { time: next_time, .. } = &mut next.timeline { *next_time = time; }
         self.animation_preview = Some(next);
         self.physics_output = None;
-        Ok(self.snapshot())
+        Ok(self.preview_response(compact))
     }
 
     fn op_playlist_seek(&mut self, request: &Value) -> Result<Value, String> {
@@ -6931,7 +6940,12 @@ impl Session {
             Some(only) => {
                 render::render_png_solo(&evaluated, &scene, textures, width, height, bounds, ambient, only, cover)?
             }
-            None => render::render_png_lit(&evaluated, &scene, textures, width, height, bounds, ambient)?,
+            None => match self.document.inx_sections() {
+                Some(sections) => self.inx_preview.render_png(
+                    &evaluated, &scene, &sections, [width, height], bounds, ambient,
+                )?,
+                None => render::render_png_lit(&evaluated, &scene, textures, width, height, bounds, ambient)?,
+            },
         };
         let mut result = json!({ "width": width, "height": height, "png": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png) });
         if let Some(target) = &target {
@@ -7735,7 +7749,7 @@ fn required_string<'a>(request: &'a Value, key: &str) -> Result<&'a str, String>
         .ok_or_else(|| format!("{key} must be a string"))
 }
 
-fn compact_seek(request: &Value) -> Result<bool, String> {
+fn compact_preview(request: &Value) -> Result<bool, String> {
     request.get("compact").map(|v| v.as_bool().ok_or_else(|| "compact must be a boolean".to_owned()))
         .transpose().map(Option::unwrap_or_default)
 }

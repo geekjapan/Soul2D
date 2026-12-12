@@ -2261,8 +2261,9 @@ and the small Agent panel still clips permission and prompt controls.
 For an active CAN3, use [the attached model workflow](format-conversion-map.md#active-can3-and-its-attached-model--animated-inx).
 That workflow can start with a runtime package alone. For repeated comparisons of large models,
 both `live2d.animation.seek` and `animation.seek` accept `compact:true`. The reply includes `revision`,
-`documentFormat`, `values` and either `nativePlayback.active` or `animation`. The usual full snapshot
-remains available through the snapshot resource.
+`documentFormat`, `values` and either `nativePlayback.active` or `animation`. On INX,
+`animation.advance` also accepts `compact:true`. Its position field is `animation`, `playlist` or
+`randomPose` according to the active preview. Omitting `compact` returns the full snapshot.
 
 `live2d.convert.inx {path?, animation?, resourceGuid?, combineAxes?, gridSubdivisions?, expectedRevision?}`
 writes the active CMO3 as an INX model in the lossy mode described in `doc/format-conversion-map.md`.

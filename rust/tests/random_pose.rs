@@ -182,6 +182,10 @@ fn advance_continues_a_seek_and_reset_restores_the_manual_values() {
     assert_eq!(advanced["randomPose"], direct["randomPose"]);
     let looped = result(&request(&mut session, json!({"op": "animation.advance", "dt": 0.0, "loop": false}))).clone();
     assert_eq!(looped["values"], direct["values"]);
+    let brief = request(&mut session, json!({"op": "animation.advance", "dt": 0.0, "compact": true}));
+    assert_eq!(result(&brief)["values"], direct["values"]);
+    assert_eq!(result(&brief)["randomPose"], direct["randomPose"]);
+    assert!(result(&brief).get("model").is_none());
     for snapshot in [&direct, &advanced] {
         assert_ne!(snapshot["values"], before["values"]);
         assert_eq!(snapshot["revision"], before["revision"]);

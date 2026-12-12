@@ -934,6 +934,36 @@ fn b64(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn preview_follows_same_slot_texture_edits_history_and_document_replacement() {
+    let dir = temp_dir("preview-texture-history");
+    let scene = model(vec![part(2, "Face", 0, json!([]))], vec![], json!({}));
+    let red = [164, 0, 0, 255];
+    let green = [0, 195, 0, 255];
+    let blue = [0, 0, 133, 255];
+    let first = write_inp(&dir, "red.inp", &scene, &[png(2, 2, &[red; 4])]);
+    let second = write_inp(&dir, "blue.inp", &scene, &[png(2, 2, &[blue; 4])]);
+    let mut session = Session::new();
+    let check = |session: &mut Session, expected: [u8; 4]| {
+        let bounds = [-1.0, -1.0, 1.0, 1.0];
+        for solo in [None, None, Some(json!([2]))] {
+            assert_eq!(render(session, 2, 2, bounds, solo), expected.repeat(4));
+        }
+    };
+    ok(&mut session, json!({"op":"open","path":first}));
+    check(&mut session, red);
+    ok(&mut session, json!({"op":"texture.set","slot":0,"png_base64":b64(&png(2, 2, &[green; 4]))}));
+    check(&mut session, green);
+    fail(&mut session, json!({"op":"texture.set","slot":0,"png_base64":"AAAA"}));
+    check(&mut session, green);
+    ok(&mut session, json!({"op":"undo"}));
+    check(&mut session, red);
+    ok(&mut session, json!({"op":"redo"}));
+    check(&mut session, green);
+    ok(&mut session, json!({"op":"open","path":second}));
+    check(&mut session, blue);
+}
+
+#[test]
 fn texture_set_reads_a_file_premultiplies_and_is_one_undo_step() {
     let (mut session, dir) = texture_session("set-path");
     let old = texture_b64(&mut session, 0);

@@ -6036,7 +6036,7 @@
       ]
     },
     {
-      "description": "Advance the active animation preview using its timing and loop markers; also moves a random pose on by dt (loop has no effect there).",
+      "description": "Advance by dt seconds using the preview timing and loop markers. Random poses ignore loop. Set compact:true for just revision, documentFormat, values and the active animation, playlist or randomPose.",
       "effect": "session-state",
       "guiEntry": [
         "Animation controls"
@@ -6046,6 +6046,9 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "dt": {
             "minimum": 0,
             "type": "number"

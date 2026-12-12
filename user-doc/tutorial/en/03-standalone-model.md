@@ -103,3 +103,9 @@ The copy embeds the model, textures and the selected resource's motion, includin
 you have not saved. It samples parameter and supported Part opacity curves on whole frames. Other
 model resources, media, controllers, events and physics stay out of the copy. Check the timing,
 Part visibility and intermediate poses when you reopen it. Keep the original files for further editing.
+
+To check the copy on its own, open the INX and select the clip in **INX runtime preview**.
+Set **Seek frame** to 0 and click **Seek**. Repeat near the middle and at the last frame.
+Select **Loop** and click **Play**, then **Pause**. If drawing a frame takes an entire loop,
+the editor advances one frame per screen update. The preview runs slowly in that case.
+The saved keys, frame rate and export timing stay unchanged.

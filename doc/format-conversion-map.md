@@ -232,6 +232,56 @@ With the INX from the runtime package, the core's one-line JSON replies for fram
 with the same values, frame, revision and format. This measures the
 JSONL response including its newline, before any HTTP or MCP framing.
 
+For incremental playback of an INX, send `animation_advance` with `dt` in seconds
+and `compact:true`. The response includes the same four fields when a clip is active.
+The editor shares the unchanged model with the panels during playback. The regular INX
+preview retains up to 64 MiB of decoded textures and mip levels while the texture section
+is unchanged. It still evaluates the pose, masks and lighting each time. Replacing that
+section, including through Undo or Redo, invalidates the decoded data on the next draw.
+
+To check the exported file on Linux, run the following after the conversion above.
+The editor test puts just `turn.inx` into a new directory, checks the visible poses at
+frames 0, 8, 16 and 0, then plays and pauses the clip and checks the document history.
+The [timing script](../tools/measure-inx-preview.py) runs five fresh core processes.
+Pass `--reference /path/to/earlier/soul2d-core` to alternate builds and compare
+the SHA-256 of all 17 JSONL replies per run, including six rendered PNGs.
+
+```sh
+./tools/build-rust-core.sh --locked --release --features gui --bins
+xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/verify-editor-model3.py \
+  --editor out/rust/release/soul2d-editor out/turn/turn.inx --output out/turn-window
+python3 -I tools/measure-inx-preview.py out/turn/turn.inx
+```
+
+On 12 December 2026, the Linux x86-64 host in the [capacity report](authoring-capacity.md#standalone-linux-measurements-on-2026-12-12)
+ran the release builds in alternating order. The input was the same 17-frame INX
+in each process. All 17 replies per process matched byte for byte across the ten
+runs, including full snapshots and six PNG replies at 759 × 410.
+
+| Median of five processes | Before (`5ab29df`) | With shared previews |
+| --- | ---: | ---: |
+| CPU seconds for the first render alone | 0.14 | 0.18 |
+| CPU seconds per subsequent render | 0.15 | 0.09 |
+| CPU seconds from open through the first image | 1.76 | 1.06 |
+| CPU seconds for all 17 requests | 3.93 | 2.21 |
+| Peak core RSS in MiB | 352.609 | 306.977 |
+
+The first render alone took longer in this run. Opening, reading bounds, taking
+a snapshot and seeking to frame zero also contribute to the time through the first
+image. Subsequent render times use the median within each process for frames
+8, 16, 4, 12 and 0. CPU times sum the core's user and system ticks sampled
+around each request at 100 Hz. Memory uses Linux `VmHWM` before exit.
+These figures exclude the GUI and do not predict playback frame rate.
+
+On a busy Linux host the 17-frame loop revealed a problem with slow redraws.
+At `5ab29df`, seven of eight consecutive playback renders showed frame zero.
+At 24 fps this clip lasts about 0.71 seconds. With delays of 1.1, 1.6, 1.3 and
+1.1 seconds, each advance hit the loop boundary and reset to the beginning.
+The window now advances by one frame when a redraw takes at least a complete
+loop inside the active range. This lets an artist inspect the motion even
+when the machine cannot play it in real time. Explicit `animation.advance`
+steps and non-looping playback retain their timing rules.
+
 ## CMO3 → INX, lossy mode
 
 Approved by the owner on 2026-10-20 (the standing instruction to follow the
