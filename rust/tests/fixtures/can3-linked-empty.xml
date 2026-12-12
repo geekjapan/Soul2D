@@ -1,0 +1,49 @@
+<root fileFormatVersion="503040001">
+  <main><CAnimation xs.ref="animation"/></main>
+  <shared>
+    <CAnimation xs.id="animation" xs.idx="21">
+      <s xs.n="name">Linked resources without tracks</s>
+      <ResourceManager xs.n="resourceManager">
+        <carray_list xs.n="_resourceRefList" count="3">
+          <ResourceEntry><CResource_Linked_Image xs.n="resourceRef" xs.ref="image-resource"/></ResourceEntry>
+          <ResourceEntry><CResource_Linked_GuideImages xs.n="resourceRef" xs.ref="guide-resource"/></ResourceEntry>
+          <ResourceEntry><CResource_Linked_Sound xs.n="resourceRef" xs.ref="sound-resource"/></ResourceEntry>
+        </carray_list>
+      </ResourceManager>
+      <carray_list xs.n="_scenes" count="1"><CSceneSource xs.ref="scene"/></carray_list>
+      <s xs.n="futureField">preserve &amp; 0.123456000</s>
+    </CAnimation>
+    <CResourceGuid xs.id="image-guid" uuid="image"/>
+    <CResource_Linked_Image xs.id="image-resource">
+      <CResourceGuid xs.n="guid" xs.ref="image-guid"/>
+      <s xs.n="name">Backdrop</s><s xs.n="srcFile">not-read.png</s>
+    </CResource_Linked_Image>
+    <CResourceGuid xs.id="sound-guid" uuid="sound"/>
+    <CResource_Linked_Sound xs.id="sound-resource">
+      <CResourceGuid xs.n="guid" xs.ref="sound-guid"/>
+      <s xs.n="name">Music</s><s xs.n="srcFile">not-read.wav</s>
+    </CResource_Linked_Sound>
+    <CResourceGuid xs.id="guide-guid" uuid="guide"/>
+    <CResource_Linked_GuideImages xs.id="guide-resource">
+      <CResourceGuid xs.n="guid" xs.ref="guide-guid"/>
+      <s xs.n="name">Frames</s><s xs.n="srcFile">not-a-directory</s>
+    </CResource_Linked_GuideImages>
+    <CSceneSource xs.id="scene">
+      <CGuid xs.n="guid" uuid="scene-guid"/><CAnimation xs.n="_animation" xs.ref="animation"/>
+      <s xs.n="sceneName">Scene</s>
+      <CMovieInfo xs.n="movieInfo"><f xs.n="fps">30</f><i xs.n="duration">83</i></CMovieInfo>
+      <CTrackSourceSet xs.n="trackSourceSet"><carray_list xs.n="_sources" count="1">
+        <CMvTrack_Group_Source xs.ref="group"/>
+      </carray_list></CTrackSourceSet>
+      <CMvTrack_Group_Source xs.n="rootTrack" xs.ref="group"/>
+    </CSceneSource>
+    <CTrackGuid xs.id="group-guid" uuid="root-group"/>
+    <CMvTrack_Group_Source xs.id="group">
+      <ICMvTrack_Source xs.n="super">
+        <CTrackGuid xs.n="guid" xs.ref="group-guid"/>
+        <CSceneSource xs.n="_sceneSource" xs.ref="scene"/>
+      </ICMvTrack_Source>
+      <carray_list xs.n="_childTrackGuids" count="0"/>
+    </CMvTrack_Group_Source>
+  </shared>
+</root>

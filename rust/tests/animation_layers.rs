@@ -267,6 +267,80 @@ fn a_bad_track_from_a_file_can_be_repaired_and_null_lists_read_as_none() {
 }
 
 #[test]
+fn inx_image_and_guide_motion_uses_the_clip_frame_and_survives_reopen() {
+    use soul2d_core::export::clip_scene_at;
+    let dir = temp_dir("motion");
+    let path = png(&dir, "layer.png");
+    let mut s = session();
+    for guide in [false, true] {
+        one_undo_step(&mut s, json!({"op":"animation.image.add","path":path,"guide":guide,"front":guide}));
+    }
+    let original = clip(&s, "images");
+    for index in [0, 1] {
+        for (id, start, end) in [
+            ("x",0.0,40.0), ("y",10.0,-10.0), ("scale",1.0,2.0), ("opacity",0.0,1.0),
+            ("scaleX",2.0,1.0), ("scaleY",1.0,3.0), ("rotate",0.0,180.0),
+            ("shear",0.0,1.0), ("anchorX",0.0,4.0), ("anchorY",4.0,0.0),
+        ] {
+            for (frame, value) in [(20, end), (0, start)] {
+                one_undo_step(&mut s, image(index, json!({"motionKey":{"id":id,"frame":frame,"value":value}})));
+            }
+        }
+    }
+    let before = s.snapshot();
+    let sample = |s: &mut Session, frame: f64| {
+        result(&request(s, json!({"op":"animation.sample","name":"Idle","frame":frame})))["images"].clone()
+    };
+    let images = sample(&mut s, 10.0);
+    assert_eq!(images[0]["values"], images[1]["values"]);
+    assert_eq!(images[1]["guide"], true);
+    assert_eq!(images[0]["values"], json!({"x":20.0,"y":0.0,"scale":1.5,"opacity":0.5,
+        "scaleX":1.5,"scaleY":2.0,"rotate":90.0,"shear":0.5,"anchorX":2.0,"anchorY":2.0}));
+    assert_eq!(sample(&mut s, 12.5)[0]["values"]["x"], 25.0);
+    assert_eq!(s.snapshot(), before);
+    for guides in [false,true] {
+        let (scene, skipped) = clip_scene_at(&before["model"], "Idle", 10.0, true, guides);
+        assert!(skipped.is_empty());
+        assert_eq!(scene.front.len(), usize::from(guides));
+        assert_eq!(scene.back[0].placement, Placement { x:20.0, y:0.0, scale:1.5, opacity:0.5 });
+    }
+    for invalid in [
+        json!({"id":"opacity","frame":10,"value":1.01}),
+        json!({"id":"scaleY","frame":10,"value":0}),
+        json!({"id":"x","frame":60,"value":1}),
+        json!({"id":"x","frame":10,"value":null}),
+        json!({"id":"bad","frame":0,"value":3}),
+        json!({"id":"x","frame":2,"value":0,"tension":1.1}),
+        json!({"id":"x","frame":0,"value":0,"extra":0}),
+        json!({"id":"x","frame":1,"value":3,"interpolation":"CUSTOM"}),
+    ] { rejected(&mut s, image(0, json!({"motionKey":invalid}))); }
+    rejected(&mut s, image(0, json!({"deleteMotionChannel":"x","expectedRevision":0})));
+    one_undo_step(&mut s, image(1, json!({"locked":true})));
+    rejected(&mut s, image(1, json!({"deleteMotionChannel":"x"})));
+    one_undo_step(&mut s, image(1, json!({"locked":false})));
+    for (mode, expected) in [("Stepped",0.0),("Nearest",0.0),("Cubic",8.125),("Bezier",6.25),("Linear",10.0)] {
+        one_undo_step(&mut s, image(0, json!({"motionKey":{"id":"x","frame":20,"value":40,
+            "tension":0,"interpolation":mode}})));
+        assert_eq!(sample(&mut s, 5.0)[0]["values"]["x"], expected, "{mode}");
+    }
+    let save = dir.join("layers.inx");
+    let model = s.snapshot()["model"].clone();
+    result(&request(&mut s, json!({"op":"save","path":save})));
+    fs::remove_file(path).unwrap();
+    result(&request(&mut s, json!({"op":"open","path":save})));
+    assert_eq!(s.snapshot()["model"], model);
+    assert_eq!(sample(&mut s, 10.0), images);
+    for index in [0,1] {
+        for id in ["x","y","scale","opacity","scaleX","scaleY","rotate","shear","anchorX","anchorY"] {
+            one_undo_step(&mut s, image(index, json!({"motionKey":{"id":id, "frame":0, "value":null}})));
+            one_undo_step(&mut s, image(index, json!({"deleteMotionChannel":id})));
+        }
+    }
+    assert_eq!(clip(&s, "images"), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_export_takes_the_tracks_it_can_draw_placed_by_their_groups() {
     let dir = temp_dir("scene");
     let sky = png(&dir, "sky.png");

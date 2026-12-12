@@ -1,3 +1,12 @@
+mod channels;
+mod linked;
+
+pub(crate) use channels::edit_channel;
+
+pub fn image_channel_ids() -> impl Iterator<Item = &'static str> {
+    linked::scalar_channels().chain(linked::point_channels()).map(|channel| channel.id)
+}
+
 use crate::animation_clone;
 use crate::authoring_graph::Graph;
 use crate::authoring_values::{self as values, Budget};
@@ -77,7 +86,7 @@ fn edit_visual_point(model: &Value, request: &Value, edit: VisualPointEdit) -> R
     }
     let track = select_json(&mut scene[matches[0]], "guid", request, "trackGuid")?;
     let channel = select_json(&mut track["pointChannels"], "id", request, "curveId")?;
-    if !VISUAL_POINT_CHANNELS.iter().any(|(id, _)| Some(*id) == request["curveId"].as_str()) {
+    if !linked::point_channels().any(|channel| channel.id == request["curveId"]) {
         return Err("unsupported visual point channel".into());
     }
     let points = channel["points"].as_array_mut().ok_or("Image point channel lacks points")?;
@@ -487,17 +496,18 @@ fn scalar_curve_location(scene: &Value, request: &Value) -> Result<(&'static str
     if families.is_empty() { return Err("animation trackGuid was not found".into()); }
     if families.len() != 1 { return Err("animation trackGuid is ambiguous".into()); }
     let (family, track_index) = families[0];
-    if !matches!(family, "tracks" | "imageTracks" | "guideTracks") {
-        return Err("animation operation does not support this track family".into());
-    }
     let track = &scene[family][track_index];
     let (field, index) = if family != "tracks" {
-        if request.get("partOpacityMapKey").is_some() { return Err("visual keys do not take partOpacityMapKey".into()); }
+        if request.get("partOpacityMapKey").is_some() {
+            let kind = if family == "soundTracks" { "sound" } else { "visual" };
+            return Err(format!("{kind} keys do not take partOpacityMapKey"));
+        }
         let id = request["curveId"].as_str().filter(|id| !id.is_empty()).ok_or("curveId must be a nonempty string")?;
-        let curves = track["visualCurves"].as_array().ok_or("visual track has no readable scalar curves")?;
+        let field = if family == "soundTracks" { "soundCurves" } else { "visualCurves" };
+        let curves = track[field].as_array().ok_or("track has no readable scalar curves")?;
         let found: Vec<_> = curves.iter().enumerate().filter(|(_, curve)| curve["id"] == id).map(|(i, _)| i).collect();
-        if found.len() != 1 { return Err("curveId must identify one readable visual scalar curve".into()); }
-        ("visualCurves", found[0])
+        if found.len() != 1 { return Err("curveId must identify one readable linked scalar curve".into()); }
+        (field, found[0])
     } else { key_curve_slot(track, request)? };
     Ok((family, track_index, field, index))
 }
@@ -613,12 +623,50 @@ pub(crate) fn add_scene(model: &Value, request: &Value, guid: &str) -> Result<Va
     Ok(candidate)
 }
 
+pub(crate) fn project(request: &Value, guid: &str) -> Result<Vec<u8>, String> {
+    strict_keys(request, "live2d.animation.create", &["op", "name", "fps", "durationFrames", "expectedRevision"])?;
+    let name = scene_setting("name", &request["name"])?;
+    let name = escape(name.as_str().ok_or("invalid animation project name")?);
+    let xml = format!(r#"<root fileFormatVersion="1" soul2dAnimationVersion="1">
+        <main><CAnimation xs.ref="animation"/></main>
+        <shared><CAnimation xs.id="animation">
+            <s xs.n="name">{name}</s>
+            <ResourceManager xs.n="resourceManager">
+                <carray_list xs.n="_resourceRefList" count="0"/>
+                <hash_map xs.n="resourceGuidMap" count="0"/>
+            </ResourceManager>
+            <carray_list xs.n="_scenes" count="0"/>
+        </CAnimation></shared>
+    </root>"#);
+    let empty = CaffDocument::from_xml(xml.as_bytes())?;
+    let initial = read(&empty)?;
+    let mut model = add_scene(&initial, request, guid)?;
+    model["scenes"][0]["loop"] = json!(false);
+    rewrite(&empty, &initial, &model)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResourceKind { Model, Image }
+pub(crate) enum ResourceKind { Model, Image, Guide, Sound }
 
 impl ResourceKind {
+    const ALL: [Self; 4] = [Self::Model, Self::Image, Self::Guide, Self::Sound];
+
     pub(crate) fn field(self) -> &'static str {
-        match self { Self::Model => "resources", Self::Image => "imageResources" }
+        match self {
+            Self::Model => "resources",
+            Self::Image => "imageResources",
+            Self::Guide => "guideResources",
+            Self::Sound => "soundResources",
+        }
+    }
+
+    fn native_tag(self) -> &'static str {
+        match self {
+            Self::Model => "CResource_Linked_Model",
+            Self::Image => "CResource_Linked_Image",
+            Self::Guide => "CResource_Linked_GuideImages",
+            Self::Sound => "CResource_Linked_Sound",
+        }
     }
 }
 
@@ -632,8 +680,8 @@ pub(crate) fn add_resource(model: &Value, kind: ResourceKind, path: &str, guid: 
     }
     let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str())
         .filter(|name| !name.is_empty() && !name.chars().any(char::is_control))
-        .ok_or(match kind { ResourceKind::Model => "modelPath must name a file", ResourceKind::Image => "imagePath must name a file" })?;
-    if ["resources", "imageResources"].into_iter().any(|field| model[field].as_array().into_iter().flatten()
+        .ok_or("resource path must name a file")?;
+    if ResourceKind::ALL.into_iter().any(|kind| model[kind.field()].as_array().into_iter().flatten()
         .any(|resource| resource["guid"] == guid)) {
         return Err("animation resourceGuid is already used".into());
     }
@@ -656,17 +704,17 @@ pub(crate) fn relink_image_resource(model: &Value, guid: &str, path: &str) -> Re
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct AnimationTrackCopy {
-    pub family: CopyFamily,
+pub(crate) struct LinkedTrackAddition {
+    pub family: LinkedFamily,
     pub scene_guid: String,
-    pub template_track_guid: String,
+    pub template_track_guid: Option<String>,
     pub track: Value,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CopyFamily { Image, Guide, Sound }
+pub(crate) enum LinkedFamily { Image, Guide, Sound }
 
-impl CopyFamily {
+impl LinkedFamily {
     fn field(self) -> &'static str {
         match self { Self::Image => "imageTracks", Self::Guide => "guideTracks", Self::Sound => "soundTracks" }
     }
@@ -678,8 +726,8 @@ impl CopyFamily {
 }
 
 pub(crate) fn duplicate_track(
-    model: &Value, request: &Value, copies: &[AnimationTrackCopy], guid: &str,
-) -> Result<(Value, AnimationTrackCopy), String> {
+    model: &Value, request: &Value, copies: &[LinkedTrackAddition], guid: &str,
+) -> Result<(Value, LinkedTrackAddition), String> {
     strict_keys(request, "live2d.animation.track.duplicate", &["op", "sceneGuid", "trackGuid", "name", "expectedRevision"])?;
     let scene_guid = request["sceneGuid"].as_str().ok_or("sceneGuid is required")?;
     let donor_guid = request["trackGuid"].as_str().ok_or("trackGuid is required")?;
@@ -693,7 +741,7 @@ pub(crate) fn duplicate_track(
     }
     let scene = scenes.iter_mut().find(|scene| scene["guid"] == scene_guid)
         .ok_or("animation sceneGuid was not found")?;
-    let families: Vec<_> = [CopyFamily::Image, CopyFamily::Guide, CopyFamily::Sound].into_iter().filter(|family|
+    let families: Vec<_> = LinkedFamily::ALL.into_iter().filter(|family|
         scene[family.field()].as_array().is_some_and(|tracks| tracks.iter().any(|track| track["guid"] == donor_guid))).collect();
     if families.len() != 1 { return Err("trackGuid must name one existing Image, Guide or Sound track".into()); }
     let family = families[0];
@@ -703,22 +751,23 @@ pub(crate) fn duplicate_track(
     track["guid"] = json!(guid);
     track["name"] = name;
     let template_track_guid = copies.iter().find(|copy| copy.family == family && copy.scene_guid == scene_guid && copy.track["guid"] == donor_guid)
-        .map_or(donor_guid, |copy| copy.template_track_guid.as_str()).to_owned();
+        .map_or_else(|| Some(donor_guid.to_owned()), |copy| copy.template_track_guid.clone());
     images.push(track.clone());
-    Ok((candidate, AnimationTrackCopy { family, scene_guid: scene_guid.to_owned(), template_track_guid, track }))
+    Ok((candidate, LinkedTrackAddition { family, scene_guid: scene_guid.to_owned(), template_track_guid, track }))
 }
 
-pub(crate) fn add_track(model: &Value, request: &Value, guid: &str) -> Result<Value, String> {
+pub(crate) fn add_track(
+    model: &Value, request: &Value, guid: &str,
+) -> Result<(Value, Option<LinkedTrackAddition>), String> {
     if model["format"] != "live2d.animation.source.v1" {
         return Err("track editing requires a CAN3 source model".into());
     }
     strict_keys(request, "live2d.animation.track.add", &["op", "sceneGuid", "resourceGuid", "name", "expectedRevision"])?;
     let scene_guid = request["sceneGuid"].as_str().ok_or("sceneGuid is required")?;
     let resource = request["resourceGuid"].as_str().ok_or("resourceGuid is required")?;
-    if !model["resources"]
-        .as_array()
-        .is_some_and(|all| all.iter().any(|entry| entry["guid"] == resource))
-    {
+    let matches = |field: &str| model[field].as_array().is_some_and(|all| all.iter().any(|entry| entry["guid"] == resource));
+    let linked = LinkedFamily::ALL.into_iter().find(|family| matches(family.resource_kind().field()));
+    if linked.is_none() && !matches("resources") {
         return Err("animation resourceGuid was not found".into());
     }
     if guid.is_empty() || guid.trim() != guid {
@@ -743,16 +792,25 @@ pub(crate) fn add_track(model: &Value, request: &Value, guid: &str) -> Result<Va
         .as_i64()
         .filter(|duration| i32::try_from(*duration).is_ok())
         .ok_or("animation track duration is out of range")?;
-    scene["tracks"]
-        .as_array_mut()
-        .ok_or("animation tracks missing")?
-        .push(json!({
-            "guid": guid, "name": name, "resourceGuid": resource,
-            "start": 0, "internalOffset": 0, "duration": duration,
-            "parameterCurves": [], "partOpacityCurves": [],
-            "legacyPartOpacityCurves": [], "underscorePartOpacityCurves": [], "skippedLegacyPartOpacityCount": 0,
-        }));
-    Ok(candidate)
+    let mut track = json!({
+        "guid": guid, "name": name, "resourceGuid": resource,
+        "start": 0, "internalOffset": 0, "duration": duration,
+    });
+    let field = linked.map_or("tracks", LinkedFamily::field);
+    let tracks = scene[field].as_array_mut().ok_or("animation tracks missing")?;
+    if let Some(family) = linked {
+        family.initialize(&mut track);
+        tracks.push(track.clone());
+        return Ok((candidate, Some(LinkedTrackAddition {
+            family, scene_guid: scene_guid.to_owned(), template_track_guid: None, track,
+        })));
+    }
+    for field in ["parameterCurves", "partOpacityCurves", "legacyPartOpacityCurves", "underscorePartOpacityCurves"] {
+        track[field] = json!([]);
+    }
+    track["skippedLegacyPartOpacityCount"] = json!(0);
+    tracks.push(track);
+    Ok((candidate, None))
 }
 
 pub(crate) fn delete_scene(model: &Value, request: &Value) -> Result<Value, String> {
@@ -1292,13 +1350,18 @@ pub(crate) fn bindings(
     .map_err(|error| error.to_string())
 }
 
-pub(crate) fn rewrite_with_copies(
-    container: &CaffDocument, initial: &Value, model: &Value, copies: &[AnimationTrackCopy],
+pub(crate) fn rewrite_with_linked_tracks(
+    container: &CaffDocument, initial: &Value, model: &Value, copies: &[LinkedTrackAddition],
 ) -> Result<Vec<u8>, String> {
     let active: Vec<_> = copies.iter().filter(|copy| model["scenes"].as_array().into_iter().flatten()
         .any(|scene| TRACK_FIELDS.into_iter().flat_map(|field| scene[field].as_array().into_iter().flatten())
             .any(|track| track["guid"] == copy.track["guid"]))).collect();
-    if active.is_empty() { return rewrite(container, initial, model); }
+    if active.is_empty() { return channels::rewrite_images(container, initial, model); }
+    let prerequisites = linked::prerequisites(container, initial, model, &active)?;
+    let (container, initial) = match prerequisites.as_ref() {
+        Some((expanded, base)) => (expanded, base),
+        None => (container, initial),
+    };
     if read(container)? != *initial { return Err("animation template differs from initial source".into()); }
     let xml = container.main_xml();
     let text = std::str::from_utf8(&xml).map_err(|_| "animation XML is not UTF-8")?;
@@ -1309,98 +1372,97 @@ pub(crate) fn rewrite_with_copies(
     let mut budget = Budget::new(5_000_000);
     let animation = graph.resolve(document.root_element().children().find(|node| node.has_tag_name("main"))
         .and_then(|node| node.children().find(Node::is_element)).ok_or("animation main is missing")?)?;
-    let mut additions = NativeAdditions { reserved: document.descendants()
-        .flat_map(|node| [node.attribute("xs.id"), node.attribute("xs.ref")]).flatten().map(str::to_owned).collect(),
-        definitions: String::new(), track_guid_tag: String::new(), next_idx: None };
-    for node in document.descendants() {
-        if let Some(value) = node.attribute("xs.idx") {
-            let value = value.parse::<u64>().map_err(|_| "invalid animation serial number")?;
-            additions.next_idx = Some(additions.next_idx.map_or(value, |old| old.max(value)));
-        }
-    }
+    let mut additions = NativeAdditions::linked(&document)?;
     let mut insertions: HashMap<_, (Node, String, usize)> = HashMap::new();
     let mut seen = HashSet::new();
-    for copy in active {
-        if !seen.insert(copy.track["guid"].as_str().ok_or("Image copy GUID is missing")?) {
-            return Err("duplicate Image copy provenance".into());
+    for addition in active {
+        if !seen.insert(addition.track["guid"].as_str().ok_or("linked track GUID is missing")?) {
+            return Err("duplicate linked track provenance".into());
         }
         let current_scene = model["scenes"].as_array().into_iter().flatten()
-            .find(|scene| scene["guid"] == copy.scene_guid).ok_or("Image copy changed scene")?;
-        let current = current_scene[copy.family.field()].as_array().into_iter().flatten()
-            .find(|track| track["guid"] == copy.track["guid"]).ok_or("Image copy is missing")?;
-        let mut metadata = copy.track.clone();
-        if matches!(copy.family, CopyFamily::Image | CopyFamily::Guide) {
+            .find(|scene| scene["guid"] == addition.scene_guid).ok_or("linked track changed scene")?;
+        let current = current_scene[addition.family.field()].as_array().into_iter().flatten()
+            .find(|track| track["guid"] == addition.track["guid"]).ok_or("linked track is missing")?;
+        let mut metadata = addition.track.clone();
+        if matches!(addition.family, LinkedFamily::Image | LinkedFamily::Guide) {
             metadata["visualCurves"] = current["visualCurves"].clone();
-        }
-        if matches!(copy.family, CopyFamily::Image | CopyFamily::Guide) {
             metadata["pointChannels"] = current["pointChannels"].clone();
         }
-        if copy.family == CopyFamily::Sound
+        if addition.family == LinkedFamily::Sound
             && metadata.get("fixedVolumeDb").is_some() && current.get("fixedVolumeDb").is_some()
         {
             SoundVolumeDb::parse(finite(&current["fixedVolumeDb"])?)?;
             metadata["fixedVolumeDb"] = current["fixedVolumeDb"].clone();
+            channels::project_volume(current, &mut metadata);
         }
-        if metadata != *current { return Err("Image copy metadata changed".into()); }
+        if metadata != *current { return Err("linked track metadata changed".into()); }
         let original_scene = initial["scenes"].as_array().into_iter().flatten()
-            .find(|scene| scene["guid"] == copy.scene_guid).ok_or("Image donor scene is missing")?;
-        let donor = original_scene[copy.family.field()].as_array().into_iter().flatten()
-            .find(|track| track["guid"] == copy.template_track_guid).ok_or("Image donor is missing")?;
+            .find(|scene| scene["guid"] == addition.scene_guid).ok_or("linked track scene is missing")?;
         let scene = select_guid(&graph, list(&graph, animation, "_scenes", &mut budget)?, &original_scene["guid"])?;
         let sources = raw_inherited_field(required(&graph, scene, "trackSourceSet")?, "_sources")?;
         values::list(&graph, sources, &mut budget)?;
-        let owner = sources.children().filter(Node::is_element).find(|node|
-            graph.resolve(*node).ok().and_then(|node| graph.guid(node).ok().flatten()).as_deref()
-                == donor["guid"].as_str()).ok_or("Image donor membership is missing")?;
-        let definition = graph.resolve(owner)?;
-        if !definition.has_tag_name(copy.family.native_tag()) {
-            return Err("animation copy native track family differs from provenance".into());
-        }
-        if copy.family != CopyFamily::Sound {
-            if !graph.field(definition, "visualEffect")?.is_some_and(|node| node.has_tag_name("CMvEffect_VisualDefault")) {
-                return Err("Image copying requires VisualDefault".into());
+        let (cloned, storage, parent) = if let Some(template_guid) = addition.template_track_guid.as_deref() {
+            let donor = original_scene[addition.family.field()].as_array().into_iter().flatten()
+                .find(|track| track["guid"] == template_guid).ok_or("Image donor is missing")?;
+            let owner = sources.children().filter(Node::is_element).find(|node|
+                graph.resolve(*node).ok().and_then(|node| graph.guid(node).ok().flatten()).as_deref()
+                    == donor["guid"].as_str()).ok_or("Image donor membership is missing")?;
+            let definition = graph.resolve(owner)?;
+            if !definition.has_tag_name(addition.family.native_tag()) {
+                return Err("animation copy native track family differs from provenance".into());
             }
-            for field in ["keyParamEffect", "partsVisibleEffect", "soundEffect", "formEditEffect", "lipSyncEffect",
-                "eyeBlinkEffect", "paramCtrlGroupEffect", "paramCtrlGroupSet"] {
-                if graph.field(definition, field)?.is_some_and(|node| !node.has_tag_name("null")) {
-                    return Err("Image copying only supports VisualDefault effects".into());
+            if addition.family != LinkedFamily::Sound {
+                if !graph.field(definition, "visualEffect")?.is_some_and(|node| node.has_tag_name("CMvEffect_VisualDefault")) {
+                    return Err("Image copying requires VisualDefault".into());
+                }
+                for field in ["keyParamEffect", "partsVisibleEffect", "soundEffect", "formEditEffect", "lipSyncEffect",
+                    "eyeBlinkEffect", "paramCtrlGroupEffect", "paramCtrlGroupSet"] {
+                    if graph.field(definition, field)?.is_some_and(|node| !node.has_tag_name("null")) {
+                        return Err("Image copying only supports VisualDefault effects".into());
+                    }
                 }
             }
-        }
-        let mut owned = track_definition_ownership(&graph, owner, scene, shared, donor, &mut budget)?;
-        if !owned.items.is_empty() { return Err("Image copy has unsupported calculation-order memberships".into()); }
-        owned.definitions.sort_by_key(|node| node.range().start);
-        let private: HashSet<_> = owned.definitions.iter().map(Node::id).collect();
-        let mut allowed = HashSet::new();
-        for field in ["_sceneSource", "_resourceGuid", "parentGuid"] {
-            if let Ok(node) = raw_inherited_field(definition, field) { allowed.insert(node.id()); }
-        }
-        for object in &owned.definitions {
-            for node in object.descendants().filter(|node| node.attribute("xs.ref").is_some()) {
-                budget.consume(1)?;
-                let target = graph.resolve(node)?;
-                if private.contains(&target.id()) || allowed.contains(&node.id()) { continue; }
-                let attribute = matches!(object.tag_name().name(), "CMvAttrF" | "CMvAttrI" | "CMvAttrPt");
-                let shared_kind = (attribute && raw_inherited_field(*object, "adaptType").ok() == Some(node)
-                    && target.has_tag_name("AdaptType"))
-                    || (raw_inherited_field(*object, "id").ok() == Some(node)
-                        && (target.has_tag_name("CEffectId")
-                            || (copy.family != CopyFamily::Image && attribute && target.has_tag_name("CAttrId"))))
-                    || (node.attribute("xs.n") == Some("key") && target.has_tag_name("CAttrId")
-                        && node.parent().is_some_and(|entry| entry.parent().is_some_and(|map| map.attribute("xs.n") == Some("attrMap"))));
-                if !shared_kind || target.parent() != Some(shared) {
-                    return Err("Image copy contains an unclassified outgoing reference".into());
-                }
-                direct_reference(&graph, node, target)?;
+            let mut owned = track_definition_ownership(&graph, owner, scene, shared, donor, &mut budget)?;
+            if !owned.items.is_empty() { return Err("linked track has unsupported calculation-order memberships".into()); }
+            owned.definitions.sort_by_key(|node| node.range().start);
+            let private: HashSet<_> = owned.definitions.iter().map(Node::id).collect();
+            let mut allowed = HashSet::new();
+            for field in ["_sceneSource", "_resourceGuid", "parentGuid"] {
+                if let Ok(node) = raw_inherited_field(definition, field) { allowed.insert(node.id()); }
             }
-        }
-        let (cloned, storage) = animation_clone::linked_track(text, &owned.definitions, definition, &copy.track, &mut additions)?;
+            for object in &owned.definitions {
+                for node in object.descendants().filter(|node| node.attribute("xs.ref").is_some()) {
+                    budget.consume(1)?;
+                    let target = graph.resolve(node)?;
+                    if private.contains(&target.id()) || allowed.contains(&node.id()) { continue; }
+                    let attribute = matches!(object.tag_name().name(), "CMvAttrF" | "CMvAttrI" | "CMvAttrPt");
+                    let shared_kind = (attribute && raw_inherited_field(*object, "adaptType").ok() == Some(node)
+                        && target.has_tag_name("AdaptType"))
+                        || (raw_inherited_field(*object, "id").ok() == Some(node)
+                            && (target.has_tag_name("CEffectId")
+                                || (addition.family != LinkedFamily::Image && attribute && target.has_tag_name("CAttrId"))))
+                        || (node.attribute("xs.n") == Some("key") && target.has_tag_name("CAttrId")
+                            && node.parent().is_some_and(|entry| entry.parent().is_some_and(|map| map.attribute("xs.n") == Some("attrMap"))));
+                    if !shared_kind || target.parent() != Some(shared) {
+                        return Err("linked track contains an unclassified outgoing reference".into());
+                    }
+                    direct_reference(&graph, node, target)?;
+                }
+            }
+            let (cloned, storage) = animation_clone::linked_track(text, &owned.definitions, definition, &addition.track, &mut additions)?;
+            (cloned, storage, owned.parent_member.map(|(list, member)| (list, member.tag_name().name())))
+        } else {
+            let (created, storage, parent) = linked::blank_track(
+                &graph, animation, scene, sources, shared, addition, &mut additions, &mut budget,
+            )?;
+            (created, storage, parent.map(|list| (list, "CTrackGuid")))
+        };
         let item = insertions.entry(sources.id()).or_insert((sources, String::new(), 0));
-        item.1.push_str(&format!(r#"<{} xs.ref="{}"/>"#, copy.family.native_tag(), escape(&storage)));
+        item.1.push_str(&format!(r#"<{} xs.ref="{}"/>"#, addition.family.native_tag(), escape(&storage)));
         item.2 += 1;
-        if let Some((list, member)) = owned.parent_member {
+        if let Some((list, tag)) = parent {
             let item = insertions.entry(list.id()).or_insert((list, String::new(), 0));
-            item.1.push_str(&format!(r#"<{} xs.ref="{}"/>"#, member.tag_name().name(), escape(&cloned.guid_id)));
+            item.1.push_str(&format!(r#"<{} xs.ref="{}"/>"#, tag, escape(&cloned.guid_id)));
             item.2 += 1;
         }
         additions.definitions.push_str(&cloned.definitions);
@@ -1412,14 +1474,20 @@ pub(crate) fn rewrite_with_copies(
     }
     let at = list_end(shared, text)?;
     emit_inserts(&mut patches, [None].into_iter(), &[], &at, [additions.definitions].into_iter());
+    let expanded = expand_links(container, text, patches)?;
+    channels::rewrite_images(&expanded, &read(&expanded)?, model)
+}
+
+fn expand_links(
+    container: &CaffDocument, text: &str, mut patches: Vec<(Range<usize>, String)>,
+) -> Result<CaffDocument, String> {
     patches.sort_by_key(|(range, _)| range.start);
     if patches.windows(2).any(|pair| pair[0].0.end > pair[1].0.start) {
-        return Err("Image copy patch ranges overlap".into());
+        return Err("linked track patch ranges overlap".into());
     }
     let mut expanded = text.to_owned();
     for (range, value) in patches.into_iter().rev() { expanded.replace_range(range, &value); }
-    let expanded = CaffDocument::parse(&container.replace_main_xml(expanded.as_bytes())?)?;
-    rewrite(&expanded, &read(&expanded)?, model)
+    CaffDocument::parse(&container.replace_main_xml(expanded.as_bytes())?)
 }
 
 pub(crate) fn rewrite(
@@ -1489,8 +1557,9 @@ pub(crate) fn rewrite(
     }
     let mut patches = Vec::new();
     resource_patches(text, &graph, animation, initial, model, &mut additions, &mut patches, &mut budget)?;
-    normalized["resources"] = initial["resources"].clone();
-    normalized["imageResources"] = initial["imageResources"].clone();
+    for kind in ResourceKind::ALL {
+        normalized[kind.field()] = initial[kind.field()].clone();
+    }
     scene_set_patches(
         text, &graph, animation, initial_scenes, candidate_scenes, &plan,
         &mut additions, &mut patches, &mut budget,
@@ -1651,11 +1720,13 @@ pub(crate) fn rewrite(
 fn image_visual_attribute<'d, 'i>(
     graph: &Graph<'d, 'i>, track: Node<'d, 'i>, id: &str, budget: &mut Budget,
 ) -> Result<Node<'d, 'i>, String> {
-    let (name, kind, sequence_field, sequence_kind) = if let Some((_, name)) = VISUAL_SCALAR_CHANNELS.iter().find(|(key, _)| *key == id) {
-        (*name, "CMvAttrF", "valueData", "CMutableSequence")
-    } else if let Some((_, name)) = VISUAL_POINT_CHANNELS.iter().find(|(key, _)| *key == id) {
-        (*name, "CMvAttrPt", "valueDataXY", "CXY_TNSSequence")
-    } else { return Err("unsupported Image visual channel".into()); };
+    let channel = linked::visual_channel(id)?;
+    let (name, kind) = (channel.name, channel.tag());
+    let (sequence_field, sequence_kind) = match channel.kind {
+        linked::ChannelKind::Scalar(_) => ("valueData", "CMutableSequence"),
+        linked::ChannelKind::Point => ("valueDataXY", "CXY_TNSSequence"),
+        _ => return Err("unsupported Image visual channel".into()),
+    };
     let effect = track_effect(graph, track, "visualEffect", "CMvEffect_VisualDefault", "Image visual", budget)?
         .ok_or("Image visual effect is missing")?;
     if !effect.has_tag_name("CMvEffect_VisualDefault") { return Err("unsupported Image visual effect".into()); }
@@ -1756,7 +1827,7 @@ fn guide_curve_changes(
         if old_curve == new_curve { continue; }
         visual_key_changes(old_curve, new_curve, "Guide")?;
         let id = old_curve["id"].as_str().ok_or("Guide scalar ID is missing")?;
-        if !VISUAL_SCALAR_CHANNELS.iter().any(|(key, _)| *key == id) {
+        if !linked::scalar_channels().any(|channel| channel.id == id) {
             return Err("unsupported Guide scalar channel".into());
         }
         let mut attributes = Vec::new();
@@ -1776,7 +1847,7 @@ fn guide_curve_changes(
         if old == new { continue; }
         let (before, after) = point_channel_points(old, new, "Guide")?;
         let id = old["id"].as_str().ok_or("Guide point ID is missing")?;
-        if !VISUAL_POINT_CHANNELS.iter().any(|(key, _)| *key == id) {
+        if !linked::point_channels().any(|channel| channel.id == id) {
             return Err("unsupported Guide point channel".into());
         }
         let mut attributes = Vec::new();
@@ -2606,7 +2677,7 @@ fn resource_patches(
 ) -> Result<(), String> {
     let mut pending = Vec::new();
     let mut guids = HashSet::new();
-    for kind in [ResourceKind::Model, ResourceKind::Image] {
+    for kind in ResourceKind::ALL {
         let old = initial[kind.field()].as_array().ok_or("animation resources missing")?;
         let new = model[kind.field()].as_array().ok_or("animation resources missing")?;
         if new.len() < old.len() { return Err(ONLY_EDITS.into()); }
@@ -2632,12 +2703,18 @@ fn resource_patches(
     for (kind, resource) in pending {
         let guid = resource["guid"].as_str().filter(|guid| !guid.is_empty()).ok_or("a new animation resource needs a GUID")?;
         let storage = free_storage_id(&mut additions.reserved, &format!("soul2d-resource-{guid}"));
-        let donor = match kind {
-            ResourceKind::Model => animation_clone::model_resource_donor(animation)
-                .ok_or("the file has no linked-model resource entry to copy for a new resource")?,
-            ResourceKind::Image => image_resource_donor(graph, animation, budget)?,
+        let clone = if animation.document().root_element().attribute("soul2dAnimationVersion") == Some("1") {
+            linked::blank_resource(kind, resource, &storage, additions)?
+        } else {
+            let donor = match kind {
+                ResourceKind::Model => animation_clone::model_resource_donor(animation)
+                    .ok_or("the file has no linked-model resource entry to copy for a new resource")?,
+                ResourceKind::Image => image_resource_donor(graph, animation, budget)?,
+                ResourceKind::Guide | ResourceKind::Sound =>
+                    return Err("new Guide and Sound resources require a Soul2D animation project".into()),
+            };
+            animation_clone::resource(text, donor, resource, &storage, additions)?
         };
-        let clone = animation_clone::resource(text, donor, resource, &storage, additions)?;
         additions.definitions.push_str(&clone.definitions);
         member_xml.push_str(&format!(r#"<CResourceData xs.ref="{}"/>"#, escape(&storage)));
         entry_xml.push_str(&format!(r#"<entry><CResourceGuid xs.n="key" xs.ref="{}"/><CResourceData xs.n="value" xs.ref="{}"/></entry>"#,
@@ -3311,22 +3388,36 @@ fn read_xml(text: &str) -> Result<Value, String> {
     let mut guide_resource_ids = HashSet::new();
     let mut resources = Vec::new();
     let mut image_resources = Vec::new();
+    let mut guide_resources = Vec::new();
+    let mut sound_resources = Vec::new();
     for entry in list(&graph, resource_manager, "_resourceRefList", &mut budget)? {
         let resource = required(&graph, entry, "resourceRef")?;
         if resource.has_tag_name("CResource_Linked_GuideImages") {
             let id = guid(&graph, resource, &mut budget)?;
             if resource_ids.contains(&id) || image_resource_ids.contains(&id) || sound_resource_ids.contains(&id)
-                || !guide_resource_ids.insert(id) {
+                || !guide_resource_ids.insert(id.clone()) {
                 return Err("duplicate animation guide resource GUID".into());
             }
+            let mut entry = json!({"guid":id});
+            if root.attribute("soul2dAnimationVersion") == Some("1") {
+                entry["name"] = json!(string(&graph, resource, "name", &mut budget)?);
+                entry["sourceFile"] = json!(string(&graph, resource, "srcFile", &mut budget)?);
+            }
+            guide_resources.push(entry);
             continue;
         }
         if resource.has_tag_name("CResource_Linked_Sound") {
             let id = guid(&graph, resource, &mut budget)?;
             if resource_ids.contains(&id) || image_resource_ids.contains(&id) || guide_resource_ids.contains(&id)
-                || !sound_resource_ids.insert(id) {
+                || !sound_resource_ids.insert(id.clone()) {
                 return Err("duplicate animation sound resource GUID".into());
             }
+            let mut entry = json!({"guid":id});
+            if root.attribute("soul2dAnimationVersion") == Some("1") {
+                entry["name"] = json!(string(&graph, resource, "name", &mut budget)?);
+                entry["sourceFile"] = json!(string(&graph, resource, "srcFile", &mut budget)?);
+            }
+            sound_resources.push(entry);
             continue;
         }
         if resource.has_tag_name("CResource_Linked_Image") {
@@ -3413,7 +3504,12 @@ fn read_xml(text: &str) -> Result<Value, String> {
                     "resourceGuid":budget.text(resource)?,"start":integer(&graph, track, "start")?,
                     "internalOffset":integer(&graph, track, "internalOffset")?,"duration":integer(&graph, track, "duration")?});
                 match read_sound_fixed_volume(text, &graph, scene, track, &entry, &mut budget) {
-                    Ok(storage) => entry["fixedVolumeDb"] = json!(storage.value.0),
+                    Ok(storage) => {
+                        entry["fixedVolumeDb"] = json!(storage.value.0);
+                        if root.attribute("soul2dAnimationVersion") == Some("1") {
+                            channels::read_volume(track, &mut entry, &mut budget)?;
+                        }
+                    }
                     Err(error) if budget.exhausted() => return Err(error),
                     Err(_) => {}
                 }
@@ -3552,11 +3648,16 @@ fn read_xml(text: &str) -> Result<Value, String> {
         }
         scenes.push(entry);
     }
-    Ok(json!({
+    let mut result = json!({
         "format": "live2d.animation.source.v1", "fileFormatVersion": version,
         "name": string(&graph, animation, "name", &mut budget)?,
-        "resources": resources, "imageResources": image_resources, "scenes": scenes,
-    }))
+        "resources": resources, "imageResources": image_resources,
+        "guideResources": guide_resources, "soundResources": sound_resources, "scenes": scenes,
+    });
+    if root.attribute("soul2dAnimationVersion") == Some("1") {
+        result["soul2dAnimationVersion"] = json!(1);
+    }
+    Ok(result)
 }
 
 fn required<'d, 'i>(
@@ -3612,13 +3713,6 @@ fn control(graph: &Graph<'_, '_>, node: Node<'_, '_>) -> Result<Value, String> {
     )
 }
 
-const VISUAL_SCALAR_CHANNELS: [(&str, &str); 6] = [
-    ("scalex", "attrScaleX"), ("scaley", "attrScaleY"), ("rotate", "attrRotate"),
-    ("shear", "attrShear"), ("opacity", "attrOpacity"), ("artPathWidth", "attrArtPathWidth"),
-];
-
-const VISUAL_POINT_CHANNELS: [(&str, &str); 2] = [("xy", "attrXY"), ("anchor", "attrAnchorXY")];
-
 fn visual_point_channels(graph: &Graph<'_, '_>, track: Node<'_, '_>, budget: &mut Budget) -> Result<Vec<Value>, String> {
     let attributes: Result<Vec<Node<'_, '_>>, String> = (|| {
         let effect = required(graph, track, "visualEffect")?;
@@ -3631,7 +3725,7 @@ fn visual_point_channels(graph: &Graph<'_, '_>, track: Node<'_, '_>, budget: &mu
         Err(_) => return Ok(Vec::new()),
     };
     let mut channels = Vec::new();
-    for (id, _) in VISUAL_POINT_CHANNELS {
+    for id in linked::point_channels().map(|channel| channel.id) {
         let channel = (|| -> Result<Value, String> {
             let mut found = Vec::new();
             for &attribute in &attributes {
@@ -3694,7 +3788,7 @@ fn visual_scalar_curves<'d, 'i>(
         Err(_) => return Ok(Vec::new()),
     };
     let mut curves = Vec::new();
-    for (id, _) in VISUAL_SCALAR_CHANNELS {
+    for id in linked::scalar_channels().map(|channel| channel.id) {
         let curve = (|| -> Result<Value, String> {
             let mut found = Vec::new();
             for &attribute in &attributes {
@@ -5644,11 +5738,14 @@ fn sound_volume_changes(
     let value = SoundVolumeDb::parse(finite(new.get("fixedVolumeDb").ok_or("Sound fixed volume is unsupported")?)?)?;
     let mut metadata = old.clone();
     metadata["fixedVolumeDb"] = new["fixedVolumeDb"].clone();
-    if metadata != *new { return Err("Sound edits only support fixed volume".into()); }
+    channels::project_volume(new, &mut metadata);
+    if metadata != *new { return Err("Sound edits only support volume".into()); }
     let sources = required(graph, scene, "trackSourceSet")?;
     let track = select_guid(graph, list(graph, sources, "_sources", budget)?, &old["guid"])?;
     let storage = sound_fixed_volume(text, graph, scene, track, old, budget)?;
     if storage.value.0 != old_value.0 { return Err("Sound fixed volume differs from source".into()); }
+    channels::volume_patch(text, track, old, new, patches)?;
+    if old_value.0 == value.0 { return Ok(()); }
     for field in storage.fields {
         patches.push(native_scalar_patch(text, field, field.parent().unwrap(),
             NativeScalar::Double(old_value.0), NativeScalar::Double(value.0))?);
@@ -5784,13 +5881,8 @@ fn guide_track_storage(graph: &Graph<'_, '_>, track: Node<'_, '_>, shared: Node<
     }
     let visual_members: Vec<_> = lists[0].children().filter(Node::is_element).collect();
     let mut attributes = Vec::new();
-    for (id, name, kind) in [
-        ("xy", "attrXY", "CMvAttrPt"), ("scalex", "attrScaleX", "CMvAttrF"),
-        ("scaley", "attrScaleY", "CMvAttrF"), ("rotate", "attrRotate", "CMvAttrF"),
-        ("shear", "attrShear", "CMvAttrF"), ("anchor", "attrAnchorXY", "CMvAttrPt"),
-        ("opacity", "attrOpacity", "CMvAttrF"), ("artPathWidth", "attrArtPathWidth", "CMvAttrF"),
-        ("frameStep", "attrFrameStep", "CMvAttrI"),
-    ] {
+    for channel in linked::VISUAL {
+        let (id, name, kind) = (channel.id, channel.name, channel.tag());
         let named = raw_inherited_field(visual, name)?;
         let attribute = graph.resolve(named)?;
         let identity = required(graph, attribute, "id")?;
@@ -7308,8 +7400,8 @@ mod tests {
         let initial = read(&container).unwrap();
         let request = json!({"sceneGuid":"scene-guid","trackGuid":"image-track-guid","name":"Copy & image"});
         let (model, copy) = duplicate_track(&initial, &request, &[], "image-copy").unwrap();
-        let bytes = rewrite_with_copies(&container, &initial, &model, &[copy.clone()]).unwrap();
-        assert_eq!(rewrite_with_copies(&container, &initial, &model, &[copy.clone()]).unwrap(), bytes);
+        let bytes = rewrite_with_linked_tracks(&container, &initial, &model, &[copy.clone()]).unwrap();
+        assert_eq!(rewrite_with_linked_tracks(&container, &initial, &model, &[copy.clone()]).unwrap(), bytes);
         assert_eq!(read(&CaffDocument::parse(&bytes).unwrap()).unwrap(), model);
         let copied_xml = String::from_utf8(CaffDocument::parse(&bytes).unwrap().main_xml()).unwrap();
         assert!(copied_xml.contains(r#"<s xs.n="name" xs.idx="2" future="opaque">Copy &amp; image</s>"#));
@@ -7322,7 +7414,7 @@ mod tests {
             &json!({"sceneGuid":"scene-guid","trackGuid":"image-copy","name":"Second"}), &[copy.clone()], "image-copy-2").unwrap();
         twice["scenes"][0]["imageTracks"].as_array_mut().unwrap().remove(0);
         twice["scenes"][0]["imageTracks"].as_array_mut().unwrap().remove(0);
-        let bytes = rewrite_with_copies(&container, &initial, &twice, &[copy, second]).unwrap();
+        let bytes = rewrite_with_linked_tracks(&container, &initial, &twice, &[copy, second]).unwrap();
         assert_eq!(read(&CaffDocument::parse(&bytes).unwrap()).unwrap(), twice);
     }
 
@@ -7336,7 +7428,7 @@ mod tests {
         assert!(duplicate_track(&initial, &request, &[], "image-track-guid").is_err());
         let (candidate, copy) = duplicate_track(&initial, &request, &[], "copy").unwrap();
         assert!(duplicate_track(&initial, &request, &[copy.clone()], "copy").is_err());
-        let bytes = rewrite_with_copies(&container, &initial, &candidate, &[copy.clone()]).unwrap();
+        let bytes = rewrite_with_linked_tracks(&container, &initial, &candidate, &[copy.clone()]).unwrap();
         let saved = CaffDocument::parse(&bytes).unwrap();
         let text = String::from_utf8(saved.main_xml()).unwrap();
         let parsed = xml_document(&text).unwrap();
@@ -7344,15 +7436,15 @@ mod tests {
         assert_eq!(ids.len(), ids.iter().copied().collect::<HashSet<_>>().len());
         assert!(text.contains(r#"<Opaque xs.id="soul2d-linked-copy-0"/>"#));
         let mut wrong_family = copy.clone();
-        wrong_family.family = CopyFamily::Guide;
-        assert!(rewrite_with_copies(&container, &initial, &candidate, &[wrong_family]).is_err());
+        wrong_family.family = LinkedFamily::Guide;
+        assert!(rewrite_with_linked_tracks(&container, &initial, &candidate, &[wrong_family]).is_err());
         let mut wrong_family = copy.clone();
-        wrong_family.family = CopyFamily::Sound;
-        assert!(rewrite_with_copies(&container, &initial, &candidate, &[wrong_family]).is_err());
+        wrong_family.family = LinkedFamily::Sound;
+        assert!(rewrite_with_linked_tracks(&container, &initial, &candidate, &[wrong_family]).is_err());
         let mut moved = candidate.clone();
         moved["scenes"][0]["imageTracks"].as_array_mut().unwrap().pop();
         moved["scenes"][1]["imageTracks"].as_array_mut().unwrap().push(copy.track.clone());
-        assert!(rewrite_with_copies(&container, &initial, &moved, &[copy]).is_err());
+        assert!(rewrite_with_linked_tracks(&container, &initial, &moved, &[copy]).is_err());
     }
 
     #[test]
@@ -7382,7 +7474,7 @@ mod tests {
             let initial = read(&container).unwrap();
             let (candidate, copy) = duplicate_track(&initial,
                 &json!({"sceneGuid":"scene-guid","trackGuid":"image-track-guid","name":"Copy"}), &[], "copy").unwrap();
-            assert!(rewrite_with_copies(&container, &initial, &candidate, &[copy]).is_err());
+            assert!(rewrite_with_linked_tracks(&container, &initial, &candidate, &[copy]).is_err());
         }
     }
     use super::*;
@@ -7643,7 +7735,7 @@ mod tests {
             &json!({"name":"New & scene","fps":30,"durationFrames":120}),
             "scene&new",
         ).unwrap();
-        let mut candidate = add_track(
+        let (mut candidate, _) = add_track(
             &candidate,
             &json!({"sceneGuid":"scene&new","resourceGuid":"res-guid","name":"New & track"}),
             "track&new",
@@ -7674,7 +7766,7 @@ mod tests {
         let candidate = add_scene(
             &initial, &json!({"name":"New","fps":30,"durationFrames":120}), "new-scene",
         ).unwrap();
-        let mut candidate = add_track(
+        let (mut candidate, _) = add_track(
             &candidate,
             &json!({"sceneGuid":"new-scene","resourceGuid":"res-guid","name":"New"}),
             "new-track",
@@ -7708,7 +7800,7 @@ mod tests {
         let candidate = delete_track(
             &initial, &json!({"sceneGuid":"scene-guid","trackGuid":"track-guid"}),
         ).unwrap();
-        let mut candidate = add_track(
+        let (mut candidate, _) = add_track(
             &candidate,
             &json!({"sceneGuid":"scene-guid","resourceGuid":"res-guid","name":"New"}),
             "new-track",
@@ -7730,7 +7822,7 @@ mod tests {
         let container = crate::authoring_edit::tests::test_container(
             include_str!("../tests/fixtures/can3-curve-editor.xml"));
         let initial = read(&container).unwrap();
-        let candidate = add_track(
+        let (candidate, _) = add_track(
             &initial,
             &json!({"sceneGuid":"scene-guid","resourceGuid":"res-guid","name":"New"}),
             "new-track",
@@ -8025,7 +8117,7 @@ mod tests {
             read_xml(xml).unwrap(),
             json!({
                 "format": "live2d.animation.source.v1", "fileFormatVersion": 401000004,
-                "name": "Empty", "resources": [], "imageResources": [], "scenes": [],
+                "name": "Empty", "resources": [], "imageResources": [], "soundResources": [], "guideResources": [], "scenes": [],
             })
         );
     }

@@ -24,6 +24,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("animation_advance", &[
         "Animation controls",
     ]),
+    ("animation_audio_add", &[
+        "Timeline > Media tracks > Add WAV",
+    ]),
+    ("animation_audio_delete", &[
+        "Timeline > Media tracks > Delete media track",
+    ]),
+    ("animation_audio_set", &[
+        "Timeline > Media tracks > Set fixed volume / Set volume key / Delete media key / Mute sound / Start here",
+    ]),
     ("animation_bookmark_set", &[
         "Timeline",
     ]),
@@ -45,8 +54,17 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("animation_freeze_set", &[
         "Timeline",
     ]),
+    ("animation_image_add", &[
+        "Timeline > Media tracks > Add image / Add guide",
+    ]),
+    ("animation_image_delete", &[
+        "Timeline > Media tracks > Delete media track",
+    ]),
     ("animation_image_sequence", &[
         "Timeline, images and physics",
+    ]),
+    ("animation_image_set", &[
+        "Timeline > Media tracks > Set image key / Delete media key / Delete image channel",
     ]),
     ("animation_image_time", &[
         "Timeline, images and physics",
@@ -77,6 +95,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("animation_reset", &[
         "Animation controls",
+    ]),
+    ("animation_sample", &[
+        "Timeline > Media tracks",
     ]),
     ("animation_seek", &[
         "Animation controls",
@@ -349,6 +370,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_bindings", &[
         "Live2D runtime panels",
     ]),
+    ("live2d_animation_channel_add", &[
+        "CAN3 Outline > track > Add image channel / Add volume channel",
+    ]),
+    ("live2d_animation_channel_delete", &[
+        "CAN3 Outline > track > Delete channel > Confirm curve deletion",
+    ]),
+    ("live2d_animation_create", &[
+        "Create linked animation",
+    ]),
     ("live2d_animation_curve_add", &[
         "CAN3 Outline > New CAN3 curve > Parameter > target > Add CAN3 curve",
         "CAN3 Outline > New CAN3 curve > PartOpacity > target > Add CAN3 curve",
@@ -361,8 +391,14 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_curve_type_set", &[
         "CAN3 Outline > scene > track > curve > Edit segment type > Apply",
     ]),
+    ("live2d_animation_guide_resource_add", &[
+        "CAN3 Outline > Link files > Link Guide",
+    ]),
     ("live2d_animation_handle_set", &[
         "CAN3 Outline > scene > track > curve > Edit previous/next handle > Apply",
+    ]),
+    ("live2d_animation_image_resource_add", &[
+        "CAN3 Outline > Link files > Link Image",
     ]),
     ("live2d_animation_key_add", &[
         "CAN3 Outline > scene > track > curve > New key > Add CAN3 key",
@@ -374,8 +410,21 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_key_set", &[
         "CAN3 Outline > scene > track > curve > Edit anchor > Apply",
     ]),
+    ("live2d_animation_point_add", &[
+        "CAN3 Outline > Image / Guide > New point > Add CAN3 key",
+    ]),
+    ("live2d_animation_point_delete", &[
+        "CAN3 Outline > Image / Guide > Delete point",
+    ]),
+    ("live2d_animation_point_set", &[
+        "CAN3 Outline > Image / Guide > Edit point > Apply point",
+    ]),
     ("live2d_animation_resource_add", &[
+        "CAN3 Outline > Link files > Link Model",
         "Live2D panels",
+    ]),
+    ("live2d_animation_sample", &[
+        "CAN3 Outline > Linked preview > Play preview / Scene frame",
     ]),
     ("live2d_animation_scene_add", &[
         "CAN3 Outline > New CAN3 scene > Add CAN3 scene",
@@ -384,6 +433,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_scene_delete", &[
         "CAN3 Outline > scene > Delete scene > Confirm scene deletion",
         "Live2D panels",
+    ]),
+    ("live2d_animation_sound_resource_add", &[
+        "CAN3 Outline > Link files > Link Sound",
     ]),
     ("live2d_animation_sound_volume_set", &[
         "CAN3 Outline > scene > Sound > Edit fixed volume > Apply",
@@ -397,6 +449,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "CAN3 Outline > scene > Image row > Delete image track > Confirm track deletion",
         "CAN3 Outline > scene > track > Delete track > Confirm track deletion",
         "Live2D panels",
+    ]),
+    ("live2d_animation_track_duplicate", &[
+        "CAN3 Outline > scene > track > Duplicate track",
     ]),
     ("live2d_artpath_point_add", &[
         "Live2D panels",

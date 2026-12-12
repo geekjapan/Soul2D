@@ -511,7 +511,7 @@ impl Session {
                 if path.contains('%') {
                     return Err(format!("audio file {audio} must not contain '%'"));
                 }
-                Some(vec![AudioInput { path, delay_ms: 0 }])
+                Some(vec![AudioInput { path, delay_ms: 0, volume: None }])
             }
             Some(_) => return Err("audio must be a string".into()),
         };

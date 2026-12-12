@@ -75,6 +75,123 @@ fn rejected(session: &mut Session, value: Value) -> String {
 }
 
 #[test]
+fn audio_levels_follow_track_time_across_history_and_reopen() {
+    let dir = temp_dir("automation");
+    let voice = wav(&dir, "voice.wav", b"RIFF");
+    let mut s = session();
+    one_undo_step(&mut s, json!({"op":"animation.audio.add", "name":"Idle", "path":voice, "frame":5, "volumeDb":-6}));
+    let sample = |s: &mut Session, frame: f64| {
+        let before = s.snapshot();
+        let response = request(s, json!({"op":"animation.sample","name":"Idle","frame":frame}));
+        assert_eq!(s.snapshot(), before);
+        result(&response)["audio"][0].clone()
+    };
+    assert_eq!(sample(&mut s, 4.9)["active"], false);
+    assert_eq!(sample(&mut s, 5.0)["volumeDb"], -6.0);
+    let set = |change: Value| {
+        let mut edit = json!({"op":"animation.audio.set","name":"Idle","index":0});
+        edit.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        edit
+    };
+    for (frame, value, kind) in [(20, -3, "LINEAR"), (0, -30, "LINEAR"), (10, -10, "STEP")] {
+        one_undo_step(&mut s, set(json!({"volumeKey":{"frame":frame,"value":value,"type":kind}})));
+    }
+    for (frame, db) in [(5.0,-30.0), (10.25,-19.5), (15.0,-10.0), (24.99,-10.0), (25.0,-3.0)] {
+        let level = sample(&mut s, frame);
+        assert_eq!(level["active"], true);
+        assert_eq!(level["localFrame"], frame - 5.0);
+        assert_eq!(level["volumeDb"], db);
+    }
+    let old = s.snapshot();
+    result(&request(&mut s, set(json!({"volumeKey":{"frame":10,"value":-10,"type":"STEP"}}))));
+    assert_eq!(s.snapshot(), old);
+    for bad in [
+        json!({"volumeKey":{"frame":10,"value":7}}),
+        json!({"volumeKey":{"frame":55,"value":0}}),
+        json!({"volumeKey":{"frame":10,"value":-48.01}}),
+        json!({"volumeKey":{"frame":1.5,"value":0}}),
+        json!({"volumeKey":{"frame":0,"value":0,"type":"UNKNOWN"}}),
+        json!({"volumeKey":{"frame":0,"value":0,"type":"LINEAR","unknown":1}}),
+        json!({"volumeKey":{"frame":0,"value":0},"deleteVolumeKey":0}),
+        json!({"deleteVolumeKey":1}),
+        json!({"volumeDb":"nan"}),
+        json!({"volumeDb":6.01}),
+        json!({"expectedRevision":0,"volumeDb":0}),
+    ] { rejected(&mut s, set(bad)); }
+    one_undo_step(&mut s, set(json!({"frame":8,"mute":true})));
+    assert_eq!(sample(&mut s, 15.0)["active"], false);
+    one_undo_step(&mut s, set(json!({"mute":false,"volumeKey":{"frame":10,"value":-20}})));
+    assert_eq!(sample(&mut s, 13.0)["volumeDb"], -25.0);
+    let saved = dir.join("sound.inx");
+    let model = s.snapshot()["model"].clone();
+    result(&request(&mut s, json!({"op":"save","path":saved})));
+    fs::remove_file(&voice).unwrap();
+    result(&request(&mut s, json!({"op":"open","path":saved})));
+    assert_eq!(s.snapshot()["model"], model);
+    assert_eq!(sample(&mut s, 13.0)["volumeDb"], -25.0);
+    for frame in [0, 10, 20] {
+        one_undo_step(&mut s, set(json!({"deleteVolumeKey":frame})));
+    }
+    assert!(tracks(&s)[0].get("volumeKeys").is_none());
+    assert_eq!(sample(&mut s, 13.0)["volumeDb"], -6.0);
+    one_undo_step(&mut s, set(json!({"volumeDb":0})));
+    assert_eq!(tracks(&s), json!([{"path":voice,"frame":8}]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs ffmpeg"]
+fn real_ffmpeg_applies_local_volume_to_each_sample_before_delay_and_mix() {
+    use soul2d_core::export::{ffmpeg_command, EncoderSettings};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let dir = temp_dir("volume-encode");
+    let tone = dir.join("stereo.wav");
+    let ffmpeg = std::env::var("SOUL2D_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let made = Command::new(&ffmpeg)
+        .args(["-nostdin", "-v", "error", "-f", "lavfi", "-i", "aevalsrc=0.25|-0.25:d=1:s=8000"])
+        .arg(&tone).status().unwrap();
+    assert!(made.success());
+    let mut s = session();
+    result(&request(&mut s, json!({"op":"animation.audio.add","name":"Idle","path":tone,"frame":6})));
+    for (frame, value, kind) in [(0,-20,"LINEAR"), (12,0,"STEP"), (30,-10,"LINEAR")] {
+        result(&request(&mut s, json!({"op":"animation.audio.set","name":"Idle","index":0,
+            "volumeKey":{"frame":frame,"value":value,"type":kind}})));
+    }
+    let plan = FramePlan { fps:60, poses:(0..60).map(|f| Some(f as f32)).collect() };
+    for mix in [false, true] {
+        if mix {
+            result(&request(&mut s, json!({"op":"animation.audio.add","name":"Idle","path":tone,"volumeDb":-20})));
+        }
+        let file = dir.join(format!("mix-{mix}.mkv")).to_string_lossy().into_owned();
+        let (audio, skipped) = clip_audio(&s.snapshot()["model"], "Idle", &plan, "ffv1", &file);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(audio.len(), if mix { 2 } else { 1 });
+        let cmd = ffmpeg_command(&EncoderSettings {
+            codec:"ffv1".into(), framerate:60, file:file.clone(), frames:60, width:8, height:8,
+            transparency:false, ffmpeg_options:"-threads 1 -c:a pcm_s16le".into(), audio,
+        }).unwrap();
+        let mut encoder = Command::new(&ffmpeg).args(cmd.args).stdin(Stdio::piped()).spawn().unwrap();
+        encoder.stdin.take().unwrap().write_all(&[0; 8*8*4*60]).unwrap();
+        assert!(encoder.wait().unwrap().success());
+        let out = Command::new(&ffmpeg)
+            .args(["-nostdin","-v","error","-i",&file,"-map","0:a","-f","s16le","-"])
+            .output().unwrap();
+        assert!(out.status.success());
+        for (sample, gain) in [(400,0.0), (800,0.1), (1600,10f64.powf(-0.5)), (3200,1.0), (5600,10f64.powf(-0.5))] {
+            let expected = (gain + if mix { 0.1 } else { 0.0 }) * 8192.0;
+            for (channel, sign) in [(0,1.0),(1,-1.0)] {
+                let start = sample * 4 + channel * 2;
+                let actual = i16::from_le_bytes(out.stdout[start..start+2].try_into().unwrap());
+                assert!((f64::from(actual) - expected * sign).abs() < 3.0,
+                    "mix {mix} at {sample}, channel {channel}, got {actual}, expected {}", expected * sign);
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn tracks_are_added_moved_muted_and_deleted_in_one_undo_step_each() {
     let dir = temp_dir("edit");
     let voice = wav(&dir, "voice.wav", b"RIFF");
@@ -135,7 +252,7 @@ fn bad_files_and_requests_are_refused_and_change_nothing() {
         request.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
         request
     };
-    assert_eq!(rejected(&mut s, set(json!({"index": 0}))), "animation.audio.set requires frame, mute or group");
+    assert_eq!(rejected(&mut s, set(json!({"index": 0}))), "animation.audio.set requires frame, mute, group, volumeDb, volumeKey or deleteVolumeKey");
     assert_eq!(rejected(&mut s, set(json!({"index": 0, "group": 3}))), "group must be a string or null");
     assert_eq!(rejected(&mut s, set(json!({"index": 0, "mute": "yes"}))), "mute must be a boolean");
     assert_eq!(rejected(&mut s, set(json!({"index": 0, "frame": -1}))), "frame must be between 0 and 59");
@@ -172,7 +289,7 @@ fn a_video_takes_the_tracks_that_play_where_their_frames_first_show() {
     let (inputs, _) = clip_audio(&model, "Idle", &plan(1000, 1.0 / 60.0, (-1, -1), 1, None), "auto", "/x/clip.mp4");
     assert_eq!(
         inputs,
-        [AudioInput { path: voice.clone(), delay_ms: 10_000 }, AudioInput { path: music.clone(), delay_ms: 100 }],
+        [AudioInput { path: voice.clone(), delay_ms: 10_000, volume: None }, AudioInput { path: music.clone(), delay_ms: 100, volume: None }],
         "frame f of a 60 fps clip is f / 60 s in; the muted track is left out"
     );
     // 0.016 s a frame is exported at the rounded 62 fps, image k showing frame k: frame 600 is 9.677 s in, not 9.6.
@@ -184,7 +301,7 @@ fn a_video_takes_the_tracks_that_play_where_their_frames_first_show() {
     // Two loops up to a lead-out at frame 300 end the video there, so frame 600 never shows.
     let lead_out = plan(1000, 1.0 / 60.0, (-1, 300), 2, None);
     let (inputs, left_out) = clip_audio(&model, "Idle", &lead_out, "auto", "/x/a.mp4");
-    assert_eq!(inputs, [AudioInput { path: music.clone(), delay_ms: 100 }]);
+    assert_eq!(inputs, [AudioInput { path: music.clone(), delay_ms: 100, volume: None }]);
     assert_eq!(left_out, [format!("audio file {voice} never shows in the video")]);
 
     // A container without sound takes no tracks.
@@ -205,7 +322,7 @@ fn a_video_takes_the_tracks_that_play_where_their_frames_first_show() {
     roundabout["animations"]["Idle"]["audio"] = json!([{"path": dotted, "frame": 0}]);
     let one = plan(1000, 1.0 / 60.0, (-1, -1), 1, None);
     let (inputs, _) = clip_audio(&roundabout, "Idle", &one, "auto", "/x/a.mp4");
-    assert_eq!(inputs, [AudioInput { path: voice.clone(), delay_ms: 0 }]);
+    assert_eq!(inputs, [AudioInput { path: voice.clone(), delay_ms: 0, volume: None }]);
     // A relative name would resolve against this process's folder, not the document's.
     roundabout["animations"]["Idle"]["audio"] = json!([{"path": "voice.wav", "frame": 0}]);
     let (inputs, left_out) = clip_audio(&roundabout, "Idle", &one, "auto", "/x/a.mp4");
