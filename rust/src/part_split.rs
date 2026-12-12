@@ -808,6 +808,20 @@ fn new_budget(source: &Source) -> WorkBudget {
     WorkBudget::new(source.len() as u64 * WORK_PER_PIXEL)
 }
 
+/// Check a proposed order before mutating the draft. The last region partition can only be
+/// reused across contiguous steps, so even a permutation can change the cost of evaluation.
+fn checked_draft(source: &Source, parts: &[PartSpec]) -> Result<Value, String> {
+    validate(parts, source.width, source.height)?;
+    let mut budget = new_budget(source);
+    let masks = evaluate_all(source, parts, &mut budget)?;
+    check_textures(source, parts, &masks, &mut budget)?;
+    let stats = statistics(source, parts, &masks, &mut budget)?;
+    // Texture checks and statistics already cover five visits per Part plus any hidden fill.
+    // A full overlay also needs a pass for the background.
+    charge(&mut budget, source.len() as u64)?;
+    Ok(stats)
+}
+
 /// The mask of every part, in plan order. `parts` must have passed [`validate`].
 fn evaluate_all(source: &Source, parts: &[PartSpec], budget: &mut WorkBudget) -> Result<Vec<Vec<u8>>, String> {
     if parts.len() as u64 * source.len() as u64 > MAX_MASK_BYTES {
@@ -1440,12 +1454,7 @@ impl Session {
                 at
             }
         };
-        validate(&parts, source.width, source.height)?;
-        let mut budget = new_budget(source);
-        let masks = evaluate_all(source, &parts, &mut budget)?;
-        // Refuse a draft that apply could not render, while it is still being shaped.
-        check_textures(source, &parts, &masks, &mut budget)?;
-        let mut stats = statistics(source, &parts, &masks, &mut budget)?;
+        let mut stats = checked_draft(source, &parts)?;
         let result = json!({
             "part": stats["parts"][at].clone(),
             "index": at,
@@ -1476,7 +1485,7 @@ impl Session {
 
     /// `split.part.order`: the draw order, back to front, as a permutation of the part names.
     pub(crate) fn op_split_part_order(&mut self, request: &Value) -> Result<Value, String> {
-        self.part_split.source()?;
+        let source = self.part_split.source()?;
         let names: Vec<&str> = request
             .get("names")
             .and_then(Value::as_array)
@@ -1496,6 +1505,7 @@ impl Session {
         if ordered.len() != parts.len() {
             return Err(format!("names must list all {} parts", parts.len()));
         }
+        checked_draft(source, &ordered)?;
         self.part_split.parts = ordered;
         self.part_split.touch();
         Ok(json!({"order": names, "revision": self.part_split.revision}))
@@ -2088,6 +2098,34 @@ mod tests {
         let error = evaluate_all(&source, &parts, &mut new_budget(&source)).unwrap_err();
         assert!(error.contains("split work limit"), "{error}");
         assert!(evaluate_all(&source, &parts[..4], &mut new_budget(&source)).is_ok());
+    }
+
+    #[test]
+    fn an_over_budget_region_reorder_leaves_the_previous_draft_readable() {
+        let mut session = Session::new();
+        session.set_local_illustration_provider(true);
+        let mut source = picture();
+        source.rgba.fill(255);
+        source.crc32 = crc32fast::hash(&source.rgba);
+        session.part_split.source = Some(source);
+        let mut seeds: Vec<_> = (0..16).map(|i| vec![[i % 12, i / 12]]).collect();
+        for i in 0..16 {
+            if i == 8 {
+                seeds.swap(8, 9);
+            }
+            let label = if i == 8 { 9 } else if i == 9 { 8 } else { i };
+            session.op_split_part_set(&json!({"name":i.to_string(), "expectedRevision":session.revision,
+                "draftRevision":session.part_split.revision,
+                "steps":[{"op":"regionV1","seeds":seeds,"label":label}]})).unwrap();
+        }
+        let revision = session.part_split.revision;
+        let before = session.op_split_plan(&json!({})).unwrap();
+        let order: Vec<_> = (0..8).flat_map(|i| [i.to_string(), (i + 8).to_string()]).collect();
+        let error = session.op_split_part_order(&json!({"names":order})).unwrap_err();
+        assert!(error.contains("split work limit"), "{error}");
+        assert_eq!(session.part_split.revision, revision);
+        assert_eq!(session.op_split_plan(&json!({})).unwrap(), before);
+        assert!(session.op_split_overlay(&json!({})).is_ok());
     }
 
     #[test]

@@ -344,6 +344,39 @@ fn a_one_pixel_wide_layer_survives_inx_storage_and_hits_only_the_authored_pixels
 }
 
 #[test]
+fn grid_automesh_preserves_thin_psd_layers_through_inx_storage() {
+    let bytes = psd(8, 8, &[
+        solid("Vertical", [1, 1, 4, 3], RED),
+        solid("Horizontal", [5, 4, 7, 7], BLUE),
+    ]);
+    let imported = import_psd(&bytes, &options(1), &Limits::default()).unwrap();
+    let path = std::env::temp_dir().join(format!("soul2d-thin-{}.psd", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let mut session = Session::new();
+    let opened = session.handle_request(&json!({"op": "import.psd", "path": path}));
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(opened["succeeded"], true, "{opened}");
+    for name in ["Vertical", "Horizontal"] {
+        let id = id_of(child(&opened["result"]["model"]["nodes"], name));
+        let response = session.handle_request(&json!({
+            "op": "automesh.generate", "id": id, "algorithm": "grid", "x_segments": 6, "y_segments": 6
+        }));
+        assert_eq!(response["result"]["changed"], true, "{response}");
+    }
+    let pixels = render_model("thin-grid", &session.snapshot()["model"], &imported.textures, 8, json!({}));
+    for y in 0..8 {
+        for x in 0..8 {
+            let expected = match (x, y) {
+                (1..=2, 1..=3) => RED,
+                (4..=6, 5..=6) => BLUE,
+                _ => NONE,
+            };
+            assert_eq!(at(&pixels, x, y), expected, "pixel ({x}, {y})");
+        }
+    }
+}
+
+#[test]
 fn positions_follow_layer_centres_and_centralized_groups() {
     let imported = import_nested(&options(10));
     let root = &imported.model["nodes"];
@@ -446,6 +479,40 @@ fn zero_area_layers_make_no_part_but_keep_their_position() {
     assert_eq!(child(root, "Above")["zsort"], 1.0);
     assert_eq!(child(root, "Below")["zsort"], 3.0);
     assert_eq!(imported.textures.len(), 2);
+}
+
+#[test]
+fn psd_without_editable_pixels_cannot_replace_the_session() {
+    let mut session = Session::new();
+    let edit = session.handle_request(&json!({"op": "node.create", "className": "Node", "name": "Keep"}));
+    assert_eq!(edit["succeeded"], true, "{edit}");
+    let before = session.snapshot();
+    assert_eq!(before["canUndo"], true);
+    let path = std::env::temp_dir().join(format!("soul2d-no-pixels-{}.psd", std::process::id()));
+    let mut irrelevant = solid("Adjustment", [0, 0, 1, 1], RED);
+    irrelevant.flags = 0x18;
+    let mut no_channels = l("No channels");
+    no_channels.rect = [0, 0, 1, 1];
+    for bytes in [
+        psd_with_section(1, 1, &be32(0)),
+        psd(1, 1, &[l("Empty")]),
+        psd(1, 1, &[marker("</Layer group>", 3, 0, 255), marker("Folder", 1, 0, 255)]),
+        psd(1, 1, &[irrelevant]),
+        psd(1, 1, &[no_channels]),
+    ] {
+        std::fs::write(&path, &bytes).unwrap();
+        let response = session.handle_request(&json!({"op": "import.psd", "path": path}));
+        assert_eq!(response["succeeded"], false, "{response}");
+        assert!(response["message"].as_str().unwrap().contains("no layer with pixels"), "{response}");
+        assert_eq!(session.snapshot(), before);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+    std::fs::remove_file(path).unwrap();
+    let mut hidden = solid("Hidden", [0, 0, 1, 1], RED);
+    hidden.flags = 2;
+    let imported = import_psd(&psd(1, 1, &[hidden]), &options(1), &Limits::default()).unwrap();
+    assert_eq!(child(&imported.model["nodes"], "Hidden")["enabled"], false);
+    assert_eq!(imported.textures.len(), 1);
 }
 
 #[test]

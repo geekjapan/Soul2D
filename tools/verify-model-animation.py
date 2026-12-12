@@ -100,7 +100,10 @@ def measure(args, output):
         assert report["animations"]["resourceGuid"] == attach["resourceGuid"]
         assert report["animations"]["keyframes"] == 51
         assert report["animations"]["skippedScenes"] == []
-        assert report["animations"]["notConverted"]["otherModelTracks"] == []
+        losses = report["animations"]["notConverted"]
+        assert losses["otherModelTracks"] == []
+        assert losses["unboundLegacyPartCurves"] == losses["unboundUnderscorePartCurves"] == []
+        assert losses["sceneSettings"] == [dict(sceneGuid=scene, sceneName="Turn", loop=False, tag=None)]
         assert report["animations"]["lanes"] == 3 and report["animations"]["partOpacityLanes"] == 1
         assert report["notConverted"]["physics"] and not report["notConverted"]["can3Animations"]
         if kind == "model3":

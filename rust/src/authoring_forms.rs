@@ -421,7 +421,8 @@ fn add_morph_delta(
 fn add_weighted_delta(current: f64, base: f64, target: f64, weight: f64) -> Result<f64, String> {
     let delta = target - base;
     let contribution = delta * weight;
-    let output = current + contribution;
+    // Subtracting a much larger base can erase the authored endpoint entirely.
+    let output = if weight == 1.0 && current == base { target } else { current + contribution };
     if delta.is_finite() && contribution.is_finite() && output.is_finite() {
         Ok(output)
     } else {

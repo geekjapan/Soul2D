@@ -1,7 +1,7 @@
 //! INP export (D `io/inpexport.d`, `ExportINPCommand`): a runtime puppet file from an editor model.
 //!
 //! Pure: model JSON and texture blobs in, file bytes out. The steps are D's `incINPExport`: strip the
-//! editor-only rig nodes, prune disabled nodes, flatten, pack every Part texture into atlases, rewrite UVs
+//! editor-only rig nodes, prune disabled nodes, flatten, pack eligible Part textures into atlases, rewrite UVs
 //! and texture slots, then write the same container an INX save uses (`TRNSRTS\0`, JSON, `TEX_SECT`,
 //! optional `EXT_SECT`). The file differs from an INX only by this processing and the extension.
 
@@ -178,7 +178,7 @@ pub struct InpExport {
     pub output_scale: f32,
     /// Nodes removed because they were disabled.
     pub pruned_nodes: usize,
-    /// Parts left on their original textures because they have no usable UV area.
+    /// Parts left on their original textures because they have no usable UV area or use a stroke brush.
     pub skipped_parts: Vec<u32>,
     /// Grid/Path/MeshGroup deformers whose own deform bindings D bakes into their children and this
     /// port leaves as authored.
@@ -230,6 +230,14 @@ pub fn export_inp_report(
             decoded[*slot] = Some(images.len() - 1);
         }
     }
+    // A stroke regenerates its UVs from the brush at every pose. Keep the full texture and
+    // generated mesh together, after checking the same decoding limits as other Parts.
+    candidates.retain(|part| {
+        if part.stroke {
+            skipped_parts.push(part.id);
+        }
+        !part.stroke
+    });
     let pins = crate::atlas::pins(model)?;
     let parts: Vec<AtlasPart> = candidates
         .iter()
@@ -247,7 +255,11 @@ pub fn export_inp_report(
         non_linear_scaling: options.non_linear_scaling,
     };
     let mut budget = WorkBudget::new(WORK_BUDGET);
-    let mut build = build_atlases(&parts, &settings, &mut budget)?;
+    let mut build = if parts.is_empty() {
+        crate::atlas::AtlasBuild { atlases: Vec::new(), parts: Vec::new(), output_scale: 1.0 }
+    } else {
+        build_atlases(&parts, &settings, &mut budget)?
+    };
     drop(parts);
 
     // Atlas textures follow the originals in the slot list; compaction renumbers them like
@@ -301,6 +313,7 @@ pub fn export_inp_report(
 
 struct Candidate {
     id: u32,
+    stroke: bool,
     /// Indices into the file's texture list: albedo, emissive, bump.
     slots: [Option<usize>; 3],
     uvs: Vec<[f32; 2]>,
@@ -397,6 +410,7 @@ fn candidate_of(
     }
     Ok(Some(Candidate {
         id,
+        stroke: node.get("soul2dStroke").is_some(),
         slots,
         uvs: mesh.uvs.iter().map(|uv| [uv[0] as f32, uv[1] as f32]).collect(),
         bounds: bounds.map(|value| value as f32),
@@ -467,11 +481,32 @@ fn remove_children(node: &mut Value, doomed: &dyn Fn(&Value) -> bool, removed: &
     }
 }
 
-/// D `incINPExportOptimizePrune`: a disabled node leaves with its subtree; the root stays. D iterates a
-/// slice it also mutates, so a disabled node right after a pruned sibling survives there; this removes
-/// every disabled node.
+/// A disabled Part may still supply the stencil for a visible Part. Keep the path to each
+/// required source, including any additional stencil dependencies within a Composite.
 fn prune_disabled(root: &mut Value, removed: &mut HashSet<u32>) {
-    remove_children(root, &|node| node.get("enabled").and_then(Value::as_bool) == Some(false), removed);
+    let mut nodes = HashMap::new();
+    let mut pending = vec![(&*root, None)];
+    while let Some((node, parent)) = pending.pop() {
+        let id = node["uuid"].as_u64();
+        if let Some(id) = id { nodes.insert(id, (node, parent)); }
+        pending.extend(node["children"].as_array().into_iter().flatten().map(|child| (child, id)));
+    }
+    let mut keep = HashSet::new();
+    let mut needed: Vec<_> = root["uuid"].as_u64().into_iter().collect();
+    while let Some(id) = needed.pop() {
+        if !keep.insert(id) { continue; }
+        let Some(&(node, parent)) = nodes.get(&id) else { continue };
+        needed.extend(parent);
+        needed.extend(node["children"].as_array().into_iter().flatten()
+            .filter(|child| child["enabled"] != false).filter_map(|child| child["uuid"].as_u64()));
+        if let Some(masks) = node["masks"].as_array() {
+            needed.extend(masks.iter().filter_map(|mask| mask["source"].as_u64()));
+        } else {
+            needed.extend(node["masked_by"].as_array().into_iter().flatten().filter_map(Value::as_u64));
+        }
+    }
+    remove_children(root, &|node| node["enabled"] == false && !node["uuid"].as_u64().is_some_and(|id| keep.contains(&id)),
+        removed);
 }
 
 /// D `incINPExportFlatten`: parameter groups dissolve into their children, animation lanes whose

@@ -25,6 +25,18 @@ use std::collections::BTreeMap;
 const MAX_FORMS: usize = 256;
 const MAX_OFFSETS: usize = crate::mesh_edit::MAX_VERTICES;
 
+/// A missing target stays readable as a broken form until the author removes its keys.
+/// Reusing its UUID for a different mesh of the same size would silently revive the motion.
+pub(crate) fn reserve_node_ids(model: &Value, ids: &mut std::collections::HashSet<u32>) {
+    for animation in model["animations"].as_object().into_iter().flat_map(|clips| clips.values()) {
+        for form in animation["forms"].as_array().into_iter().flatten() {
+            if let Some(id) = form["node"].as_u64().and_then(crate::valid_id) {
+                ids.insert(id);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Form {
     node: u32,

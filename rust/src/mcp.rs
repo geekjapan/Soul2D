@@ -4092,7 +4092,8 @@ flip-pair partners. The clipboard is used up.",
         tool("deformer_accept_recognition", "Generate fitted humanoid grids from human-reviewed assignments \
              [{node, name}] using choices from deformer_recognize. Omit unwanted meshes and correct mistakes before \
              applying. Optional rename updates the part names. Optional controls creates Face::Turn X and Hair::Sway \
-             for the available targets in the same undo step. Read the result at resource://soul2d/illustration/roles. \
+             for the available targets in the same undo step. Face turns need at least two divisions per axis. \
+             Fit inside the closest shared parent by default. Read the result at resource://soul2d/illustration/roles. \
              The editor's ACP client must leave acceptance to the person reviewing the proposal.",
             schema(&[("provider",json!({"enum":["local-v1"]})), ("expectedRevision",integer_schema()),
                 ("reviewed",json!({"type":"boolean","enum":[true]})),
@@ -4108,7 +4109,8 @@ flip-pair partners. The clipboard is used up.",
              generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that \
              role. Roles and nesting: Body > Arm L, Arm R, Leg L, Leg R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair \
              R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes \
-             GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with \
+             GridDeformer 'Warp <role>' under parent (default the closest shared parent) or its parent role. \
+             Generation refuses changes to inherited visibility, compositing groups or drawing order. Grids hold meshes with \
              their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the \
              larger extent, default 0.05, at least 1 unit) with divisions cells per axis (default 4). A role with no \
              mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], \
@@ -7847,6 +7849,20 @@ mod tests {
         assert!(tool["inputSchema"]["properties"]
             .get("deformations")
             .is_some());
+    }
+
+    #[test]
+    fn mesh_and_clipboard_edits_expose_and_check_optional_revisions() {
+        let available = tools();
+        let mut session = crate::Session::new();
+        let revision = session.snapshot()["revision"].as_u64().unwrap();
+        for name in ["node_cut", "node_paste", "automesh_generate", "mesh_edit", "mesh_mirror", "mesh_paste"] {
+            let tool = available.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["properties"]["expectedRevision"]["minimum"], 0, "{name}");
+            let request = tool_request(name, &json!({"expectedRevision":revision + 1})).unwrap();
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["message"], "model edit revision conflict", "{name}: {reply}");
+        }
     }
 
     #[test]

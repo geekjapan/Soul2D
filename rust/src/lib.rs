@@ -233,7 +233,7 @@ struct HistoryState {
 }
 
 enum PreviewTimeline {
-    Animation { name: String, frame: f64, time: f32 },
+    Animation { name: String, frame: f64 },
     Motion3 {
         name: String, time: f64, clip_end: f64, applied: Value, unmapped: Value, fade: Option<motion3::FadeClock>,
     },
@@ -296,6 +296,7 @@ pub struct Session {
     file_path: Option<PathBuf>,
     file_baseline: Option<Vec<u8>>,
     clipboard: Vec<nodes::ClipboardEntry>,
+    clipboard_sections: Option<Arc<document::InxSections>>,
     animation_clipboard: Vec<animation::ClipboardEntry>,
     /// `cClipboardParameter` and `cClipboardBindings` of the parameter panel.
     parameter_clipboard: Option<Value>,
@@ -844,6 +845,7 @@ impl Session {
             file_path,
             file_baseline,
             clipboard: Vec::new(),
+            clipboard_sections: None,
             animation_clipboard: Vec::new(),
             parameter_clipboard: None,
             binding_clipboard: None,
@@ -1641,6 +1643,10 @@ impl Session {
         let parameters = scene.parameters().to_vec();
         let path = path.to_owned();
         let defaults = native_parameter_defaults(&parameters)?;
+        if runtime_references.is_some() {
+            // Do not replace a working attachment until the candidate can evaluate its rest pose.
+            scene.render_model_with_parts(&defaults, &BTreeMap::new())?;
+        }
         self.native_attachment_id = self.native_attachment_id.checked_add(1).ok_or("model attachment counter exhausted")?;
         self.native_playback.model = Some(native_playback::AttachedModel {
             scene,
@@ -3113,12 +3119,10 @@ impl Session {
         let deformations = self.pose_deformations(&values)?;
         let length = self.document.model["animations"][name]["length"].as_f64()
             .ok_or("animation length is missing")?;
-        let timestep = self.document.model["animations"][name]["timestep"].as_f64()
-            .ok_or("animation timestep is missing")? as f32;
         let frame = frame.clamp(0.0, length);
         let forms = form::sample(&self.document.model, name, frame)?;
         Ok(AnimationPreview {
-            timeline: PreviewTimeline::Animation { name: name.to_owned(), frame, time: frame as f32 * timestep },
+            timeline: PreviewTimeline::Animation { name: name.to_owned(), frame },
             values, deformations, forms,
         })
     }
@@ -3157,29 +3161,25 @@ impl Session {
             self.physics_output = None;
             return Ok(self.preview_response(compact));
         }
-        let PreviewTimeline::Animation { name, time: old_time, .. } = &preview.timeline else {
+        let PreviewTimeline::Animation { name, frame: old_frame } = &preview.timeline else {
             return Err("the current preview is not an INX animation".into());
         };
         let animation = &self.document.model["animations"][name];
         let length = animation["length"].as_f64().ok_or("animation length is missing")? as f32;
         let timestep = animation["timestep"].as_f64().ok_or("animation timestep is missing")? as f32;
         let (lead_in, lead_out) = animation::loop_markers(animation, length);
-        let mut time = old_time + dt;
-        let mut frame = time / timestep;
-        if !time.is_finite() || !frame.is_finite() {
+        // Accumulating seconds in f32 puts some one-frame advances just before a stepped key.
+        let mut frame = old_frame + f64::from(dt / timestep);
+        if !(frame as f32).is_finite() {
             return Err("animation time is not finite".into());
         }
-        if looping && frame >= lead_out {
-            time = lead_in * timestep;
-            frame = time / timestep;
+        if looping && frame >= f64::from(lead_out) {
+            frame = f64::from(lead_in);
         }
-        if !looping && frame.round() + 1.0 >= length {
-            time = (length - 1.0) * timestep;
-            frame = time / timestep;
+        if !looping && frame.round() + 1.0 >= f64::from(length) {
+            frame = f64::from(length - 1.0);
         }
-        let mut next = self.animation_frame(name, f64::from(frame))?;
-        if let PreviewTimeline::Animation { time: next_time, .. } = &mut next.timeline { *next_time = time; }
-        self.animation_preview = Some(next);
+        self.animation_preview = Some(self.animation_frame(name, frame)?);
         self.physics_output = None;
         Ok(self.preview_response(compact))
     }
@@ -3700,14 +3700,15 @@ impl Session {
 
     /// Automatic deformer generation (issue #163) without part recognition: `roles` maps role names of
     /// `deformers::HUMANOID_ROLES` to mesh UUIDs, and the humanoid GridDeformer tree is built under `parent`
-    /// (default the root) as one undo step.
+    /// (default the closest shared parent) as one undo step.
     fn op_deformer_generate_humanoid(&mut self, request: &Value) -> Result<Value, String> {
         let roles: BTreeMap<String, Vec<u32>> = serde_json::from_value(request.get("roles").cloned().unwrap_or(Value::Null))
             .map_err(|_| "roles must map role names to arrays of node UUIDs".to_string())?;
         let parent = match request.get("parent") {
-            Some(value) => value.as_u64().and_then(valid_id).ok_or("parent must be a node UUID")?,
-            None => self.document.model["nodes"]["uuid"].as_u64().and_then(valid_id).ok_or("the model has no root")?,
+            Some(value) => Some(value.as_u64().and_then(valid_id).ok_or("parent must be a node UUID")?),
+            None => None,
         };
+        let parent = deformers::humanoid_parent(&self.document.model, parent, &roles)?;
         let margin = request.get("margin").map(|value| finite_number(value, "margin")).transpose()?.unwrap_or(0.05);
         let divisions = match request.get("divisions") {
             Some(value) => value.as_u64().and_then(|value| usize::try_from(value).ok()).ok_or("divisions must be a count")?,
@@ -5298,6 +5299,7 @@ impl Session {
         let copies = nodes::copy_nodes(&self.document.model, &ids)?;
         let clipboard = nodes::clipboard_summaries(&copies);
         self.clipboard = copies;
+        self.clipboard_sections = self.document.inx_sections();
         Ok(json!({ "count": self.clipboard.len(), "clipboard": clipboard }))
     }
 
@@ -5310,6 +5312,7 @@ impl Session {
         let marks = dirty::marks_for_structure(&self.document.model, &candidate);
         self.commit_marked(candidate, marks)?;
         self.clipboard = copies;
+        self.clipboard_sections = self.document.inx_sections();
         Ok(json!({ "deleted": deleted, "count": self.clipboard.len(), "clipboard": clipboard }))
     }
 
@@ -5328,11 +5331,14 @@ impl Session {
         if self.clipboard.is_empty() {
             return Err("Clipboard empty".into());
         }
+        let copied = self.clipboard_sections.as_ref().ok_or("missing copied texture table")?;
+        nodes::check_clipboard_textures(&self.clipboard, &copied.textures, self.document.textures())?;
         let (candidate, created) =
             nodes::paste_nodes(&self.document.model, &self.clipboard, parent, index)?;
         let marks = dirty::marks_for_structure(&self.document.model, &candidate);
         self.commit_marked(candidate, marks)?;
         self.clipboard.clear();
+        self.clipboard_sections = None;
         Ok(json!({ "created": created, "parent": parent }))
     }
 
@@ -7942,6 +7948,7 @@ fn atlas_inputs(
 fn guarded_model_edit(op: &str) -> bool {
     matches!(op,
         "merge.images" | "node.create" | "node.insert" | "node.move" | "node.delete" | "node.convert"
+        | "node.cut" | "node.paste" | "automesh.generate" | "mesh.edit" | "mesh.mirror" | "mesh.paste"
         | "node.rename" | "node.transform" | "node.property.set" | "node.mask.edit" | "node.visibility.set"
         | "node.lock.set" | "node.enabled.set" | "node.enabled.toggle" | "part.set_weld" | "part.clear_weld"
         | "deformer.create_rotation" | "deformer.define_grid" | "deformer.define_vertices" | "deformer.define_mesh"
@@ -8877,6 +8884,7 @@ fn validate_axis(axis: &Value, active: bool) -> Result<(), String> {
 }
 
 fn resource_ids(model: &Value, ids: &mut HashSet<u32>) {
+    form::reserve_node_ids(model, ids);
     fn nodes(node: &Value, ids: &mut HashSet<u32>) {
         if let Some(id) = node.get("uuid").and_then(Value::as_u64).and_then(valid_id) {
             ids.insert(id);
@@ -8927,6 +8935,15 @@ fn requested_class(request: &Value) -> Result<&str, String> {
     }
 }
 
+fn wrap_parameter_x(id: u32, value: f64, min: f64, max: f64) -> Result<f64, String> {
+    let wrapped = min + (value - min).rem_euclid(max - min);
+    if !wrapped.is_finite() {
+        return Err(format!("value for parameter {id} is too large to wrap into its range"));
+    }
+    // Rounding can land exactly on the end that is the same point as the start.
+    Ok(if wrapped >= max { min } else { wrapped })
+}
+
 /// The value to use for a value a caller supplied: inside the range, or an error. On a repeating 1D parameter any
 /// finite X value is accepted and wrapped into `[min, max)`.
 fn checked_parameter_value(model: &Value, id: u32, value: [f64; 2]) -> Result<[f64; 2], String> {
@@ -8944,12 +8961,7 @@ fn checked_parameter_value(model: &Value, id: u32, value: [f64; 2]) -> Result<[f
         .unwrap_or([1.0, 1.0]);
     let mut value = value;
     if evaluation::parameter_repeats(parameter) && max[0] > min[0] {
-        let wrapped = min[0] + (value[0] - min[0]).rem_euclid(max[0] - min[0]);
-        if !wrapped.is_finite() {
-            return Err(format!("value for parameter {id} is too large to wrap into its range"));
-        }
-        // Rounding can land exactly on the end that is the same point as the start.
-        value[0] = if wrapped >= max[0] { min[0] } else { wrapped };
+        value[0] = wrap_parameter_x(id, value[0], min[0], max[0])?;
     }
     if (0..2).any(|axis| value[axis] < min[axis] || value[axis] > max[axis]) {
         return Err(format!("value for parameter {id} is outside its range"));

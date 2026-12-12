@@ -3702,7 +3702,7 @@ fn first_albedo_slot(node: &Value, id: u64, has_triangles: bool) -> Result<Optio
     }
 }
 
-fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>, String> {
+pub(crate) fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>, String> {
     if slot.is_null() || slot.as_u64() == Some(NO_TEXTURE) {
         return Ok(None);
     }
@@ -4083,7 +4083,9 @@ fn stroke_color(
         return [0.0; 4];
     }
     let channel = |i: usize| {
-        colors[0][i] * weights[0] as f32 + colors[1][i] * weights[1] as f32 + colors[2][i] * weights[2] as f32
+        // Interpolate differences so uniform opacity stays exact at the stencil threshold.
+        let a = f64::from(colors[0][i]);
+        (a + (f64::from(colors[1][i]) - a) * weights[1] + (f64::from(colors[2][i]) - a) * weights[2]) as f32
     };
     let alpha = channel(3);
     std::array::from_fn(|i| sample[i] * alpha * if i == 3 { 1.0 } else { channel(i) })

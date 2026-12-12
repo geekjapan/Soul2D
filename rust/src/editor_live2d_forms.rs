@@ -139,6 +139,10 @@ struct Reflection {
     pivot: usize,
 }
 
+fn reflection_parent(source: &Value) -> Option<&str> {
+    source["targetDeformerGuid"].as_str().filter(|&id| id != soul2d_core::ROOT_DEFORMER_GUID)
+}
+
 fn reflection_controls(
     ui: &mut egui::Ui, owner: &Value, target: &Value, sources: &[&Value], revision: u64,
 ) -> Option<Value> {
@@ -185,7 +189,7 @@ fn reflection_controls(
     });
     request["axis"] = json!(if options.vertical { "vertical" } else { "horizontal" });
     let pivots: Vec<_> = sources.iter().copied()
-        .filter(|s| s["data"]["type"] == "Rotation" && s["targetDeformerGuid"] == owner["targetDeformerGuid"])
+        .filter(|s| s["data"]["type"] == "Rotation" && reflection_parent(s) == reflection_parent(owner))
         .flat_map(|s| editable_forms(s).into_iter().map(move |f| (s, f)))
         .filter(|(_, f)| f["coordinateType"] == target["coordinateType"]).collect();
     if pivots.is_empty() && options.center == 2 { options.center = 0; }
@@ -1319,6 +1323,7 @@ impl FormEditor {
         let vertex_form = form["data"].get("positions").is_some();
         self.prepare_main(form, revision);
         if let Some(owner) = selected.filter(|s| matches!(s["data"]["type"].as_str(), Some("ArtMesh" | "Warp" | "Rotation"))
+            && form["coordinateType"] == if reflection_parent(s).is_some() { "DeformerLocal" } else { "Canvas" }
             && s["grid"]["cells"].as_array().is_some_and(|cells| cells.len() >= 2
                 && cells.iter().any(|cell| cell["formGuid"] == form["guid"]))) {
             let request = ui.add_enabled_ui(!self.has_draft() && !self.conflict, |ui| {
@@ -2741,6 +2746,14 @@ mod tests {
         fn revision(&self) -> u64 {
             self.controller.snapshot()["revision"].as_u64().unwrap()
         }
+    }
+
+    #[test]
+    fn reflection_pivots_accept_both_root_encodings() {
+        let primary = json!({"targetDeformerGuid":null});
+        let pivot = json!({"targetDeformerGuid":soul2d_core::ROOT_DEFORMER_GUID});
+        assert_eq!(reflection_parent(&primary), reflection_parent(&pivot));
+        assert_ne!(reflection_parent(&primary), reflection_parent(&json!({"targetDeformerGuid":"warp"})));
     }
 
     #[test]

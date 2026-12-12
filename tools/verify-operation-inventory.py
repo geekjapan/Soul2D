@@ -72,7 +72,7 @@ def operation(columns, heading, section, line, commands):
             kind = "resource"
             read = EDITOR
         else:
-            kind = "route"
+            kind = "bounded" if verb == "bounded" else "route"
             require(calls, line, "missing editor route")
             for name in calls:
                 label = columns[1] if detail else title

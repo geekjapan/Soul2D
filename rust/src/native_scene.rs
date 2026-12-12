@@ -6,7 +6,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 
-const MAX_DEFORMER_DEPTH: usize = 64;
+pub(crate) const MAX_DEFORMER_DEPTH: usize = 64;
 /// How far above its origin, in the units of its parent warp, a rotation deformer samples that warp to find the angle
 /// the warp turns it by. Cubism Core 6.0.1 vertex positions match with 0.1 and not with 0.01 or 1.
 const WARP_ROTATION_PROBE: f64 = 0.1;
@@ -3361,6 +3361,23 @@ mod tests {
         assert_eq!(moved["sources"][2], model["sources"][2]);
         model["sources"][2]["forms"][1]["data"]["origin"] = json!([1e20,1e20]);
         assert!(reexpress(&model,"mesh","new-child", None).unwrap_err().contains("source-local"));
+    }
+
+    #[test]
+    fn deformer_reparent_allows_a_descendant_middle_key_under_a_fixed_rotation() {
+        let mut model = static_rotation_reparent_model();
+        reparent_grid(&mut model["sources"][1], &["turn"], &[&[0], &[1]]);
+        model["sources"][1]["forms"][1]["data"]["angle"] = json!(240.0);
+        let mesh = &mut model["sources"][0];
+        reparent_grid(mesh, &["turn"], &[&[0], &[1], &[2]]);
+        mesh["grid"]["axes"][0]["keys"] = json!([-1.0,0.0,1.0]);
+        let moved = reexpress(&model, "old", "new-root", None).unwrap();
+        assert_eq!(moved["sources"][0], model["sources"][0]);
+        // NewRoot subtracts 90 degrees, so the child's stored angles gain 90.
+        let forms = &moved["sources"][1]["forms"];
+        for (i, expected) in [150.0,330.0].iter().enumerate() {
+            assert!((forms[i]["data"]["angle"].as_f64().unwrap() - expected).abs() < 1e-9);
+        }
     }
 
     #[test]

@@ -3198,10 +3198,15 @@ impl EditorApp {
         }
     }
 
-    fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
+    fn pending_panel_message(&self) -> Option<&'static str> {
         if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
         if self.strokes.has_draft() {return Some("Apply or discard the stroke draft before saving.");}
         if self.recognition.has_draft() {return Some("Apply or discard the proposed part roles before saving.");}
+        None
+    }
+
+    fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
+        if let Some(message) = self.pending_panel_message() {return Some(message);}
         if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
         if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
         if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
@@ -14015,6 +14020,11 @@ impl EditorApp {
     }
 
     fn carry_out_in(&mut self, action: PendingAction, discard: bool, execution: Option<&mut crate::editor_windows::BrowserExecutionContext>) -> BrowserActionResult {
+        // A new panel draft can arrive after the confirmation dialog was opened.
+        if self.pending_panel_message().is_some() {
+            self.notice = DRAFT_BLOCKS_MESSAGE.to_owned();
+            return BrowserActionResult::TargetFailed;
+        }
         if self.objects.has_draft() {
             self.notice = OBJECT_DRAFT_MESSAGE.to_owned();
             return BrowserActionResult::TargetFailed;
@@ -14048,6 +14058,9 @@ impl EditorApp {
     }
 
     fn save_for_dialog(&mut self, typed: &str) -> Result<(), String> {
+        if let Some(message) = self.pending_panel_message() {
+            return Err(message.to_owned());
+        }
         if self.can3_key_draft.is_some() {
             return Err(CAN3_KEY_DRAFT_MESSAGE.to_owned());
         }
@@ -14115,9 +14128,7 @@ impl EditorApp {
             self.notice = DIALOG_PENDING_MESSAGE.to_owned();
             return;
         }
-        if self.controller.draft_dirty() || self.windows.has_document_draft()
-            || self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
-            || self.parameters.values.has_draft() || self.can3_creation_dirty() {
+        if self.controller.draft_dirty() || self.windows.has_document_draft() || self.has_panel_drafts() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_blocked = true;
             return;
@@ -14220,12 +14231,14 @@ impl EditorApp {
             || self.can3_key_draft.is_some()
     }
 
+    fn has_panel_drafts(&self) -> bool {
+        self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
+            || self.pending_panel_message().is_some()
+            || self.parameters.values.has_draft() || self.can3_creation_dirty()
+    }
+
     fn sync_panel_drafts(&mut self) {
-        self.controller.panel_drafts =
-            self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
-                || self.media_tracks.has_draft() || self.strokes.has_draft()
-                || self.recognition.has_draft()
-                || self.parameters.values.has_draft() || self.can3_creation_dirty();
+        self.controller.panel_drafts = self.has_panel_drafts();
     }
 
     fn serve_mcp(&mut self, ctx: &egui::Context) {
@@ -16451,6 +16464,53 @@ mod shell_flow_tests {
         assert!(!texts(&output).iter().any(|t| t == "Left: 32 px at [0,0,4,8]"));
     }
 
+    fn check_native_close_preserves_panel(app: &mut EditorApp, harness: &mut Harness, dir: &Path) {
+        let before = app.controller.snapshot().clone();
+        assert!(app.has_panel_drafts());
+        harness.next_input = Some(Box::new(|input| input.viewports.entry(egui::ViewportId::ROOT).or_default()
+            .events.push(egui::ViewportEvent::Close)));
+        harness.frame(Vec::new(), |ctx| app.handle_close_request(ctx));
+        assert!(app.close_blocked && !app.closing && app.unsaved.is_none());
+        assert_eq!(harness.close_requests, 0);
+        let target = dir.join("unexpected.inx");
+        assert!(app.save_for_dialog(target.to_str().unwrap()).is_err());
+        assert!(!target.exists());
+        app.carry_out(PendingAction::Close, true);
+        assert!(!app.closing && app.has_panel_drafts());
+        assert_eq!(app.controller.snapshot(), &before);
+    }
+
+    #[test]
+    fn native_close_preserves_an_unapplied_stroke_on_a_clean_document() {
+        let (mut app, dir) = app("stroke-close");
+        let mut harness = Harness::new();
+        harness.click(Role::Button, "New stroke", |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.strokes.show(ui, &mut app.controller));
+        });
+        assert_eq!(app.controller.snapshot()["modified"], false);
+        check_native_close_preserves_panel(&mut app, &mut harness, &dir);
+    }
+
+    #[test]
+    fn native_close_preserves_unapplied_media_fields() {
+        let (mut app, dir) = app("media-close");
+        let path = dir.join("image.png");
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([100, 60, 175, 255])).save(&path).unwrap();
+        app.command(json!({"op":"animation.create","name":"Idle"}));
+        app.command(json!({"op":"animation.image.add","name":"Idle","path":path}));
+        app.command(json!({"op":"save","path":dir.join("idle.inx")}));
+        assert_eq!(app.controller.snapshot()["modified"], false);
+        let mut harness = Harness::new();
+        harness.text("Image key value", "23", |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.media_tracks.show(ui, app.controller.snapshot(), "Idle", 0, &mut Vec::new());
+            });
+        });
+        check_native_close_preserves_panel(&mut app, &mut harness, &dir);
+        app.media_tracks.reset();
+        assert!(!app.has_panel_drafts());
+    }
+
     #[test]
     fn recognition_requires_local_review_and_stale_roles_cannot_be_applied() {
         let (mut app, dir) = app("recognition-review");
@@ -16466,6 +16526,7 @@ mod shell_flow_tests {
         let before = app.controller.snapshot().clone();
         assert!(app.recognition.has_draft());
         assert!(app.native_save_refusal("head.inx").is_some());
+        check_native_close_preserves_panel(&mut app, &mut harness, &dir);
         let apply = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"deformer_accept_recognition","arguments":{"reviewed":true,
                 "assignments":[{"node":2,"name":"Head"}],"provider":"local-v1","expectedRevision":before["revision"]}}});

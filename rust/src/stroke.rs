@@ -117,8 +117,23 @@ fn validate_points(points: &[Point]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
+struct StrokeAxis {
+    default: f64,
+    repeat: Option<(u32, f64, f64)>,
+}
+
+impl StrokeAxis {
+    fn sample(&self, value: f64) -> Result<f64, String> {
+        match self.repeat {
+            Some((id, low, high)) => crate::wrap_parameter_x(id, value, low, high),
+            None => Ok(value),
+        }
+    }
+}
+
 impl Stroke {
-    fn parse(value: &Value, model: &Value) -> Result<(Self, f64), String> {
+    fn parse(value: &Value, model: &Value) -> Result<(Self, StrokeAxis), String> {
         let stroke: Self = serde_json::from_value(value.clone()).map_err(|e| format!("invalid stroke: {e}"))?;
         if stroke.version != 1 {
             return Err("unsupported INX stroke version".into());
@@ -136,7 +151,7 @@ impl Stroke {
             if !stroke.keys.is_empty() {
                 return Err("stroke keys require a parameter".into());
             }
-            return Ok((stroke, 0.0));
+            return Ok((stroke, StrokeAxis::default()));
         };
         let param = crate::find_parameter(model, id)
             .filter(|p| p["uuid"] == id && p["is_vec2"] != true)
@@ -158,7 +173,8 @@ impl Stroke {
             validate_points(&key.points)?;
             prior = Some(key.value);
         }
-        Ok((stroke, default))
+        let repeat = (crate::evaluation::parameter_repeats(param) && high > low).then_some((id, low, high));
+        Ok((stroke, StrokeAxis { default, repeat }))
     }
 
     fn pose(&self, default: f64, value: f64) -> Vec<Point> {
@@ -343,12 +359,11 @@ pub(crate) fn validate(model: &Value, slots: usize) -> Result<(), String> {
 pub(crate) fn pose(model: &Value, output: &mut Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<(), String> {
     fn walk(model: &Value, node: &mut Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<(), String> {
         if let Some(raw) = node.get(FIELD) {
-            let (stroke, default) = Stroke::parse(raw, model)?;
-            if let Some(x) = stroke.parameter.and_then(|id| values.get(&id)) {
-                if x[0] != default {
-                    let points = stroke.pose(default, x[0]);
-                    install_mesh(node, mesh(&points, &stroke.brush));
-                }
+            let (stroke, axis) = Stroke::parse(raw, model)?;
+            let value = axis.sample(stroke.parameter.and_then(|id| values.get(&id)).map_or(axis.default, |x| x[0]))?;
+            if value != axis.default {
+                let points = stroke.pose(axis.default, value);
+                install_mesh(node, mesh(&points, &stroke.brush));
             }
         }
         if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
@@ -459,13 +474,16 @@ impl Session {
         self.require_inx("stroke.read")?;
         let id = Self::request_id(request, "node")?;
         let node = nodes::find_node(&self.document.model, id).ok_or("stroke Part was not found")?;
-        let (stroke, default) = Stroke::parse(&node[FIELD], &self.document.model)?;
-        let x = match request.get("value") {
-            Some(value) => value.as_f64().filter(|n| n.is_finite()).ok_or("a stroke sample needs a finite value")?,
-            None => stroke.parameter.and_then(|p| self.effective_values().get(&p)).map_or(default, |p| p[0]),
+        let (stroke, axis) = Stroke::parse(&node[FIELD], &self.document.model)?;
+        let value = match (request.get("value"), stroke.parameter) {
+            (Some(value), _) => value.as_f64().filter(|n| n.is_finite()).ok_or("a stroke sample needs a finite value")?,
+            (None, Some(id)) => crate::evaluation::resolve_links(&self.document.model, self.effective_values())?
+                .get(&id).map_or(axis.default, |p| p[0]),
+            (None, None) => axis.default,
         };
+        let x = axis.sample(value)?;
         Ok(json!({"revision":self.revision,"node":id,"stroke":stroke,"texture":node["textures"][0],
-            "value":x,"default":default,"sample":stroke.pose(default,x)}))
+            "value":x,"default":axis.default,"sample":stroke.pose(axis.default,x)}))
     }
 
     pub(crate) fn op_stroke_write(&mut self, request: &Value) -> Result<Value, String> {

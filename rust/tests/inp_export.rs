@@ -275,6 +275,25 @@ fn a_clip_leaves_its_shy_and_freeze_marks_and_bookmarks_behind() {
 }
 
 #[test]
+fn pruning_keeps_disabled_sources_of_visible_masks_only() {
+    for legacy in [false, true] {
+        let (mut model, textures) = fixture();
+        let children = &mut model["nodes"]["children"];
+        if legacy {
+            children[0]["masked_by"] = json!([3]);
+        } else {
+            children[0]["masks"] = json!([{"source":3,"mode":"DodgeMask"}]);
+        }
+        children[2]["enabled"] = json!(false);
+        let export = export_inp_report(&model, &textures, &[], &small()).unwrap();
+        let parsed = parse(&export.bytes);
+        assert_eq!(export.pruned_nodes, 1);
+        assert_eq!(find(&parsed.model["nodes"], 3).unwrap()["enabled"], false);
+        assert!(find(&parsed.model["nodes"], 4).is_none());
+    }
+}
+
+#[test]
 fn keeping_unused_nodes_leaves_the_disabled_part_with_its_atlas_slot() {
     let (model, textures) = fixture();
     let options = InpExportOptions { prune_unused: false, ..small() };

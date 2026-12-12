@@ -394,12 +394,21 @@ pub(crate) fn read_edited(container: &CaffDocument, initial: &Value) -> Result<V
     let updated = parsed.source_value()?;
     let previous: HashMap<_, _> = initial["sources"].as_array().into_iter().flatten()
         .filter_map(|source| Some((source["guid"].as_str()?, source))).collect();
+    let parameters: HashMap<_, _> = initial["parameters"].as_array().into_iter().flatten()
+        .filter_map(|p| Some((p["guid"].as_str()?, p))).collect();
+    let changed: HashSet<_> = updated["parameters"].as_array().into_iter().flatten().filter_map(|p| {
+        let guid = p["guid"].as_str()?;
+        let old = parameters.get(guid)?;
+        ["minimum", "maximum", "default", "repeat"].iter().any(|&key| old[key] != p[key]).then_some(guid)
+    }).collect();
     for (owner, value) in parsed.scene.sources.iter().zip(updated["sources"].as_array().into_iter().flatten()) {
-        if !owner.morph_targets.as_ref().is_some_and(|set| !set.targets.is_empty()) {
-            continue;
-        }
+        let Some(set) = owner.morph_targets.as_ref().filter(|set| !set.targets.is_empty()) else { continue };
         let Some(old) = previous.get(owner.guid.as_str()) else { continue };
-        if old["grid"] != value["grid"] || old["forms"] != value["forms"] {
+        let affected = owner.grid.iter().flat_map(|grid| &grid.axes).any(|a| changed.contains(a.parameter_guid.as_str()))
+            || set.targets.iter().any(|t| changed.contains(t.parameter_guid.as_str()))
+            || set.blend_weight_constraints.iter().any(|c| changed.contains(c.constraint_parameter_guid.as_str()));
+        if affected || old["grid"] != value["grid"] || old["forms"] != value["forms"] {
+            crate::authoring_grid::check_edit_grid(value)?;
             morph_forms_for_scene(&parsed.scene, &json!({"sourceGuid":owner.guid}), &mut parsed.post_parse_budget)?;
         }
     }
@@ -697,7 +706,12 @@ fn primary_weights_for_values(
                         let turned = crate::native_range_value(value, parameter.minimum, parameter.maximum, true);
                         let wrapped = if turned >= parameter.maximum { parameter.minimum } else { turned };
                         if clamp_to_keys {
-                            preview_key(wrapped, axis.keys.iter().copied(), Some(parameter.maximum - parameter.minimum))
+                            // The endpoints coincide. Compare that point only once so rounding
+                            // in the wrapped distance cannot alternate between its two forms.
+                            let keys = axis.keys.iter().copied().filter(|&key| {
+                                key != parameter.maximum || axis.keys.first() != Some(&parameter.minimum)
+                            });
+                            preview_key(wrapped, keys, Some(parameter.maximum - parameter.minimum))
                         } else {
                             wrapped
                         }
@@ -757,14 +771,22 @@ fn default_form_guid(
             .iter()
             .find(|parameter| parameter.guid == axis.parameter_guid)
             .ok_or("authoring default keyform references an unknown parameter")?;
+        // Match the primary pose at a repeating maximum, including the seam's lower-key tie break.
+        let default = if parameter.repeat && parameter.default == parameter.maximum
+            && axis.keys.first() == Some(&parameter.minimum)
+        {
+            parameter.minimum
+        } else {
+            parameter.default
+        };
         let index = axis
             .keys
             .binary_search_by(|key| {
-                key.partial_cmp(&parameter.default)
+                key.partial_cmp(&default)
                     .unwrap_or(std::cmp::Ordering::Less)
             })
             .map_err(|_| "authoring morph default is not an exact primary keyform corner")?;
-        default_values.push(parameter.default);
+        default_values.push(default);
         default_indices.push(index);
     }
     budget.consume(grid.cells.len())?;

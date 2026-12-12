@@ -110,6 +110,11 @@ impl VolumeEnvelope {
         Ok(Some(Self { base, keys, timestep }))
     }
 
+    pub(crate) fn for_video(mut self, output_fps: i32) -> Self {
+        self.timestep = 1.0 / crate::export::video_clip_fps(self.timestep as f32, output_fps);
+        self
+    }
+
     fn sample(&self, frame: f64) -> f64 {
         let index = self.keys.partition_point(|key| f64::from(key.frame) <= frame);
         let Some(left) = index.checked_sub(1).and_then(|i| self.keys.get(i)) else {

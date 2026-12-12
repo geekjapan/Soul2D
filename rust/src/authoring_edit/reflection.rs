@@ -103,6 +103,10 @@ pub(crate) fn reflect_motion(model: &Value, request: &Value) -> Result<Value, St
     let sources = model["sources"].as_array().ok_or("missing sources")?;
     let owner = &sources[owner_index(sources, field(request, "sourceGuid")?)?];
     let coordinate = field(request, "coordinateType")?;
+    let expected = crate::authoring_hierarchy::target_coordinate(parent(owner).unwrap_or(ROOT_DEFORMER_GUID));
+    if coordinate != expected {
+        return Err(format!("the reflection must use {expected} coordinates for this parent"));
+    }
     let target = field(request, "formGuid")?;
     let from = field(request, "fromFormGuid")?;
     let reference = request.get("referenceFormGuid").map(|_| field(request, "referenceFormGuid")).transpose()?;
@@ -205,6 +209,25 @@ mod tests {
         let request = json!({"sourceGuid":"keyed","formGuid":"a","fromFormGuid":"c",
             "coordinateType":"DeformerLocal","axis":"horizontal","center":"space"});
         (model, request)
+    }
+
+    #[test]
+    fn reflect_motion_uses_the_active_parent_space_and_accepts_either_root_encoding() {
+        let (mut model, mut request) = fixture("ArtMesh");
+        for form in model["sources"][0]["forms"].as_array_mut().unwrap() {
+            form["coordinateType"] = json!("Canvas");
+        }
+        request["coordinateType"] = json!("Canvas");
+        assert!(reflect_motion(&model, &request).unwrap_err().contains("DeformerLocal"));
+        model["sources"][0]["targetDeformerGuid"] = Value::Null;
+        model["sources"][1] = json!({"guid":"pivot","targetDeformerGuid":ROOT_DEFORMER_GUID,
+            "data":{"type":"Rotation"},"forms":[{"guid":"p","coordinateType":"Canvas",
+            "data":{"type":"Rotation","origin":[10,20]}}]});
+        request["center"] = json!("rotation");
+        request["rotationGuid"] = json!("pivot");
+        request["rotationFormGuid"] = json!("p");
+        let edited = reflect_motion(&model, &request).unwrap();
+        assert_eq!(edited["sources"][0]["forms"][0]["data"]["positions"][0], 20.0);
     }
 
     #[test]

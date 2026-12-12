@@ -141,11 +141,19 @@ impl PartSplitReview {
             None => unreachable!(),
         };
 
+        // Give every mutation, including closing an unreadable or empty draft, the same
+        // one-frame guard against a click left over from a different document or revision.
+        let armed = self.presented.is_some_and(|p| p.document_revision == document_revision
+            && p.draft_revision == draft_revision && p.frame < frame);
+        self.presented = Some(Presented { document_revision, draft_revision, frame });
+        if !armed {
+            ui.ctx().request_repaint();
+        }
         let plan = match read {
             Ok(plan) => plan.clone(),
             Err(message) => {
                 ui.label(format!("Split draft: {message}"));
-                self.presented = None;
+                self.close_draft(ui, controller, armed);
                 return false;
             }
         };
@@ -185,7 +193,7 @@ impl PartSplitReview {
                 }
             }
             if !self.feedback.is_empty() { ui.label(&self.feedback); }
-            self.presented = None;
+            self.close_draft(ui, controller, armed);
             return false;
         }
         let review = plan["reviewRequired"] == true;
@@ -245,22 +253,6 @@ impl PartSplitReview {
             ui.label(self.feedback.clone());
         }
 
-        // Arm only after this exact view has actually been displayed for a frame; the draft or
-        // document changing since disarms every mutation button for one fresh frame.
-        let armed = self
-            .presented
-            .is_some_and(|p| p.document_revision == document_revision
-                && p.draft_revision == draft_revision
-                && p.frame < frame);
-        self.presented = Some(Presented {
-            document_revision,
-            draft_revision,
-            frame,
-        });
-        if !armed {
-            ui.ctx().request_repaint();
-        }
-
         let mut action = correction.filter(|_| armed).map(|mut request| {
             request["draftRevision"] = json!(draft_revision);
             request["expectedRevision"] = json!(document_revision);
@@ -316,8 +308,8 @@ impl PartSplitReview {
             action = Some(json!({"op":"split.apply", "expectedRevision":document_revision,
                 "draftRevision":draft_revision, "reviewed":true, "automesh":self.automesh}));
         }
-        if ui.add_enabled(armed, egui::Button::new(tr("Close split draft"))).clicked() {
-            action = Some(json!({"op":"split.close"}));
+        if self.close_draft(ui, controller, armed) {
+            return false;
         }
 
         if let Some(which) = preview {
@@ -350,6 +342,19 @@ impl PartSplitReview {
             self.presented = None;
         }
         false
+    }
+
+    fn close_draft(&mut self, ui: &mut egui::Ui, controller: &mut EditorController, armed: bool) -> bool {
+        if !ui.add_enabled(armed, egui::Button::new(tr("Close split draft"))).clicked() {
+            return false;
+        }
+        let response = controller.core_request(&json!({"op":"split.close"}));
+        if response["succeeded"] == true {
+            self.reset();
+        } else {
+            self.feedback = response["message"].as_str().unwrap_or("split.close failed").to_owned();
+        }
+        true
     }
 
     fn decode_overlay(&mut self, ctx: &egui::Context, result: &Value) -> Result<egui::TextureHandle, String> {
@@ -444,6 +449,21 @@ mod tests {
     fn left_right(rig: &mut Rig) {
         rig.set("Left", [0, 0, 4, 8]);
         rig.set("Right", [4, 0, 4, 8]);
+    }
+
+    #[test]
+    fn empty_and_unreadable_split_drafts_can_be_closed() {
+        for unreadable in [false, true] {
+            let mut rig = Rig::new("split-close");
+            if unreadable {
+                rig.panel.read = Some((rig.draft_revision(), Err("split work limit reached".into())));
+            }
+            let document = rig.controller.snapshot()["model"].clone();
+            rig.draw();
+            rig.click(Role::Button, "Close split draft");
+            assert_eq!(rig.controller.snapshot()["partSplit"]["open"], false);
+            assert_eq!(rig.controller.snapshot()["model"], document);
+        }
     }
 
     #[test]

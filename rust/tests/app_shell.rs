@@ -419,7 +419,10 @@ fn regenerate_node_ids_renumbers_nodes_and_follows_references() {
     let dir = temp_dir("regen");
     let mut masked = part(2, "Face", 0, json!([part(3, "Eye", 0, json!([]))]));
     masked["masks"] = json!([{"source": 3, "mode": "Mask"}]);
-    let path = write_inp(&dir, "r.inp", &model(vec![masked], vec![parameter(4, "Blink", 3)], json!({})), &[png(1, 1, &[[1, 1, 1, 255]])]);
+    masked["children"][0]["masked_by"] = json!([2]);
+    let clips = json!({"Wave":{"forms":[{"node":3,"mode":1,"keys":[{"frame":0,"offsets":[]}]}]}});
+    let path = write_inp(&dir, "r.inp", &model(vec![masked], vec![parameter(4, "Blink", 3)], clips),
+        &[png(1, 1, &[[1, 1, 1, 255]])]);
     let mut session = Session::new();
     ok(&mut session, json!({"op": "open", "path": path}));
     let result = ok(&mut session, json!({"op": "tool.regenerate_node_ids"}));
@@ -431,6 +434,8 @@ fn regenerate_node_ids_renumbers_nodes_and_follows_references() {
     assert_eq!(root["children"][0]["uuid"], 6);
     assert_eq!(root["children"][0]["children"][0]["uuid"], 5);
     assert_eq!(root["children"][0]["masks"][0]["source"], 5);
+    assert_eq!(root["children"][0]["children"][0]["masked_by"][0], 6);
+    assert_eq!(snapshot["model"]["animations"]["Wave"]["forms"][0]["node"], 5);
     assert_eq!(snapshot["model"]["param"][0]["uuid"], 4, "parameters keep their ids");
     assert_eq!(snapshot["model"]["param"][0]["bindings"][0]["node"], 5);
     assert_eq!(snapshot["modified"], true);

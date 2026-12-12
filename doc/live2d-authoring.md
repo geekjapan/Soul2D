@@ -356,8 +356,8 @@ linked image resource that will remain. Parameter and PartOpacity curve controls
 continue to use only model tracks.
 Each anchor's Edit value button loads a double-precision draft. Apply uses its
 captured revision; a concurrent document change requires discarding and selecting
-the key again. Unapplied drafts block save/open/new/close. The right pane explicitly
-reports pending CAN3 playback/preview. `.can3` recovery names are recognized;
+the key again. Unapplied drafts block save/open/new/close. To preview a CAN3,
+[attach the model](#native-preview-and-playback). `.can3` recovery names are recognized;
 automatic recovery after an animation edit still requires live GUI verification.
 
 Embedded MCP advertises `resource://soul2d/document/animation-source` for
@@ -778,7 +778,7 @@ known coordinates. They do not extend the Core measurements.
 | Reflected Rotation | Reflect each selected axis about the local origin before scaling and rotating. Translate last. Test all four axis combinations. |
 | Quad warp | Use the triangular outer ring outside the bilinear grid and the corner affine map beyond that ring. The ring diagonal distinguishes the two interpolators. |
 | Shared Glue vertex | Apply each source in reverse authoring order to the updated positions. The tests swap the sources and use intensities 0.5 and 1.5. An intensity above one can move past the other endpoint. Reject a non-finite result. |
-| Draw order | Truncate fractional orders before comparing. Resolve ties by palette order. The tests exchange the palette positions and cross an integer boundary. |
+| Draw order | Compare `floor(order + 0.000001)` to absorb rounding noise just below an integer. Resolve ties by palette order. The tests exchange the palette positions and cross an integer boundary. |
 | Keys | Hold the ordinary endpoints. Wrap repeating values before finding the nearest key. Include the neutral position in morph snapping. Exact authoring queries keep their original precision. |
 
 Run these checks from the repository root.
@@ -955,8 +955,9 @@ groups use the evaluated Part order globally and child orders locally, as
 described in the [group manual](https://docs.live2d.com/en/cubism-editor-manual/drawing-order-group/).
 Plain groups do not add offscreen compositing. Nested ordering and ties across
 group boundaries use recursive palette ordering inferred from these rules;
-they have not been compared with Cubism Editor/Core. Inherited
-part screen color is warned but not reproduced. Native manual deformation
+they have not been compared with Cubism Editor/Core. A child screen color
+`s` inherits a Part screen color `p` per RGB channel as `s + p - s * p`.
+Native manual deformation
 overrides are rejected. These restrictions do not affect byte-preserving
 source save or the native source-inspection operations.
 
@@ -1185,8 +1186,10 @@ is kept), an extended-grid cell at an inserted point whose form was not stored i
 listed in `missingFormGuids`, and a Glue pair naming a deleted vertex UID is
 listed by pair index in `staleBindPairs`. A future Glue export must skip stale
 pairs. Primary forms still require source-compatible counts, and all generated
-arrays must contain finite coordinate pairs. Generated-cache regeneration and
-extended morph evaluation remain pending. The primary morph query below evaluates
+arrays must contain finite coordinate pairs. For supported SNS morph targets Soul2D
+can interpolate linearly between validated intermediate keys already stored in the file.
+Generating those keys or rebuilding the interpolation cache remains unsupported.
+The primary morph query below evaluates
 the supported primary targets and constraints. These records remain
 intact in the original CAFF/XML and are required for equivalent animation.
 
@@ -1466,8 +1469,8 @@ operation. Dirty drafts require Apply or Reload before saving or replacing the
 document, including window close; revision conflicts retain the draft.
 Automatic recovery uses discoverable `.cmo3` snapshots and `mark_saved:false`,
 retaining the active document's revision, history and modified state.
-Native canvas preview remains
-pending. ACP agents reach these tools through the existing embedded MCP endpoint.
+For native canvas display see [preview and playback](#native-preview-and-playback).
+ACP agents reach these tools through the existing embedded MCP endpoint.
 The opt-in `tools/verify-real-acp.py --native-cmo3 INPUT` (deleted with the D tree) checked real-agent editing
 of one supplied Hiyori Free ArtMesh primary vertex through the production ACP
 client. It uses scratch copies, a separate exact-edit permission guard and the
@@ -1481,7 +1484,7 @@ public post-save state check and owned-process cleanup. The embedded HTTP
 workflow passes all four models with 33 public state reads in
 `build/verification/live2d-http-54392-0/result.json`.
 
-The current Rust evidence is
+The original migration evidence is
 `build/verification/native-authoring-edit-zwyawzon/result.json`: 15 actual
 ArtMesh/Warp FFI, JSONL and stdio MCP workflows, 74 rejection controls, and 18
 matching source/binary hashes. The full suite passes 357 tests in
@@ -1498,17 +1501,19 @@ opaque entry preservation oracle remains exact. Draft-close regression passes
 in `phase2-cmo-edit-d-gui-close-1.log`. These results leave all 103 foreground
 computer-use cases unexecuted.
 
-Cubism Editor re-opening of the rewritten files has not been tested. Runtime
-MOC3 read/write, model rendering, animated equivalence, INX conversion, and GUI
-authoring remain incomplete. CMO3 XML replacement alone does not prove them.
+The migration checks concerned XML preservation. See the [separate Editor reopening
+check](#opened-in-cubism-editor-issue-148) and the [current standalone results](standalone-verification.md)
+for their respective coverage. Soul2D reads supported MOC3 packages and has no MOC3 writer.
 
 `open` refuses Live2D runtime files and names the kind it recognised from the
 content. For `.motion3.json`, `.exp3.json`, `.physics3.json` and `.pose3.json`
 the message names the operation that loads the file onto an open CMO3
 (`motion3.import`, `live2d.expression.import`, `live2d.physics.attach`,
-`live2d.pose.attach`). `.moc3`, `.model3.json`, `.cdi3.json`,
-`.motionsync3.json` and `.userdata3.json` are reported as not read. The editor
-shows the same message after "Open failed:".
+`live2d.pose.attach`). For `.moc3` and `.model3.json` the message directs you to
+**File > Import > Import Live2D model** (`import.model3`) or the CAN3
+attachment operation (`live2d.model.attach`). Both use the package's
+`.model3.json` path. The standalone metadata files `.cdi3.json`,
+`.motionsync3.json` and `.userdata3.json` cannot be opened as documents.
 
 Renaming uses `live2d.rename {guid, name, expectedRevision}` (`live2d_rename`,
 `Live2DCommand_Rename`). It sets the display name of one ArtMesh, ArtPath, Part, deformer
@@ -1555,6 +1560,9 @@ with the current `expectedRevision`:
   rotation can keep its own keys and opacity. Soul2D checks the result under
   every combination of shared forms. Other ancestors need opacity one, and
   positive rotation scales and their chain products must reach `1e-6`.
+  Soul2D checks the descendant vertices and rotation frames under the new
+  chain. It refuses a move if it cannot preserve a child key between the
+  parent's keys or if the new Warp makes a child's rotation tangent singular.
   A cycle, singular or folded warp, incompatible keys, generated forms,
   shared writable slots or an inaccurate inverse leave the model unchanged.
   These checks cover Soul2D's stored key poses. Interpolation between keys
@@ -2235,10 +2243,10 @@ its prepared bundle also passes real GUI startup and normal close in
 Screenshots were observed through the native UI tool in the verification
 conversation; the receipt records those observations and independent file checks.
 This is one GUI workflow, not execution of the full 103-case inventory.
-The actual GUI still displays `Native preview pending`; native display and
-animated compatibility remain incomplete.
+That historical GUI displayed `Native preview pending`. For the Rust editor
+see [native preview and playback](#native-preview-and-playback).
 
-The current shared-session GUI/ACP workflow is retained in
+The earlier shared-session GUI/ACP workflow is retained in
 `build/verification/native-gui-cxfq4pu9/acceptance.json`. The GUI Agent negotiates
 ACP with the live native MCP endpoint, edits one Hiyori Free Canvas ArtMesh
 opacity to `0.375`, and saves the active document to a scratch CMO3. GUI Undo
@@ -2253,8 +2261,8 @@ repeated read-result extraction errors; the save turn completed. The adapter
 log truncates the large opacity mutation response, so acceptance relies on the
 exact approved payload, observed shared revisions and independent artifact
 checks rather than a complete response-wire comparison. The GUI Save button is
-not covered by this run. The app exits normally. Native preview remains pending,
-and the small Agent panel still clips permission and prompt controls.
+not covered by this run. The app exited normally. That build lacked native
+preview, and its small Agent panel clipped permission and prompt controls.
 
 ## CMO3 to INX conversion
 

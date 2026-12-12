@@ -275,6 +275,37 @@ fn delays(model: &Value, plan: &FramePlan) -> Vec<u64> {
 }
 
 #[test]
+fn audio_volume_keys_use_the_video_clock_at_nominal_and_custom_rates() {
+    use soul2d_core::export::{ffmpeg_command, EncoderSettings};
+    let dir = temp_dir("volume-clock");
+    let voice = wav(&dir, "voice.wav", b"RIFF");
+    let file = dir.join("out.mkv").to_string_lossy().into_owned();
+    let mut s = session();
+    result(&request(&mut s, json!({"op":"animation.set","name":"Idle","timestep":0.016})));
+    result(&request(&mut s, json!({"op":"animation.audio.add","name":"Idle","path":voice})));
+    for (frame, value) in [(0, -48), (55, 0)] {
+        result(&request(&mut s, json!({"op":"animation.audio.set","name":"Idle","index":0,
+            "volumeKey":{"frame":frame,"value":value,"type":"STEP"}})));
+    }
+    for (rate, expected) in [(None, 55.0 / 62.0), (Some(62), 55.0 / 62.0), (Some(30), 55.0 * 0.016)] {
+        let plan = plan(60, 0.016, (-1, -1), 1, rate);
+        let (audio, skipped) = clip_audio(&s.snapshot()["model"], "Idle", &plan, "ffv1", &file);
+        assert!(skipped.is_empty(), "{skipped:?}");
+        let command = ffmpeg_command(&EncoderSettings {
+            codec:"ffv1".into(), framerate:plan.fps as u32, file:file.clone(), frames:plan.poses.len() as u32,
+            width:8, height:8, transparency:false, ffmpeg_options:String::new(), audio,
+        }).unwrap();
+        // Inspect the STEP boundary sent to FFmpeg without requiring an encoder in the default suite.
+        let threshold = command.args.iter().find_map(|arg| arg.split_once("if(lt(t,")).unwrap().1;
+        let start = threshold.split_once(')').unwrap().0.parse::<f64>().unwrap();
+        assert!((start - expected).abs() < 1e-7, "rate {rate:?}, start {start}");
+        let first = plan.poses.iter().position(|frame| frame.is_some_and(|f| f >= 55.0)).unwrap();
+        assert_eq!((start * f64::from(plan.fps)).ceil() as usize, first);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_video_takes_the_tracks_that_play_where_their_frames_first_show() {
     let dir = temp_dir("export");
     let voice = wav(&dir, "voice.wav", b"RIFF");

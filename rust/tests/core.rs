@@ -3912,6 +3912,37 @@ fn physics3_translation_outputs_preserve_axes_and_export_angle_from_x() {
 }
 
 #[test]
+fn physics3_detach_makes_shared_translation_axes_editable_after_reopen() {
+    for kind in ["SRC_TO_X", "SRC_TO_Y"] {
+        let xml = physics3_output_scale_xml(kind, false).replace(
+            "<GVector2 xs.n='translationScale'><f xs.n='x'>22.25</f><f xs.n='y'>-37.5</f></GVector2>",
+            "<GVector2 xs.n='translationScale' xs.ref='vector'/>").replace("</CPhysicsSettingsSourceSet>",
+            "</CPhysicsSettingsSourceSet><GVector2 xs.id='vector'><f xs.n='x'>22.25</f><f xs.n='y'>-37.5</f></GVector2>");
+        let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "shared.cmo3");
+        let output = |session: &mut Session| physics3_read(session)["groups"][0]["outputs"][0].clone();
+        assert_eq!(output(&mut session)["translationScaleXEditable"], false);
+        result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,"detach":true})));
+        assert_eq!(output(&mut session)["translationScaleXEditable"], true);
+        assert_eq!(output(&mut session)["translationScaleYEditable"], true);
+        result(&request(&mut session, json!({"op":"undo"})));
+        assert_eq!(session.snapshot()["model"], before["model"]);
+        result(&request(&mut session, json!({"op":"redo"})));
+        let revision = session.snapshot()["revision"].clone();
+        result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+            "group":0,"list":"outputs","index":0,"field":"translationScaleY","value":5.5})));
+        let saved = directory.join("saved.cmo3");
+        result(&request(&mut session, json!({"op":"save","path":saved})));
+        let mut reopened = Session::new();
+        result(&request(&mut reopened, json!({"op":"open","path":saved})));
+        let after = output(&mut reopened);
+        assert_eq!(after["translationScaleX"], 22.25);
+        assert_eq!(after["translationScaleY"], 5.5);
+        assert_eq!(after, output(&mut session));
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn physics3_translation_refuses_aliases_missing_components_and_incompatible_types() {
     let xml = physics3_output_scale_xml("SRC_TO_X", false);
     for source in [physics3_output_scale_xml("SRC_TO_G_ANGLE", false), physics3_output_scale_xml("FUTURE", false),
@@ -3919,6 +3950,7 @@ fn physics3_translation_refuses_aliases_missing_components_and_incompatible_type
             "<Other xs.ref='vector'/><GVector2 xs.n='translationScale' xs.id='vector'>"),
         xml.replace("<f xs.n='x'>22.25</f>", ""),
         xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' note='keep'>22.25</f>"),
+        xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' xmlns:future='urn:test' future:xs.id='keep'>22.25</f>"),
         xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' xs.ref='other'/><f xs.id='other'>22.25</f>")] {
         let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&source), "protected.cmo3");
         assert_ne!(physics3_read(&mut session)["groups"][0]["outputs"][0]["translationScaleXEditable"], true);
@@ -4145,6 +4177,12 @@ fn physics3_first_group_refusals_preserve_the_document() {
         "inputs":[], "outputs":[], "vertices":[]});
     let empty = "<CPhysicsSettingsSourceSet xs.n='physicsSettingsSourceSet'>\
         <carray_list xs.n='_sourceCubismPhysics' count='0'/></CPhysicsSettingsSourceSet>";
+    let xml = native_artmesh_xml("").replace("<CDrawableSourceSet",
+        "<null xs.n='physicsSettingsSourceSet' xmlns:keep='urn:future'/><CDrawableSourceSet");
+    let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "namespace.cmo3");
+    physics3_refuse(&mut session, &before, &json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+        "initialize":true,"insert":0,"value":group}));
+    fs::remove_dir_all(directory).unwrap();
     for set in [empty.to_owned(), "<null xs.n='physicsSettingsSourceSet'/>".into(), String::new(),
         empty.replace("<carray_list xs.n='_sourceCubismPhysics' count='0'/>", "<null xs.n='_sourceCubismPhysics'/>"),
         empty.replace("count='0'", "count='1'"),
@@ -4466,6 +4504,58 @@ fn physics3_groups_are_copied_and_parameters_named_the_way_the_file_does() {
     let reopened = result(&request(&mut Session::new(), json!({"op":"open","path":saved}))).clone();
     assert_eq!(reopened["model"], inserted["model"]);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn physics3_scalar_noops_keep_spelling_and_list_edits_only_update_the_real_count() {
+    let xml = native_physics_xml()
+        .replace("xs.n='inputs' count='1'", "xs.n='inputs' future_count='27' count = '1'")
+        .replace(">-10</f>", ">-10.00</f>");
+    let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "noops.cmo3");
+    for mut edit in [
+        json!({"list":"inputs","index":0,"field":"weight","value":50}),
+        json!({"list":"vertices","index":1,"field":"radius","value":3}),
+        json!({"field":"normalization.position.min","value":-10}),
+    ] {
+        edit["op"] = json!("live2d.physics3.edit");
+        edit["expectedRevision"] = json!(revision);
+        edit["group"] = json!(0);
+        result(&request(&mut session, edit));
+        assert_eq!(session.snapshot(), before);
+    }
+    result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+        "group":0,"list":"inputs","insert":1,"value":{"source":"ParamTest","type":"Y"}})));
+    let after = session.snapshot();
+    assert!(after["model"]["physicsSource"].as_str().unwrap().contains("future_count='27' count = '2'"));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn physics3_rejects_conflicting_duplicate_and_ambiguous_identity_changes() {
+    let duplicate = json!({"duplicate":true});
+    let xml = native_physics_xml();
+    let shared = |tag: &str, identity: &str| xml.replacen(&format!("<{tag}>"),
+        &format!("<{tag}><{identity} xs.n='guid' xs.ref='g'/>"), 1).replace("</CPhysicsSettingsSourceSet>",
+        &format!("</CPhysicsSettingsSourceSet><{identity} xs.id='g' uuid='shared-guid'/>"));
+    let linked = xml.replacen("<CPhysicsOutput>", "<CPhysicsOutput><CPhysicsDataGuid xs.n='guid' uuid='opaque'/>", 1)
+        .replace("</CPhysicsSettingsSourceSet>", "</CPhysicsSettingsSourceSet><Future><CPhysicsDataGuid uuid='opaque'/></Future>");
+    for (source, mut edit, why) in [
+        (xml.clone(), json!({"duplicate":true,"remove":true}), "duplicate"),
+        (xml.replace("PhysicsSetting7", "PhysicsSetting18446744073709551615"), duplicate.clone(), "overflow"),
+        (shared("CPhysicsSettingsSource", "CPhysicsSettingsGuid"), duplicate, "private inline GUID"),
+        (shared("CPhysicsOutput", "CPhysicsDataGuid"), json!({"list":"outputs","insert":1,
+            "value":{"destination":"ParamTest","vertexIndex":1}}), "private inline GUID"),
+        (linked.clone(), json!({"list":"outputs","index":0,"remove":true}), "opaque"),
+        (linked, json!({"remove":true}), "opaque"),
+    ] {
+        let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&source), "protected.cmo3");
+        edit["op"] = json!("live2d.physics3.edit");
+        edit["expectedRevision"] = json!(revision);
+        edit["group"] = json!(0);
+        let message = physics3_refuse(&mut session, &before, &edit);
+        assert!(message.contains(why), "{edit}: {message}");
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 #[test]
@@ -4950,12 +5040,8 @@ fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering()
     assert_eq!(shaped(&mut reopened, 1.0), json!([1.0, 2.0, 11.0, -2.0, 5.0, 6.0]));
 }
 
-#[test]
-fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
-    let directory = temp_dir();
-    let source = directory.join("shape.cmo3");
-    let saved = directory.join("keys.cmo3");
-    let xml = native_blend_shape_xml()
+fn native_morph_grid_xml() -> String {
+    native_blend_shape_xml()
         .replace("<carray_list xs.n='_sources' count='1'><CParameterSource>",
             "<carray_list xs.n='_sources' count='2'><CParameterSource>\
              <CParameterGuid xs.n='guid' uuid='p'/><CParameterId xs.n='id' idstr='P'/>\
@@ -4968,7 +5054,15 @@ fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
              <i xs.n='insertPointCount'>0</i><f xs.n='extendedInterpolationScale'>1</f></KeyformBindingSource></array_list>")
         .replace("<array_list xs.n='_keyOnParameterList' count='0'/>",
             "<array_list xs.n='_keyOnParameterList' count='1'><KeyOnParameter>\
-             <KeyformBindingSource xs.n='binding' xs.ref='axis'/><i xs.n='keyIndex'>0</i></KeyOnParameter></array_list>");
+             <KeyformBindingSource xs.n='binding' xs.ref='axis'/><i xs.n='keyIndex'>0</i></KeyOnParameter></array_list>")
+}
+
+#[test]
+fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let saved = directory.join("keys.cmo3");
+    let xml = native_morph_grid_xml();
     fs::write(&source, authoring_bytes(&xml)).unwrap();
     let mut session = Session::new();
     let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
@@ -5000,6 +5094,120 @@ fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
         "parameterValues":{"P":0.5,"ParamTest":0.5}}));
     assert_eq!(result(&pose)["sources"][0]["evaluatedForms"][0]["data"]["positions"],
         json!([1.0,2.0,6.0,7.0,5.0,6.0]));
+
+    // The previous default can go once the new default is another stored corner, even before saving.
+    let revision = reopened.snapshot()["revision"].clone();
+    let moved = result(&request(&mut reopened, json!({"op":"live2d.parameter.edit","guid":"p",
+        "default":0.5,"expectedRevision":revision}))).clone();
+    let deleted = request(&mut reopened, key("live2d.keyform.delete",0.0,&moved));
+    assert_eq!(result(&deleted)["model"]["sources"][0]["grid"]["axes"][0]["keys"], json!([0.5]));
+    let pose = request(&mut reopened, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+        "parameterValues":{"P":0.5,"ParamTest":1.0}}));
+    assert_eq!(result(&pose)["sources"][0]["evaluatedForms"][0]["data"]["positions"],
+        json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+}
+
+#[test]
+fn native_morph_grid_refuses_ambiguous_forms_and_invalid_parameter_changes_atomically() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let refuse = |xml: &str, mut edit: Value, reason: &str| {
+        let bytes = authoring_bytes(xml);
+        fs::write(&source, &bytes).unwrap();
+        let mut session = Session::new();
+        let before = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let history = request(&mut session, json!({"op":"history.summary"}));
+        edit["expectedRevision"] = before["revision"].clone();
+        let reply = request(&mut session, edit);
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains(reason), "{reply}");
+        assert_eq!(session.snapshot(), before);
+        assert_eq!(request(&mut session, json!({"op":"history.summary"}))["result"], history["result"]);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    };
+    let xml = native_morph_grid_xml();
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    let element = |name: &str| &xml[parsed.descendants().find(|n| n.has_tag_name(name)).unwrap().range()];
+    let key = json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid","parameterGuid":"p","key":1.0});
+    let vertex = |guid: &str| json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":guid,
+        "coordinateType":"Canvas","vertexIndex":1,"position":[11,-2]});
+    let axis = element("KeyformBindingSource");
+    let coordinate = element("KeyOnParameter");
+    let duplicate = xml.replace("xs.n='keyformBindings' count='1'", "xs.n='keyformBindings' count='2'")
+        .replace("xs.n='_keyOnParameterList' count='1'", "xs.n='_keyOnParameterList' count='2'")
+        .replace(axis, &format!("{axis}{}",axis.replace("'axis'", "'second'")))
+        .replace(coordinate, &format!("{coordinate}{}",coordinate.replace("'axis'", "'second'")));
+    refuse(&duplicate, key.clone(), "multiple grid axes");
+    let sparse = xml.replace("xs.n='keys' count='1'><f>0</f>", "xs.n='keys' count='2'><f>0</f><f>0.5</f>");
+    refuse(&sparse, key, "missing key combinations");
+    let overlap = xml.replace("xs.n='parameterGuid' uuid='p'", "xs.n='parameterGuid' uuid='parameter-guid'");
+    refuse(&overlap, vertex("form-guid"), "also controls");
+    let target = element("KeyFormMorphTarget");
+    let shared = xml.replace("xs.n='_morphTargets' count='1'", "xs.n='_morphTargets' count='2'")
+        .replace(target, &format!("{target}{}",target.replace("keyValue'>1", "keyValue'>-1")));
+    refuse(&shared, vertex("shape-guid"), "shares a form");
+    let cell = element("KeyformOnGrid");
+    let upper = cell.replace("keyIndex'>0", "keyIndex'>1");
+    let shared = sparse.replace("xs.n='keyformsOnGrid' count='1'", "xs.n='keyformsOnGrid' count='2'")
+        .replace(cell, &format!("{cell}{upper}"));
+    refuse(&shared, vertex("form-guid"), "share a form");
+    let primary_only = shared.replace(element("KeyFormMorphTargetSet"), "");
+    refuse(&primary_only, vertex("form-guid"), "share a form");
+    let form = element("CArtMeshForm");
+    let two = shared.replace(&upper, &upper.replace("form-guid", "upper-guid"))
+        .replace("xs.n='keyforms' count='2'", "xs.n='keyforms' count='3'")
+        .replace(form, &format!("{form}{}",form.replace("form-guid", "upper-guid")));
+    let referenced = two.replace("</CModelSource>", "<CFormGuid xs.n='favouriteForm' uuid='upper-guid'/></CModelSource>");
+    refuse(&referenced, json!({"op":"live2d.keyform.delete","sourceGuid":"mesh-guid","parameterGuid":"p","key":0.5}),
+        "referenced elsewhere");
+    refuse(&two, json!({"op":"live2d.parameter.edit","guid":"p","default":0.25}), "not an exact");
+    refuse(&xml, json!({"op":"live2d.parameter.edit","guid":"parameter-guid","minimum":0.1,"default":0.1}), "neutral zero");
+    let repeat = xml.replace("idstr='ParamTest'/>", "idstr='ParamTest'/><b xs.n='isRepeat'>false</b>");
+    refuse(&repeat, json!({"op":"live2d.parameter.edit","guid":"parameter-guid","repeat":true}), "cannot repeat");
+    let point = |value: i32| format!("<MorphTargetBlendWeightConstraint>\
+        <CParameterGuid xs.n='morphTargetParameterGuid' uuid='parameter-guid'/>\
+        <CParameterGuid xs.n='constraintParameterGuid' uuid='p'/>\
+        <f xs.n='constraintParameterValue'>{value}</f><f xs.n='blendWeight'>1</f></MorphTargetBlendWeightConstraint>");
+    let constrained = xml.replace("<carray_list xs.n='_constraints' count='0'/>",
+        &format!("<carray_list xs.n='_constraints' count='2'>{}{}</carray_list>",point(-1),point(1)));
+    refuse(&constrained, json!({"op":"live2d.parameter.edit","guid":"p","maximum":2.0}), "full-range");
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_morph_grid_repeating_endpoints_snap_and_use_the_same_neutral_form() {
+    let directory = temp_dir();
+    let source = directory.join("repeat.cmo3");
+    let xml = native_morph_grid_xml().replace("idstr='P'/>", "idstr='P'/><b xs.n='isRepeat'>true</b>")
+        .replacen("xs.n='minValue'>-1", "xs.n='minValue'>0", 1);
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let opened = request(&mut session, json!({"op":"open","path":source}));
+    let added = request(&mut session, json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid",
+        "parameterGuid":"p","key":1.0,"expectedRevision":result(&opened)["revision"]}));
+    let upper = &result(&added)["model"]["sources"][0]["grid"]["cells"][1]["formGuid"];
+    let moved = request(&mut session, json!({"op":"live2d.parameter.edit","guid":"p","default":1.0,
+        "expectedRevision":result(&added)["revision"]}));
+    let edit = request(&mut session, json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":upper,
+        "coordinateType":"Canvas","vertexIndex":1,"position":[11,-2],"expectedRevision":result(&moved)["revision"]}));
+    let pose = |s: &mut Session, p: f64, morph: f64, preview: bool| {
+        let response = request(s, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+            "parameterValues":{"P":p,"ParamTest":morph},"clampToKeys":preview}));
+        result(&response)["sources"][0]["evaluatedForms"][0]["data"]["positions"].clone()
+    };
+    for i in 0..=10 {
+        let offset = f64::from(i) * 0.00001;
+        for p in [offset, 1.0-offset] {
+            assert_eq!(pose(&mut session,p,0.0,true), json!([1.0,2.0,3.0,4.0,5.0,6.0]), "{p}");
+        }
+    }
+    assert_eq!(pose(&mut session,0.5,0.0,false), json!([1.0,2.0,7.0,1.0,5.0,6.0]));
+    assert_eq!(pose(&mut session,1.0,1.0,false), json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+    // A large neutral coordinate must not cancel a small full-weight target in floating point.
+    result(&request(&mut session, json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid","formGuid":"form-guid",
+        "coordinateType":"Canvas","vertexIndex":1,"position":[1e18,0.0],"expectedRevision":result(&edit)["revision"]})));
+    assert_eq!(pose(&mut session,1.0,1.0,true), json!([1.0,2.0,7.0,8.0,5.0,6.0]));
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]
@@ -5220,6 +5428,60 @@ fn flat_numbers(value: &Value) -> Vec<f64> {
         Value::Array(items) => items.iter().flat_map(flat_numbers).collect(),
         other => vec![other.as_f64().expect("a vertex coordinate")],
     }
+}
+
+#[test]
+fn linked_can3_conversion_keeps_keyed_defaults_ranges_names_and_loss_details() {
+    let directory = temp_dir();
+    let source = directory.join("source.cmo3");
+    let can3 = directory.join("linked.can3");
+    let inx = directory.join("linked.inx");
+    fs::write(&source, authoring_bytes(include_str!("fixtures/cmo3-underscore-playback.xml"))).unwrap();
+    let xml = CAN3_KEY_EDITOR_XML.replace(">Scene</s>", ">   </s>").replace("</CMovieInfo>",
+        r#"<b xs.n="isLoopMotion">true</b></CMovieInfo><s xs.n="tag">S</s>"#);
+    for value in ["0", "5e-10", "2", "1e39"] {
+        let inx = directory.join(format!("value-{value}.inx"));
+        let xml = xml.replace(r#"doubleValue">1</d>"#, &format!(r#"doubleValue">{value}</d>"#));
+        fs::write(&can3, authoring_bytes(&xml)).unwrap();
+        let mut session = Session::new();
+        result(&request(&mut session, json!({"op":"open","path":source})));
+        let report = request(&mut session, json!({"op":"live2d.convert.inx","animation":can3,"path":inx}));
+        let losses = &result(&report)["animations"]["notConverted"];
+        assert_eq!(losses["sceneSettings"][0]["loop"], true);
+        assert_eq!(losses["sceneSettings"][0]["tag"], "S");
+        let mut reopened = Session::new();
+        let opened = request(&mut reopened, json!({"op":"open","path":inx}));
+        let clip = &result(&opened)["model"]["animations"]["scene-guid"];
+        assert_eq!(clip["lanes"].as_array().unwrap().len(), 1);
+        let keys = clip["lanes"][0]["keyframes"].as_array().unwrap();
+        assert_eq!(keys[0]["frame"], 0);
+        assert_eq!(keys.last().unwrap()["frame"], 119);
+        if value == "0" { assert_eq!(keys.len(), 2); }
+        let expected = value.parse::<f64>().unwrap().min(1.0);
+        assert_eq!(keys.last().unwrap()["value"], expected);
+        result(&request(&mut reopened, json!({"op":"animation.seek","name":"scene-guid","frame":10})));
+        result(&request(&mut reopened, json!({"op":"animation.rename","name":"scene-guid","new_name":"Edit"})));
+    }
+    let unbound = include_str!("fixtures/can3-underscore-opacity.xml").replacen("part-guid-a", "part-guid-b", 1);
+    fs::write(&can3, authoring_bytes(&unbound)).unwrap();
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open","path":can3})));
+    result(&request(&mut session, json!({"op":"live2d.model.attach","path":source})));
+    let report = request(&mut session, json!({"op":"live2d.convert.inx","path":inx}));
+    let losses = &result(&report)["animations"]["notConverted"];
+    for field in ["unboundLegacyPartCurves", "unboundUnderscorePartCurves"] {
+        assert_eq!(losses[field].as_array().unwrap().len(), 1, "{losses}");
+        assert_eq!(losses[field][0]["sceneGuid"], "scene-guid");
+    }
+    let bytes = fs::read(&inx).unwrap();
+    result(&request(&mut session, json!({"op":"open","path":source})));
+    let before = session.snapshot();
+    fs::write(&can3, authoring_bytes(&xml.replace(">60</f>", ">0.01</f>"))).unwrap();
+    let rejected = request(&mut session, json!({"op":"live2d.convert.inx","animation":can3,"path":inx}));
+    assert_eq!(rejected["succeeded"], false, "{rejected}");
+    assert!(rejected["message"].as_str().unwrap().contains("timestep"), "{rejected}");
+    assert_eq!(fs::read(&inx).unwrap(), bytes);
+    assert_eq!(session.snapshot(), before);
 }
 
 #[test]
@@ -5855,6 +6117,74 @@ fn native_deformer_reparent_keeps_a_keyed_warp_and_inherited_rotation_at_both_ke
     check(&mut session);
     native_move(&mut session, "warp-guid", soul2d_core::ROOT_DEFORMER_GUID);
     check(&mut session);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_refuses_to_collapse_a_descendants_extra_stored_key() {
+    let directory = temp_dir();
+    let source = directory.join("extra-key.cmo3");
+    let mut xml = nested_warp_xml(&native_morph_artmesh_xml("", ""), true)
+        .replacen("xs.ref='old-guid-def'", "xs.ref='warp-guid-def'", 1)
+        .replace("1 2 3 4 5 6", "0 0 1 0 0 1")
+        .replace("1 2 30 40 5 6", "0 0 0.9 0 0 1");
+    add_upper_deformer_form(&mut xml, "old-form", "angle='60'", "angle='240'");
+    add_upper_deformer_form(&mut xml, "warp-form", "1 2 11 2 1 12 16 12", "1 2 11 2 1 12 16 12");
+    // Give the mesh a private binding so its extra key does not change either ancestor.
+    let start = xml.find("<KeyformBindingSource xs.id='binding-alias'").unwrap();
+    let end = start + xml[start..].find("</KeyformBindingSource>").unwrap() + "</KeyformBindingSource>".len();
+    let deformer = xml.find("<CRotationDeformerSource xs.id='old'>").unwrap();
+    let binding = xml[start..end].replace("'binding", "'parent-binding");
+    let rest = xml[deformer..].replace("'binding-alias'", "'parent-binding-alias'");
+    xml.replace_range(deformer.., &format!("{binding}{rest}"));
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let keyed = request(&mut session, json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid",
+        "parameterGuid":"parameter-guid","key":0.0,"expectedRevision":initial["revision"]}));
+    assert_eq!(result(&keyed)["model"]["sources"][0]["grid"]["axes"][0]["keys"], json!([-1.0,0.0,1.0]));
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open","path":source})));
+    // The two end grids are a half turn apart. Averaging their canvas points
+    // would collapse the mesh to the pivot (10,20) at its stored middle key.
+    let expected = [[8.0,16.0],[-11.0,16.0],[8.0,-4.0]];
+    assert_native_points(&mut session, &expected);
+    let before = session.snapshot();
+    let refused = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"warp-guid",
+        "targetDeformerGuid":"new-root-guid","expectedRevision":before["revision"]}));
+    assert_eq!(refused["succeeded"], false, "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("descendant key"), "{refused}");
+    assert_eq!(session.snapshot(), before);
+    assert_native_points(&mut session, &expected);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_refuses_a_distorted_or_singular_descendant_tangent() {
+    let directory = temp_dir();
+    let source = directory.join("thin.cmo3");
+    for height in ["1e-11", "1e-13"] {
+        let xml = nested_warp_xml(&native_artmesh_xml(""), true)
+            .replacen("xs.ref='old-guid-def'", "xs.ref='new-child-guid-def'", 1)
+            .replace("xs.n='targetDeformerGuid' xs.ref='new-root-guid-def'", "xs.n='targetDeformerGuid' xs.ref='inner-guid-def'")
+            .replace("angle='90' originX='5' originY='-7'", "angle='0' originX='0.25' originY='0.75'")
+            .replace("angle='-90' originX='100'", "angle='-41' originX='10000'")
+            .replace("1 2 11 2 1 12 16 12", &format!("0 0 1 0 0 {height} 1 {height}"))
+            .replace("1 2 3 4 5 6", "1 2 3 4 5 3");
+        let original = authoring_bytes(&xml);
+        fs::write(&source, &original).unwrap();
+        let mut session = Session::new();
+        let before = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let expected = [[-6.0,28.5],[-22.0,44.5],[-14.0,60.5]];
+        assert_native_points(&mut session, &expected);
+        let refused = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"warp-guid",
+            "targetDeformerGuid":"new-root-guid","expectedRevision":before["revision"]}));
+        assert_eq!(refused["succeeded"], false, "{height}: {refused}");
+        assert_eq!(session.snapshot(), before);
+        assert_native_points(&mut session, &expected);
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -9694,6 +10024,116 @@ fn node_create_rename_transform_undo_redo_and_reload() {
     assert_eq!(rejected["succeeded"], false);
     assert_eq!(session.snapshot(), before_reject);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn node_mask_dependencies_are_checked_before_changing_the_tree_or_history() {
+    let part = |id| packet_part(id, 0.0, json!([0,0, 1,0, 0,1]), json!([0,1,2]), [0.0; 3]);
+    let mut first = part(2);
+    first["masked_by"] = json!([4]);
+    let model = packet_model(json!([first, packet_composite(3, 0.0, json!([])),
+        packet_composite(4, 0.0, json!([part(5)]))]));
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"new", "model":model})));
+    let refuse = |session: &mut Session, edit: Value| {
+        let before = session.snapshot();
+        let reply = request(session, edit);
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("mask"), "{reply}");
+        assert_eq!(session.snapshot(), before);
+    };
+    refuse(&mut session, json!({"op":"node.delete","nodes":[4]}));
+    refuse(&mut session, json!({"op":"node.cut","nodes":[4]}));
+    refuse(&mut session, json!({"op":"node.convert","nodes":[4],"className":"Node"}));
+    refuse(&mut session, json!({"op":"node.move","nodes":[2],"parent":4}));
+    refuse(&mut session, json!({"op":"node.mask.edit","id":5,"source":4,"action":"add"}));
+    result(&request(&mut session, json!({"op":"node.move","nodes":[2],"parent":3})));
+    // Two sibling Composite layers cannot depend on one another's contents.
+    refuse(&mut session, json!({"op":"node.mask.edit","id":5,"source":3,"action":"add"}));
+    result(&request(&mut session, json!({"op":"node.mask.edit","id":2,"source":4,
+        "action":"mode","mode":"DodgeMask"})));
+    refuse(&mut session, json!({"op":"node.delete","nodes":[4]}));
+    let linked = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"node.delete","nodes":[3,4]})));
+    let removed = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], linked);
+    result(&request(&mut session, json!({"op":"redo"})));
+    assert_eq!(session.snapshot()["model"], removed);
+}
+
+#[test]
+fn node_clipboard_keeps_masks_welds_and_only_matching_texture_slots() {
+    let dir = temp_dir();
+    let (red, blue) = (dir.join("red.png"), dir.join("blue.png"));
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255])).save(&blue).unwrap();
+    let mut session = Session::new();
+    let merge = json!({"op":"merge.images","paths":[red,blue]});
+    result(&request(&mut session, merge.clone()));
+    result(&request(&mut session, json!({"op":"node.mask.edit","id":2,"source":3,"action":"add"})));
+    result(&request(&mut session, json!({"op":"part.set_weld","part":2,"target":3,"indices":[0,-1,-1,-1]})));
+    result(&request(&mut session, json!({"op":"node.copy","nodes":[2,3]})));
+    for _ in 0..3 { result(&request(&mut session, json!({"op":"undo"}))); }
+    let paste = json!({"op":"node.paste","parent":1});
+    for paths in [json!([]), json!([blue,red])] {
+        if paths != json!([]) {
+            result(&request(&mut session, json!({"op":"merge.images","paths":paths})));
+        }
+        let before = session.snapshot();
+        let reply = request(&mut session, paste.clone());
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("texture slot"));
+        assert_eq!(session.snapshot(), before);
+    }
+    result(&request(&mut session, json!({"op":"undo"})));
+    result(&request(&mut session, merge));
+    // Reuse the preview UUID and add an unrelated texture. Both references must
+    // point to the new copy after the final UUID allocation.
+    result(&request(&mut session, json!({"op":"merge.images","paths":[blue]})));
+    let before = session.snapshot()["model"].clone();
+    let pasted = request(&mut session, paste);
+    let copies = result(&pasted)["created"].as_array().unwrap();
+    let masked = copies.iter().find(|copy| copy["textures"][0] == 0).unwrap();
+    let source = copies.iter().find(|copy| copy["textures"][0] == 1).unwrap();
+    assert_ne!(source["uuid"], 3);
+    assert_eq!(masked["masks"][0]["source"], source["uuid"]);
+    assert_eq!(masked["weldedLinks"][0]["targetUUID"], source["uuid"]);
+    assert_eq!(source["weldedLinks"][0]["targetUUID"], masked["uuid"]);
+    let applied = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], before);
+    result(&request(&mut session, json!({"op":"redo"})));
+    assert_eq!(session.snapshot()["model"], applied);
+}
+
+#[test]
+fn node_form_targets_stay_reserved_across_delete_paste_and_image_import() {
+    let dir = temp_dir();
+    let png = dir.join("part.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();
+    let merge = json!({"op":"merge.images","paths":[png]});
+    let mut session = Session::new();
+    result(&request(&mut session, merge.clone()));
+    result(&request(&mut session, json!({"op":"animation.create","name":"Idle"})));
+    result(&request(&mut session, json!({"op":"animation.form.key","name":"Idle","node":2,
+        "frame":0,"mode":2,"delta":[6,-2]})));
+    let keyed = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"node.cut","nodes":[2]})));
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], keyed);
+    result(&request(&mut session, json!({"op":"redo"})));
+    let paste = request(&mut session, json!({"op":"node.paste","parent":1}));
+    assert_ne!(result(&paste)["created"][0]["uuid"], 2);
+    let path = dir.join("broken.inx");
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    let mut reopened = Session::new();
+    result(&request(&mut reopened, json!({"op":"open","path":path})));
+    assert_ne!(result(&request(&mut reopened, merge))["created"][0], 2);
+    let read = request(&mut reopened, json!({"op":"animation.form.read","name":"Idle","frame":0}));
+    assert_eq!(result(&read)["forms"][0]["broken"], "node 2 was not found");
+    result(&request(&mut reopened, json!({"op":"animation.form.delete","name":"Idle","node":2})));
+    assert_eq!(result(&request(&mut reopened, json!({"op":"node.create","className":"Node"})))["created"][0]["uuid"], 2);
 }
 
 #[test]
@@ -14066,6 +14506,29 @@ fn linked_edit(session: &mut Session, operation: &str, mut args: Value) -> Value
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     assert_eq!(session.snapshot()["revision"], revision + 1, "{operation}");
     reply["result"]["structuredContent"].clone()
+}
+
+#[test]
+fn can3_linked_project_keeps_loop_editing_after_replacing_the_last_scene() {
+    let directory = temp_dir();
+    let path = directory.join("loop.can3");
+    let mut session = Session::new();
+    let args = json!({"name":"Scene","fps":30,"durationFrames":60});
+    let created = linked_edit(&mut session, "create", args.clone());
+    linked_edit(&mut session, "scene_delete", json!({"sceneGuid":created["sceneGuid"]}));
+    let added = linked_edit(&mut session, "scene_add", args);
+    assert_eq!(added["model"]["scenes"][0]["loop"], false);
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    result(&request(&mut session, json!({"op":"open","path":path})));
+    let changed = linked_edit(&mut session, "scene_set", json!({"sceneGuid":added["sceneGuid"],"loop":true}));
+    assert_eq!(changed["model"]["scenes"][0]["loop"], true);
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], added["model"]);
+    result(&request(&mut session, json!({"op":"redo"})));
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    result(&request(&mut session, json!({"op":"open","path":path})));
+    assert_eq!(session.snapshot()["model"], changed["model"]);
+    fs::remove_dir_all(directory).unwrap();
 }
 
 #[test]

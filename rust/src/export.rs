@@ -780,7 +780,7 @@ pub struct FramePlan {
 /// State of D's `AnimationPlayback`, restricted to what the headless export drives.
 struct Playback {
     t: AnimationTiming,
-    time: f32,
+    position: f64,
     looped: i32,
     looping: bool,
     playing: bool,
@@ -790,7 +790,7 @@ struct Playback {
 
 impl Playback {
     fn frame(&self) -> i32 {
-        (self.time / self.t.timestep).round() as i32
+        (self.position as f32).round() as i32
     }
     fn has_lead_in(&self) -> bool {
         self.t.lead_in > 0 && self.t.lead_in + 1 < self.t.length
@@ -809,24 +809,24 @@ impl Playback {
     }
 
     /// `AnimationPlayback.update`; returns the half-frame it rendered, or `None` when idle.
-    fn update(&mut self, delta: f32) -> Option<f32> {
+    fn update(&mut self, delta_frames: f64) -> Option<f32> {
         if !(self.playing || self.playing_lead_out()) {
             return None;
         }
-        self.time += delta;
+        self.position += delta_frames;
         if !self.playing_lead_out() && self.looping && self.frame() >= self.loop_end() {
-            self.time = self.loop_begin() as f32 * self.t.timestep;
+            self.position = f64::from(self.loop_begin());
             self.looped += 1;
         }
         if self.frame() + 1 >= self.t.length {
-            self.time = (self.t.length - 1) as f32 * self.t.timestep;
+            self.position = f64::from(self.t.length - 1);
         }
-        let rendered = self.time / self.t.timestep;
+        let rendered = self.position as f32;
         if !self.looping && self.playing_lead_out() && self.frame() + 1 >= self.t.length {
             self.playing = false;
             self.play_lead_out = false;
             self.stopping = false;
-            self.time = 0.0;
+            self.position = 0.0;
             self.looped = 0;
         }
         Some(rendered)
@@ -843,13 +843,29 @@ impl Playback {
         self.playing = false;
         self.play_lead_out = !immediate;
         if immediate {
-            self.time = 0.0;
+            self.position = 0.0;
             self.looped = 0;
         }
     }
 }
 
-/// Frame count and per-image pose exactly as D's `ExportVideoCommand` produces them.
+fn nominal_fps(timestep: f32) -> i32 {
+    // An f32 timestep of 1/60 has a reciprocal just below 60.
+    (1.0 / f64::from(timestep)).round() as i32
+}
+
+/// At the nominal rate each output image advances one clip frame. Resampling at a different rate
+/// preserves the authored speed, including timesteps that do not correspond to an integer FPS.
+pub(crate) fn video_clip_fps(timestep: f32, output_fps: i32) -> f64 {
+    let nominal = nominal_fps(timestep);
+    if output_fps == nominal || timestep == 1.0 / nominal as f32 {
+        f64::from(nominal)
+    } else {
+        1.0 / f64::from(timestep)
+    }
+}
+
+/// Frame count and per-image pose following D's `ExportVideoCommand`.
 ///
 /// D's puppet applies the offsets the player pushed on the previous step, so image 0 shows the
 /// pre-rendered frame 0 and image k shows the frame rendered by player update k.
@@ -861,23 +877,15 @@ pub fn plan_frames(timing: AnimationTiming, loops: u32, framerate: Option<u32>) 
         return Err("animation timestep must be positive".into());
     }
     let loops = loops.clamp(1, i32::MAX as u32) as i32;
-    // Rounded: an f32 timestep of 1/60 has a reciprocal just below 60 and must not become 59.
-    let anim_fps = (1.0 / f64::from(timing.timestep)).round() as i32;
+    let anim_fps = nominal_fps(timing.timestep);
     if anim_fps < 1 {
         return Err("animation frame rate is below 1 fps".into());
     }
-    let mut frametime = timing.timestep;
-    let mut factor = 1.0f32;
-    let mut fps = anim_fps;
-    if let Some(rate) = framerate.filter(|rate| *rate >= 1) {
-        fps = rate as i32;
-        if fps != anim_fps {
-            factor = rate as f32 / anim_fps as f32;
-            frametime = 1.0 / rate as f32;
-        }
-    }
+    let fps = framerate.filter(|rate| *rate >= 1).map_or(anim_fps, |rate| rate as i32);
+    let factor = fps as f32 / anim_fps as f32;
+    let delta_frames = video_clip_fps(timing.timestep, fps) / f64::from(fps);
     let probe = Playback {
-        t: timing, time: 0.0, looped: 0, looping: true, playing: true, stopping: false, play_lead_out: true,
+        t: timing, position: 0.0, looped: 0, looping: true, playing: true, stopping: false, play_lead_out: true,
     };
     let scaled = |frames: f32| (frames * factor).ceil() as i64;
     let begin = scaled(probe.loop_begin() as f32);
@@ -892,7 +900,7 @@ pub fn plan_frames(timing: AnimationTiming, loops: u32, framerate: Option<u32>) 
     let mut pose = Some(0.0f32);
     for _ in 0..total {
         poses.push(pose);
-        pose = playback.update(frametime);
+        pose = playback.update(delta_frames);
         if playback.looped >= loops {
             playback.stop();
         }
@@ -1272,7 +1280,11 @@ pub fn clip_audio(
             (Ok(_), None) => Err(format!("audio file {path} never shows in the video")),
             (Ok(path), Some(seconds)) => VolumeEnvelope::read(clip, track)
                 .map_err(|reason| format!("audio file {path} {reason}"))
-                .map(|volume| AudioInput { path, delay_ms: (seconds * 1000.0).round() as u64, volume }),
+                .map(|volume| AudioInput {
+                    path,
+                    delay_ms: (seconds * 1000.0).round() as u64,
+                    volume: volume.map(|curve| curve.for_video(plan.fps)),
+                }),
         };
         match input {
             Ok(input) => inputs.push(input),

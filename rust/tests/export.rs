@@ -71,6 +71,46 @@ fn inx_media_preview_and_rendered_frames_share_transforms_but_omit_guides_on_exp
 }
 
 #[test]
+fn inx_media_stepped_keys_switch_on_the_same_frame_in_playback_and_export() {
+    let dir = temp_dir();
+    let layer = dir.join("white.png");
+    let white = [255u8; 4];
+    image::RgbaImage::from_pixel(2, 2, image::Rgba(white)).save(&layer).unwrap();
+    for (dt, key, rate, first_white) in [
+        (1.0 / 60.0, 7, None, 7),
+        (1.0 / 60.0, 7, Some(120), 14),
+        (0.016, 55, None, 55),
+        (0.016, 55, Some(30), 27),
+    ] {
+        let mut session = open_fixture(false);
+        op_ok(&mut session, json!({"op":"animation.create","name":"Idle"}));
+        op_ok(&mut session, json!({"op":"animation.set","name":"Idle","timestep":dt}));
+        op_ok(&mut session, json!({"op":"animation.image.add","name":"Idle","path":layer,"x":1,"y":1,"front":true}));
+        for (frame, opacity) in [(0, 0), (key, 1)] {
+            op_ok(&mut session, json!({"op":"animation.image.set","name":"Idle","index":0,
+                "motionKey":{"id":"opacity","frame":frame,"value":opacity,"interpolation":"Stepped"}}));
+        }
+        op_ok(&mut session, json!({"op":"animation.seek","name":"Idle","frame":0}));
+        for _ in 0..key {
+            op_ok(&mut session, json!({"op":"animation.advance","dt":dt,"loop":false,"compact":true}));
+        }
+        let frame = session.snapshot()["animation"]["frame"].as_f64().unwrap();
+        assert_eq!(frame, f64::from(key));
+        let camera = camera_frame(&mut session, None).unwrap();
+        let (preview, _) = soul2d_core::export::render_clip_frame(&mut session, &camera, "Idle", frame, true).unwrap();
+        assert_eq!(preview.get_pixel(0, 0).0, white);
+        let options = VideoExportOptions { framerate: rate, ..Default::default() };
+        let mut seen = Vec::new();
+        render_video_frames(&mut session, &options, &mut |_, image| {
+            seen.push(image.get_pixel(0, 0).0 == white);
+            Ok(())
+        }).unwrap();
+        assert_eq!(seen.iter().position(|&visible| visible), Some(first_white), "dt {dt}, rate {rate:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shared_video_command_preview_is_nonexecuting_and_cleared_by_new() {
     let dir = temp_dir();
     let mut session = open_fixture(true);

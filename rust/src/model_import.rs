@@ -945,7 +945,16 @@ fn write_node(node: Built, parent_world: [f32; 2], textures: &mut Vec<Texture>) 
 pub fn import_psd(bytes: &[u8], options: &ImportOptions, limits: &Limits) -> Result<ImportedModel, String> {
     check_options(options)?;
     let doc = psd::parse(bytes, limits)?;
-    import_source(&Source::from_psd(&doc), options, limits, false)
+    let imported = import_source(&Source::from_psd(&doc), options, limits, false)?;
+    // The merged preview cannot supply editable Parts. Hidden layers still count as artwork.
+    if !doc.layers.iter().any(|layer| {
+        layer.has_pixel_data() && !is_end(layer) && layer.channels.iter().any(|channel| {
+            matches!(channel.id, psd::CHANNEL_R | psd::CHANNEL_G | psd::CHANNEL_B | psd::CHANNEL_TRANSPARENCY_MASK)
+        })
+    }) {
+        return Err("the PSD has no layer with pixels (a layered PSD is required)".into());
+    }
+    Ok(imported)
 }
 
 pub(crate) fn import_psd_for_split(bytes: &[u8], options: &ImportOptions, limits: &Limits) -> Result<ImportedModel, String> {
@@ -1349,6 +1358,7 @@ pub fn apply_merge(
     let mut slots = textures.to_vec();
     let mut used = HashSet::new();
     collect_ids(&model, &mut used);
+    crate::form::reserve_node_ids(&model, &mut used);
     let mut next_id = plan.options.first_id;
     let (mut created, mut replaced) = (Vec::new(), Vec::new());
     for (layer, choice) in plan.layers.iter().zip(choices) {
@@ -1656,6 +1666,7 @@ pub fn add_image_parts(model: &Value, textures: &[Texture], parent: u32, images:
     let mut slots = textures.to_vec();
     let mut used = HashSet::new();
     collect_ids(&model, &mut used);
+    crate::form::reserve_node_ids(&model, &mut used);
     let mut created = Vec::new();
     let mut next_id = 1u32;
     for image in images {

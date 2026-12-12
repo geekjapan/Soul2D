@@ -321,8 +321,12 @@ warp coordinates was unproven. `live2d.convert.inx {path?}` (`rust/src/native_co
 - Linked CAN3 (`animation` names the file): every scene that drives the model
   becomes an INX animation named after the scene, `length` the scene's frames
   and `timestep` 1/fps, with one Linear lane per keyed parameter whose
-  keyframes are the CAN3 player's values at every frame (Bezier handles baked,
-  flat stretches collapsed to their end frames). A Part with opacity curves
+  keyframes are the CAN3 player's values at every frame after clamping or
+  wrapping to the parameter range. Bezier handles are baked. Flat stretches
+  keep both end frames, including a whole lane at the default value. Blank
+  scene names fall back to the scene GUID or `Scene`. An unplayable time step
+  or key value rejects conversion before writing the destination.
+  A Part with opacity curves
   becomes a 0..1 parameter named after the Part, with one Forced Linear lane per
   scene and `opacity` bindings on every drawn node the Part fades. Soul2D's CAN3
   player replaces the Part's own opacity with the lane value, so the parameter
@@ -334,6 +338,10 @@ warp coordinates was unproven. `live2d.convert.inx {path?}` (`rust/src/native_co
   lane; a Part that fades no drawn node stays counted in
   `notConverted.partOpacityLanes`, and so does a Part when a node it fades
   already has an opacity binding and is drawn at opacity 0 at the default pose.
+  Inspect `animations.notConverted.unboundLegacyPartCurves` and
+  `unboundUnderscorePartCurves` for unmatched Part identities. In the same
+  object, `sceneSettings` records the source scene, loop flag and tag when
+  present. Looping in the INX player is a separate playback option.
   Between keys the INX draw order interpolates linearly where the CMO3 rounds
   to whole draw orders, so ties between meshes can resolve differently
   mid-key.

@@ -38,9 +38,19 @@ welds, depth, skinning or form keys can retain its topology while its center lin
 
 ## Clip and save
 
+Linked controls drive the stroke in previews and playback. When repeat is on,
+the maximum wraps to the minimum. For example, a range of −1 to 1 shows
+the −1 pose at 1.
+
 Use the usual Part mask controls. A stroke can be the source or the target of a normal or inverted mask.
 The source uses the brush alpha and per-point opacity. Apply or discard the draft before saving.
 An intervening document edit makes the draft stale. Reopen it from the current Part to continue.
+
+An INP export keeps each stroke's original brush image and UV coordinates
+so Soul2D can rebuild the line when you reopen it. The export report lists
+these Parts under `skippedParts`. Atlas packing and atlas watermarks apply
+only to the packed textures. A disabled mask source stays in the file if
+a visible Part uses it.
 
 These controls edit Soul2D strokes. Imported CMO3 ArtPaths retain their own brush and point records
 in the source document. The native renderer and INX conversion do not reconstruct those strokes.

@@ -330,10 +330,14 @@ pub(crate) struct Sampler<'a> {
 impl<'a> Sampler<'a> {
     pub(crate) fn new(animation: &'a Value, model: &Value, resource: &'a str) -> Result<Self, String> {
         let report = crate::animation_source::bindings(animation, model, resource)?;
+        Self::from_bindings(animation, resource, &report)
+    }
+
+    pub(crate) fn from_bindings(animation: &'a Value, resource: &'a str, report: &Value) -> Result<Self, String> {
         Ok(Self {
             animation, resource, keys: HashMap::new(),
-            legacy: part_bindings(&report, "legacyPartBindings", "curveId")?,
-            underscore: part_bindings(&report, "underscorePartBindings", "mapKey")?,
+            legacy: part_bindings(report, "legacyPartBindings", "curveId")?,
+            underscore: part_bindings(report, "underscorePartBindings", "mapKey")?,
         })
     }
 }

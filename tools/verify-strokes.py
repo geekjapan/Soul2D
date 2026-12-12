@@ -154,6 +154,46 @@ def create(client, output):
     return model, hashes, stroke, values
 
 
+def verify_composed_strokes(client, output):
+    client.call("new")
+
+    def edit(tool, **args):
+        return client.call(tool, dict(expectedRevision=snapshot(client)["revision"], **args))
+
+    driver = edit("parameter_create", name="Driver", dimensions=1)["uuid"]
+    param = edit("parameter_create", name="Ink", dimensions=1)["uuid"]
+    base, raised = line(0, 8), line(8, 8)
+    node = edit("stroke_create", name="Pen", points=base, parameter=param,
+                keys=[{"value": 1, "points": raised}])["node"]
+    edit("parameter_link", id=driver, target=param)
+    client.call("value_set", {"id": driver, "value": [1, 0]})
+    linked = client.call("stroke_read", {"node": node})
+    assert linked["value"] == 1 and linked["sample"] == raised
+    assert client.call("stroke_read", {"node": node, "value": 0})["sample"] == base
+    assert frame(client, output, "linked")[1](0, 8)[3] == 255
+    edit("parameter_unlink", id=driver, target=param)
+    edit("parameter_set_repeat", id=param, repeat=True)
+    for value, wrapped, y in [(1, -1, 0), (2.5, .5, 4)]:
+        sample = client.call("stroke_read", {"node": node, "value": value})
+        assert sample["value"] == wrapped and sample["sample"] == line(y, 8)
+    edit("animation_create", name="Loop")
+    edit("animation_key_set", name="Loop", parameter=param, axis=0, frame=0, value=1, interpolation="Linear")
+    client.call("animation_seek", {"name": "Loop", "frame": 0})
+    assert client.call("stroke_read", {"node": node})["sample"] == base
+    loop, pixel = frame(client, output, "loop")
+    assert pixel(0, 0)[3] == 255 and pixel(0, 8)[3] == 0
+    assert frame(client, output, "wrapped", values={str(param): [1, 0]})[0] == loop
+    client.call("animation_reset")
+
+    # A constant exactly at the mask threshold must never leak isolated opaque pixels.
+    mask = edit("stroke_create", name="Threshold", points=line(0, 8, opacity=.5))["node"]
+    edit("node_enabled_set", id=mask, enabled=False)
+    edit("node_mask_edit", id=node, action="add", source=mask, mode="Mask")
+    path = output / "threshold.png"
+    draw(client, path, bounds=BOUNDS, size=(240, 240), values={str(param): [0, 0]})
+    assert not any(decode(path.read_bytes())[2][3::4])
+
+
 def run(args, directory):
     with contextlib.closing(agent["Core"](args.core, args.njc)) as client:
         model, hashes, stroke, values = create(client, directory)
@@ -163,7 +203,23 @@ def run(args, directory):
         for i, pose in enumerate([{}, values]):
             assert frame(client, directory, f"reopened-{i}", values=pose)[0] == hashes[i]
         assert client.call("stroke_read", {"node": stroke, "value": .5})["sample"][0]["position"] == [-12, 4]
-    print("Passed stroke creation, tracing, brush changes, keyed pixels, masks, history and independent reopen")
+        # Keep the disabled stencil source. Only ordinary Parts should be packed into the atlas.
+        for count, operation in enumerate(("open", "import_inp")):
+            if count:
+                image = directory / "ordinary.png"
+                agent["write_png"](image, 8, 8, (0, 128, 64, 255))
+                client.call("merge_images", {"paths": [str(image)], "expectedRevision": snapshot(client)["revision"]})
+                hashes = [frame(client, directory, f"mixed-{i}", values=pose)[0] for i, pose in enumerate([{}, values])]
+                assert hashes[0] != hashes[1]
+            path = str(directory / f"brush-{count}.inp")
+            result = client.call("export_inp", dict(path=path, atlasResolution=64, padding=2))
+            assert result["atlases"] == count and stroke in result["skippedParts"]
+            client.call(operation, {"path": path})
+            assert client.call("stroke_read", {"node": stroke, "value": .5})["sample"][0]["position"] == [-12, 4]
+            for i, pose in enumerate([{}, values]):
+                assert frame(client, directory, f"inp-{count}-{i}", values=pose)[0] == hashes[i]
+        verify_composed_strokes(client, directory)
+    print("Passed stroke creation, tracing, brushes, linked and repeating keys, masks, history and INX/INP reopen")
 
 
 if __name__ == "__main__":

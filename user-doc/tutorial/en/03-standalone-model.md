@@ -27,6 +27,10 @@ in another process. You can move the INX on its own.
 
 ## Start from your own layers
 
+Choose a PSD with at least one pixel layer. If only the flattened preview
+is available, import stops and keeps the current document and its Undo
+history. A hidden layer still counts as a layer.
+
 1. Separate the artwork into Parts that can move independently. Give
    left and right eyes distinct names. Keep a copy of the original PSD.
 2. Use **File > Import > Import PSD...**. Check the layer order and
@@ -42,6 +46,12 @@ in another process. You can move the INX on its own.
 5. Save under a new `.inx` name. Reopen it, adjust a key and try Undo
    before animating the parameters. Add a Camera that includes the hair
    at both extremes before exporting.
+
+Automatic rigging starts inside the closest group shared by the selected
+Parts. Fit one group at a time if the selection crosses hidden or offscreen
+groups. If fitting would change the stacking order of overlapping Parts,
+set distinct draw orders and retry. Use at least two grid divisions on
+each axis for a face turn.
 
 ## Repeat the example through MCP
 
@@ -75,7 +85,12 @@ edited the model since you read it. Read the Part again before retrying.
 
 Use **File > Import > Import Live2D model...** and select a
 `.model3.json` that you have permission to edit. Its `.moc3` and PNGs
-must be available below the same directory. Under **Two-axis poses**,
+must be available in the same directory or a subdirectory. **File > Open**
+points you to the import menu if you select either runtime file there.
+Over MCP, use `import_model3` for an editable copy or `live2d_model_attach`
+for a preview in the current CAN3. Both take the `.model3.json` path.
+
+Under **Two-axis poses**,
 start with **Add midpoints**. For a turn or expression that changes too
 abruptly between keys, try **Add quarter steps**. It increases the
 number of editable poses and the file size. **Original keys** samples

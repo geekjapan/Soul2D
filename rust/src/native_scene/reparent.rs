@@ -8,6 +8,7 @@ use crate::authoring_values::Budget;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
+use std::rc::Rc;
 
 const TOLERANCE: f64 = 1.0e-6;
 
@@ -19,6 +20,13 @@ fn target_guid(source: &Value) -> Result<&str, String> {
 struct Axis<'a> {
     guid: &'a str,
     keys: &'a [Value],
+}
+
+impl Axis<'_> {
+    fn contains(&self, key: &Value) -> bool {
+        let i = self.keys.partition_point(|v| v.as_f64() < key.as_f64());
+        self.keys.get(i).is_some_and(|v| v.as_f64() == key.as_f64())
+    }
 }
 
 struct Keyforms<'a> {
@@ -235,16 +243,7 @@ impl<'a> Chain<'a> {
             } else {
                 parent.forms[pose]
             };
-            let source = parent.source;
-            if source["data"]["type"] == "Warp" {
-                let count = form["data"]["positions"].as_array().map_or(0, Vec::len) / 2;
-                budget.consume(count.saturating_mul(1 + space.rotations.len()))?;
-                let grid = WarpGrid::read(source, form, |point| space.to_canvas(point))?;
-                space.surface = Surface::Warp(InverseWarp::new(grid, budget)?);
-                space.rotations.clear();
-            } else {
-                space.push_rotation(rotation(source, form)?)?;
-            }
+            space.push(parent.source, form, budget)?;
         }
         if space.unit < TOLERANCE {
             return Err("deformer reparent requires a rotation chain with scale at least 1e-6".into());
@@ -271,12 +270,14 @@ fn rotation(source: &Value, form: &Value) -> Result<RotationTransform, String> {
     Ok(transform)
 }
 
+#[derive(Clone)]
 enum Surface {
     Canvas,
-    Warp(InverseWarp),
+    Warp(Rc<InverseWarp>),
     Tangent(WarpBasis),
 }
 
+#[derive(Clone)]
 struct Space {
     surface: Surface,
     rotations: Vec<RotationTransform>,
@@ -284,6 +285,19 @@ struct Space {
 }
 
 impl Space {
+    fn push(&mut self, source: &Value, form: &Value, budget: &mut Budget) -> Result<(), String> {
+        if source["data"]["type"] == "Warp" {
+            let count = form["data"]["positions"].as_array().map_or(0, Vec::len) / 2;
+            budget.consume(count.saturating_mul(1 + self.rotations.len()))?;
+            let grid = WarpGrid::read(source, form, |point| self.to_canvas(point))?;
+            self.surface = Surface::Warp(Rc::new(InverseWarp::new(grid, budget)?));
+            self.rotations.clear();
+        } else {
+            self.push_rotation(rotation(source, form)?)?;
+        }
+        Ok(())
+    }
+
     fn push_rotation(&mut self, mut transform: RotationTransform) -> Result<(), String> {
         if let Surface::Warp(warp) = &self.surface {
             let basis = WarpBasis::read(transform.origin, self.unit, |point| warp.grid.map(point))?;
@@ -453,10 +467,24 @@ fn checked_scale(scale: f64) -> Result<f64, String> {
     Ok(scale)
 }
 
-// A re-expressed deformer retains its canvas frame, so children keep their
-// local coordinates. Under a Warp the first Rotation on each branch measures
-// scale in the space above the Warp. Only those rotations need compensation.
-fn descendants(list: &[Value], root: usize, parent_depth: usize) -> Result<Vec<usize>, String> {
+struct Descendant<'a> {
+    index: usize,
+    keys: Keyforms<'a>,
+    // Pairs of matching columns in the moved source and this descendant.
+    shared: Vec<(usize, usize)>,
+}
+
+struct Subtree<'a> {
+    children: HashMap<usize, Vec<Descendant<'a>>>,
+    adjust: Vec<usize>,
+}
+
+// Under a Warp the first Rotation on each branch measures scale in the
+// space above the Warp. Only those rotations need compensation.
+fn descendants<'a>(
+    list: &'a [Value], root: usize, parent_depth: usize, moved: &Keyforms<'_>,
+    static_rotations: bool, budget: &mut Budget,
+) -> Result<Subtree<'a>, String> {
     let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, source) in list.iter().enumerate() {
         if let Some(parent) = source["targetDeformerGuid"].as_str() {
@@ -464,7 +492,7 @@ fn descendants(list: &[Value], root: usize, parent_depth: usize) -> Result<Vec<u
         }
     }
     let mut affected = HashSet::new();
-    let mut adjust = Vec::new();
+    let mut tree = Subtree { children: HashMap::new(), adjust: Vec::new() };
     let mut pending = vec![(root, parent_depth, list[root]["data"]["type"] == "Warp")];
     while let Some((i, depth, mut compensate)) = pending.pop() {
         let source = &list[i];
@@ -476,11 +504,42 @@ fn descendants(list: &[Value], root: usize, parent_depth: usize) -> Result<Vec<u
             return Err("deformer reparent would make a descendant chain too deep".into());
         }
         if compensate && source["data"]["type"] == "Rotation" {
-            adjust.push(i);
+            tree.adjust.push(i);
             compensate = false;
         }
         if let Some(dependents) = children.get(guid) {
-            pending.extend(dependents.iter().map(|&index| (index, depth + 1, compensate)));
+            for &index in dependents {
+                let child = &list[index];
+                let count = child["forms"].as_array().map_or(0, Vec::len);
+                let axes = child["grid"]["axes"].as_array().map_or(0, Vec::len);
+                budget.consume((1 + axes).saturating_mul(count.saturating_add(moved.axes.len())))?;
+                let keys = Keyforms::read(child)?;
+                let mut shared = Vec::new();
+                for (column, axis) in keys.axes.iter().enumerate() {
+                    let Some(parent) = moved.axes.iter().position(|a| a.guid == axis.guid) else { continue };
+                    let stored = &moved.axes[parent];
+                    // A descendant's extra key is a stored pose even when it
+                    // falls between two keys of the moved deformer. A fixed
+                    // rotation chain commutes with this interpolation.
+                    if stored.keys == axis.keys {
+                        shared.push((parent, column));
+                    } else if !static_rotations && axis.keys.iter().any(|key| !stored.contains(key)) {
+                        return Err("deformer reparent cannot preserve an extra descendant key".into());
+                    }
+                }
+                if !static_rotations {
+                    for shape in child["morphTargets"]["targets"].as_array().into_iter().flatten() {
+                        budget.consume(1 + moved.axes.len())?;
+                        if moved.axes.iter().any(|axis| {
+                            shape["parameterGuid"] == axis.guid && !axis.contains(&shape["keyValue"])
+                        }) {
+                            return Err("deformer reparent cannot preserve an extra descendant blend key".into());
+                        }
+                    }
+                }
+                tree.children.entry(i).or_default().push(Descendant { index, keys, shared });
+                pending.push((index, depth + 1, compensate));
+            }
         }
     }
     for glue in list.iter().filter(|source| source["data"]["type"] == "Glue") {
@@ -492,7 +551,62 @@ fn descendants(list: &[Value], root: usize, parent_depth: usize) -> Result<Vec<u
             return Err("deformer reparent requires complete Glue bindings".into());
         }
     }
-    Ok(adjust)
+    Ok(tree)
+}
+
+impl Subtree<'_> {
+    // A small grid-node error can rotate a normalized tangent or make it
+    // singular. Rebuild the frames and check the actual points below them.
+    fn verify(
+        &self, index: usize, pose: Option<&[usize]>, result: &[Value],
+        before: &Space, after: &Space, budget: &mut Budget,
+    ) -> Result<(), String> {
+        let Some(children) = self.children.get(&index) else { return Ok(()) };
+        let work = 2 + before.rotations.len() + after.rotations.len();
+        for child in children {
+            let source = &result[child.index];
+            let kind = source["data"]["type"].as_str();
+            for (j, form) in child.keys.forms.iter().enumerate() {
+                budget.consume(1 + child.shared.len())?;
+                if let (Some(root), Some(key)) = (pose, child.keys.poses[j].as_deref()) {
+                    if child.shared.iter().any(|&(a, b)| root[a] != key[b]) {
+                        continue;
+                    }
+                }
+                let check = |a: &Space, b: &Space, point| -> Result<(), String> {
+                    let expected = a.to_canvas(point)?;
+                    let actual = b.to_canvas(point)?;
+                    if (0..2).any(|axis| (actual[axis] - expected[axis]).abs() > TOLERANCE) {
+                        return Err("deformer reparent exceeds 1e-6 descendant coordinate error".into());
+                    }
+                    Ok(())
+                };
+                if matches!(kind, Some("ArtMesh" | "Warp")) {
+                    let positions = &form["data"]["positions"];
+                    budget.consume(work.saturating_mul(positions.as_array().map_or(0, Vec::len)))?;
+                    for pair in number_array(positions, "descendant positions")?.chunks_exact(2) {
+                        check(before, after, [pair[0], pair[1]])?;
+                    }
+                    if kind == Some("ArtMesh") {
+                        continue;
+                    }
+                } else if kind != Some("Rotation") {
+                    return Err("deformer reparent cannot verify this descendant type".into());
+                }
+                budget.consume(4 * (work + 2))?;
+                let (mut a, mut b) = (before.clone(), after.clone());
+                a.push(source, form, budget)?;
+                b.push(source, &source["forms"][j], budget)?;
+                if kind == Some("Rotation") {
+                    for point in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]] {
+                        check(&a, &b, point)?;
+                    }
+                }
+                self.verify(child.index, pose, result, &a, &b, budget)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn reexpress(
@@ -542,7 +656,10 @@ pub(crate) fn reexpress(
     let new = Chain::read(new, common, &forms, &mut budget)?;
     let variants = old.0.iter().take(common).fold(1usize, |product, p| product.saturating_mul(p.forms.len()));
     budget.consume(variants.saturating_mul(forms.forms.len()))?;
-    let adjust = descendants(list, moved, new.0.len())?;
+    let static_rotations = old.0.iter().chain(&new.0).all(|p| {
+        p.source["data"]["type"] == "Rotation" && (p.shared || p.forms.len() == 1)
+    });
+    let tree = descendants(list, moved, new.0.len(), &forms, static_rotations, &mut budget)?;
     let mut result = model.clone();
     result["sources"][moved]["targetDeformerGuid"] = json!(target);
     let mut ratios = Vec::with_capacity(forms.forms.len());
@@ -605,9 +722,9 @@ pub(crate) fn reexpress(
             form["data"]["positions"] = json!(mapped);
         }
     }
-    if !adjust.is_empty() && ratios.iter().any(|&ratio| ratio != 1.0) {
+    if !tree.adjust.is_empty() && ratios.iter().any(|&ratio| ratio != 1.0) {
         let constant = ratios.iter().all(|&ratio| (ratio / ratios[0] - 1.0).abs() <= 1e-12);
-        for i in adjust {
+        for &i in &tree.adjust {
             let descendant = &list[i];
             let keys = Keyforms::read(descendant)?;
             let mapped = if constant {
@@ -620,6 +737,18 @@ pub(crate) fn reexpress(
                 let ratio = if constant { ratios[0] } else { ratios[mapped[j]] };
                 let scale = checked_scale(rotation(descendant, form)?.scale * ratio)?;
                 result["sources"][i]["forms"][j]["data"]["scale"] = json!(scale);
+            }
+        }
+    }
+    if tree.children.contains_key(&moved) {
+        let edited = result["sources"].as_array().ok_or("deformer reparent requires sources")?;
+        for (i, pose) in forms.poses.iter().enumerate() {
+            for variant in 0..variants {
+                let mut before = old.at(i, variant, &mut budget)?;
+                let mut after = new.at(i, variant, &mut budget)?;
+                before.push(child, &forms.forms[i], &mut budget)?;
+                after.push(child, &edited[moved]["forms"][i], &mut budget)?;
+                tree.verify(moved, pose.as_deref(), edited, &before, &after, &mut budget)?;
             }
         }
     }
