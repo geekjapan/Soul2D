@@ -8,10 +8,10 @@ material and gaps in the evidence.
 
 ## Reference releases selected
 
-The official 5.3 update history and release list both record Cubism Editor
-5.3.04 as a stable release dated 2026-09-03. It is the newest stable 5.3 release
-listed in the captured pages. Select **Cubism Editor 5.3.04 Pro** as the
-reference release. Beta and 5.4 alpha announcements do not change this target.
+On 2026-10-10 the official 5.3 update history and release list both showed
+Cubism Editor 5.3.04, dated 2026-09-03, as the newest stable 5.3 release.
+**Cubism Editor 5.3.04 Pro** remains the reference for comparisons. The
+[December review](#release-check-on-2026-12-12) records the subsequent 5.3.05 release.
 This initial source selection did not pin executable metadata, SHA-256, licensed
 edition or platform. A later macOS 5.3.04 trial session establishes only the
 bounded physics observations recorded in [Issue #16](https://github.com/geekjapan/Soul2D/issues/16),
