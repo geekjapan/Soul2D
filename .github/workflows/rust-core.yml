@@ -230,6 +230,24 @@ jobs:
           path: ${{ runner.temp }}/editor-forms
           if-no-files-found: warn
           retention-days: 3
+      - name: Compare visible INX objects and animated strokes in a production X11 window
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-inx.py --editor ./out/rust/debug/soul2d-editor \
+            --output "$RUNNER_TEMP/editor-inx"
+      - name: Upload INX viewport checks
+        if: ${{ always() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-inx
+          path: |
+            ${{ runner.temp }}/editor-inx/result.json
+            ${{ runner.temp }}/editor-inx/*/*.png
+            ${{ runner.temp }}/editor-inx/*/*.log
+            ${{ runner.temp }}/editor-inx/*/wire.jsonl
+          if-no-files-found: warn
+          retention-days: 3
       - name: Launch the editor on X11 and Wayland
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.build_targets.outcome == 'success' }}
         run: ./tools/verify-linux-launch.sh "$RUNNER_TEMP/linux-launch"

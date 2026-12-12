@@ -2,6 +2,7 @@
 """Check desktop playback of a local model3 package inside a private 1600x1000 Xvfb server."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import math
@@ -152,29 +153,40 @@ def check(peer, model, run, report):
     report.update(clock=clocks, paused=after["nativePlayback"]["active"]["clockFrame"], revision=rev)
 
 
-def verify(editor, model, run):
+@contextlib.contextmanager
+def editor_session(editor, run, project=None):
+    """Start one production editor with isolated settings, a private display and an MCP transcript."""
     private_display()
-    clip = POSES["clip"](run, "ParamAngleX", 30)
     env = PEER.HARNESS.editor_env(run)
     env.pop("WAYLAND_DISPLAY", None)
     env.update(LIBGL_ALWAYS_SOFTWARE="1", WINIT_X11_SCALE_FACTOR="1")
     settings = run / "config/settings.json"
     settings.write_text(json.dumps(dict(json.loads(settings.read_text()), WinW=1440, WinH=900, WinMax=False)))
-    report = dict(status="FAIL", editor=PEER.digest(editor), model=PEER.digest(model), clip=PEER.digest(clip))
+    command = [editor, "--mcp"]
+    if project is not None:
+        command.extend(["--open", project])
     with (run / "wire.jsonl").open("w", encoding="utf-8") as wire, (run / "editor.log").open("wb") as stderr:
-        proc = subprocess.Popen([editor, "--mcp", "--open", clip], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=stderr, env=env, bufsize=0)
+        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=env, bufsize=0)
         try:
             os.set_blocking(proc.stdin.fileno(), False)
             os.set_blocking(proc.stdout.fileno(), False)
             peer = PEER.Mcp(proc, wire)
             peer.rpc("initialize", {})
+            yield peer
+        finally:
+            PEER.HARNESS.stop_owned(proc)
+
+
+def verify(editor, model, run):
+    clip = POSES["clip"](run, "ParamAngleX", 30)
+    report = dict(status="FAIL", editor=PEER.digest(editor), model=PEER.digest(model), clip=PEER.digest(clip))
+    try:
+        with editor_session(editor, run, clip) as peer:
             check(peer, model, run, report)
             assert report["clip"] == PEER.digest(clip) and report["model"] == PEER.digest(model)
             report["status"] = "PASS"
-        finally:
-            PEER.HARNESS.stop_owned(proc)
-            (run / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    finally:
+        (run / "result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print("PASS. Changed pixels", report["changedPixels"], "clock", report["clock"], "paused", report["paused"])
 
 
