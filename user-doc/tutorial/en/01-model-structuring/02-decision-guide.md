@@ -36,6 +36,21 @@ The basic form has three levels:
 The key point is not to add a new Node at a higher level, but to **insert it as a parent of the child part**.  
 This aligns the origin of the Node with the child part, which makes position shifts less likely and makes the deformation easier to adjust.
 
+## 3.0.2 Move an object to an existing parent
+
+In an INX model, drag a row onto the new parent in the node tree, or choose **Move destination** and press **Move**.
+Soul2D keeps the stored position, rotation, scale and reflection of planar parts on the canvas. If the new local
+transform would need shear, the move stops. Transform keys keep their values. Moving a grid bound to a rig can
+recalculate its deformation. Check how the part moves as you change the parameters.
+
+In a CMO3 model, open **Live2D objects** and select the ArtMesh, Warp or Rotation. Choose a Warp or Rotation in
+**Deformer destination** and press **Reparent**. Choose **Canvas (detach)** to remove the deformer parent.
+To change the Part that lists the object, use **Parent Part → Move** separately.
+
+Check the stored keys and move the slider between them. A nonlinear warp can change the path between two matching
+poses. Use **Undo** to restore the previous parent and coordinates together. If Soul2D cannot preserve a key pose,
+it leaves the document unchanged and shows the reason.
+
 ## 3.1 To add one level of parent, choose Insert
 
 **When to use it**

@@ -1404,29 +1404,40 @@ with the current `expectedRevision`:
 - `live2d_reparent` moves a source under another Part, at the end of its
   children. The root Part, a move under the source itself or its descendant,
   and a file whose GUID entries are shared definitions are refused.
-- `live2d_reparent_deformer {sourceGuid, targetDeformerGuid, expectedRevision}`
-  reattaches one static ArtMesh between existing static Rotation chains. It
-  reexpresses the sole DeformerLocal form's positions, preserving canvas
-  coordinates within `1e-6` per coordinate. Source-local round-trip precision
-  loss above `1e-6` is refused before changing the model. Part membership, mesh opacity,
-  topology, UVs, material and coordinate labels remain unchanged. Rootmost
-  rotations require Canvas forms, nested rotations DeformerLocal, with neutral
-  opacity and positive individual and complete-chain scales at least `1e-6`.
-  Keyed, morph, extended/generated, Warp, reflected and Glue-bound geometry,
-  shared writable storage and numerically unsafe results are refused. Root or
-  detach destinations are unsupported. The same target is a no-op after
-  revision and identity checks. The last successful model is readable through
-  `live2d_authoring_read` and `model.sources` in `resource://vsoul/snapshot`. This bounded
-  operation preserves Soul2D's native canvas calculation; vendor reparent
-  equivalence has not been verified.
-  In the GUI, choose an ArtMesh under **Live2D objects**, choose a
-  **Rotation destination**, then press **Reparent to Rotation**. **Current target**
-  shows the stored relationship separately from the pending choice. Listed
-  Rotations are identities, not a guarantee of eligibility; unsupported edits
-  show the backend refusal without changing the document. Selecting the current
-  Rotation leaves revision and history unchanged. **Parent Part / Move** remains
-  a separate operation. Matching destination labels include their GUIDs;
-  destination tooltips also show GUIDs.
+- To change an ArtMesh, Warp or Rotation parent in **Live2D objects**, choose
+  **Deformer destination**, then **Reparent**. **Current target** shows the
+  stored relationship while you choose a Warp, Rotation or **Canvas (detach)**.
+  Matching labels include GUIDs. Hover over a destination to read its GUID.
+  To change Part membership and its child lists, use **Parent Part → Move**
+  separately. The INX node tree supports drag and drop. The CMO3 panel uses a
+  selector for this task, following the workflow outlined in the public
+  [parent selection guide](https://docs.live2d.com/en/cubism-editor-manual/setting-of-parent-child-relation/).
+- Call `live2d_reparent_deformer {sourceGuid, targetDeformerGuid, expectedRevision}`
+  with the current revision and the destination GUID. To detach to the canvas,
+  supply `71fae776-e218-4aee-873e-78e8ac0cb48a`. A missing source target also
+  denotes the canvas for a source with Canvas forms. Selecting the current
+  target keeps the revision and history unchanged. A successful move takes
+  one Undo step and is visible in `live2d_authoring_read` and `model.sources`
+  in `resource://vsoul/snapshot`.
+- Soul2D maps every stored mesh vertex or warp grid point through its old
+  parent chain and into its new parent. Canvas and source-local round trips
+  must agree within `1e-6` per coordinate. Root forms use Canvas and nested
+  forms use DeformerLocal. Rotation edits preserve the origin and both unit
+  directions, including reflected chains. Children retain their local
+  coordinates. Moving a Warp also adjusts the first Rotation on each branch
+  when its inherited scale changes. Topology, UVs, material, opacity, valid
+  Glue bindings and Part membership remain intact.
+- A keyed ancestor needs matching linear axes and keys on the moved source.
+  Extra axes on the source can vary independently. Separate blend shapes
+  require static affine parent maps. In rotation-only chains, a shared outer
+  rotation can keep its own keys and opacity. Soul2D checks the result under
+  every combination of shared forms. Other ancestors need opacity one, and
+  positive rotation scales and their chain products must reach `1e-6`.
+  A cycle, singular or folded warp, incompatible keys, generated forms,
+  shared writable slots or an inaccurate inverse leave the model unchanged.
+  These checks cover Soul2D's stored key poses. Interpolation between keys
+  can differ under nonlinear transforms. Pixel output and the behavior of
+  another editor have not been compared.
 - **Live2D objects → Add Parameter** creates and selects an unkeyed NORMAL parameter
   in the root parameter group, including the first parameter in an empty group.
   The default ID is the first available `Param`, `Param2`, etc. The display
@@ -1471,7 +1482,7 @@ An unsupported mode on another axis of the same source also prevents the edit.
 Each successful edit is one Undo step and requires the current `expectedRevision`.
 These operations do not implement extended interpolation or rebuild its forms.
 
-In **Live2D objects**, Name, ID, Parent Part, Rotation destination and parameter
+In **Live2D objects**, Name, ID, Parent Part, Deformer destination and parameter
 range are retained input groups. Each Apply commits its group through the
 existing Session operation. A successful Apply, including a no-op, keeps the
 other pending groups and their original comparison values. Duplicate and

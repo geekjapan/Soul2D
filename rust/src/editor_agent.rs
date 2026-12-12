@@ -704,7 +704,7 @@ impl HostApproval {
                     ui.label("Native edits or opt-in changes invalidate this request. Prompt expiry is owner-observed; permissions/disconnection visible at the final check invalidate consent. The reader stays open.");
                 },
                 ApprovalTarget::ObjectDiscard(review) => {
-                    ui.label("Target: all retained Live2D Object inputs, including Name, ID, Parent Part, Rotation destination and parameter range");
+                    ui.label("Target: all retained Live2D Object inputs, including Name, ID, Parent Part, Deformer destination and parameter range");
                     ui.label(format!("Document: {}   Revision: {}", review.document.path.as_ref().map(|path|path.display().to_string())
                         .unwrap_or_else(|| "Unsaved".into()), review.document.revision));
                     ui.label("Allow this original request once, even when inputs are clean. After local reply delivery and final input, document and invocation checks, Reload rebuilds the same object or the first available object, or clears the buffer when none remain.");

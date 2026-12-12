@@ -1,7 +1,9 @@
 use eframe::egui;
 use serde_json::{json, Value};
 use soul2d_core::editor_controller::EditorController;
+use soul2d_core::ROOT_DEFORMER_GUID;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 const RANGE_FIELDS: [(&str, &str); 3] = [("minimum", "Minimum"), ("maximum", "Maximum"), ("default", "Default")];
 
@@ -89,6 +91,26 @@ fn label(entry: &Value, parameter: bool) -> String {
     format!("{name} [{kind}]")
 }
 
+fn deformer_choices<'a>(sources: &'a [Value], selected: &str) -> Vec<(&'a str, String)> {
+    let mut names = HashMap::new();
+    let mut choices = Vec::new();
+    for entry in sources {
+        let Some(guid) = entry["guid"].as_str() else { continue };
+        if guid.is_empty() || guid == selected || !matches!(entry["data"]["type"].as_str(), Some("Rotation" | "Warp")) {
+            continue;
+        }
+        let text = label(entry, false);
+        *names.entry(text.clone()).or_insert(0) += 1;
+        choices.push((guid, text));
+    }
+    for (guid, text) in &mut choices {
+        if names[text.as_str()] > 1 {
+            text.push_str(&format!(" ({guid})"));
+        }
+    }
+    choices
+}
+
 struct FieldDraft<T> {
     value: T,
     original: T,
@@ -122,7 +144,7 @@ enum ObjectDetails {
     Source {
         kind: String,
         parent: Option<FieldDraft<String>>,
-        rotation: Option<FieldDraft<Option<String>>>,
+        destination: Option<FieldDraft<Option<String>>>,
     },
     Parameter { range: RangeDraft },
 }
@@ -155,7 +177,7 @@ impl LoadedObject {
             }
         } else {
             ObjectDetails::Source {
-                rotation: (kind == "ArtMesh").then(|| FieldDraft::new(
+                destination: matches!(kind.as_str(), "ArtMesh" | "Warp" | "Rotation").then(|| FieldDraft::new(
                     entry["targetDeformerGuid"].as_str().filter(|guid| !guid.is_empty()).map(str::to_owned))),
                 parent: entry["parentPartGuid"].as_str().map(|parent| FieldDraft::new(parent.to_owned())),
                 kind,
@@ -192,8 +214,8 @@ impl LoadedObject {
     fn has_draft(&self) -> bool {
         self.name.dirty() || self.id.dirty() || match &self.details {
             ObjectDetails::Parameter { range } => range.dirty(),
-            ObjectDetails::Source { parent, rotation, .. } =>
-                parent.as_ref().is_some_and(FieldDraft::dirty) || rotation.as_ref().is_some_and(FieldDraft::dirty),
+            ObjectDetails::Source { parent, destination, .. } =>
+                parent.as_ref().is_some_and(FieldDraft::dirty) || destination.as_ref().is_some_and(FieldDraft::dirty),
         }
     }
 
@@ -204,9 +226,9 @@ impl LoadedObject {
         let range_replaced = match (&mut self.details, fresh.details) {
             (ObjectDetails::Parameter { range }, ObjectDetails::Parameter { range: fresh }) =>
                 range.accept(fresh.original, matches!(action, ObjectAction::ApplyRange)),
-            (ObjectDetails::Source { parent, rotation, .. }, ObjectDetails::Source { parent: new_parent, rotation: new_rotation, .. }) => {
+            (ObjectDetails::Source { parent, destination, .. }, ObjectDetails::Source { parent: new_parent, destination: new_destination, .. }) => {
                 accept_optional(parent, new_parent, matches!(action, ObjectAction::Move));
-                accept_optional(rotation, new_rotation, matches!(action, ObjectAction::Retarget));
+                accept_optional(destination, new_destination, matches!(action, ObjectAction::Retarget));
                 false
             }
             _ => unreachable!("accepted object kind was checked before incorporation"),
@@ -355,8 +377,8 @@ impl ObjectEditor {
                 json!({"op":"live2d.reparent","guid":loaded.guid,"parent":parent.value})
             }
             ObjectAction::Retarget => {
-                let ObjectDetails::Source { rotation: Some(rotation), .. } = &loaded.details else { return Err("This object has no Rotation destination".into()) };
-                json!({"op":"live2d.reparent_deformer","sourceGuid":loaded.guid,"targetDeformerGuid":rotation.value})
+                let ObjectDetails::Source { destination: Some(destination), .. } = &loaded.details else { return Err("This object has no Deformer destination".into()) };
+                json!({"op":"live2d.reparent_deformer","sourceGuid":loaded.guid,"targetDeformerGuid":destination.value})
             }
             ObjectAction::ApplyRange => {
                 let ObjectDetails::Parameter { range } = &loaded.details else { return Err("This object is not a parameter".into()) };
@@ -397,7 +419,7 @@ impl ObjectEditor {
         }
         self.error.clear();
         self.status = if matches!(action, ObjectAction::Retarget) && controller.snapshot()["revision"] == before {
-            "Rotation target unchanged"
+            "Deformer target unchanged"
         } else { "Live2D object updated" }.into();
         if matches!(action, ObjectAction::Delete) {
             self.loaded = None;
@@ -493,7 +515,7 @@ impl ObjectEditor {
                 inputs_changed |= ui.push_id(("object_parameter_range", self.range_widget_epoch, &guid), |ui| range.show(ui)).inner;
                 if ui.add_enabled(current, egui::Button::new("Apply range")).clicked() { action = Some(ObjectAction::ApplyRange); }
             }
-            ObjectDetails::Source { parent, rotation, .. } => {
+            ObjectDetails::Source { parent, destination, .. } => {
                 if let Some(parent) = parent {
                     let parts: Vec<&Value> = sources.iter().filter(|source| source["data"]["type"] == "Part" && source["guid"] != guid.as_str()).collect();
                     let shown = parts.iter().find(|part| part["guid"] == parent.value.as_str())
@@ -507,36 +529,33 @@ impl ObjectEditor {
                         if ui.add_enabled(current, egui::Button::new("Move")).clicked() { action = Some(ObjectAction::Move); }
                     });
                 }
-                if let Some(rotation) = rotation {
-                    let shown = selected.map(|entry| {
-                        entry["targetDeformerGuid"].as_str().filter(|guid| !guid.is_empty()).map(|guid| {
-                            sources.iter().find(|source| source["guid"] == guid)
-                                .map_or_else(|| format!("Unlisted target: {guid}"), |source| label(source, false))
-                        }).unwrap_or_else(|| "None".into())
+                if let Some(destination) = destination {
+                    let deformers = deformer_choices(sources, &guid);
+                    let name = |target: &str| deformers.iter().find(|(id, _)| *id == target).map(|(_, name)| name.clone());
+                    let shown = selected.map(|entry| match entry["targetDeformerGuid"].as_str() {
+                        Some(ROOT_DEFORMER_GUID) => "Canvas".to_owned(),
+                        Some(target) if !target.is_empty() => name(target).unwrap_or_else(|| format!("Unlisted target: {target}")),
+                        None if entry["forms"][0]["coordinateType"] == "Canvas" => "Canvas".to_owned(),
+                        _ => "None".into(),
                     }).unwrap_or_else(|| "Unavailable".into());
                     ui.label(format!("Current target: {shown}"));
-                    let rotations: Vec<&Value> = sources.iter().filter(|source| source["data"]["type"] == "Rotation"
-                        && source["guid"].as_str().is_some_and(|guid| !guid.is_empty())).collect();
-                    let rotation_label = |source: &Value| {
-                        let text = label(source, false);
-                        if rotations.iter().any(|other| other["guid"] != source["guid"] && label(other, false) == text) {
-                            format!("{text} ({})", source["guid"].as_str().unwrap())
-                        } else { text }
-                    };
-                    let shown = rotation.value.as_deref().map(|guid| {
-                        rotations.iter().find(|source| source["guid"] == guid)
-                            .map_or_else(|| format!("Unavailable: {guid}"), |source| rotation_label(source))
-                    }).unwrap_or_else(|| "Choose a Rotation".into());
-                    egui::ComboBox::from_label("Rotation destination").selected_text(shown).show_ui(ui, |ui| {
-                        for source in &rotations {
-                            inputs_changed |= ui.selectable_value(&mut rotation.value, Some(source["guid"].as_str().unwrap().to_owned()), rotation_label(source))
-                                .on_hover_text(source["guid"].as_str().unwrap()).changed();
+                    let shown = destination.value.as_deref().map(|guid| {
+                        if guid == ROOT_DEFORMER_GUID { return "Canvas (detach)".to_owned(); }
+                        name(guid).unwrap_or_else(|| format!("Unavailable: {guid}"))
+                    }).unwrap_or_else(|| "Choose a deformer".into());
+                    egui::ComboBox::from_label("Deformer destination").selected_text(shown).show_ui(ui, |ui| {
+                        inputs_changed |= ui.selectable_value(&mut destination.value, Some(ROOT_DEFORMER_GUID.to_owned()),
+                            "Canvas (detach)").on_hover_text(ROOT_DEFORMER_GUID).changed();
+                        for (guid, label) in &deformers {
+                            inputs_changed |= ui.selectable_value(&mut destination.value, Some((*guid).to_owned()), label.as_str())
+                                .on_hover_text(*guid).changed();
                         }
                     });
-                    let chosen = rotations.iter().any(|source| source["guid"].as_str() == rotation.value.as_deref());
-                    if ui.add_enabled(current && chosen, egui::Button::new("Reparent to Rotation")).clicked() { action = Some(ObjectAction::Retarget); }
-                    if rotations.is_empty() { ui.label("No Rotation destinations are available"); }
-                    ui.label("Static edits only. Eligibility is checked when applied; unsupported chains are refused without changes.");
+                    let chosen = destination.value.as_deref() == Some(ROOT_DEFORMER_GUID)
+                        || deformers.iter().any(|(id, _)| Some(*id) == destination.value.as_deref());
+                    if ui.add_enabled(current && chosen, egui::Button::new("Reparent")).clicked() { action = Some(ObjectAction::Retarget); }
+                    if deformers.is_empty() { ui.label("No Warp or Rotation destinations are available"); }
+                    ui.label("Keeps the canvas pose at stored keys. Incompatible chains leave the model unchanged.");
                 }
             }
         }
@@ -567,7 +586,7 @@ impl ObjectEditor {
         if loaded.has_draft() { ui.label("Apply or discard all object edits before selecting another object or deleting it."); }
         if !self.error.is_empty() { ui.colored_label(egui::Color32::LIGHT_RED, self.error.as_str()); }
         if !self.status.is_empty() { ui.label(self.status.as_str()); }
-        ui.label("Reload discards Name, ID, Parent Part, Rotation destination and parameter range edits.");
+        ui.label("Reload discards Name, ID, Parent Part, Deformer destination and parameter range edits.");
         let reload = ui.button("Reload and discard all object edits").clicked();
         if inputs_changed { self.advance_inputs(); }
         if reload {
@@ -622,7 +641,7 @@ mod tests {
         let (mut controller,mut editor,mut harness,_) = open_rotation("object-identity-groups",xml);
         text(&mut harness,&mut editor,&mut controller,"Name","first");
         let mut old = editor.input_identity();
-        for (kind,value) in [("ID","ArtMeshOther"),("Parent Part","Arm [Part]"),("Rotation destination","NewChild [Rotation]")] {
+        for (kind,value) in [("ID","ArtMeshOther"),("Parent Part","Arm [Part]"),("Deformer destination","NewChild [Rotation]")] {
             if kind == "ID" { text(&mut harness,&mut editor,&mut controller,kind,value); }
             else { choose(&mut harness,&mut editor,&mut controller,kind,value); }
             let fresh = editor.input_identity(); assert_ne!(fresh,old,"{kind}"); old=fresh;
@@ -726,8 +745,8 @@ mod tests {
         draft_mut(&mut editor).id.value = draft(&editor).id.original.clone();
         parent_mut(&mut editor).value.push('x'); assert!(editor.has_draft());
         parent_mut(&mut editor).value = parent(&editor).original.clone();
-        rotation_mut(&mut editor).value = Some("other-guid".into()); assert!(editor.has_draft());
-        rotation_mut(&mut editor).value = rotation(&editor).original.clone();
+        destination_mut(&mut editor).value = Some("other-guid".into()); assert!(editor.has_draft());
+        destination_mut(&mut editor).value = destination(&editor).original.clone();
         assert!(!editor.has_draft());
         editor.load(&json!({"guid":"parameter","name":"Name","id":"ID","minimum":-1,"maximum":1,"default":0}),true,1);
         for index in 0..3 {
@@ -756,11 +775,11 @@ mod tests {
     fn parent_mut(editor: &mut ObjectEditor) -> &mut FieldDraft<String> {
         let ObjectDetails::Source { parent:Some(parent),.. } = &mut draft_mut(editor).details else { panic!("expected Parent Part") }; parent
     }
-    fn rotation(editor: &ObjectEditor) -> &FieldDraft<Option<String>> {
-        let ObjectDetails::Source { rotation:Some(rotation),.. } = &draft(editor).details else { panic!("expected Rotation destination") }; rotation
+    fn destination(editor: &ObjectEditor) -> &FieldDraft<Option<String>> {
+        let ObjectDetails::Source { destination:Some(destination),.. } = &draft(editor).details else { panic!("expected Deformer destination") }; destination
     }
-    fn rotation_mut(editor: &mut ObjectEditor) -> &mut FieldDraft<Option<String>> {
-        let ObjectDetails::Source { rotation:Some(rotation),.. } = &mut draft_mut(editor).details else { panic!("expected Rotation destination") }; rotation
+    fn destination_mut(editor: &mut ObjectEditor) -> &mut FieldDraft<Option<String>> {
+        let ObjectDetails::Source { destination:Some(destination),.. } = &mut draft_mut(editor).details else { panic!("expected Deformer destination") }; destination
     }
     fn range_mut(editor: &mut ObjectEditor) -> &mut RangeDraft {
         let ObjectDetails::Parameter { range } = &mut draft_mut(editor).details else { panic!("expected parameter range") }; range
@@ -774,9 +793,9 @@ mod tests {
             ObjectDetails::Parameter { range } => out["range"] = json!({"value":range.values().ok(),"original":range.original,
                 "raw":range.fields.each_ref().map(|field|field.raw.clone()),
                 "interaction":range.fields.each_ref().map(|field|field.interaction_seed)}),
-            ObjectDetails::Source { parent,rotation,.. } => {
+            ObjectDetails::Source { parent,destination,.. } => {
                 if let Some(parent) = parent { out["parent"] = json!({"value":parent.value,"original":parent.original}); }
-                if let Some(rotation) = rotation { out["rotation"] = json!({"value":rotation.value,"original":rotation.original}); }
+                if let Some(destination) = destination { out["destination"] = json!({"value":destination.value,"original":destination.original}); }
             }
         }
         out
@@ -926,7 +945,7 @@ mod tests {
     fn object_drafts_all_applicable_groups_preserve_siblings_and_originals_in_each_frame_and_reopen() {
         for parameter in [false,true] {
             let actions = if parameter {vec![("Apply name","name"),("Apply ID","id"),("Apply range","range")]} else {
-                vec![("Apply name","name"),("Apply ID","id"),("Move","parent"),("Reparent to Rotation","rotation")]};
+                vec![("Apply name","name"),("Apply ID","id"),("Move","parent"),("Reparent","destination")]};
             for &(first,applied) in &actions {
                 let xml = if parameter {
                     crate::editor_test_support::artpath_cmo3_xml().replace("<CParameterSource>",
@@ -948,7 +967,7 @@ mod tests {
                     assert!(range.values().unwrap().iter().zip(range.original).all(|(value,original)|*value != original));
                 } else {
                     choose(&mut harness,&mut editor,&mut controller,"Parent Part","Arm [Part]");
-                    choose(&mut harness,&mut editor,&mut controller,"Rotation destination","NewChild [Rotation]");
+                    choose(&mut harness,&mut editor,&mut controller,"Deformer destination","NewChild [Rotation]");
                 }
                 let pending = pairs(&editor); let guid = draft(&editor).guid.clone();
                 let start = controller.snapshot()["revision"].as_u64().unwrap(); let mut observed = false;
@@ -1252,9 +1271,9 @@ mod tests {
         let before = controller.snapshot().clone();
         choose(&mut harness, &mut editor, &mut controller, "Object", "Old [Rotation]");
         choose(&mut harness, &mut editor, &mut controller, "Object", "mesh [ArtMesh]");
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
         assert_eq!(controller.snapshot(), &before, "choosing a destination is only a draft");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         let changed = controller.snapshot().clone();
         let mut expected = before["model"].clone();
         let mesh = expected["sources"].as_array_mut().unwrap().iter_mut().find(|s| s["guid"] == "mesh-guid").unwrap();
@@ -1274,9 +1293,9 @@ mod tests {
         assert_eq!(controller.core_request(&json!({"op": "redo"}))["succeeded"], true);
         assert_eq!(controller.snapshot()["model"], changed["model"]);
         let no_op = controller.snapshot().clone();
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &no_op);
-        assert_eq!(editor.status, "Rotation target unchanged");
+        assert_eq!(editor.status, "Deformer target unchanged");
     }
 
     #[test]
@@ -1294,8 +1313,8 @@ mod tests {
         assert_eq!(controller.core_request(&json!({"op": "undo"}))["succeeded"], true);
         let before = controller.snapshot().clone();
         assert_eq!(before["canRedo"], true);
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before);
         assert!(!editor.error.is_empty());
         let output = harness.frame(Vec::new(), |ctx| {
@@ -1303,11 +1322,11 @@ mod tests {
         });
         assert!(crate::editor_test_support::texts(&output).iter().any(|text| text == &editor.error));
         assert!(editor.status.is_empty());
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "Old [Rotation]");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "Old [Rotation]");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before);
         assert!(editor.error.is_empty());
-        assert_eq!(editor.status, "Rotation target unchanged");
+        assert_eq!(editor.status, "Deformer target unchanged");
         assert_eq!(std::fs::read(path).unwrap(), bytes);
         assert_eq!(controller.core_request(&json!({"op": "redo"}))["succeeded"], true);
         assert_eq!(controller.snapshot()["model"], changed);
@@ -1317,8 +1336,12 @@ mod tests {
     fn rotation_destinations_with_matching_labels_show_their_distinct_guids() {
         let xml = include_str!("../tests/fixtures/rotation-reparent.xml").replace("idstr='NewChild'", "idstr='Old'");
         let (mut controller, mut editor, mut harness, _path) = open_rotation("object-rotation-duplicate-labels", &xml);
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "Old [Rotation] (new-child-guid)");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "Old [Rotation] (new-child-guid)");
+        let output = harness.frame(Vec::new(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| { editor.show(ui, &mut controller); });
+        });
+        assert!(crate::editor_test_support::texts(&output).iter().any(|text| text == "Current target: Old [Rotation] (old-guid)"));
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert!(editor.error.is_empty(), "{}", editor.error);
         assert_eq!(controller.snapshot()["model"]["sources"][0]["targetDeformerGuid"], "new-child-guid");
     }
@@ -1326,14 +1349,14 @@ mod tests {
     #[test]
     fn rotation_draft_is_retained_on_external_revision_until_explicit_reload_and_reset() {
         let (mut controller, mut editor, mut harness, _path) = open_rotation("object-rotation-reload", include_str!("../tests/fixtures/rotation-reparent.xml"));
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
         let renamed = controller.core_request(&json!({"op": "live2d.set_id", "guid": "mesh-guid", "id": "renamed",
             "expectedRevision": controller.snapshot()["revision"]}));
         assert_eq!(renamed["succeeded"], true, "{renamed}");
         let before = controller.snapshot().clone();
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before, "stale pending destination must not apply");
-        assert_eq!(rotation(&editor).value,Some("new-child-guid".into()));
+        assert_eq!(destination(&editor).value,Some("new-child-guid".into()));
         assert!(editor.has_draft());
         click(&mut harness,&mut editor,&mut controller,"Reload and discard all object edits");
         assert!(!editor.has_draft());
@@ -1341,17 +1364,17 @@ mod tests {
         let output = harness.frame(Vec::new(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| { editor.show(ui, &mut controller); });
         });
-        assert!(!has(&output, Role::ComboBox, "Rotation destination"));
-        assert!(!has(&output, Role::Button, "Reparent to Rotation"));
+        assert!(has(&output, Role::ComboBox, "Deformer destination"));
+        assert!(has(&output, Role::Button, "Reparent"));
         choose(&mut harness, &mut editor, &mut controller, "Object", "renamed [ArtMesh]");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before, "object reload uses its actual target");
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
         let (other_controller, _, _, _) = open_rotation("object-rotation-reset", include_str!("../tests/fixtures/rotation-reparent.xml"));
         controller = other_controller;
         editor.reset();
         let before = controller.snapshot().clone();
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before, "replacement/reset clears the previous destination");
     }
 
@@ -1362,16 +1385,16 @@ mod tests {
         let output = harness.frame(Vec::new(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| { editor.show(ui, &mut controller); });
         });
-        assert!(crate::editor_test_support::find(&output, Role::Button, "Reparent to Rotation").unwrap().is_disabled());
-        assert!(crate::editor_test_support::texts(&output).iter().any(|text| text == "No Rotation destinations are available"));
+        assert!(crate::editor_test_support::find(&output, Role::Button, "Reparent").unwrap().is_disabled());
+        assert!(crate::editor_test_support::texts(&output).iter().any(|text| text == "No Warp or Rotation destinations are available"));
         assert_all_named(&output, "rotation controls");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before);
         choose(&mut harness, &mut editor, &mut controller, "Object", "ParamTest [Parameter]");
         let output = harness.frame(Vec::new(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| { editor.show(ui, &mut controller); });
         });
-        assert!(!has(&output, Role::Button, "Reparent to Rotation"));
+        assert!(!has(&output, Role::Button, "Reparent"));
         assert!(has(&output, Role::Button, "Apply range"));
     }
 
@@ -1386,18 +1409,18 @@ mod tests {
         });
         let text = crate::editor_test_support::texts(&output);
         assert!(text.iter().any(|text| text == "Current target: None"), "{text:?}");
-        assert!(text.iter().any(|text| text == "Choose a Rotation"));
-        assert!(crate::editor_test_support::find(&output, Role::Button, "Reparent to Rotation").unwrap().is_disabled());
-        choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
-        click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
+        assert!(text.iter().any(|text| text == "Choose a deformer"));
+        assert!(crate::editor_test_support::find(&output, Role::Button, "Reparent").unwrap().is_disabled());
+        choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
+        click(&mut harness, &mut editor, &mut controller, "Reparent");
         assert_eq!(controller.snapshot(), &before);
         assert!(!editor.error.is_empty());
     }
 
     #[test]
-    fn rotation_current_non_rotation_and_unlisted_targets_are_distinct_from_the_destination_draft() {
+    fn deformer_choices_show_the_current_warp_and_canvas_separately_from_the_draft() {
         for (name, warp, shown) in [("object-rotation-warp-target", true, "Old [Warp]"),
-            ("object-rotation-root-target", false, "Unlisted target: 71fae776-e218-4aee-873e-78e8ac0cb48a")]
+            ("object-rotation-root-target", false, "Canvas")]
         {
             let mut xml = include_str!("../tests/fixtures/rotation-reparent.xml").to_owned();
             if warp {
@@ -1422,18 +1445,47 @@ mod tests {
             });
             let texts = crate::editor_test_support::texts(&output);
             assert!(texts.iter().any(|text| text == &format!("Current target: {shown}")), "{texts:?}");
-            let target = if warp { "old-guid" } else { "71fae776-e218-4aee-873e-78e8ac0cb48a" };
-            assert!(texts.iter().any(|text| text == &format!("Unavailable: {target}")));
-            assert!(!editor.has_draft(),"a stored unavailable destination is not a user edit");
-            assert!(crate::editor_test_support::find(&output, Role::Button, "Reparent to Rotation").unwrap().is_disabled());
-            choose(&mut harness, &mut editor, &mut controller, "Rotation destination", "NewChild [Rotation]");
+            assert!(!editor.has_draft(),"displaying the stored destination is not a user edit");
+            click(&mut harness, &mut editor, &mut controller, "Reparent");
+            assert_eq!(controller.snapshot(), &before);
+            assert_eq!(editor.status, "Deformer target unchanged");
+            choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewChild [Rotation]");
             let output = harness.frame(Vec::new(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| { editor.show(ui, &mut controller); });
             });
             assert!(crate::editor_test_support::texts(&output).iter().any(|text| text == &format!("Current target: {shown}")));
-            click(&mut harness, &mut editor, &mut controller, "Reparent to Rotation");
-            assert_eq!(controller.snapshot(), &before);
-            assert!(!editor.error.is_empty());
+            click(&mut harness, &mut editor, &mut controller, "Reparent");
+            if warp {
+                assert!(editor.error.is_empty(), "{}", editor.error);
+                assert_eq!(controller.snapshot()["model"]["sources"][0]["targetDeformerGuid"], "new-child-guid");
+                choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "Canvas (detach)");
+                click(&mut harness, &mut editor, &mut controller, "Reparent");
+                assert!(editor.error.is_empty(), "{}", editor.error);
+                assert_eq!(controller.snapshot()["model"]["sources"][0]["targetDeformerGuid"], ROOT_DEFORMER_GUID);
+                assert_eq!(controller.snapshot()["model"]["sources"][0]["forms"][0]["coordinateType"], "Canvas");
+                choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "Old [Warp]");
+                click(&mut harness, &mut editor, &mut controller, "Reparent");
+                assert!(editor.error.is_empty(), "{}", editor.error);
+                assert_eq!(controller.snapshot()["model"]["sources"][0]["targetDeformerGuid"], "old-guid");
+                let before_warp = controller.snapshot()["model"].clone();
+                choose(&mut harness, &mut editor, &mut controller, "Object", "Old [Warp]");
+                choose(&mut harness, &mut editor, &mut controller, "Deformer destination", "NewRoot [Rotation]");
+                click(&mut harness, &mut editor, &mut controller, "Reparent");
+                assert!(editor.error.is_empty(), "{}", editor.error);
+                let model = &controller.snapshot()["model"];
+                let warp = model["sources"].as_array().unwrap().iter().find(|s| s["guid"] == "old-guid").unwrap();
+                assert_eq!(warp["targetDeformerGuid"], "new-root-guid");
+                assert_eq!(warp["forms"][0]["coordinateType"], "DeformerLocal");
+                assert_eq!(model["sources"][0], before_warp["sources"][0]);
+                let origin = &warp["forms"][0]["data"]["positions"];
+                assert!((origin[0].as_f64().unwrap() + 100.0).abs() < 1e-9);
+                assert!((origin[1].as_f64().unwrap() + 200.0).abs() < 1e-9);
+                assert_eq!(controller.core_request(&json!({"op":"undo"}))["result"]["model"], before_warp);
+            } else {
+                // A mesh pointing at the canvas still has DeformerLocal forms in this malformed fixture.
+                assert_eq!(controller.snapshot(), &before);
+                assert!(!editor.error.is_empty());
+            }
         }
     }
 
