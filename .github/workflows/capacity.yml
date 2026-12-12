@@ -51,7 +51,7 @@ jobs:
         id: build
         run: |
           cargo fetch --locked --manifest-path rust/Cargo.toml
-          cargo test --locked --offline --release --manifest-path rust/Cargo.toml --target-dir out/capacity --test core --no-run --message-format=json > capacity-build.jsonl
+          cargo test --locked --offline --release --manifest-path rust/Cargo.toml --target-dir out/rust --test core --no-run --message-format=json > capacity-build.jsonl
           python - <<'PY'
           import json, os
           rows = [json.loads(line) for line in open('capacity-build.jsonl')]
@@ -73,5 +73,35 @@ jobs:
           path: |
             ${{ runner.temp }}/capacity
             capacity-build.jsonl
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Prepare the Linux X11 capacity check
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev xvfb xauth imagemagick \
+            libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libgl1 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+          python -I tools/test-measure-editor-capacity.py
+          python -I tools/verify-editor-native-preview.py --self-test
+      - name: Measure editing and linked animation in fresh release windows
+        if: runner.os == 'Linux'
+        run: |
+          ./tools/build-rust-core.sh --locked --release --features gui --bin soul2d-editor \
+            --example four-color-cmo3 --message-format=json-render-diagnostics > editor-build.jsonl
+          xvfb-run -a -s '-screen 0 1600x1000x24' python -I tools/measure-editor-capacity.py \
+            --editor out/rust/release/soul2d-editor --example out/rust/release/examples/four-color-cmo3 \
+            --build-receipt editor-build.jsonl --out "$RUNNER_TEMP/editor-capacity"
+      - name: Retain the Linux measurements, protocol records, and screenshots
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-capacity-linux-x64
+          path: |
+            editor-build.jsonl
+            ${{ runner.temp }}/editor-capacity/result.json
+            ${{ runner.temp }}/editor-capacity/*/result.json
+            ${{ runner.temp }}/editor-capacity/*/wire.jsonl
+            ${{ runner.temp }}/editor-capacity/*/editor.log
+            ${{ runner.temp }}/editor-capacity/*/*.png
           if-no-files-found: warn
           retention-days: 14

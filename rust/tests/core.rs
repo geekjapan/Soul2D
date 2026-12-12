@@ -482,6 +482,101 @@ fn a_pro_size_cmo3_keyed_parameters_and_dense_forms_roundtrip() {
 }
 
 #[test]
+#[ignore = "full-size parser boundaries run sequentially in capacity CI"]
+fn a_capacity_native_source_limits_preserve_unsaved_edits() {
+    let directory = temp_dir();
+    let original = directory.join("original.cmo3");
+    let xml = native_artmesh_xml("<f xs.n='opacity'>1</f>");
+    let offscreen = |id: &str| format!(
+        "<b xs.n='useOffscreen'>true</b><carray_list xs.n='keyforms' count='1'><CPartForm>\
+         <CFormGuid xs.n='guid' uuid='{id}-form'/><CPartSource xs.n='_source' xs.ref='{id}'/>\
+         </CPartForm></carray_list>");
+    let layered = xml.replace("1 2 3 4 5 6", "1 1 3 1 1 3")
+        .replace("width='2' height='3'", "width='1' height='1'")
+        .replace("count='1'><CPartSource xs.ref='part'/>",
+            "count='2'><CPartSource xs.ref='part'/><CPartSource xs.ref='inner'/>")
+        .replace("xs.n='parentGuid' uuid='part-guid'", "xs.n='parentGuid' uuid='inner-guid'")
+        .replace("<carray_list xs.n='keyforms' count='0'/></CPartSource>", &format!(
+            "{}</CPartSource><CPartSource xs.id='inner'><CPartGuid xs.n='guid' uuid='inner-guid'/>\
+             <CPartId xs.n='id' idstr='inner'/><CPartGuid xs.n='parentGuid' uuid='part-guid'/>{}</CPartSource>",
+            offscreen("part"), offscreen("inner")));
+    let bytes = authoring_bytes(&layered);
+    fs::write(&original, &bytes).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":original}))).clone();
+    let render = |session: &mut Session, path: PathBuf| {
+        result(&request(session, json!({"op":"render","width":32,"height":32,"bounds":[0,0,4,4],"path":path})));
+        image::open(path).unwrap().into_rgba8()
+    };
+    let baseline = render(&mut session, directory.join("baseline.png"));
+    let edited = result(&request(&mut session, json!({"op":"live2d.form.set_opacity",
+        "sourceGuid":"mesh-guid","formGuid":"form-guid","coordinateType":"Canvas","opacity":0.5,
+        "expectedRevision":opened["revision"]}))).clone();
+    assert_eq!(edited["modified"], true);
+    let write = |name: &str, input: &[u8]| {
+        let path = directory.join(name);
+        fs::write(&path, input).unwrap();
+        path
+    };
+    let mut refuse = |path: PathBuf, reason: &str| {
+        let name = path.display();
+        let response = request(&mut session, json!({"op":"open","path":path}));
+        assert_eq!(response["succeeded"], false, "{name}");
+        assert!(response["message"].as_str().unwrap().contains(reason), "{name}: {}", response["message"]);
+        assert_eq!(session.snapshot(), edited);
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        eprintln!("{name} refused without changing the edited document: {}", response["message"]);
+    };
+    let oversized = write("oversized.cmo3", &bytes);
+    fs::OpenOptions::new().write(true).open(&oversized).unwrap().set_len(256 * 1024 * 1024 + 1).unwrap();
+    refuse(oversized, "CAFF file exceeds the 256 MiB limit");
+    let mut entries = bytes.clone();
+    let seed = u32::from_be_bytes(entries[14..18].try_into().unwrap());
+    entries[54..58].copy_from_slice(&(seed ^ 100_001).to_be_bytes());
+    refuse(write("entries.cmo3", &entries), "CAFF entry count");
+    let padded = |name: &str, source: &str, padding: &str| {
+        let mut expanded = String::from(source);
+        expanded.insert_str(source.rfind("</root>").unwrap(), padding);
+        write(name, &authoring_bytes(&expanded))
+    };
+    refuse(padded("expanded.cmo3", &xml, &" ".repeat(64 * 1024 * 1024 + 1 - xml.len())), "main.xml exceeds");
+    refuse(padded("nodes.cmo3", &xml, &"<x/>".repeat(1_000_000)), "authoring XML: nodes limit reached");
+    refuse(padded("nodes.can3", BINDING_CAN3_XML, &"<x/>".repeat(2_000_000)), "animation XML: nodes limit reached");
+    let scalars = xml.replace("count='6'>1 2 3 4 5 6", &format!("count='5000002'>{}", "0 0 ".repeat(2_500_001)));
+    refuse(write("scalars.cmo3", &authoring_bytes(&scalars)), "scalar budget");
+    let shared = xml.replace("<CArtMeshSource xs.id='mesh'>",
+            "<CArtMeshSource xs.id='mesh'><s xs.n='localName' xs.ref='name'/>")
+        .replace("<CPartSource xs.id='part'>", "<CPartSource xs.id='part'><s xs.n='localName' xs.ref='name'/>");
+    let name = format!("<s xs.id='name'>{}</s>", "x".repeat(32 * 1024 * 1024 + 1));
+    refuse(padded("text.cmo3", &shared, &name), "copied-text byte budget");
+    let output = directory.join("preview.png");
+    for (width, reason) in [(4097, "16-megapixel limit"), (4096, "640-megabyte working-memory limit")] {
+        let response = request(&mut session, json!({"op":"render","width":width,"height":4096,
+            "bounds":[0,0,4,4],"path":output}));
+        assert_eq!(response["succeeded"], false);
+        assert!(response["message"].as_str().unwrap().contains(reason), "{}", response["message"]);
+        assert!(!output.exists());
+        assert_eq!(session.snapshot(), edited);
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        eprintln!("{width}x4096 render refused without writing output: {}", response["message"]);
+    }
+    let preview = render(&mut session, output);
+    assert_eq!(preview.dimensions(), (32, 32));
+    assert_eq!(baseline.dimensions(), preview.dimensions());
+    assert!(preview.pixels().any(|pixel| pixel[3] > 0));
+    assert!(baseline.pixels().zip(preview.pixels())
+        .all(|(a, b)| u16::from(a[3]).abs_diff(2 * u16::from(b[3])) <= 1));
+    assert_eq!(session.snapshot(), edited);
+    assert_eq!(result(&request(&mut session, json!({"op":"undo"})))["model"], opened["model"]);
+    assert_eq!(result(&request(&mut session, json!({"op":"redo"})))["model"], edited["model"]);
+    let saved = directory.join("saved.cmo3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    assert_eq!(result(&request(&mut session, json!({"op":"open","path":saved})))["model"], edited["model"]);
+    assert_eq!(fs::read(&original).unwrap(), bytes);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 #[ignore = "decoder allocation boundary runs sequentially in capacity CI"]
 fn a_capacity_native_texture_limits_refuse_without_state_changes() {
     let directory = temp_dir();

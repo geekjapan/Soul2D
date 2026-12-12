@@ -67,6 +67,8 @@ Soul2D で動きをプレビューし、書き出した動画で音声を確認�
   [パラメータの定義](user-doc/tutorial/ja/02-parameter-definition.md)。
 - [INX のアニメーションに画像・ガイド・音声を使う](user-doc/tutorial/ja/03-animation-media.md)。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
+- [CMO3 と CAN3 の処理上限](doc/authoring-capacity.md)（英語）に、検証済みの編集操作とファイルの制限をまとめています。
+  描画用の作業メモリが 640 MiB の上限を超えた場合は、出力画像の幅と高さを小さくして再度お試しください。
 - [ソースからのビルド](BUILD.md)と[エディタの翻訳](TRANSLATING.md)（英語）。
 - [開発者向けドキュメントの索引](doc/README.md)（英語）：[アーキテクチャ](doc/ARCHITECTURE.md)、
   [MCP API](doc/mcp_api.md)、[形式変換マップ](doc/format-conversion-map.md)。

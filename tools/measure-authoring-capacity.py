@@ -21,6 +21,7 @@ CASES = [
     "a_pro_size_cmo3_large_textures_render_and_roundtrip",
     "a_pro_size_cmo3_keyed_parameters_and_dense_forms_roundtrip",
     "a_capacity_native_texture_limits_refuse_without_state_changes",
+    "a_capacity_native_source_limits_preserve_unsaved_edits",
 ]
 
 
@@ -45,6 +46,10 @@ def windows_peak(child):
 
 
 def measure(command, log, timeout=600):
+    driver_peak = None
+    if sys.platform == "linux":
+        import resource
+        driver_peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     start = time.perf_counter()
     with Path(log).open("w", encoding="utf-8") as output:
         child = subprocess.Popen(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
@@ -75,7 +80,7 @@ def measure(command, log, timeout=600):
         raise RuntimeError("OS did not return a process high-water memory counter")
     return {"command": command, "seconds": time.perf_counter() - start,
             "peakResidentBytes": peak, "exitCode": child.returncode, "timedOut": timed_out,
-            "log": str(log)}
+            "linuxDriverPeakBeforeLaunchBytes": driver_peak, "log": str(log)}
 
 
 def capture(*command):
@@ -115,7 +120,9 @@ def main():
     artifacts = [json.loads(line) for line in args.build_receipt.read_text(encoding="utf-8").splitlines()]
     artifact = [row for row in artifacts if row.get("reason") == "compiler-artifact" and row.get("executable")
                 and Path(row["executable"]).resolve() == executable]
-    if len(artifact) != 1 or artifact[0]["profile"]["opt_level"] != "3" or artifact[0]["profile"]["debug_assertions"]:
+    if (not artifacts or artifacts[-1].get("reason") != "build-finished" or not artifacts[-1].get("success")
+            or len(artifact) != 1 or artifact[0]["target"]["name"] != "core" or not artifact[0]["profile"]["test"]
+            or artifact[0]["profile"]["opt_level"] != "3" or artifact[0]["profile"]["debug_assertions"]):
         raise RuntimeError("measurement requires the matching optimized release Cargo artifact receipt")
     machine = hardware()
     supported = {"Darwin": {"arm64"}, "Windows": {"AMD64", "x86_64"}, "Linux": {"x86_64"}}
@@ -123,7 +130,8 @@ def main():
         raise RuntimeError(f"unsupported capacity target: {machine}")
     report = {"passed": False, "scope": __doc__, "profile": artifact[0]["profile"], "hardware": machine,
               "commit": capture("git", "rev-parse", "HEAD"), "rustc": capture("rustc", "-Vv"),
-              "cargo": capture("cargo", "--version"), "executableSha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+              "cargo": capture("cargo", "--version"),
+              "buildReceiptSha256": hashlib.sha256(args.build_receipt.read_bytes()).hexdigest(),
               "lockSha256": hashlib.sha256((ROOT / "rust/Cargo.lock").read_bytes()).hexdigest(),
               "sourceHashes": {path: hashlib.sha256((ROOT / path).read_bytes()).hexdigest() for path in (
                   "rust/tests/core.rs", "rust/tests/common/authoring_fixture.rs",
@@ -131,6 +139,8 @@ def main():
                   "rust/src/native_scene.rs", "rust/src/render.rs", "tools/measure-authoring-capacity.py")},
               "memoryMetric": "Windows peak working set" if os.name == "nt" else "OS child peak resident set",
               "runs": [], "summary": {}}
+    with executable.open("rb") as stream:
+        report["executableSha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
     try:
         for repeat in range(args.repeats):
             for case in CASES:
@@ -142,6 +152,8 @@ def main():
                 report["runs"].append(run)
                 if run["exitCode"] != 0 or run["timedOut"] or not run["assertionsPassed"]:
                     raise RuntimeError(f"capacity workload failed: {case}; see {log}")
+                if run["peakResidentBytes"] <= (run["linuxDriverPeakBeforeLaunchBytes"] or 0):
+                    raise RuntimeError(f"Linux wait4 peak not distinguishable from the launcher's peak: {case}")
         for case in CASES:
             runs = [run for run in report["runs"] if run["case"] == case]
             report["summary"][case] = {key: {"median": statistics.median(values), "min": min(values), "max": max(values)}

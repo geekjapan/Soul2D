@@ -91,6 +91,12 @@ def inside(x, y, origin, margin):
 
 
 def pixels(width, height, rgb, points, centre, edited):
+    colors = (FADED, *COLORS[1:]) if edited else COLORS
+    return check_colors(width, height, rgb, points, centre, colors)
+
+
+def check_colors(width, height, rgb, points, centre, colors):
+    assert len(colors) == len(OFFSETS)
     rect, background = viewport(width, height, rgb, points)
     scale = min(768/max(points), 1)
     raster = [max(1, math.floor(p*scale+.5)) for p in points]
@@ -100,7 +106,6 @@ def pixels(width, height, rgb, points, centre, edited):
     assert margin <= 5
     origins = [(rect[0]+(x-centre[0])*12+points[0]/2,
                 rect[1]+(y-centre[1])*12+points[1]/2) for x, y in OFFSETS]
-    colors = (FADED, *COLORS[1:]) if edited else COLORS
     for y in range(rect[1]+2, rect[3]-2):
         for x in range(rect[0]+2, rect[2]-2):
             if background[y*width+x]:
@@ -386,6 +391,10 @@ def self_test():
     baseline = image()
     pixels(640, 480, baseline, [400, 300], (2, 2), False)
     pixels(640, 480, image(colors=(FADED, *COLORS[1:])), [400, 300], (2, 2), True)
+    half = tuple(tuple((v+b)//2 for v, b in zip(color, BG)) for color in COLORS)
+    check_colors(640, 480, image(colors=half), [400, 300], (2, 2), half)
+    rejects(lambda: check_colors(640, 480, baseline, [400, 300], (2, 2), half))
+    rejects(lambda: check_colors(640, 480, baseline, [400, 300], (2, 2), []))
     pixels(640, 480, image(centre=(3, 2)), [400, 300], (3, 2), False)
     for bad in [image(colors=COLORS[::-1]), image(colors=(BG, *COLORS[1:])), image(shift=10),
                 image(scale=.5), image(scale=2), image(square=True)]:
