@@ -121,7 +121,7 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
     if !matches!(source_type, "ArtMesh" | "Warp") {
         return Err("authoring vertex edit supports only ArtMesh and Warp sources".into());
     }
-    ensure_form_editable(owner, form_guid)?;
+    editable_form(owner, form_guid, EditKind::Geometry)?;
     let expected_positions = source_position_count(owner_data, source_type)?;
     let forms = owner
         .get("forms")
@@ -196,7 +196,7 @@ pub(crate) fn set_opacity(model: &Value, request: &Value) -> Result<Value, Strin
     if !matches!(source_type, "ArtMesh" | "ArtPath") {
         return Err("authoring opacity edit supports only ArtMesh or ArtPath sources".into());
     }
-    ensure_form_editable(owner, form_guid)?;
+    editable_form(owner, form_guid, EditKind::Geometry)?;
     ensure_shape_opacity(owner, form_guid, opacity)?;
     let forms = owner
         .get("forms")
@@ -269,7 +269,7 @@ pub(crate) fn paste_form(model: &Value, request: &Value) -> Result<Value, String
     if !matches!(source_type, "ArtMesh" | "Warp") {
         return Err("authoring paste supports only ArtMesh and Warp sources".into());
     }
-    ensure_form_editable(owner, target_guid)?;
+    editable_form(owner, target_guid, EditKind::Geometry)?;
     let expected = source_position_count(&owner["data"], source_type)?;
     let forms = owner.get("forms").and_then(Value::as_array).ok_or("authoring edit source lacks primary forms")?;
     let select = |guid: &str| -> Result<(usize, Vec<f64>), String> {
@@ -592,7 +592,7 @@ pub(crate) fn rewrite_with_copies(
 
 fn rewrite_expanded(container: &CaffDocument, initial: &Value, model: &Value) -> Result<Vec<u8>, String> {
     let synced = crate::authoring_grid::sync(container, initial, model)?;
-    let synced_initial = synced.as_ref().map(authoring_scene::read).transpose()?;
+    let synced_initial = synced.as_ref().map(|value| authoring_scene::read_edited(value, initial)).transpose()?;
     let (container, initial) = match (&synced, &synced_initial) {
         (Some(synced), Some(read)) => (synced, read),
         _ => (container, initial),
@@ -665,7 +665,7 @@ pub(crate) fn rewrite(
     let rewritten_xml = patch_primary_fields(text, &changes, &names, &structure)?;
     let rewritten = container.replace_main_xml(rewritten_xml.as_bytes())?;
     let reopened = CaffDocument::parse(&rewritten)?;
-    if authoring_scene::read(&reopened)? != *model {
+    if authoring_scene::read_edited(&reopened, initial)? != *model {
         return Err("rewritten CAFF scene does not match the requested authoring model".into());
     }
     Ok(rewritten)
@@ -757,13 +757,16 @@ fn optional_string<'a>(value: &'a Value, name: &str) -> Result<Option<&'a str>, 
     }
 }
 
-/// Whether the writer may change this form of `owner`.
-///
-/// A source with blend shapes stores every shape as a whole form and evaluates it as the difference to the base
-/// form. Changing a shape's own form changes that one shape. Changing a base form would change every shape of
-/// the source with it, and what Cubism Editor does to the shapes in that case was not observed, so a base form
-/// stays refused. Generated extended interpolation forms are caches of the primary ones and are not rebuilt here.
+enum EditKind {
+    Geometry,
+    Settings,
+}
+
 pub(crate) fn ensure_form_editable(owner: &Value, form_guid: &str) -> Result<(), String> {
+    editable_form(owner, form_guid, EditKind::Settings)
+}
+
+fn editable_form(owner: &Value, form_guid: &str, kind: EditKind) -> Result<(), String> {
     if owner
         .get("extendedInterpolations")
         .and_then(Value::as_array)
@@ -792,20 +795,22 @@ pub(crate) fn ensure_form_editable(owner: &Value, form_guid: &str) -> Result<(),
     let on_grid = owner["grid"]["cells"]
         .as_array()
         .is_some_and(|cells| cells.iter().any(|cell| cell["formGuid"].as_str() == Some(form_guid)));
-    if !is_target || on_grid {
-        return Err("authoring source has primary morph metadata: only a morph target form of it can be edited".into());
+    if is_target && !on_grid {
+        return Ok(());
     }
-    Ok(())
+    if matches!(kind, EditKind::Geometry) && !is_target && on_grid && !targets.is_empty()
+        && matches!(owner["data"]["type"].as_str(), Some("ArtMesh" | "Warp"))
+    {
+        return Ok(());
+    }
+    Err("authoring source has primary morph metadata incompatible with this form edit".into())
 }
 
-/// The evaluator refuses a blend shape whose opacity leaves 0..=1, and it evaluates every shape of a document
-/// for each render. A plain form keeps the authored value unclamped; a shape must stay in range.
 pub(crate) fn ensure_shape_opacity(owner: &Value, form_guid: &str, opacity: f64) -> Result<(), String> {
-    let is_shape = owner["morphTargets"]["targets"]
-        .as_array()
-        .is_some_and(|targets| targets.iter().any(|target| target["formGuid"].as_str() == Some(form_guid)));
-    if is_shape && !(0.0..=1.0).contains(&opacity) {
-        return Err("authoring morph target form opacity must be in 0..=1".into());
+    if !(0.0..=1.0).contains(&opacity) &&
+        owner["morphTargets"]["targets"].as_array().is_some_and(|targets| !targets.is_empty())
+    {
+        return Err(format!("authoring morph form {form_guid} opacity must be in 0..=1"));
     }
     Ok(())
 }
@@ -973,7 +978,7 @@ fn form_changes(initial: &Value, model: &Value) -> Result<Vec<FormChange>, Strin
                 ensure_shape_opacity(old_source, form_guid, value)?;
             }
             if changed_positions.is_some() || changed_opacity.is_some() {
-                ensure_form_editable(old_source, form_guid)?;
+                editable_form(old_source, form_guid, EditKind::Geometry)?;
                 changes.push(FormChange {
                     key: FormKey {
                         source_guid: source_guid.to_owned(),
@@ -1810,6 +1815,7 @@ pub(crate) mod tests {
             .replace(
                 "<CParameterSourceSet xs.n='parameterSourceSet'><carray_list xs.n='_sources' count='0'/>",
                 "<CParameterSourceSet xs.n='parameterSourceSet'><carray_list xs.n='_sources' count='1'><CParameterSource>\
+                 <CParameterType xs.n='paramType' v='MORPH_TARGET'/>\
                  <CParameterGuid xs.n='guid' uuid='parameter-guid'/><CParameterId xs.n='id' idstr='ParamMorph'/>\
                  <f xs.n='minValue'>0</f><f xs.n='maxValue'>1</f><f xs.n='defaultValue'>0</f></CParameterSource></carray_list>",
             )
@@ -1900,7 +1906,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_blend_shape_form_is_rewritten_and_its_base_form_is_refused() {
+    fn a_blend_shape_and_its_base_are_rewritten_independently() {
         let original_xml = morph_artmesh_xml();
         let container = test_container(&original_xml);
         let initial = authoring_scene::read(&container).unwrap();
@@ -1925,13 +1931,13 @@ pub(crate) mod tests {
             "only the two tokens of the shape form change"
         );
 
-        // The base form carries every shape of the source, so it stays refused, in the edit and in the writer.
         let base = json!({"sourceGuid":"mesh-guid","formGuid":"form-guid","coordinateType":"Canvas",
             "vertexIndex":1,"position":[30.0,40.0]});
-        assert!(set_vertex(&initial, &base).unwrap_err().contains("only a morph target form"));
-        let mut forced = initial.clone();
-        forced["sources"][0]["forms"][0]["data"]["positions"][2] = json!(30.0);
-        assert!(rewrite(&container, &initial, &forced).unwrap_err().contains("only a morph target form"));
+        let moved = set_vertex(&initial, &base).unwrap();
+        let bytes = rewrite(&container, &initial, &moved).unwrap();
+        let reopened = CaffDocument::parse(&bytes).unwrap();
+        assert_eq!(String::from_utf8(reopened.main_xml()).unwrap(),
+            original_xml.replace("1 2 3 4 5 6", "1 2 30 40 5 6"));
 
         // A shape opacity outside 0..=1 would stop every evaluation of the document.
         for opacity in [1.5, -0.25] {

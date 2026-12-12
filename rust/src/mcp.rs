@@ -3100,7 +3100,7 @@ flip-pair partners. The clipboard is used up.",
         tool("live2d_animation_scene_delete", "Delete one owned CAN3 scene and its supported Model, Image, Sound and Guide tracks in one undo step. Model tracks include parameter curves and modern, legacy-colon and underscore-map PartOpacity definitions; Image, Sound and Guide tracks use the same ownership checks as track deletion. Requires sceneGuid and matching expectedRevision. Refuses shared, aliased, externally referenced or unsupported track storage and unowned Part map/list entries. Inline unshared Part inheritance and tracks with parameter controls are supported; nested shared storage is refused. Local FormEdit data uses the same strict shared-keyform ownership checks as track deletion; unsupported form layouts are refused. A scene's shared GUID and the playlist items that name it go with it, and the animation's current scene and the resource manager's scene move to the next kept scene, else the previous. The last scene may be deleted only when no stored scene pointer needs a surviving target. Linked model, image, sound and guide-directory resources and shared identities remain. Guide tracks use the same strict layout checks as track deletion. Unsupported members are refused. Preserves unrelated native data. Cubism vendor acceptance is not run.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","expectedRevision"],"additionalProperties":false})),
 
-        tool("live2d_form_set_vertex", "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+        tool("live2d_form_set_vertex", "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
             schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("coordinateType", string_schema()),
                 ("vertexIndex", json!({"type":"integer","minimum":0})),
@@ -3158,7 +3158,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("guid", string_schema()), ("name", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["guid","name","expectedRevision"])),
-        tool("live2d_form_set_opacity", "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+        tool("live2d_form_set_opacity", "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
             schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("coordinateType", string_schema()), ("opacity", number_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
@@ -3352,7 +3352,7 @@ flip-pair partners. The clipboard is used up.",
         tool("live2d_keyform_add", "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its \
              axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new \
              form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those \
-             of the end form) and is written as a copy of a form the file stores. Sources with blend shapes or extended \
+             of the end form) and is written as a copy of a stored grid form. Blend-shape targets stay fixed. Generated \
              interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended \
              interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
             schema(&[("sourceGuid", string_schema()), ("parameterGuid", string_schema()), ("key", json!({"type":"number"})),
@@ -3360,7 +3360,7 @@ flip-pair partners. The clipboard is used up.",
                 &["sourceGuid","parameterGuid","key","expectedRevision"])),
         tool("live2d_keyform_delete", "Delete one key, and the forms on it, from the axis of one ArtMesh or warp \
              deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis \
-             stays. Sources with blend shapes or generated extended interpolation forms are refused. Every axis of \
+             stays. Blend shapes retain their target forms and default keys. Generated forms are refused. Every axis of \
              the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are \
              stored. One undo step; needs the current expectedRevision.",
             schema(&[("sourceGuid", string_schema()), ("parameterGuid", string_schema()), ("key", json!({"type":"number"})),

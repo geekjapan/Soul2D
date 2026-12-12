@@ -32,9 +32,6 @@ fn target<'a>(model: &'a Value, request: &Value) -> Result<Target<'a>, String> {
     if !matches!(source["data"]["type"].as_str(), Some("ArtMesh" | "Warp")) {
         return Err("keys can be added to and deleted from ArtMesh and warp deformer grids only".into());
     }
-    if source["morphTargets"]["targets"].as_array().is_some_and(|targets| !targets.is_empty()) {
-        return Err("the source has blend shapes; their keys are not edited here".into());
-    }
     if source["extendedInterpolations"].as_array().is_some_and(|forms| !forms.is_empty()) {
         return Err("the source has generated extended interpolation forms, which would need rebuilding".into());
     }
@@ -143,6 +140,13 @@ pub(crate) fn delete_key(model: &Value, request: &Value) -> Result<Value, String
     let at = target.keys.iter().position(|k| *k == key).ok_or_else(|| format!("the source has no key at {key}"))?;
     if target.keys.len() < 2 {
         return Err("the last key of an axis cannot be deleted".into());
+    }
+    if target.source["morphTargets"]["targets"].as_array().is_some_and(|targets| !targets.is_empty())
+        && model["parameters"].as_array().into_iter().flatten().any(|parameter| {
+            parameter["guid"] == request["parameterGuid"] && parameter["default"].as_f64() == Some(key)
+        })
+    {
+        return Err("a blend shape needs the key at the parameter default".into());
     }
     let gone: HashSet<&str> = target.cells.iter().filter(|(indices, _)| indices[target.axis] == at).map(|(_, f)| f.as_str()).collect();
     let cells = target.cells.iter().filter(|(indices, _)| indices[target.axis] != at)
@@ -331,6 +335,10 @@ pub(crate) fn sync(container: &CaffDocument, initial: &Value, model: &Value) -> 
         let binding_list = stored_field(&graph, grid, "keyformBindings")?.ok_or("a grid stores no keyformBindings")?;
         let mut bindings = Vec::new();
         for entry in binding_list.children().filter(|entry| entry.is_element()) {
+            // The list owns an inline axis even when only one cell currently refers to it.
+            if let Some(id) = entry.attribute("xs.id") {
+                refs.entry(id).or_default().push(binding_list);
+            }
             bindings.push(graph.resolve(entry)?);
         }
         if bindings.len() != old_axes.len() {
@@ -418,7 +426,8 @@ pub(crate) fn sync(container: &CaffDocument, initial: &Value, model: &Value) -> 
                 stored["data"]["positions"] = form["data"]["positions"].clone();
                 stored == *form
             };
-            let template_guid = old_forms.iter().find(|stored| like(stored)).or(old_forms.first())
+            let primary = || old_forms.iter().filter(|stored| stored["guid"].as_str().is_some_and(|id| cells.contains_key(id)));
+            let template_guid = primary().find(|stored| like(stored)).or_else(|| primary().next())
                 .and_then(|stored| stored["guid"].as_str()).ok_or("the grid stores no form to copy")?;
             let template = *form_entries.get(template_guid).ok_or("a template form is not in the keyforms list")?;
             let template_cell = *cells.get(template_guid).ok_or("a template form is on no grid cell")?;

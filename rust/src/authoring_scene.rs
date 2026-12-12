@@ -386,9 +386,24 @@ pub(crate) struct Texture {
 }
 
 pub(crate) fn read(container: &CaffDocument) -> Result<Value, String> {
-    let scene = parse_scene(container)?;
-    serde_json::to_value(&scene.scene)
-        .map_err(|error| format!("could not serialize authoring source: {error}"))
+    parse_scene(container)?.source_value()
+}
+
+pub(crate) fn read_edited(container: &CaffDocument, initial: &Value) -> Result<Value, String> {
+    let mut parsed = parse_scene(container)?;
+    let updated = parsed.source_value()?;
+    let previous: HashMap<_, _> = initial["sources"].as_array().into_iter().flatten()
+        .filter_map(|source| Some((source["guid"].as_str()?, source))).collect();
+    for (owner, value) in parsed.scene.sources.iter().zip(updated["sources"].as_array().into_iter().flatten()) {
+        if !owner.morph_targets.as_ref().is_some_and(|set| !set.targets.is_empty()) {
+            continue;
+        }
+        let Some(old) = previous.get(owner.guid.as_str()) else { continue };
+        if old["grid"] != value["grid"] || old["forms"] != value["forms"] {
+            morph_forms_for_scene(&parsed.scene, &json!({"sourceGuid":owner.guid}), &mut parsed.post_parse_budget)?;
+        }
+    }
+    Ok(updated)
 }
 
 pub(crate) fn linear_weights(container: &CaffDocument, request: &Value) -> Result<Value, String> {

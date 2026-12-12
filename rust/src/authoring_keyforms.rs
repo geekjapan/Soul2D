@@ -311,14 +311,24 @@ pub(crate) fn read_grid<'d, 'i>(
         }
 
         let interpolation = enum_field(graph, binding, "interpolationType")?;
-        let extended_interpolation = enum_field(graph, binding, "extendedInterpolationType")?;
-        let insert_point_count = text_field(graph, binding, "insertPointCount")?
-            .parse::<u32>()
-            .map_err(|_| "invalid authoring keyform insertPointCount".to_owned())?;
-        let extended_interpolation_scale =
-            text_field(graph, binding, "extendedInterpolationScale")?
+        let legacy_linear = binding.document().root_element().attribute("fileFormatVersion") == Some("303030000")
+            && !allow_unresolved
+            && interpolation == "LINEAR"
+            && graph.field(binding, "extendedInterpolationType")?.is_none()
+            && graph.field(binding, "insertPointCount")?.is_none()
+            && graph.field(binding, "extendedInterpolationScale")?.is_none();
+        let (extended_interpolation, insert_point_count, extended_interpolation_scale) = if legacy_linear {
+            ("LINEAR", 0, 1.0)
+        } else {
+            let mode = enum_field(graph, binding, "extendedInterpolationType")?;
+            let count = text_field(graph, binding, "insertPointCount")?
+                .parse::<u32>()
+                .map_err(|_| "invalid authoring keyform insertPointCount".to_owned())?;
+            let scale = text_field(graph, binding, "extendedInterpolationScale")?
                 .parse::<f64>()
                 .map_err(|_| "invalid authoring keyform extendedInterpolationScale".to_owned())?;
+            (mode, count, scale)
+        };
         if !extended_interpolation_scale.is_finite() {
             return Err("non-finite authoring keyform extendedInterpolationScale".into());
         }

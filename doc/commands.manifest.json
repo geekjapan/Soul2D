@@ -16283,7 +16283,7 @@
       ]
     },
     {
-      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "live2d_form_set_opacity",
@@ -16322,7 +16322,7 @@
       ]
     },
     {
-      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "live2d_form_set_vertex",
@@ -16371,7 +16371,7 @@
       ]
     },
     {
-      "description": "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those of the end form) and is written as a copy of a form the file stores. Sources with blend shapes or extended interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
+      "description": "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those of the end form) and is written as a copy of a stored grid form. Blend-shape targets stay fixed. Generated interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"
@@ -16409,7 +16409,7 @@
       ]
     },
     {
-      "description": "Delete one key, and the forms on it, from the axis of one ArtMesh or warp deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis stays. Sources with blend shapes or generated extended interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
+      "description": "Delete one key, and the forms on it, from the axis of one ArtMesh or warp deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis stays. Blend shapes retain their target forms and default keys. Generated forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"

@@ -1329,15 +1329,19 @@ The writer patches only changed scalar tokens in direct, unshared primary
 `float-array` position storage. It preserves all other XML bytes, numeric
 spellings, whitespace, image payloads and unknown container entries. It rejects
 aliases or inbound shared references, changes to any other scene field, changed
-vertex counts, owners with generated extended interpolation, base forms of an
-owner with blend shapes, and non-plain text storage. A blend shape's own form
-(one a morph target of the owner names, and no cell of its keyform grid) is
-edited like any other form: the file stores a shape as a whole form and the
-shape is its difference to the base form, so the edit changes that one shape.
-A base form of such an owner stays refused because every shape of the owner
-would change with it, and what Cubism Editor does to the shapes then was not
-observed. These restrictions remain delivery
-work; they do not establish full authoring compatibility. The rewritten CAFF is
+vertex counts, owners with generated extended interpolation, ambiguous form
+roles and non-plain text storage.
+
+Soul2D keeps each stored blend shape at its authored position and opacity
+when you edit an ArtMesh or Warp base vertex or an ArtMesh base opacity.
+The evaluator recomputes the difference from the default grid form. For
+example, moving that form from x=0 to x=2 with a shape at x=10 changes
+the halfway pose from x=5 to x=6. The full shape stays at x=10. Editing
+the shape itself leaves the base and the other targets in place. Opacity
+on a source with blend shapes must stay within 0 through 1. A changed
+grid or set of forms must still resolve against the source's morph targets.
+
+The rewritten CAFF is
 reparsed and its complete source scene must equal the requested canonical model
 before the edit reaches history. XML alias and position-user checks use bounded
 indexes. Immutable template data never becomes a second editable document.
@@ -1469,14 +1473,15 @@ with the current `expectedRevision`:
   reference prevents deletion, including unknown registry entries. The brush
   list remains present when its last brush is removed.
 
-No object can be created from nothing: every new object is a copy of one the
-file already holds.
+Use `live2d_parameter_add` to create an ordinary parameter without a donor.
+The duplication commands require an existing source of the requested kind.
 
 `live2d_keyform_add` and `live2d_keyform_delete` change keys on an existing
 ArtMesh or Warp parameter axis. Every axis of that source's grid must use
 LINEAR ordinary and extended interpolation, even when no generated forms are
-stored. Blend shapes and stored generated interpolation forms are refused.
-An unsupported mode on another axis of the same source also prevents the edit.
+stored. A grid with blend shapes retains the shape forms and the key at
+each parameter's default. The last key of any axis stays. Stored generated
+interpolation forms and unsupported modes on any axis prevent the edit.
 Each successful edit is one Undo step and requires the current `expectedRevision`.
 These operations do not implement extended interpolation or rebuild its forms.
 

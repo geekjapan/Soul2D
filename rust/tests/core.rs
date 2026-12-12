@@ -681,6 +681,46 @@ fn native_delete_composes_with_an_unsaved_copy_and_reparent() {
 }
 
 #[test]
+fn native_legacy_linear_grid_without_extended_fields_can_be_edited() {
+    let directory = temp_dir();
+    let source = directory.join("legacy.cmo3");
+    let modern = native_morph_artmesh_xml("", "").replace(
+        "<ExtendedInterpolationType xs.n='extendedInterpolationType' v='LINEAR'/>\
+         <i xs.n='insertPointCount'>0</i><f xs.n='extendedInterpolationScale'>1</f>", "",
+    );
+    let legacy = modern.replace("401000004", "303030000");
+    let mut session = Session::new();
+    for xml in [
+        modern,
+        legacy.replace("v='LINEAR'", "v='CUBIC'"),
+        legacy.replace("</KeyformBindingSource>", "<i xs.n='insertPointCount'>1</i></KeyformBindingSource>"),
+    ] {
+        fs::write(&source, authoring_bytes(&xml)).unwrap();
+        let before = session.snapshot();
+        let error = request(&mut session, json!({"op":"open","path":source}));
+        assert_eq!(error["succeeded"], false, "{error}");
+        assert!(error["message"].as_str().unwrap().contains("extendedInterpolationType"), "{error}");
+        assert_eq!(session.snapshot(), before);
+    }
+    fs::write(&source, authoring_bytes(&legacy)).unwrap();
+    let opened = request(&mut session, json!({"op":"open","path":source}));
+    let axis = &result(&opened)["model"]["sources"][0]["grid"]["axes"][0];
+    assert_eq!(axis["extendedInterpolation"], "LINEAR");
+    assert_eq!(axis["insertPointCount"], 0);
+    assert_eq!(axis["extendedInterpolationScale"], 1.0);
+    let changed = request(&mut session, json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid",
+        "parameterGuid":"parameter-guid","key":0.0,"expectedRevision":result(&opened)["revision"]}));
+    let mesh = &result(&changed)["model"]["sources"][0];
+    assert_eq!(mesh["grid"]["axes"][0]["keys"], json!([-1.0, 0.0, 1.0]));
+    assert_eq!(mesh["forms"][2]["data"]["positions"], json!([1.0, 2.0, 16.5, 22.0, 5.0, 6.0]));
+    let saved = directory.join("keyed.cmo3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    let reopened = request(&mut Session::new(), json!({"op":"open","path":saved}));
+    assert_eq!(&result(&reopened)["model"]["sources"][0], mesh);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn native_keyform_edits_reject_nonlinear_axes_without_generated_forms() {
     let directory = temp_dir();
     let source = directory.join("nonlinear.cmo3");
@@ -4372,10 +4412,8 @@ fn physics3_read_enforces_item_list_limits() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-#[test]
-fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering() {
-    let directory = temp_dir();
-    let xml = native_artmesh_xml("<f xs.n='opacity'>1</f>")
+fn native_blend_shape_xml() -> String {
+    native_artmesh_xml("<f xs.n='opacity'>1</f>")
         .replace(
             "<CParameterSource><CParameterGuid xs.n='guid' uuid='parameter-guid'/>",
             "<CParameterSource><CParameterType xs.n='paramType' v='MORPH_TARGET'/><CParameterGuid xs.n='guid' uuid='parameter-guid'/>",
@@ -4399,7 +4437,13 @@ fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering()
              </ACForm><CoordType xs.n='coordType'><s xs.n='coordName'>Canvas</s></CoordType>\
              <f xs.n='opacity'>1</f><CFloatColor xs.n='multiplyColor' red='1' green='1' blue='1' alpha='1'/>\
              </ACDrawableForm><float-array xs.n='positions' count='6'>1 2 7 8 5 6</float-array></CArtMeshForm></carray_list>",
-        );
+        )
+}
+
+#[test]
+fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering() {
+    let directory = temp_dir();
+    let xml = native_blend_shape_xml();
     let source = directory.join("shape.cmo3");
     fs::write(&source, authoring_bytes(&xml)).unwrap();
     let mut session = Session::new();
@@ -4419,20 +4463,13 @@ fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering()
     assert_eq!(shaped(&mut session, 1.0), json!([1.0, 2.0, 11.0, -2.0, 5.0, 6.0]));
     assert_eq!(shaped(&mut session, 0.5), json!([1.0, 2.0, 7.0, 1.0, 5.0, 6.0]));
 
-    // The base form of the same source is refused, and so is a shape opacity the evaluator could not read.
+    // Both endpoints must remain evaluable.
     let before = session.snapshot();
-    for (bad, message) in [
-        (json!({"op":"live2d.form.set_vertex","formGuid":"form-guid","vertexIndex":1,"position":[0.0,0.0]}),
-            "only a morph target form"),
-        (json!({"op":"live2d.form.set_opacity","formGuid":"shape-guid","opacity":1.5}), "must be in 0..=1"),
-    ] {
-        let mut body = bad;
-        body["sourceGuid"] = json!("mesh-guid");
-        body["coordinateType"] = json!("Canvas");
-        body["expectedRevision"] = json!(revision + 1);
-        let response = request(&mut session, body);
+    for guid in ["form-guid", "shape-guid"] {
+        let response = request(&mut session, json!({"op":"live2d.form.set_opacity","formGuid":guid,"opacity":1.5,
+            "sourceGuid":"mesh-guid","coordinateType":"Canvas","expectedRevision":revision + 1}));
         assert_eq!(response["succeeded"], false, "{response}");
-        assert!(response["message"].as_str().unwrap().contains(message), "{response}");
+        assert!(response["message"].as_str().unwrap().contains("must be in 0..=1"), "{response}");
         assert_eq!(session.snapshot(), before);
     }
     result(&request(&mut session, json!({"op":"live2d.form.set_opacity","sourceGuid":"mesh-guid","formGuid":"shape-guid",
@@ -4444,6 +4481,102 @@ fn native_blend_shape_edit_changes_that_shape_and_keeps_the_document_rendering()
     let mut reopened = Session::new();
     result(&request(&mut reopened, json!({"op":"open","path":saved.to_str().unwrap()})));
     assert_eq!(shaped(&mut reopened, 1.0), json!([1.0, 2.0, 11.0, -2.0, 5.0, 6.0]));
+}
+
+#[test]
+fn native_morph_grid_edits_keep_the_default_corner_and_independent_target() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let saved = directory.join("keys.cmo3");
+    let xml = native_blend_shape_xml()
+        .replace("<carray_list xs.n='_sources' count='1'><CParameterSource>",
+            "<carray_list xs.n='_sources' count='2'><CParameterSource>\
+             <CParameterGuid xs.n='guid' uuid='p'/><CParameterId xs.n='id' idstr='P'/>\
+             <f xs.n='minValue'>-1</f><f xs.n='maxValue'>1</f><f xs.n='defaultValue'>0</f>\
+             </CParameterSource><CParameterSource>")
+        .replace("<array_list xs.n='keyformBindings' count='0'/>",
+            "<array_list xs.n='keyformBindings' count='1'><KeyformBindingSource xs.id='axis'>\
+             <CParameterGuid xs.n='parameterGuid' uuid='p'/><array_list xs.n='keys' count='1'><f>0</f></array_list>\
+             <InterpolationType xs.n='interpolationType' v='LINEAR'/><ExtendedInterpolationType xs.n='extendedInterpolationType' v='LINEAR'/>\
+             <i xs.n='insertPointCount'>0</i><f xs.n='extendedInterpolationScale'>1</f></KeyformBindingSource></array_list>")
+        .replace("<array_list xs.n='_keyOnParameterList' count='0'/>",
+            "<array_list xs.n='_keyOnParameterList' count='1'><KeyOnParameter>\
+             <KeyformBindingSource xs.n='binding' xs.ref='axis'/><i xs.n='keyIndex'>0</i></KeyOnParameter></array_list>");
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let key = |op: &str, value: f64, state: &Value| json!({"op":op,"sourceGuid":"mesh-guid","parameterGuid":"p",
+        "key":value,"expectedRevision":state["revision"]});
+    for bad in [key("live2d.keyform.delete",0.0,&opened), key("live2d.keyform.add",1.01,&opened)] {
+        assert_eq!(request(&mut session,bad)["succeeded"], false);
+        assert_eq!(session.snapshot(), opened);
+    }
+    let added = result(&request(&mut session, key("live2d.keyform.add",1.0,&opened))).clone();
+    let vertex = json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid",
+        "formGuid":added["model"]["sources"][0]["grid"]["cells"][1]["formGuid"],"coordinateType":"Canvas",
+        "vertexIndex":1,"position":[5,6],"expectedRevision":added["revision"]});
+    let edited = result(&request(&mut session, vertex)).clone();
+    let middle = result(&request(&mut session, key("live2d.keyform.add",0.5,&edited))).clone();
+    let denied = request(&mut session, key("live2d.keyform.delete",0.0,&middle));
+    assert_eq!(denied["succeeded"], false, "{denied}");
+    assert!(denied["message"].as_str().unwrap().contains("default"), "{denied}");
+    assert_eq!(session.snapshot(), middle);
+    let kept = result(&request(&mut session, key("live2d.keyform.delete",1.0,&middle))).clone();
+    assert_eq!(kept["model"]["sources"][0]["grid"]["axes"][0]["keys"], json!([0.0,0.5]));
+    assert_eq!(kept["model"]["sources"][0]["morphTargets"], opened["model"]["sources"][0]["morphTargets"]);
+    assert_eq!(result(&request(&mut session,json!({"op":"undo"})))["model"], middle["model"]);
+    assert_eq!(result(&request(&mut session,json!({"op":"redo"})))["model"], kept["model"]);
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    let mut reopened = Session::new();
+    assert_eq!(result(&request(&mut reopened, json!({"op":"open","path":saved})))["model"], kept["model"]);
+    let pose = request(&mut reopened, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+        "parameterValues":{"P":0.5,"ParamTest":0.5}}));
+    assert_eq!(result(&pose)["sources"][0]["evaluatedForms"][0]["data"]["positions"],
+        json!([1.0,2.0,6.0,7.0,5.0,6.0]));
+}
+
+#[test]
+fn native_blend_shape_base_edits_preserve_stored_targets_and_recompute_deltas() {
+    let directory = temp_dir();
+    let source = directory.join("shape.cmo3");
+    let saved = directory.join("edited.cmo3");
+    fs::write(&source, authoring_bytes(&native_blend_shape_xml())).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let mut edit = json!({"sourceGuid":"mesh-guid","formGuid":"form-guid","coordinateType":"Canvas",
+        "vertexIndex":1,"position":[-1,0],"expectedRevision":opened["revision"]});
+    session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    let call = |s: &mut Session, args: &Value| s.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"live2d_form_set_vertex","arguments":args}})).unwrap();
+    let reply = call(&mut session, &edit);
+    assert_ne!(reply["result"]["isError"], true, "{reply}");
+    let moved = session.snapshot();
+    assert_eq!(moved["revision"], opened["revision"].as_u64().unwrap() + 1);
+    assert_eq!(call(&mut session, &edit)["result"]["isError"], true);
+    edit["expectedRevision"] = moved["revision"].clone();
+    assert_ne!(call(&mut session, &edit)["result"]["isError"], true);
+    assert_eq!(session.snapshot(), moved);
+    let changed = result(&request(&mut session, json!({"op":"live2d.form.set_opacity","sourceGuid":"mesh-guid",
+        "formGuid":"form-guid","coordinateType":"Canvas","opacity":0.25,"expectedRevision":moved["revision"]}))).clone();
+    let check = |s: &mut Session| {
+        for (weight, position, opacity) in [(0.0, [-1.0,0.0], 0.25), (0.5, [3.0,4.0], 0.625), (1.0, [7.0,8.0], 1.0)] {
+            let reply = request(s, json!({"op":"live2d.authoring.morph_forms","sourceGuid":"mesh-guid",
+                "parameterValues":{"ParamTest":weight}}));
+            let form = &result(&reply)["sources"][0]["evaluatedForms"][0];
+            assert_eq!(form["data"]["positions"], json!([1.0,2.0,position[0],position[1],5.0,6.0]));
+            assert_eq!(form["opacity"], opacity);
+        }
+    };
+    check(&mut session);
+    assert_eq!(changed["model"]["sources"][0]["forms"][1], opened["model"]["sources"][0]["forms"][1]);
+    assert_eq!(result(&request(&mut session, json!({"op":"undo"})))["model"], moved["model"]);
+    assert_eq!(result(&request(&mut session, json!({"op":"undo"})))["model"], opened["model"]);
+    for _ in 0..2 { result(&request(&mut session, json!({"op":"redo"}))); }
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    let mut reopened = Session::new();
+    assert_eq!(result(&request(&mut reopened, json!({"op":"open","path":saved})))["model"], changed["model"]);
+    check(&mut reopened);
+    result(&request(&mut reopened, json!({"op":"scene.geometry"})));
 }
 
 fn native_artmesh_bytes(opacity_field: &str) -> Vec<u8> {
