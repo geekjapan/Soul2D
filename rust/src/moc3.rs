@@ -1446,14 +1446,14 @@ pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, V
     Ok((scene, warnings))
 }
 
-pub(crate) fn import_model(path: &str) -> Result<crate::model_import::ImportedModel, String> {
+pub(crate) fn import_model(path: &str, combine_axes: bool) -> Result<crate::model_import::ImportedModel, String> {
     if !path.to_ascii_lowercase().ends_with(".model3.json") {
         return Err("select the .model3.json that references the model and its textures".into());
     }
     let manifest = Path::new(path).canonicalize().map_err(|error| format!("could not open .model3.json: {error}"))?;
     let path = manifest.to_str().ok_or("the model path is not UTF-8")?;
     let (scene, warnings, omitted) = read_package(path, &RuntimeGuids::default())?;
-    let converted = crate::native_convert::to_inx(&scene)?;
+    let converted = crate::native_convert::to_inx(&scene, combine_axes)?;
     crate::evaluation::evaluate(&converted.model, &Default::default())?;
     let mut report = converted.report;
     report["notConverted"]["runtimeReferences"] = json!(omitted);
@@ -1839,6 +1839,69 @@ mod tests {
         assert!(error(read_runtime_textures(&dir, &repeated, MAX_RUNTIME_TEXTURE_BYTES, MAX_RUNTIME_TEXTURE_RGBA_BYTES))
             .contains("runtime texture RGBA budget exceeded"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn linked_axes_reproduce_a_combined_pose_that_no_single_axis_moves() {
+        let read = || runtime_scene(&fixture().bytes(), "m", &[("t.png".into(), png())], &RuntimeGuids::default())
+            .unwrap().0;
+        let mut scene = read();
+        let mut second = read().parameters.remove(0);
+        second.id = "ParamB".into();
+        second.guid = "moc3-parameter-ParamB".into();
+        second.name = "Second".into();
+        scene.parameters.push(second);
+        let shape = scene.sources.iter_mut().find(|s| s.id == "MeshA").unwrap();
+        let grid = shape.grid.as_mut().unwrap();
+        let mut b = grid.axes[0].clone();
+        b.parameter_id = Some("ParamB".into());
+        b.parameter_guid = "moc3-parameter-ParamB".into();
+        b.binding_ref = "binding-b".into();
+        grid.axes.push(b);
+        grid.cells.clear();
+        shape.forms.clear();
+        for x in 0..3 {
+            for y in 0..3 {
+                let mut form = read().sources.into_iter().find(|s| s.id == "MeshA").unwrap().forms.remove(1);
+                form.guid = format!("cell-{x}-{y}");
+                if (x, y) == (2, 2) {
+                    let FormData::ArtMesh { positions } = &mut form.data else { unreachable!() };
+                    positions[0] += 24.0;
+                    form.opacity = 0.25;
+                    form.multiply_color = [0.5, 0.0, 1.0, 1.0];
+                    form.screen_color = [0.0, 0.75, 0.5, 1.0];
+                } else {
+                    form.opacity = 1.0;
+                    form.multiply_color = [0.0, 1.0, 1.0, 1.0];
+                    form.screen_color = [0.0, 0.25, 0.5, 1.0];
+                }
+                grid.cells.push(crate::authoring_keyforms::KeyformCell {
+                    indices: vec![x, y], form_guid: form.guid.clone(),
+                });
+                shape.forms.push(form);
+            }
+        }
+        let scene = NativeScene::from_runtime(ParsedScene::from_scene(scene), vec![("moc3-texture-0".into(), png())]).unwrap();
+        let converted = crate::native_convert::to_inx(&scene, true).unwrap();
+        let a = converted.parameter_uuids["ParamA"];
+        let b = converted.parameter_uuids["ParamB"];
+        for (x, y, dx, opacity) in [(1.0, 1.0, 24.0, 0.25), (0.5, 0.5, 6.0, 0.8125),
+            (0.25, 1.0, 6.0, 0.8125), (0.0, 1.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)]
+        {
+            let values = [(a, [x, 0.0]), (b, [y, 0.0])].into_iter().collect();
+            let model = crate::evaluation::evaluate(&converted.model, &values).unwrap();
+            let deform = crate::evaluation::raster_deformations(&converted.model, &values).unwrap();
+            let part = &model["nodes"]["children"][0];
+            let node = part["uuid"].as_u64().unwrap() as u32;
+            assert_eq!(deform.get(&node).map_or(0.0, |offset| offset[0][0]), dx, "{x}, {y}");
+            assert_eq!(part["opacity"].as_f64(), Some(opacity), "{x}, {y}");
+            let weight = x * y;
+            assert_eq!(part["tint"], json!([0.5 * weight, 1.0 - weight, 1.0]), "{x}, {y}");
+            assert_eq!(part["screenTint"], json!([0.0, 0.25 + weight * 0.5, 0.5]), "{x}, {y}");
+        }
+        assert_eq!(converted.report["colorBindings"], 3);
+        assert_eq!(converted.report["baked"]["linkedGrids"][0]["axes"], json!(["ParamA", "ParamB"]));
+        assert_eq!(converted.model["param"][2]["is_vec2"], true);
     }
 
     #[test]

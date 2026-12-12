@@ -4,6 +4,7 @@
 import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import math
 import runpy
@@ -76,12 +77,12 @@ def verify(args, output):
     package = str(args.model.resolve())
     x, y = args.axes
     poses = [{}, {x: args.x}, {x: args.x / 2}, {y: args.y}, {x: args.x, y: args.y},
-             {x: args.x / 2, y: args.y / 2}]
+             {x: args.x / 2, y: args.y / 2}, {x: args.x / 4, y: 3 * args.y / 4}]
     rows = []
     with session(args.core) as preview, session(args.core) as imported:
         preview("open", path=str(clip(output, x, args.x)))
         preview("live2d.model.attach", path=package, resourceGuid="res-guid")
-        original = [preview("scene.geometry", values=pose)["parts"] for pose in poses]
+        original = [preview("scene.geometry", values=pose)["parts"] for pose in poses[:4]]
         assert original[0] != original[1] and original[0] != original[3], "select two axes that move the model"
         x0, y0, x1, y1 = preview("bounds")["bounds"]
         h = 1.05 * max(2 * (x1 - x0), y1 - y0)
@@ -94,20 +95,44 @@ def verify(args, output):
         assert len(set(hashes)) == 3, "preview did not produce three visibly distinct frames"
         print("Direct animation samples matched parameter poses at frames 0, 5 and 10", flush=True)
 
-        doc = imported("import.model3", path=package)
+        doc = imported("import.model3", path=package, combineAxes=not args.independent)
         params = {param["name"]: param["uuid"] for param in doc["model"]["param"]}
+        grids = doc["imported"]["runtime"]["baked"]["linkedGrids"]
+        grid = next((g for g in grids if set(g["axes"]) == {x, y}), None)
+        on_grid = {}
+        if grid:
+            binding = next(p for p in doc["model"]["param"] if p["uuid"] == grid["parameter"])
+            for i, axis in enumerate(grid["axes"]):
+                low, high = binding["min"][i], binding["max"][i]
+                on_grid[axis] = [low + t * (high - low) for t in binding["axis_points"][i]]
+        if args.sweep:
+            assert grid, "the requested controls did not produce a linked grid"
+            def midpoints(points):
+                return sorted(set(points + [(a + b) / 2 for a, b in zip(points, points[1:])]))
+            xs, ys = midpoints(on_grid[x]), midpoints(on_grid[y])
+            assert len(xs) * len(ys) <= 1024, "sweep exceeds 1024 poses"
+            for vx, vy in itertools.product(xs, ys):
+                if not any(p.get(x, 0) == vx and p.get(y, 0) == vy for p in poses):
+                    poses.append({x: vx, y: vy})
         imported("save", path=str(output / "model.inx"), mark_saved=True)
         assert imported("open", path=str(output / "model.inx"))["model"] == doc["model"]
         for index, pose in enumerate(poses):
             values = {str(params[key]): [value, 0] for key, value in pose.items()}
             result = imported("scene.geometry", values=values)["parts"]
-            metrics = compare(original[index], result)
-            if index <= 1:
+            # The animation is parked at its last frame. Override both controls for each later sample.
+            reference = original[index] if index < len(original) else preview("scene.geometry", values=pose)["parts"]
+            metrics = compare(reference, result)
+            at_key = bool(grid) and all(pose.get(axis, 0) in on_grid[axis] for axis in (x, y))
+            metrics["linkedKey"] = at_key
+            if index in (0, 1, 3) or at_key:
                 assert metrics["maxDisplacement"] <= 1e-5 and metrics["maxOpacity"] <= 1e-6
                 assert metrics["orderMatches"] and metrics["maxZSort"] <= 1e-6
             if index in (0, 2, 1):
                 digest = render(imported, output / f"import-{index}.png", bounds, values=values)
                 metrics["identicalPng"] = digest == hashes[(0, 2, 1).index(index)]
+            elif index in (4, 6):
+                digest = render(imported, output / f"import-{index}.png", bounds, values=values)
+                metrics["identicalPng"] = digest == render(preview, output / f"source-{index}.png", bounds, values=pose)
             rows.append(dict(pose=pose, **metrics))
             print(rows[-1], flush=True)
         report = dict(previewSha256=hashes, imported=doc["imported"]["runtime"], measurements=rows)
@@ -120,6 +145,9 @@ if __name__ == "__main__":
     parser.add_argument("--axes", nargs=2, default=["ParamAngleX", "ParamAngleY"])
     parser.add_argument("--x", type=float, default=30, help="Positive key of the first parameter.")
     parser.add_argument("--y", type=float, default=30, help="Positive key of the second parameter.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--independent", action="store_true", help="Sample each axis separately.")
+    modes.add_argument("--sweep", action="store_true", help="Check every linked key and each interval midpoint.")
     parser.add_argument("--core", type=Path, default=ROOT / "out/rust/debug/soul2d-core")
     parser.add_argument("--output", type=Path, help="New folder for the INX, synthetic clip, renders and measurements.")
     options = parser.parse_args()

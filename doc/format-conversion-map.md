@@ -63,12 +63,10 @@ resolved paths, supported versions and the [attachment limits](moc3-layout.md#at
 before the session is replaced. An import has no project path. Save the
 result under a new `.inx` name.
 
-The project embeds the textures and editable Parts. One-dimensional keys
-sample the same scene evaluator used for runtime preview, with the other
-parameters at their defaults. The sampling includes stored blend-shape
-keys. The artist can change the resulting vertices, opacity and drawing
-order or animate the imported parameters. Combined poses can differ from
-the original, especially where several deformers act on the same mesh.
+The project embeds the textures and editable Parts. The importer samples
+the same scene evaluator used for runtime preview. This includes stored
+blend-shape keys. The artist can change the resulting vertices, opacity
+and drawing order or animate the imported parameters.
 
 Inspect `imported.runtime.baked`, `warnings` and `notConverted` in the
 tool response. `notConverted.runtimeReferences` names additional reference
@@ -76,6 +74,75 @@ categories such as Physics or Motions. The importer reads only Moc and
 Textures. Use the [runtime preview](live2d-authoring.md) to check the
 source rig independently. The imported model can be edited without any
 source files or vendor software.
+
+### Linked grids for combined poses
+
+Runtime import enables `combineAxes` by default. The older
+`live2d_convert_inx` operation keeps its independent-axis default.
+Set `combineAxes` explicitly to select the same mode on either tool.
+
+When two controls appear together on an authored two-axis grid, the
+importer samples the combinations of their keys. It also samples the
+midpoint of each interval if the expanded grid fits. Each original
+control drives one axis of a new INX parameter. Editing or animating the
+original controls drives the grid. Edit its cells to adjust the pose at
+one combination. The other parameters stay at their defaults during
+sampling.
+
+Each parameter can join one pair. The most frequently used pairs take
+priority, with parameter IDs breaking ties. A repeated axis, a conflicting
+pair or a grid over budget falls back to separate sampling where possible.
+`baked.linkedGrids` identifies the new parameters and dimensions.
+`notConverted.unpairedAxes` lists skipped pairs and
+`notConverted.higherOrderSources` counts grids with more than two axes.
+Other simultaneous controls, nonlinear motion between samples, physics
+and interactions between several color bindings can still produce
+differences.
+
+INX key editing supports up to 256 points per axis. To keep a small file
+with many keys from expanding into an unbounded set of poses, conversion
+allows up to 4,096 poses and 100 × 1,024² sampled scalar components
+(vertex coordinates, opacity, draw order and both RGB colors). A single grid and the
+resulting stored motion data each have a 5,000,000-component budget,
+matching the order of the source parser's scalar allowance. An import
+that cannot fit the required keys fails before replacing the document.
+
+### Measure an imported model
+
+Build the core and point these commands at a local copy of the
+[CC0 Arch-chan package](https://github.com/LunaTheFoxgirl/archlive2d/tree/31664b6e5dbdb32fddb7c253b1b559259ed483d2/Live2D).
+Keep the referenced files together. Each output directory must be new.
+
+```sh
+./tools/build-rust-core.sh --locked
+model="Live2D/arch chan model0.model3.json"
+python3 tools/verify-model-poses.py "$model" --independent --output out/independent
+python3 tools/verify-model-poses.py "$model" --sweep --output out/face
+python3 tools/verify-model-poses.py "$model" --sweep --axes ParamMouthForm ParamMouthOpenY \
+    --x 1 --y 1 --output out/mouth
+```
+
+The verifier attaches the runtime package to a generated clip and checks
+the sampled geometry at frames 0, 5 and 10 against direct parameter
+values. It imports the model in another process, saves and reopens the
+INX, then compares Part IDs, topology, positions, opacity and order.
+`report.json` lists the individual poses and selected PNG comparisons.
+Both paths run in Soul2D.
+
+On this package, the independent controls placed a vertex 75.7474 model
+units from its runtime position at (30, 30). With linked controls all
+3,246 vertices on 29 Parts matched there. Positions at the measured
+intermediate poses still differed.
+
+| Controls | Grid poses | Additional poses | Largest grid error | Largest additional error |
+| --- | ---: | ---: | ---: | ---: |
+| Angle X and Y | 25 | 56 | 0 | 1.114013 |
+| Mouth form and opening | 35 | 84 | 0 | 0.552318 |
+
+The order, zSort values and opacity matched for all 200 samples. Each
+of four selected grid renders per pair had identical PNG bytes. One
+intermediate face render differed. These figures describe this package,
+with the other controls at their defaults.
 
 ## CMO3 → INX, lossy mode
 
@@ -100,6 +167,13 @@ warp coordinates was unproven. `live2d.convert.inx {path?}` (`rust/src/native_co
   gets tree opacity 1 and the absolute opacities as binding values; a node
   keyed by several gets the opacity ratios to its default, so those combined
   poses multiply.
+- Color keys become editable RGB bindings on Parts and Composites.
+  `tint.r`, `tint.g` and `tint.b` multiply the base channels just like
+  opacity. `screenTint.r`, `screenTint.g` and `screenTint.b` add offsets
+  to the base screen color. The report counts the resulting bindings in
+  `colorBindings`. A zero base with multiple independent multipliers
+  cannot express a nonzero result. Check `notConverted.tintKeyChanges`
+  for omitted color bindings.
 - Baked, so no longer editable as such: warp and rotation deformers, Glue,
   blend shapes. Combined poses add their offsets in INX, where Cubism nests
   them.
@@ -183,9 +257,9 @@ Cubism's composition:
   MeshGroup is piecewise linear over triangles.
 - ren_ja places 111 of its 198 ArtMeshes in offscreen or draw-order-group Parts
   whose deformers lie outside that Part, and INX has one tree for both.
-- Sources keyed on two parameters could take a linked two-axis INX parameter
-  (56, 58, 155 and 130 of them), but the combined-pose error comes from the
-  deformer chain, whose parameters are many, so that alone does not lower it.
+- These four measurements predate linked grids. A linked pair samples
+  the whole evaluated chain for those two controls. It cannot represent
+  every combination with other parameters.
 
 Baking therefore stays the mapping, with the combined-pose cost measured above.
 An exact conversion of combined poses needs an INX node that evaluates Cubism

@@ -4693,6 +4693,7 @@ fn a_cmo3_converts_to_an_inx_whose_single_parameter_poses_match() {
     assert_eq!(report["animations"]["scenes"], json!(1), "{report}");
     assert_eq!(report["animations"]["lanes"], json!(1), "{report}");
     assert_eq!(report["animations"]["notConverted"]["knownCan3Tracks"], json!([]), "{report}");
+    assert_eq!(report["notConverted"]["can3Animations"], false);
     let opened_animated = result(&request(&mut session, json!({"op":"open","path":animated}))).clone();
     let animation = &opened_animated["model"]["animations"]["Scene"];
     assert_eq!(animation["length"], json!(120), "{animation}");

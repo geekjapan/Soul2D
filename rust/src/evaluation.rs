@@ -17,6 +17,27 @@ struct AxisCell {
     offset: f64,
 }
 
+fn color_channel(channel: &str) -> Option<(&'static str, usize)> {
+    let (field, component) = channel.split_once('.')?;
+    let field = match field {
+        "tint" => "tint",
+        "screenTint" => "screenTint",
+        _ => return None,
+    };
+    let index = ["r", "g", "b"].iter().position(|&name| component == name)?;
+    Some((field, index))
+}
+
+pub(crate) fn rgb(node: &Value, field: &str) -> Result<[f64; 3], String> {
+    let Some(color) = node.get(field) else {
+        return Ok(if field == "tint" { [1.0; 3] } else { [0.0; 3] });
+    };
+    let Some([r, g, b]) = color.as_array().map(Vec::as_slice) else {
+        return Err(format!("{field} must have three components"));
+    };
+    Ok([finite_number(r, field)?, finite_number(g, field)?, finite_number(b, field)?])
+}
+
 pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<Value, String> {
     let linked = resolve_links(model, values)?;
     let values = &*linked;
@@ -103,11 +124,9 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
             if channel == "deform" {
                 continue;
             }
-            // Value channels that scale or shift one node field after the transforms: physics settings, opacity
-            // (neutral 1, so bindings multiply) and zSort (neutral 0, so bindings add), as `channel_default` states.
-            let offset_channel = matches!(channel,
+            let offset_channel = (color_channel(channel).is_some() || matches!(channel,
                 "zSort" | "opacity" | "gravity" | "length" | "frequency" | "angleDamping" | "lengthDamping"
-                    | "outputScale.x" | "outputScale.y")
+                    | "outputScale.x" | "outputScale.y"))
                 && crate::parameter_flip::node_has_param(
                     crate::nodes::find_node(model, node_id)
                         .and_then(|node| node.get("type")).and_then(Value::as_str).unwrap_or("Node"),
@@ -148,10 +167,9 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
                 ));
             }
             if offset_channel {
-                let additive = matches!(channel, "length" | "zSort");
-                let offset = offsets.entry((node_id, channel.to_owned()))
-                    .or_insert(if additive { 0.0 } else { 1.0 });
-                if additive {
+                let neutral = crate::parameter_edit::channel_default(channel);
+                let offset = offsets.entry((node_id, channel.to_owned())).or_insert(neutral);
+                if neutral == 0.0 {
                     *offset += amount;
                 } else {
                     *offset *= amount;
@@ -208,7 +226,18 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
     for ((id, channel), offset) in offsets {
         let node = crate::nodes::find_node_mut(&mut output, id)
             .ok_or_else(|| format!("binding targets missing node {id}"))?;
-        if channel.starts_with("outputScale.") {
+        if let Some((field, component)) = color_channel(&channel) {
+            let mut color = rgb(node, field)?;
+            if field == "tint" {
+                color[component] *= offset;
+            } else {
+                color[component] += offset;
+            }
+            if !color[component].is_finite() {
+                return Err(format!("evaluated {channel} is not finite"));
+            }
+            node[field] = json!(color);
+        } else if channel.starts_with("outputScale.") {
             let mut scale = vec2_field(node, "output_scale", [1.0, 1.0])?;
             let axis = usize::from(channel == "outputScale.y");
             scale[axis] *= offset;
@@ -2101,6 +2130,32 @@ mod tests {
         assert_eq!(model, before);
         model["nodes"]["type"] = json!("Node");
         assert!(evaluate(&model, &BTreeMap::new()).unwrap_err().contains("unsupported"));
+    }
+
+    #[test]
+    fn color_keys_multiply_tint_and_add_screen_components_at_the_sampled_pose() {
+        let mut model = json!({
+            "nodes":{"uuid":1,"type":"Composite","transform":{},"tint":[0.8,0.6,0.4],"children":[]},
+            "param":[
+                {"uuid":10,"min":[0,0],"max":[1,1],"axis_points":[[0,1],[0]],"bindings":[
+                    {"node":1,"param_name":"tint.r","values":[[1],[0]]},
+                    {"node":1,"param_name":"screenTint.g","values":[[0],[0.25]]}
+                ]},
+                {"uuid":11,"min":[0,0],"max":[1,1],"axis_points":[[0,1],[0]],"bindings":[
+                    {"node":1,"param_name":"tint.r","values":[[1],[0.5]]},
+                    {"node":1,"param_name":"screenTint.g","values":[[0],[0.5]]}
+                ]}
+            ]
+        });
+        let values = BTreeMap::from([(10, [0.5, 0.0]), (11, [1.0, 0.0])]);
+        let posed = evaluate(&model, &values).unwrap();
+        assert_eq!(posed["nodes"]["tint"], json!([0.2, 0.6, 0.4]));
+        assert_eq!(posed["nodes"]["screenTint"], json!([0.0, 0.625, 0.0]));
+        assert_eq!(model["nodes"]["tint"][0], 0.8);
+        model["nodes"]["tint"] = json!([0.8]);
+        assert!(evaluate(&model, &values).unwrap_err().contains("three components"));
+        model["nodes"]["type"] = json!("Node");
+        assert!(evaluate(&model, &values).unwrap_err().contains("unsupported"));
     }
 
     #[test]

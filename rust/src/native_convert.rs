@@ -1,10 +1,6 @@
-//! CMO3 to INX conversion (issue #146), the lossy mode the owner approved on 2026-10-20. The default pose of the
-//! native scene becomes the INX node tree, and every native parameter becomes a one-axis INX parameter whose keys
-//! hold the offsets the pose at that key moves each ArtMesh vertex by. Deformers, Glue and blend shapes are baked
-//! into those offsets, so the file keeps the look of every single-parameter key and loses the editable deformer
-//! graph; `Converted::report` names what the file no longer carries. Keyed ArtMesh draw order and opacity become
-//! zSort and opacity bindings of the same parameter, and a CAN3 Part opacity curve becomes a 0..1 parameter whose
-//! opacity bindings reach every node the Part fades.
+//! Bake the native preview into editable INX keys. A control either drives the sampled bindings directly
+//! or feeds one axis of a linked grid. All samples use the default pose for the remaining controls.
+//! The report records skipped combinations and features that no longer have their own editable objects.
 
 use crate::model_import::Texture;
 use crate::native_scene::NativeScene;
@@ -23,118 +19,286 @@ pub(crate) struct Converted {
     pub next_id: u32,
 }
 
-/// A rendered node that a parameter key can move: its mesh vertices (empty for a Composite), draw order and opacity.
 struct Posed {
     vertices: Vec<f64>,
     zsort: f64,
     opacity: f64,
+    tint: [f64; 3],
+    screen: [f64; 3],
+}
+
+const TINT: [&str; 3] = ["tint.r", "tint.g", "tint.b"];
+const SCREEN: [&str; 3] = ["screenTint.r", "screenTint.g", "screenTint.b"];
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Factor {
+    Opacity,
+    Tint(usize),
+}
+
+impl Factor {
+    fn value(self, pose: &Posed) -> f64 {
+        match self {
+            Self::Opacity => pose.opacity,
+            Self::Tint(index) => pose.tint[index],
+        }
+    }
+
+    fn channel(self) -> &'static str {
+        match self {
+            Self::Opacity => "opacity",
+            Self::Tint(index) => TINT[index],
+        }
+    }
+}
+
+struct FactorSamples {
+    parameter: usize,
+    rows: usize,
+    values: Vec<f64>,
 }
 
 /// Two normalized axis points this close are one key.
 const KEY_EPSILON: f64 = 1e-9;
 
-pub(crate) fn to_inx(scene: &NativeScene) -> Result<Converted, String> {
+#[derive(Clone)]
+struct Axis {
+    id: String,
+    points: Vec<f64>,
+    min: f64,
+    max: f64,
+    default: f64,
+    repeat: bool,
+}
+
+impl Axis {
+    fn values(&self) -> Vec<f64> {
+        self.points.iter().map(|&point| self.min + point * (self.max - self.min)).collect()
+    }
+
+    fn with_midpoints(&self) -> Self {
+        let mut axis = self.clone();
+        let mut points = Vec::with_capacity(self.points.len() * 2 - 1);
+        for span in self.points.windows(2) {
+            points.push(span[0]);
+            let mid = (span[0] + span[1]) * 0.5;
+            if mid > span[0] && mid < span[1] {
+                points.push(mid);
+            }
+        }
+        points.push(1.0);
+        axis.points = points;
+        axis
+    }
+}
+
+struct SampleGrid {
+    parameter: usize,
+    x: Axis,
+    y: Option<Axis>,
+}
+
+const MAX_GRID_SCALARS: usize = 5_000_000;
+const MAX_POSES: usize = 4096;
+const MAX_EVALUATED_SCALARS: usize = 100 * 1024 * 1024;
+
+fn axis(parameter: &Value, keys: &BTreeMap<String, Vec<f64>>) -> Result<Axis, String> {
+    let id = parameter_id(parameter)?;
+    let (min, max) = (number(parameter, "minimum")?, number(parameter, "maximum")?);
+    let default = number(parameter, "default")?;
+    let span = max - min;
+    let mut points = vec![0.0, 1.0];
+    if span > 0.0 {
+        let normalize = |value: f64| ((value - min) / span).clamp(0.0, 1.0);
+        points.push(normalize(default));
+        points.extend(keys.get(&id).into_iter().flatten().map(|key| normalize(*key)));
+        points.sort_by(f64::total_cmp);
+        points.dedup_by(|later, earlier| (*later - *earlier).abs() < KEY_EPSILON);
+        *points.last_mut().unwrap() = 1.0;
+    }
+    if points.len() > crate::binding_grid::MAX_AXIS_POINTS {
+        return Err(format!("parameter {id:?} exceeds the editable INX axis size"));
+    }
+    Ok(Axis { id, points, min, max, default, repeat: parameter["repeat"] == true })
+}
+
+fn source_pairs(sources: &[Value]) -> Vec<[String; 2]> {
+    let mut counts = BTreeMap::new();
+    for source in sources {
+        let Some([a, b]) = source["grid"]["axes"].as_array().map(Vec::as_slice) else { continue };
+        let (Some(a), Some(b)) = (a["parameterId"].as_str(), b["parameterId"].as_str()) else { continue };
+        let mut pair = [a.to_owned(), b.to_owned()];
+        pair.sort();
+        *counts.entry(pair).or_insert(0usize) += 1;
+    }
+    let mut ranked: Vec<_> = counts.into_iter().collect();
+    ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    ranked.into_iter().map(|(pair, _)| pair).collect()
+}
+
+fn binding_from_cells(node: u32, channel: &str, rows: usize, mut cells: impl ExactSizeIterator<Item = Value>) -> Value {
+    let columns = cells.len() / rows;
+    let values = (0..columns).map(|_| Value::Array(cells.by_ref().take(rows).collect())).collect();
+    let mut binding = json!({
+        "node": node, "param_name": channel, "interpolate_mode": "Linear",
+        "isSet": vec![vec![true; rows]; columns],
+    });
+    binding["values"] = Value::Array(values);
+    binding
+}
+
+pub(crate) fn to_inx(scene: &NativeScene, combine_axes: bool) -> Result<Converted, String> {
     let parameters = scene.parameters();
-    let mut defaults = BTreeMap::new();
-    for parameter in parameters {
-        defaults.insert(parameter_id(parameter)?, number(parameter, "default")?);
+    let sources = scene.source()["sources"].as_array().ok_or("native sources are missing")?;
+    let keys = parameter_keys(sources)?;
+    let axes = parameters.iter().map(|p| axis(p, &keys)).collect::<Result<Vec<_>, _>>()?;
+    let defaults: BTreeMap<_, _> = axes.iter().map(|a| (a.id.clone(), a.default)).collect();
+    if defaults.len() != axes.len() {
+        return Err("each converted parameter needs a unique ID".into());
     }
     let (base, mut warnings) = scene.render_model_with_parts(&defaults, &BTreeMap::new())?;
     let mut nodes = base["nodes"].clone();
     complete_node(&mut nodes, "Root")?;
     let base_parts = posed_parts(&nodes)?;
     let mut next_id = fresh_id(&nodes)?;
-
-    let sources = scene.source()["sources"].as_array().ok_or("native sources are missing")?;
-    let keys = parameter_keys(sources)?;
-    let mut inx_parameters = Vec::with_capacity(parameters.len());
+    let count = u32::try_from(axes.len() + axes.len() / 2).map_err(|_| "too many native parameters")?;
+    next_id.checked_add(count).ok_or("no unused INX parameter UUID remains")?;
+    let mut inx_parameters = Vec::with_capacity(axes.len());
     let mut parameter_uuids = BTreeMap::new();
-    let mut deform_bindings = 0usize;
-    // Per node, the (parameter index, absolute opacity at every point) of each parameter that moves its opacity.
-    let mut opacity_changes: BTreeMap<u32, Vec<(usize, Vec<f64>)>> = BTreeMap::new();
-    for parameter in parameters {
-        let id = parameter_id(parameter)?;
-        let (minimum, maximum) = (number(parameter, "minimum")?, number(parameter, "maximum")?);
-        let default = defaults[&id];
-        let span = maximum - minimum;
-        let normalize = |value: f64| ((value - minimum) / span).clamp(0.0, 1.0);
-        let mut points = vec![0.0, 1.0];
-        if span > 0.0 {
-            points.push(normalize(default));
-            points.extend(keys.get(&id).into_iter().flatten().map(|key| normalize(*key)));
+    let mut free = BTreeMap::new();
+    for (index, (a, parameter)) in axes.iter().zip(parameters).enumerate() {
+        if a.max > a.min {
+            free.insert(a.id.clone(), index);
         } else {
-            warnings.push(format!("parameter {id:?} has an empty range; its keys are not converted"));
+            warnings.push(format!("parameter {:?} has an empty range; its keys are not converted", a.id));
         }
-        points.sort_by(f64::total_cmp);
-        points.dedup_by(|later, earlier| (*later - *earlier).abs() < KEY_EPSILON);
+        parameter_uuids.insert(a.id.clone(), next_id);
+        let name = parameter["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(&a.id);
+        inx_parameters.push(json!({
+            "uuid":next_id, "name":name, "is_vec2":false, "min":[a.min, 0.0], "max":[a.max, 0.0],
+            "defaults":[a.default, 0.0], "axis_points":[a.points, [0.0]], "repeat":a.repeat,
+            "merge_mode":"Additive", "bindings":[],
+        }));
+        next_id += 1;
+    }
 
-        let mut cells: BTreeMap<u32, Vec<Vec<f64>>> = BTreeMap::new();
-        let mut moved: BTreeMap<u32, bool> = BTreeMap::new();
-        let mut zsorts: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
-        let mut opacities: BTreeMap<u32, Vec<f64>> = BTreeMap::new();
-        if span > 0.0 {
-            for point in &points {
-                let mut values = defaults.clone();
-                values.insert(id.clone(), minimum + point * span);
-                let (model, _) = scene.render_model_with_parts(&values, &BTreeMap::new())?;
+    let scalars = base_parts.values().map(|part| part.vertices.len() + 2 + TINT.len() + SCREEN.len()).sum::<usize>().max(1);
+    let mut poses: usize = free.values().map(|&i| axes[i].points.len()).sum();
+    let max_poses = MAX_POSES.min(MAX_EVALUATED_SCALARS / scalars);
+    let mut grids = Vec::new();
+    let mut linked = Vec::new();
+    let mut skipped = Vec::new();
+    for pair in source_pairs(sources) {
+        let [x_id, y_id] = &pair;
+        let (Some(&i), Some(&j)) = (free.get(x_id), free.get(y_id)) else {
+            skipped.push(pair);
+            continue;
+        };
+        let (x, y) = (&axes[i], &axes[j]);
+        let separate = x.points.len() + y.points.len();
+        let fits = |a: &Axis, b: &Axis| {
+            let cells = a.points.len() * b.points.len();
+            cells <= MAX_GRID_SCALARS / scalars && poses - separate + cells <= max_poses
+                && a.points.len().max(b.points.len()) <= crate::binding_grid::MAX_AXIS_POINTS
+        };
+        if !combine_axes || i == j || x.repeat || y.repeat || !fits(x, y) {
+            skipped.push(pair);
+            continue;
+        }
+        let (mut gx, mut gy) = (x.with_midpoints(), y.with_midpoints());
+        if !fits(&gx, &gy) {
+            (gx, gy) = (x.clone(), y.clone());
+        }
+        poses = poses - separate + gx.points.len() * gy.points.len();
+        for (driver, axis, channel) in [(i, x, "X"), (j, y, "Y")] {
+            inx_parameters[driver]["bindings"] = json!([value_binding(next_id, channel, &axis.values())]);
+            free.remove(&axis.id);
+        }
+        let index = inx_parameters.len();
+        inx_parameters.push(json!({
+            "uuid":next_id, "name":format!("{x_id} × {y_id}"), "is_vec2":true,
+            "min":[gx.min, gy.min], "max":[gx.max, gy.max], "defaults":[gx.default, gy.default],
+            "axis_points":[gx.points, gy.points], "repeat":false, "merge_mode":"Additive", "bindings":[],
+        }));
+        linked.push(json!({"axes":pair,"parameter":next_id,"size":[gx.points.len(),gy.points.len()]}));
+        grids.push(SampleGrid { parameter:index, x:gx, y:Some(gy) });
+        next_id += 1;
+    }
+    grids.extend(free.into_values().map(|i| SampleGrid { parameter:i, x:axes[i].clone(), y:None }));
+    if poses > max_poses {
+        return Err(format!("native conversion needs {poses} poses, exceeding the sampling limit of {max_poses} for this mesh"));
+    }
+    let mut remaining = MAX_GRID_SCALARS;
+    let mut factors: BTreeMap<(u32, Factor), Vec<FactorSamples>> = BTreeMap::new();
+    for SampleGrid { parameter, x, y } in grids {
+        let xs = x.values();
+        let ys = y.as_ref().map(Axis::values).unwrap_or_else(|| vec![0.0]);
+        let rows = ys.len();
+        let samples = xs.len() * rows;
+        if samples > MAX_GRID_SCALARS / scalars {
+            return Err(format!("the sampled grid for {:?} exceeds {MAX_GRID_SCALARS} scalar values", x.id));
+        }
+        let mut cells: BTreeMap<u32, Vec<Posed>> = BTreeMap::new();
+        let mut values = defaults.clone();
+        for vx in xs {
+            values.insert(x.id.clone(), vx);
+            for &vy in &ys {
+                if let Some(y) = &y { values.insert(y.id.clone(), vy); }
+                let (model, notes) = scene.render_model_with_parts(&values, &BTreeMap::new())?;
+                for note in notes {
+                    if !warnings.contains(&note) { warnings.push(note); }
+                }
                 let parts = posed_parts(&model["nodes"])?;
-                for (node, posed) in &parts {
-                    let Some(rest) = base_parts.get(node) else {
-                        return Err(format!("node {node} is drawn at a key of {id:?} but not at the default pose"));
-                    };
+                if parts.keys().ne(base_parts.keys()) {
+                    return Err(format!("the set of drawn nodes changes along {:?}", x.id));
+                }
+                for (node, posed) in parts {
+                    let rest = &base_parts[&node];
                     if rest.vertices.len() != posed.vertices.len() {
-                        return Err(format!("node {node} changes its vertex count along {id:?}"));
+                        return Err(format!("node {node} changes its vertex count along {:?}", x.id));
                     }
-                    let offsets: Vec<f64> = posed.vertices.iter().zip(&rest.vertices).map(|(at, rest)| at - rest).collect();
-                    if offsets.iter().any(|offset| offset.abs() > KEY_EPSILON) {
-                        moved.insert(*node, true);
-                    }
-                    zsorts.entry(*node).or_default().push(posed.zsort - rest.zsort);
-                    opacities.entry(*node).or_default().push(posed.opacity);
-                    cells.entry(*node).or_default().push(offsets);
+                    cells.entry(node).or_default().push(posed);
                 }
             }
         }
-        let mut bindings = Vec::new();
-        for (node, columns) in cells {
-            if !moved.contains_key(&node) {
-                continue;
+        let mut consume = |count| -> Result<(), String> {
+            remaining = remaining.checked_sub(count).ok_or_else(||
+                format!("native conversion exceeds {MAX_GRID_SCALARS} stored binding components"))?;
+            Ok(())
+        };
+        let bindings = inx_parameters[parameter]["bindings"].as_array_mut().ok_or("missing INX bindings")?;
+        for (node, samples_at_node) in cells {
+            let rest = &base_parts[&node];
+            let changed = |a: f64, b: f64| (a - b).abs() > KEY_EPSILON;
+            for factor in [Factor::Opacity, Factor::Tint(0), Factor::Tint(1), Factor::Tint(2)] {
+                let base = factor.value(rest);
+                if samples_at_node.iter().any(|pose| changed(factor.value(pose), base)) {
+                    consume(samples)?;
+                    let values = samples_at_node.iter().map(|pose| factor.value(pose)).collect();
+                    factors.entry((node, factor)).or_default().push(FactorSamples { parameter, rows, values });
+                }
             }
-            deform_bindings += 1;
-            let values: Vec<Value> = columns
-                .iter()
-                .map(|offsets| json!([offsets.chunks(2).map(|pair| json!([pair[0], pair[1]])).collect::<Vec<_>>()]))
-                .collect();
-            bindings.push(json!({
-                "node": node, "param_name": "deform", "interpolate_mode": "Linear",
-                "values": values, "isSet": vec![json!([true]); columns.len()],
-            }));
-        }
-        for (node, offsets) in zsorts {
-            if offsets.iter().any(|offset| offset.abs() > KEY_EPSILON) {
-                bindings.push(value_binding(node, "zSort", &offsets));
+            let mut offset_binding = |channel: &str, delta: &dyn Fn(&Posed) -> f64| -> Result<(), String> {
+                if samples_at_node.iter().any(|pose| delta(pose).abs() > KEY_EPSILON) {
+                    consume(samples)?;
+                    let values = samples_at_node.iter().map(|pose| Value::from(delta(pose)));
+                    bindings.push(binding_from_cells(node, channel, rows, values));
+                }
+                Ok(())
+            };
+            offset_binding("zSort", &|pose| pose.zsort - rest.zsort)?;
+            for (i, channel) in SCREEN.iter().enumerate() {
+                offset_binding(channel, &|pose| pose.screen[i] - rest.screen[i])?;
+            }
+            if samples_at_node.iter().any(|pose| pose.vertices.iter().zip(&rest.vertices).any(|(&a, &b)| changed(a, b))) {
+                consume(samples * rest.vertices.len())?;
+                let values = samples_at_node.into_iter().map(|pose| {
+                    let vertices = pose.vertices.chunks_exact(2).zip(rest.vertices.chunks_exact(2));
+                    Value::Array(vertices.map(|(a, b)| json!([a[0] - b[0], a[1] - b[1]])).collect())
+                });
+                bindings.push(binding_from_cells(node, "deform", rows, values));
             }
         }
-        for (node, column) in opacities {
-            if column.iter().any(|opacity| (opacity - base_parts[&node].opacity).abs() > KEY_EPSILON) {
-                opacity_changes.entry(node).or_default().push((inx_parameters.len(), column));
-            }
-        }
-        let name = parameter["name"].as_str().filter(|name| !name.is_empty()).unwrap_or(&id);
-        parameter_uuids.insert(id.clone(), next_id);
-        inx_parameters.push(json!({
-            "uuid": next_id,
-            "name": name,
-            "is_vec2": false,
-            "min": [minimum, 0.0],
-            "max": [maximum, 0.0],
-            "defaults": [default, 0.0],
-            "axis_points": [points, [0.0]],
-            "repeat": parameter["repeat"] == true,
-            "merge_mode": "Additive",
-            "bindings": bindings,
-        }));
-        next_id += 1;
     }
 
     let mut model = json!({
@@ -145,24 +309,32 @@ pub(crate) fn to_inx(scene: &NativeScene) -> Result<Converted, String> {
         "automation": [],
         "animations": {},
     });
-    // The opacity of a node is its tree opacity times every opacity binding, so the tree value and the binding
-    // columns are chosen to give the rendered opacity at the default pose again.
-    let mut opacity_key_changes = 0usize;
-    for (node, changes) in opacity_changes {
-        let rest = base_parts[&node].opacity;
+    // A single driver can store absolute values. Independent drivers need a nonzero denominator
+    // to express each pose as a multiplier relative to the same rest value.
+    let mut opacity_key_changes = 0;
+    let mut tint_key_changes = 0;
+    for ((node, factor), changes) in factors {
+        let rest = factor.value(&base_parts[&node]);
         let scale = if changes.len() == 1 {
-            crate::nodes::find_node_mut(&mut model, node).ok_or("render node is missing")?["opacity"] = json!(1.0);
+            let target = crate::nodes::find_node_mut(&mut model, node).ok_or("render node is missing")?;
+            match factor {
+                Factor::Opacity => target["opacity"] = json!(1.0),
+                Factor::Tint(i) => target["tint"][i] = json!(1.0),
+            }
             1.0
-        } else if rest > KEY_EPSILON {
+        } else if rest.abs() > KEY_EPSILON {
             rest
         } else {
-            opacity_key_changes += changes.len();
+            match factor {
+                Factor::Opacity => opacity_key_changes += changes.len(),
+                Factor::Tint(_) => tint_key_changes += changes.len(),
+            }
             continue;
         };
-        for (index, column) in changes {
-            let column: Vec<f64> = column.iter().map(|opacity| opacity / scale).collect();
-            let bindings = model["param"][index]["bindings"].as_array_mut().ok_or("INX bindings are not an array")?;
-            bindings.push(value_binding(node, "opacity", &column));
+        for FactorSamples { parameter, rows, values } in changes {
+            let bindings = model["param"][parameter]["bindings"].as_array_mut().ok_or("INX bindings are not an array")?;
+            let values = values.into_iter().map(|value| Value::from(value / scale));
+            bindings.push(binding_from_cells(node, factor.channel(), rows, values));
         }
     }
     let textures = scene
@@ -170,7 +342,14 @@ pub(crate) fn to_inx(scene: &NativeScene) -> Result<Converted, String> {
         .iter()
         .map(|blob| Texture { tag: blob.tag, data: blob.data.clone() })
         .collect();
-    let report = report(sources, &model, parameters.len(), deform_bindings, opacity_key_changes, &warnings)?;
+    let mut report = report(sources, &model, parameters.len(), count_bindings(&model, "deform"), opacity_key_changes, &warnings)?;
+    report["colorBindings"] = json!(TINT.iter().chain(&SCREEN).map(|name| count_bindings(&model, name)).sum::<usize>());
+    report["notConverted"]["tintKeyChanges"] = json!(tint_key_changes);
+    report["baked"]["linkedGrids"] = Value::Array(linked);
+    report["baked"]["sampledPoses"] = json!(poses);
+    report["notConverted"]["unpairedAxes"] = json!(skipped);
+    report["notConverted"]["higherOrderSources"] = json!(sources.iter()
+        .filter(|source| source["grid"]["axes"].as_array().is_some_and(|axes| axes.len() > 2)).count());
     Ok(Converted { model, textures, report, parameter_uuids, defaults, next_id })
 }
 
@@ -330,11 +509,7 @@ fn lane(uuid: u32, values: &[f64], default: f64) -> Option<Value> {
 
 /// A one-channel Linear binding with one value per axis point.
 fn value_binding(node: u32, channel: &str, values: &[f64]) -> Value {
-    json!({
-        "node": node, "param_name": channel, "interpolate_mode": "Linear",
-        "values": values.iter().map(|value| json!([value])).collect::<Vec<_>>(),
-        "isSet": vec![json!([true]); values.len()],
-    })
+    binding_from_cells(node, channel, 1, values.iter().copied().map(Value::from))
 }
 
 /// Every binding of every parameter of `model`.
@@ -564,6 +739,8 @@ fn posed_parts(node: &Value) -> Result<BTreeMap<u32, Posed>, String> {
                 vertices,
                 zsort: node["zsort"].as_f64().unwrap_or(0.0),
                 opacity: node["opacity"].as_f64().unwrap_or(1.0),
+                tint: crate::evaluation::rgb(node, "tint")?,
+                screen: crate::evaluation::rgb(node, "screenTint")?,
             };
             if out.insert(id, posed).is_some() {
                 return Err(format!("render node {id} is drawn twice"));

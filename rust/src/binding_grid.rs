@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 pub(crate) type Cell = Vec<f64>;
 
-const MAX_AXIS_POINTS: usize = 256;
+pub(crate) const MAX_AXIS_POINTS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

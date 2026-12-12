@@ -930,7 +930,7 @@ impl Session {
             "merge.psd.apply" => self.op_merge_apply(request, LayerFile::Psd),
             "import.kra" => self.op_import_model(request, LayerFile::Kra),
             "import.model3" => required_string(request, "path")
-                .and_then(moc3::import_model)
+                .and_then(|path| moc3::import_model(path, combine_axes(request, true)?))
                 .and_then(|model| self.replace_import(model, None)),
             "merge.kra.plan" => self.op_merge_plan(request, LayerFile::Kra),
             "merge.kra.apply" => self.op_merge_apply(request, LayerFile::Kra),
@@ -2471,7 +2471,7 @@ impl Session {
         if !self.document.is_native() {
             return Err("live2d.convert.inx needs an active CMO3 document".into());
         }
-        let mut converted = native_convert::to_inx(self.active_native_scene()?)?;
+        let mut converted = native_convert::to_inx(self.active_native_scene()?, combine_axes(request, false)?)?;
         let mut report = converted.report.clone();
         if request.get("animation").is_some() {
             let can3 = required_string(request, "animation")?;
@@ -2486,6 +2486,7 @@ impl Session {
             let scene = self.native_scene.as_ref().ok_or("native scene cache is missing")?;
             let animations = native_convert::add_can3_animations(&mut model, &animation, source, resource, scene, &converted)?;
             converted.model = model;
+            report["notConverted"]["can3Animations"] = json!(animations["scenes"] == 0);
             report["animations"] = animations;
         }
         if request.get("path").is_some() {
@@ -7732,6 +7733,11 @@ fn atlas_inputs(
         return Err("no Part with an albedo texture to atlas".into());
     }
     Ok(inputs)
+}
+
+fn combine_axes(request: &Value, default: bool) -> Result<bool, String> {
+    request.get("combineAxes").map_or(Ok(default), |value|
+        value.as_bool().ok_or_else(|| "combineAxes must be a boolean".to_owned()))
 }
 
 fn flip_flag(request: &Value) -> Result<bool, String> {
