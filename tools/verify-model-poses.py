@@ -73,6 +73,18 @@ def render(call, name, bounds, **options):
     return hashlib.sha256(raw).hexdigest()
 
 
+def pixels(reference, imported):
+    """Count source RGBA differences separately from PNG encoding differences."""
+    def rgba(path):
+        result = subprocess.run(["convert", str(path), "-depth", "8", "RGBA:-"], check=True,
+                                capture_output=True, timeout=30)
+        assert len(result.stdout) == 240 * 480 * 4
+        return result.stdout
+    a, b = rgba(reference), rgba(imported)
+    return dict(total=len(a) // 4, changed=sum(a[i:i + 4] != b[i:i + 4] for i in range(0, len(a), 4)),
+                maxChannel=max(abs(x - y) for x, y in zip(a, b)))
+
+
 def verify(args, output):
     package = str(args.model.resolve())
     x, y = args.axes
@@ -95,7 +107,8 @@ def verify(args, output):
         assert len(set(hashes)) == 3, "preview did not produce three visibly distinct frames"
         print("Direct animation samples matched parameter poses at frames 0, 5 and 10", flush=True)
 
-        doc = imported("import.model3", path=package, combineAxes=not args.independent)
+        options = dict(gridSubdivisions=args.subdivisions) if args.subdivisions else {}
+        doc = imported("import.model3", path=package, combineAxes=not args.independent, **options)
         params = {param["name"]: param["uuid"] for param in doc["model"]["param"]}
         grids = doc["imported"]["runtime"]["baked"]["linkedGrids"]
         grid = next((g for g in grids if set(g["axes"]) == {x, y}), None)
@@ -107,6 +120,8 @@ def verify(args, output):
                 on_grid[axis] = [low + t * (high - low) for t in binding["axis_points"][i]]
         if args.sweep:
             assert grid, "the requested controls did not produce a linked grid"
+            if args.subdivisions:
+                assert grid["subdivisions"] == args.subdivisions, "requested density exceeds the available budget"
             def midpoints(points):
                 return sorted(set(points + [(a + b) / 2 for a, b in zip(points, points[1:])]))
             xs, ys = midpoints(on_grid[x]), midpoints(on_grid[y])
@@ -127,15 +142,24 @@ def verify(args, output):
             if index in (0, 1, 3) or at_key:
                 assert metrics["maxDisplacement"] <= 1e-5 and metrics["maxOpacity"] <= 1e-6
                 assert metrics["orderMatches"] and metrics["maxZSort"] <= 1e-6
-            if index in (0, 2, 1):
-                digest = render(imported, output / f"import-{index}.png", bounds, values=values)
-                metrics["identicalPng"] = digest == hashes[(0, 2, 1).index(index)]
-            elif index in (4, 6):
-                digest = render(imported, output / f"import-{index}.png", bounds, values=values)
-                metrics["identicalPng"] = digest == render(preview, output / f"source-{index}.png", bounds, values=pose)
+            if index in (0, 1, 2, 4, 6):
+                if index <= 2:
+                    frame = (0, 10, 5)[index]
+                    source = output / f"preview-{frame}.png"
+                    expected = hashes[frame // 5]
+                else:
+                    source = output / f"source-{index}.png"
+                    expected = render(preview, source, bounds, values=pose)
+                target = output / f"import-{index}.png"
+                metrics["identicalPng"] = render(imported, target, bounds, values=values) == expected
+                if args.pixels:
+                    metrics["rgba"] = pixels(source, target)
+                    if at_key:
+                        assert metrics["rgba"]["changed"] == 0, "linked key rendered differently"
             rows.append(dict(pose=pose, **metrics))
             print(rows[-1], flush=True)
-        report = dict(previewSha256=hashes, imported=doc["imported"]["runtime"], measurements=rows)
+        report = dict(previewSha256=hashes, imported=doc["imported"]["runtime"], measurements=rows,
+                      inxBytes=(output / "model.inx").stat().st_size)
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
@@ -148,9 +172,13 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--independent", action="store_true", help="Sample each axis separately.")
     modes.add_argument("--sweep", action="store_true", help="Check every linked key and each interval midpoint.")
+    parser.add_argument("--subdivisions", type=int, choices=(1, 2, 4), help="Requested intervals per linked key span.")
+    parser.add_argument("--pixels", action="store_true", help="Measure decoded RGBA differences with ImageMagick convert.")
     parser.add_argument("--core", type=Path, default=ROOT / "out/rust/debug/soul2d-core")
     parser.add_argument("--output", type=Path, help="New folder for the INX, synthetic clip, renders and measurements.")
     options = parser.parse_args()
+    if options.independent and options.subdivisions:
+        parser.error("--subdivisions requires linked axes")
     if options.output:
         options.output.mkdir(parents=True)
         verify(options, options.output.resolve())

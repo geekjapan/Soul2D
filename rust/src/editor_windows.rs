@@ -2134,6 +2134,7 @@ struct PathPrompt {
     kind: PromptKind,
     text: String,
     focused: bool,
+    model_subdivisions: u8,
 }
 
 fn import_request(store: &Settings, op: &str, path: &str) -> Value {
@@ -2145,7 +2146,7 @@ fn import_request(store: &Settings, op: &str, path: &str) -> Value {
 
 impl PathPrompt {
     fn new(kind: PromptKind, text: String) -> Self {
-        Self { kind, text, focused: false }
+        Self { kind, text, focused: false, model_subdivisions: 2 }
     }
 
     /// Returns (still open, the request to send).
@@ -2182,6 +2183,14 @@ impl PathPrompt {
                 if self.kind == PromptKind::ImportModel3 {
                     ui.label(env.t("Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."));
                     ui.label(env.t("Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."));
+                    ui.label(env.t("Two-axis poses"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut self.model_subdivisions, 0, env.t("Independent axes"));
+                        ui.radio_value(&mut self.model_subdivisions, 1, env.t("Original keys"));
+                        ui.radio_value(&mut self.model_subdivisions, 2, env.t("Add midpoints"));
+                        ui.radio_value(&mut self.model_subdivisions, 4, env.t("Add quarter steps"));
+                    });
+                    ui.label(env.t("More samples can improve intermediate poses and increase the INX file size."));
                 }
                 let caption = ui.label(match self.kind {
                     PromptKind::Workspace => "Name",
@@ -2208,7 +2217,15 @@ impl PathPrompt {
                             PromptKind::SaveAs => Request::SaveAs(path.clone()),
                             PromptKind::ImportPsd => Request::Core(import_request(env.store, "import.psd", &path)),
                             PromptKind::ImportKra => Request::Core(import_request(env.store, "import.kra", &path)),
-                            PromptKind::ImportModel3 => Request::Core(json!({"op": "import.model3", "path": path})),
+                            PromptKind::ImportModel3 => {
+                                let mut request = json!({"op":"import.model3", "path":path});
+                                match self.model_subdivisions {
+                                    0 => request["combineAxes"] = json!(false),
+                                    2 => {}
+                                    count => request["gridSubdivisions"] = json!(count),
+                                }
+                                Request::Core(request)
+                            }
                             PromptKind::Export(kind) => Request::Export(kind, path.clone()),
                             PromptKind::ImportInp => Request::Core(json!({"op": "import.inp", "path": path})),
                             PromptKind::ImportFolder => Request::Core(json!({"op": "import.folder", "path": path})),
@@ -5271,6 +5288,27 @@ mod frame_tests {
             frame(&ctx, &mut windows, &mut rig, Vec::new());
         }
         assert!(checked >= 20, "only {checked} menu controls checked");
+    }
+
+    #[test]
+    fn model3_import_samples_the_selected_density_and_resets_the_next_prompt() {
+        let ctx = context();
+        let mut rig = Rig::new();
+        let mut windows = Windows::new();
+        windows.started = true;
+        for (label, count) in [
+            ("Add quarter steps", 4), ("Original keys", 1), ("Independent axes", 0), ("Add midpoints", 2),
+        ] {
+            windows.prompt = Some(PathPrompt::new(PromptKind::ImportModel3, "test.model3.json".to_owned()));
+            assert_eq!(windows.prompt.as_ref().unwrap().model_subdivisions, 2);
+            let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::RadioButton, label);
+            assert!(requests.is_empty());
+            let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Import");
+            let mut expected = json!({"op":"import.model3","path":"test.model3.json"});
+            if count == 0 { expected["combineAxes"] = json!(false); }
+            if count == 1 || count == 4 { expected["gridSubdivisions"] = json!(count); }
+            assert_eq!(only(requests), Request::Core(expected));
+        }
     }
 
     #[test]

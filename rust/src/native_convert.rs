@@ -82,7 +82,7 @@ impl Axis {
         for span in self.points.windows(2) {
             points.push(span[0]);
             let mid = (span[0] + span[1]) * 0.5;
-            if mid > span[0] && mid < span[1] {
+            if mid - span[0] >= KEY_EPSILON && span[1] - mid >= KEY_EPSILON {
                 points.push(mid);
             }
         }
@@ -101,6 +101,30 @@ struct SampleGrid {
 const MAX_GRID_SCALARS: usize = 5_000_000;
 const MAX_POSES: usize = 4096;
 const MAX_EVALUATED_SCALARS: usize = 100 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub(crate) enum AxisSampling {
+    Independent,
+    Linked(usize),
+}
+
+impl AxisSampling {
+    pub(crate) fn parse(request: &Value, default_linked: bool) -> Result<Self, String> {
+        let linked = match request.get("combineAxes") {
+            Some(value) => value.as_bool().ok_or("combineAxes must be a boolean")?,
+            None => default_linked,
+        };
+        match (linked, request.get("gridSubdivisions")) {
+            (false, None) => Ok(Self::Independent),
+            (false, Some(_)) => Err("gridSubdivisions requires combineAxes:true".into()),
+            (true, None) => Ok(Self::Linked(2)),
+            (true, Some(value)) => match value.as_u64() {
+                Some(n @ (1 | 2 | 4)) => Ok(Self::Linked(n as usize)),
+                _ => Err("gridSubdivisions must be 1, 2 or 4".into()),
+            },
+        }
+    }
+}
 
 fn axis(parameter: &Value, keys: &BTreeMap<String, Vec<f64>>) -> Result<Axis, String> {
     let id = parameter_id(parameter)?;
@@ -147,7 +171,7 @@ fn binding_from_cells(node: u32, channel: &str, rows: usize, mut cells: impl Exa
     binding
 }
 
-pub(crate) fn to_inx(scene: &NativeScene, combine_axes: bool) -> Result<Converted, String> {
+pub(crate) fn to_inx(scene: &NativeScene, sampling: AxisSampling) -> Result<Converted, String> {
     let parameters = scene.parameters();
     let sources = scene.source()["sources"].as_array().ok_or("native sources are missing")?;
     let keys = parameter_keys(sources)?;
@@ -188,6 +212,17 @@ pub(crate) fn to_inx(scene: &NativeScene, combine_axes: bool) -> Result<Converte
     let mut grids = Vec::new();
     let mut linked = Vec::new();
     let mut skipped = Vec::new();
+    let requested = match sampling {
+        AxisSampling::Independent => 0,
+        AxisSampling::Linked(n) => n,
+    };
+    let mut pairs = Vec::new();
+    // Reserve room for every eligible authored grid before inserting any intermediate samples.
+    let fits = |a: &Axis, b: &Axis, other_poses: usize| {
+        let cells = a.points.len() * b.points.len();
+        cells <= MAX_GRID_SCALARS / scalars && other_poses + cells <= max_poses
+            && a.points.len().max(b.points.len()) <= crate::binding_grid::MAX_AXIS_POINTS
+    };
     for pair in source_pairs(sources) {
         let [x_id, y_id] = &pair;
         let (Some(&i), Some(&j)) = (free.get(x_id), free.get(y_id)) else {
@@ -195,24 +230,42 @@ pub(crate) fn to_inx(scene: &NativeScene, combine_axes: bool) -> Result<Converte
             continue;
         };
         let (x, y) = (&axes[i], &axes[j]);
-        let separate = x.points.len() + y.points.len();
-        let fits = |a: &Axis, b: &Axis| {
-            let cells = a.points.len() * b.points.len();
-            cells <= MAX_GRID_SCALARS / scalars && poses - separate + cells <= max_poses
-                && a.points.len().max(b.points.len()) <= crate::binding_grid::MAX_AXIS_POINTS
-        };
-        if !combine_axes || i == j || x.repeat || y.repeat || !fits(x, y) {
+        if requested == 0 || i == j || x.repeat || y.repeat {
             skipped.push(pair);
             continue;
         }
-        let (mut gx, mut gy) = (x.with_midpoints(), y.with_midpoints());
-        if !fits(&gx, &gy) {
-            (gx, gy) = (x.clone(), y.clone());
+        let other = poses - x.points.len() - y.points.len();
+        if !fits(x, y, other) {
+            skipped.push(pair);
+            continue;
         }
-        poses = poses - separate + gx.points.len() * gy.points.len();
+        poses = other + x.points.len() * y.points.len();
+        free.remove(x_id);
+        free.remove(y_id);
+        pairs.push((i, j, x.clone(), y.clone(), 1));
+    }
+    for density in [2, 4] {
+        if density > requested { break; }
+        for (_, _, gx, gy, current) in &mut pairs {
+            if *current * 2 != density { continue; }
+            let other = poses - gx.points.len() * gy.points.len();
+            let (x, y) = (gx.with_midpoints(), gy.with_midpoints());
+            if fits(&x, &y, other) {
+                poses = other + x.points.len() * y.points.len();
+                (*gx, *gy, *current) = (x, y, density);
+            }
+        }
+    }
+    for (i, j, gx, gy, subdivisions) in pairs {
+        let (x, y) = (&axes[i], &axes[j]);
+        let (x_id, y_id) = (&x.id, &y.id);
+        if subdivisions < requested {
+            warnings.push(format!(
+                "grid {x_id} × {y_id} uses {subdivisions} subdivisions instead of {requested} within sampling limits"
+            ));
+        }
         for (driver, axis, channel) in [(i, x, "X"), (j, y, "Y")] {
             inx_parameters[driver]["bindings"] = json!([value_binding(next_id, channel, &axis.values())]);
-            free.remove(&axis.id);
         }
         let index = inx_parameters.len();
         inx_parameters.push(json!({
@@ -220,7 +273,8 @@ pub(crate) fn to_inx(scene: &NativeScene, combine_axes: bool) -> Result<Converte
             "min":[gx.min, gy.min], "max":[gx.max, gy.max], "defaults":[gx.default, gy.default],
             "axis_points":[gx.points, gy.points], "repeat":false, "merge_mode":"Additive", "bindings":[],
         }));
-        linked.push(json!({"axes":pair,"parameter":next_id,"size":[gx.points.len(),gy.points.len()]}));
+        linked.push(json!({"axes":[x_id,y_id],"parameter":next_id,"size":[gx.points.len(),gy.points.len()],
+            "subdivisions":subdivisions}));
         grids.push(SampleGrid { parameter:index, x:gx, y:Some(gy) });
         next_id += 1;
     }

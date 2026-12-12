@@ -15339,7 +15339,7 @@
       ]
     },
     {
-      "description": "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. Meshes, textures and sampled keys are embedded. Deformers and Glue are baked. combineAxes (default true) uses linked INX grids for disjoint two-axis sources. Other combined poses may differ. Inspect imported.runtime for losses, warnings, linked grids and omitted references. Save to a new .inx path. No authoring project or vendor software is required.",
+      "description": "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. Meshes, textures and sampled keys are embedded. Deformers and Glue are baked. combineAxes (default true) uses linked INX grids for disjoint two-axis sources. gridSubdivisions requests 1, 2 (default) or 4 intervals per key span within the reported sampling budget. Other combined poses may differ. Inspect imported.runtime for losses, warnings, linked grids and omitted references. Save to a new .inx path. No authoring project or vendor software is required.",
       "effect": "import",
       "guiEntry": [
         "File > Import > Import Live2D model..."
@@ -15351,6 +15351,14 @@
         "properties": {
           "combineAxes": {
             "type": "boolean"
+          },
+          "gridSubdivisions": {
+            "enum": [
+              1,
+              2,
+              4
+            ],
+            "type": "integer"
           },
           "path": {
             "type": "string"
@@ -17205,7 +17213,7 @@
       ]
     },
     {
-      "description": "Convert the active CMO3 document to an INX model: the default pose becomes the node tree with the CMO3 textures, and every parameter becomes a one-axis INX parameter whose keys hold the vertex offsets of the pose at that key, so each single-parameter key looks the same. Lossy: warp and rotation deformers, Glue and blend shapes are baked into those offsets, combined poses add by default. Set combineAxes:true to sample disjoint two-axis sources into linked editable grids. See baked.linkedGrids, notConverted.unpairedAxes and higherOrderSources for coverage. Physics and blend-shape constraints are omitted. CAN3 animations require the animation argument. the answer lists these counts under baked and notConverted. Keyed ArtMesh and offscreen-Part draw order and opacity become zSort and opacity bindings of the same parameter (a node whose opacity is keyed by several parameters multiplies them). With animation, every scene of that CAN3 that drives the model (resourceGuid picks the model resource when the CAN3 has several) becomes an INX animation of frame-exact Linear keyframes sampled by the CAN3 player, with Bezier handles baked. Each Part with opacity curves becomes a 0..1 \"<Part> opacity\" parameter whose opacity bindings reach the nodes the Part fades, driven by one lane per scene; a Part that fades no drawn node is counted as not converted, and so is a Part when a node it fades already has an opacity binding and is drawn at opacity 0 at the default pose. Between keys the INX draw order interpolates linearly where the CMO3 rounds to whole draw orders, so ties between meshes can resolve differently mid-key. Known projected Image, Sound and Guide tracks are omitted and listed in animations.notConverted.knownCan3Tracks with feature, direction and scene/track/resource owner identities, including empty curves and skipped scenes. This inventory does not cover unknown CAN3 semantics. With path, also create the INX atomically at an unused destination. History is unchanged.",
+      "description": "Convert the active CMO3 document to an INX model: the default pose becomes the node tree with the CMO3 textures, and every parameter becomes a one-axis INX parameter whose keys hold the vertex offsets of the pose at that key, so each single-parameter key looks the same. Lossy: warp and rotation deformers, Glue and blend shapes are baked into those offsets, combined poses add by default. Set combineAxes:true to sample disjoint two-axis sources into linked editable grids. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked key span within the reported budget. See baked.linkedGrids, notConverted.unpairedAxes and higherOrderSources for coverage. Physics and blend-shape constraints are omitted. CAN3 animations require the animation argument. the answer lists these counts under baked and notConverted. Keyed ArtMesh and offscreen-Part draw order and opacity become zSort and opacity bindings of the same parameter (a node whose opacity is keyed by several parameters multiplies them). With animation, every scene of that CAN3 that drives the model (resourceGuid picks the model resource when the CAN3 has several) becomes an INX animation of frame-exact Linear keyframes sampled by the CAN3 player, with Bezier handles baked. Each Part with opacity curves becomes a 0..1 \"<Part> opacity\" parameter whose opacity bindings reach the nodes the Part fades, driven by one lane per scene; a Part that fades no drawn node is counted as not converted, and so is a Part when a node it fades already has an opacity binding and is drawn at opacity 0 at the default pose. Between keys the INX draw order interpolates linearly where the CMO3 rounds to whole draw orders, so ties between meshes can resolve differently mid-key. Known projected Image, Sound and Guide tracks are omitted and listed in animations.notConverted.knownCan3Tracks with feature, direction and scene/track/resource owner identities, including empty curves and skipped scenes. This inventory does not cover unknown CAN3 semantics. With path, also create the INX atomically at an unused destination. History is unchanged.",
       "effect": "file-write",
       "headless_ok": true,
       "id": "live2d_convert_inx",
@@ -17217,6 +17225,14 @@
           },
           "combineAxes": {
             "type": "boolean"
+          },
+          "gridSubdivisions": {
+            "enum": [
+              1,
+              2,
+              4
+            ],
+            "type": "integer"
           },
           "path": {
             "type": "string"

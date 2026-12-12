@@ -75,7 +75,14 @@ edited the model since you read it. Read the Part again before retrying.
 
 Use **File > Import > Import Live2D model...** and select a
 `.model3.json` that you have permission to edit. Its `.moc3` and PNGs
-must be available below the same directory. Inspect the pose extremes,
+must be available below the same directory. Under **Two-axis poses**,
+start with **Add midpoints**. For a turn or expression that changes too
+abruptly between keys, try **Add quarter steps**. It increases the
+number of editable poses and the file size. **Original keys** samples
+key combinations without adding intermediate points. **Independent axes**
+keeps the sliders separate and can change the pose when both move.
+
+Inspect the end poses and halfway points, check the import warnings,
 then save a new INX. Deformation is sampled into editable keys. The
 original controller hierarchy, physics and external motions are outside
 this import. See the [conversion report](../../../doc/format-conversion-map.md).

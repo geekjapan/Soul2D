@@ -5289,6 +5289,30 @@ msgstr "クリックで最寄りの目印を移動"
 msgid "Grids preserve the edges of reviewed regions."
 msgstr "グリッドで確認済み領域の縁を保ちます。"
 
+#: rust/src/editor_windows.rs
+msgid "Two-axis poses"
+msgstr "2軸のポーズ"
+
+#: rust/src/editor_windows.rs
+msgid "Independent axes"
+msgstr "各軸を独立させる"
+
+#: rust/src/editor_windows.rs
+msgid "Original keys"
+msgstr "元のキー"
+
+#: rust/src/editor_windows.rs
+msgid "Add midpoints"
+msgstr "中点を追加"
+
+#: rust/src/editor_windows.rs
+msgid "Add quarter steps"
+msgstr "4分割点を追加"
+
+#: rust/src/editor_windows.rs
+msgid "More samples can improve intermediate poses and increase the INX file size."
+msgstr "サンプルを増やすと、中間ポーズの精度が上がる場合があります。INX のファイルサイズも大きくなります。"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

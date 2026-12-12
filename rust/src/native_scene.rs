@@ -1900,7 +1900,7 @@ mod tests {
                 source["forms"][0]["opacity"] = json!(0.5);
             }
         }
-        let model = crate::native_convert::to_inx(&scene, true).unwrap().model;
+        let model = crate::native_convert::to_inx(&scene, crate::native_convert::AxisSampling::Linked(2)).unwrap().model;
         let id = source_id(&scene, "red-mesh") as u32;
         assert_eq!(rendered_pixel(&scene, &model), [255,0,0,255]);
         let (over, _) = crate::nodes::set_property(&model, id, "nativeColorBlend", &json!("MULTIPLY_R2")).unwrap();

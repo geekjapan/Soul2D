@@ -1446,14 +1446,16 @@ pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, V
     Ok((scene, warnings))
 }
 
-pub(crate) fn import_model(path: &str, combine_axes: bool) -> Result<crate::model_import::ImportedModel, String> {
+pub(crate) fn import_model(
+    path: &str, sampling: crate::native_convert::AxisSampling,
+) -> Result<crate::model_import::ImportedModel, String> {
     if !path.to_ascii_lowercase().ends_with(".model3.json") {
         return Err("select the .model3.json that references the model and its textures".into());
     }
     let manifest = Path::new(path).canonicalize().map_err(|error| format!("could not open .model3.json: {error}"))?;
     let path = manifest.to_str().ok_or("the model path is not UTF-8")?;
     let (scene, warnings, omitted) = read_package(path, &RuntimeGuids::default())?;
-    let converted = crate::native_convert::to_inx(&scene, combine_axes)?;
+    let converted = crate::native_convert::to_inx(&scene, sampling)?;
     crate::evaluation::evaluate(&converted.model, &Default::default())?;
     let mut report = converted.report;
     report["notConverted"]["runtimeReferences"] = json!(omitted);
@@ -1882,7 +1884,8 @@ mod tests {
             }
         }
         let scene = NativeScene::from_runtime(ParsedScene::from_scene(scene), vec![("moc3-texture-0".into(), png())]).unwrap();
-        let converted = crate::native_convert::to_inx(&scene, true).unwrap();
+        use crate::native_convert::{to_inx, AxisSampling};
+        let converted = to_inx(&scene, AxisSampling::Linked(2)).unwrap();
         let a = converted.parameter_uuids["ParamA"];
         let b = converted.parameter_uuids["ParamB"];
         for (x, y, dx, opacity) in [(1.0, 1.0, 24.0, 0.25), (0.5, 0.5, 6.0, 0.8125),
@@ -1902,6 +1905,13 @@ mod tests {
         assert_eq!(converted.report["colorBindings"], 3);
         assert_eq!(converted.report["baked"]["linkedGrids"][0]["axes"], json!(["ParamA", "ParamB"]));
         assert_eq!(converted.model["param"][2]["is_vec2"], true);
+        for (subdivisions, side) in [(1, 3), (2, 5), (4, 9)] {
+            let sampled = to_inx(&scene, AxisSampling::Linked(subdivisions)).unwrap();
+            let grid = &sampled.report["baked"]["linkedGrids"][0];
+            assert_eq!(grid["subdivisions"], subdivisions);
+            assert_eq!(grid["size"], json!([side, side]));
+            assert_eq!(sampled.report["baked"]["sampledPoses"], side * side);
+        }
     }
 
     #[test]
@@ -1920,6 +1930,17 @@ mod tests {
         let mut session = crate::Session::new();
         let before = session.snapshot();
         session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+        for options in [
+            json!({"gridSubdivisions":0}), json!({"gridSubdivisions":3}), json!({"gridSubdivisions":8}),
+            json!({"gridSubdivisions":"4"}), json!({"combineAxes":false, "gridSubdivisions":2}),
+        ] {
+            let mut args = options;
+            args["path"] = json!(manifest);
+            let refused = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"import_model3","arguments":args}})).unwrap();
+            assert_eq!(refused["result"]["isError"], true);
+            assert_eq!(session.snapshot(), before);
+        }
         let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
             "params":{"name":"import_model3","arguments":{"path":manifest}}})).unwrap();
         assert_eq!(reply["result"]["isError"], false, "{reply}");

@@ -964,7 +964,7 @@ impl Session {
             "merge.psd.apply" => self.op_merge_apply(request, LayerFile::Psd),
             "import.kra" => self.op_import_model(request, LayerFile::Kra),
             "import.model3" => required_string(request, "path")
-                .and_then(|path| moc3::import_model(path, combine_axes(request, true)?))
+                .and_then(|path| moc3::import_model(path, native_convert::AxisSampling::parse(request, true)?))
                 .and_then(|model| self.replace_import(model, None)),
             "merge.kra.plan" => self.op_merge_plan(request, LayerFile::Kra),
             "merge.kra.apply" => self.op_merge_apply(request, LayerFile::Kra),
@@ -2541,7 +2541,8 @@ impl Session {
         if !self.document.is_native() {
             return Err("live2d.convert.inx needs an active CMO3 document".into());
         }
-        let mut converted = native_convert::to_inx(self.active_native_scene()?, combine_axes(request, false)?)?;
+        let sampling = native_convert::AxisSampling::parse(request, false)?;
+        let mut converted = native_convert::to_inx(self.active_native_scene()?, sampling)?;
         let mut report = converted.report.clone();
         if request.get("animation").is_some() {
             let can3 = required_string(request, "animation")?;
@@ -7837,11 +7838,6 @@ fn guarded_model_edit(op: &str) -> bool {
         | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
         | "animation.form.key" | "animation.form.delete" | "animation.form.time"
     )
-}
-
-fn combine_axes(request: &Value, default: bool) -> Result<bool, String> {
-    request.get("combineAxes").map_or(Ok(default), |value|
-        value.as_bool().ok_or_else(|| "combineAxes must be a boolean".to_owned()))
 }
 
 fn flip_flag(request: &Value) -> Result<bool, String> {

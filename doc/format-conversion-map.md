@@ -83,7 +83,13 @@ Set `combineAxes` explicitly to select the same mode on either tool.
 
 When two controls appear together on an authored two-axis grid, the
 importer samples the combinations of their keys. It also samples the
-midpoint of each interval if the expanded grid fits. Each original
+midpoint of each interval if the expanded grid fits. With linked axes
+enabled, use `gridSubdivisions` to request 1 (original keys), 2 (add
+midpoints, the default) or 4 (add quarter steps) intervals per span.
+The importer allocates the original grids first, then midpoints, then
+quarter steps. A warning and `baked.linkedGrids[].subdivisions` identify
+reduced sampling when a larger grid exceeds a budget. Points closer than
+the normalized key tolerance remain a single key. Each original
 control drives one axis of a new INX parameter. Editing or animating the
 original controls drives the grid. Edit its cells to adjust the pose at
 one combination. The other parameters stay at their defaults during
@@ -120,6 +126,9 @@ python3 tools/verify-model-poses.py "$model" --independent --output out/independ
 python3 tools/verify-model-poses.py "$model" --sweep --output out/face
 python3 tools/verify-model-poses.py "$model" --sweep --axes ParamMouthForm ParamMouthOpenY \
     --x 1 --y 1 --output out/mouth
+python3 tools/verify-model-poses.py "$model" --sweep --subdivisions 4 --pixels --output out/face-4
+python3 tools/verify-model-poses.py "$model" --sweep --subdivisions 4 --pixels \
+    --axes ParamMouthForm ParamMouthOpenY --x 1 --y 1 --output out/mouth-4
 ```
 
 The verifier attaches the runtime package to a generated clip and checks
@@ -127,6 +136,8 @@ the sampled geometry at frames 0, 5 and 10 against direct parameter
 values. It imports the model in another process, saves and reopens the
 INX, then compares Part IDs, topology, positions, opacity and order.
 `report.json` lists the individual poses and selected PNG comparisons.
+The optional `--pixels` flag uses ImageMagick `convert` to compare decoded
+RGBA values at 240 × 480. The reported file size includes embedded textures.
 Both paths run in Soul2D.
 
 On this package, the independent controls placed a vertex 75.7474 model
