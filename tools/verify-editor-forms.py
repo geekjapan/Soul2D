@@ -382,10 +382,14 @@ class OwnedXTest:
         self.record(dict(kind='button', button=button, down=down, returned=returned))
         return returned
 
-    def click(self, x, y, button=1):
+    def click(self, x, y, button=1, settle=None):
         self.move(x, y)
+        if settle:
+            settle()
         try:
             assert self.button(button, True)
+            if settle:
+                settle()
         finally:
             assert self.button(button, False)
         time.sleep(.15)
@@ -586,8 +590,10 @@ def verify(editor, example, out):
                 (run / f'{name}-document.json').write_text(json.dumps(actual, indent=2) + '\n')
                 if actual == expected:
                     break
-                assert actual['revision'] <= expected['revision'], f'{name}: unexpected document revision'
-                assert time.monotonic() < deadline, f'{name}: document/history readback mismatch'
+                if actual['revision'] > expected['revision'] or time.monotonic() >= deadline:
+                    screenshot(name + '-mismatch')
+                    assert actual['revision'] <= expected['revision'], f'{name}: unexpected document revision'
+                    raise AssertionError(f'{name}: document/history readback mismatch')
                 time.sleep(.1)
             state = peer.state()
             (run / f'{name}-state.json').write_text(json.dumps(state, indent=2) + '\n')
@@ -624,7 +630,9 @@ def verify(editor, example, out):
             rgb, _ = screenshot(name + '-before')
             assert hashlib.sha256(crop(rgb, 1600, (543, 27, 591, 43))).hexdigest() == \
                 'e078a374991bdde6de49ca605854949d75c89a069cd4db93eaa62e62d98ab04d', 'production toolbar changed'
-            driver.click(x, 35)
+            # Separate movement, press and release with replies from the actual editor. XSync alone
+            # only confirms delivery to the X server. Never repeat an Undo, Redo or Save on timeout.
+            driver.click(x, 35, settle=lambda: assert_document(peer.document(), expected))
 
         empty, _ = screenshot('empty-root')
         with editor_process(editor, fixture.donor, run, 'first', result) as peer:
@@ -890,6 +898,22 @@ def self_test():
                 assert server.focus_calls == ([20] if case == 'focus-ignored' else [])
                 assert server.freed == (0 if case in ['root-child', 'missing-child', 'moved-pointer', 'exited'] else 1)
         input_owner.journal.close()
+    for stop in (1, 2, 3):
+        events = []
+        driver = object.__new__(OwnedXTest)
+        driver.move = lambda x, y: events.append((x, y))
+        driver.button = lambda button, down: events.append((button, down)) is None
+
+        def settle():
+            events.append('reply')
+            assert events.count('reply') < stop
+
+        with patch('time.sleep', lambda _: None):
+            if stop < 3:
+                refuses(lambda: driver.click(568, 35, settle=settle))
+            else:
+                driver.click(568, 35, settle=settle)
+        assert events == [(568, 35), 'reply'] + ([] if stop == 1 else [(1, True), 'reply', (1, False)])
     sent = []
 
     def failed_send(code, down):
