@@ -255,8 +255,40 @@ or accepted Soul2D behavior.
   describes baking opposite-side keyforms around the parameter default, rejecting
   the default source form, selectable ArtMesh axes, and parent-first processing.
   It does not settle asymmetric/even key pairing or the exact nested-space
-  transformation. A three-key, single-deformer observation is the next bounded
-  definition check; these notes are not implementation or vendor acceptance.
+  transformation. Soul2D defines the operation below for its own editor.
+
+### Reflect motion between stored keys (PAR20)
+
+Choose the destination form, then the source form on the same object.
+`live2d_form_reflect_motion` uses their distinct GUIDs. Each must
+identify a single stored grid cell in the same coordinates. With even
+or asymmetric keys, pick either existing destination explicitly. A default
+form can be chosen in either role. A source with no keyed pair, generated
+interpolation, mixed spaces or ambiguous cells cannot be reflected.
+The operation does not create keys or keep a live link.
+
+- Horizontal reflects X, vertical reflects Y. The space center is half
+  the canvas dimension for a root object, 0.5 under a Warp and 0 under a
+  Rotation. A numeric guide is in those stored coordinates. A selected
+  Rotation form can supply its origin when it shares the parent and space.
+- For an ArtMesh, select a third reference form to keep the artwork facing
+  the same way. At each reference vertex, find the reference vertex nearest
+  its reflection, breaking ties by vertex index. Reflect that vertex's
+  displacement from the reference to the source key and add it to the
+  original reference vertex. This transfers motion on asymmetric meshes
+  without changing UVs. The search allows 4,096 vertices. Without a
+  reference the entire pose, including the visible artwork, flips.
+- Warp control points reflect about the chosen axis. Reverse grid columns
+  for horizontal reflections or rows for vertical ones to keep the local
+  direction of the child artwork. Rotation mirrors its origin and negates
+  the total angle including the base angle. It copies scale and both
+  reflection flags, keeping the handedness of children.
+- Only the destination geometry changes. Other keys, opacity, colors,
+  draw order and unselected objects stay intact. Reflect a parent before
+  editing its children. Unkeyed descendants follow that parent's transform.
+  Inspect the result in Soul2D and undo once to restore the previous pose.
+
+This is a Soul2D operation. No Cubism Editor round trip was measured.
 
 ### GEO19 evidence update on 2026-11-07
 

@@ -16255,6 +16255,77 @@
       ]
     },
     {
+      "description": "Reflect a stored ArtMesh, Warp or Rotation key into another key of the same source. Horizontal mirrors X, vertical mirrors Y. The space center is the canvas midpoint or the parent deformer center. For guide give a numeric coordinate, for rotation give both Rotation GUIDs in the same parent space. An ArtMesh referenceFormGuid selects a third key for displacement-only reflection, otherwise the artwork flips with the geometry. Changes the target once, including when explicitly choosing a default key. Returns the edited snapshot.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Live2D source forms > Reflect motion"
+      ],
+      "headless_ok": true,
+      "id": "live2d_form_reflect_motion",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "axis": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          },
+          "center": {
+            "enum": [
+              "space",
+              "guide",
+              "rotation"
+            ],
+            "type": "string"
+          },
+          "coordinateType": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "formGuid": {
+            "type": "string"
+          },
+          "fromFormGuid": {
+            "type": "string"
+          },
+          "guide": {
+            "type": "number"
+          },
+          "referenceFormGuid": {
+            "type": "string"
+          },
+          "rotationFormGuid": {
+            "type": "string"
+          },
+          "rotationGuid": {
+            "type": "string"
+          },
+          "sourceGuid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceGuid",
+          "formGuid",
+          "fromFormGuid",
+          "coordinateType",
+          "axis",
+          "center",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Edit the stored settings of one primary form in the active CMO3: drawOrder (integer 0..1000) of an ArtMesh or ArtPath form, multiplyColor or screenColor ([r,g,b] or [r,g,b,a] in 0..1) of an ArtMesh or Part form, angle, origin [x,y], scale and reflectX/reflectY of a rotation deformer form, intensity (0..1) of a Glue form. ArtPath drawOrder requires one existing private literal integer through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. It changes stored order, not ArtPath rendering. Every key is optional; other fields the file does not store are copied from the same field elsewhere in the file, and refused when the file stores it nowhere. coordinateType is omitted for Part and Glue forms. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [

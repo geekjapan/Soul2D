@@ -648,6 +648,58 @@ msgid "Bend center"
 msgstr ""
 
 #: rust/src/editor_live2d_forms.rs
+msgid "Reflect motion"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Replace the selected key"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Copy movement from"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Flip artwork with geometry"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Reference for movement"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror left and right"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror up and down"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Canvas or parent center"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a guide"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a Rotation origin"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Guide coordinate"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Rotation key"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Apply reflection"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
 msgid "Bend end"
 msgstr ""
 

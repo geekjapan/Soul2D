@@ -1815,6 +1815,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "live2d_authoring_morph_forms" => "live2d.authoring.morph_forms",
         "live2d_form_set_vertex" => "live2d.form.set_vertex",
         "live2d_form_path_deform" => "live2d.form.path_deform",
+        "live2d_form_reflect_motion" => "live2d.form.reflect_motion",
         "live2d_form_set_opacity" => "live2d.form.set_opacity",
         "live2d_form_paste" => "live2d.form.paste",
         "live2d_form_set_opacities" => "live2d.form.set_opacities",
@@ -3118,6 +3119,20 @@ flip-pair partners. The clipboard is used up.",
                 ("position", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","formGuid","coordinateType","vertexIndex","position","expectedRevision"])),
+        tool("live2d_form_reflect_motion", "Reflect a stored ArtMesh, Warp or Rotation key into another key of the \
+             same source. Horizontal mirrors X, vertical mirrors Y. The space center is the canvas midpoint or the \
+             parent deformer center. For guide give a numeric coordinate, for rotation give both Rotation GUIDs \
+             in the same parent space. An ArtMesh referenceFormGuid selects a third key for displacement-only \
+             reflection, otherwise the artwork flips with the geometry. Changes the target once, including when \
+             explicitly choosing a default key. Returns the edited snapshot.",
+            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+                ("fromFormGuid", string_schema()), ("coordinateType", string_schema()),
+                ("axis", json!({"type":"string","enum":["horizontal","vertical"]})),
+                ("center", json!({"type":"string","enum":["space","guide","rotation"]})),
+                ("guide", json!({"type":"number"})), ("rotationGuid", string_schema()),
+                ("rotationFormGuid", string_schema()), ("referenceFormGuid", string_schema()),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["sourceGuid","formGuid","fromFormGuid","coordinateType","axis","center","expectedRevision"])),
         tool("live2d_form_path_deform", "Bend one ArtMesh or Warp keyform using an open path and its new handle \
              positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior \
              vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is \

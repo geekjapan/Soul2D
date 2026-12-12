@@ -4826,6 +4826,58 @@ msgid "Bend center"
 msgstr "曲げの中心"
 
 #: rust/src/editor_live2d_forms.rs
+msgid "Reflect motion"
+msgstr "動きの反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Replace the selected key"
+msgstr "置き換えるキー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Copy movement from"
+msgstr "動きのコピー元"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Flip artwork with geometry"
+msgstr "絵柄ごと反転する"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Reference for movement"
+msgstr "動きの基準キー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror left and right"
+msgstr "左右反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror up and down"
+msgstr "上下反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Canvas or parent center"
+msgstr "キャンバスまたは親の中心"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a guide"
+msgstr "ガイドを使用"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a Rotation origin"
+msgstr "回転デフォーマの中心を使用"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Guide coordinate"
+msgstr "ガイドの座標"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Rotation key"
+msgstr "回転デフォーマのキー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Apply reflection"
+msgstr "反転を適用"
+
+#: rust/src/editor_live2d_forms.rs
 msgid "Bend end"
 msgstr "曲げの終点"
 

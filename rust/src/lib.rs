@@ -899,6 +899,7 @@ impl Session {
                     | "live2d.expression.list"
                     | "live2d.authoring.linear_weights" | "live2d.authoring.primary_forms" | "live2d.authoring.morph_forms"
             | "live2d.form.set_vertex" | "live2d.form.path_deform" | "live2d.form.set_opacity"
+            | "live2d.form.reflect_motion"
             | "live2d.rename" | "live2d.parameter.set"
             | "live2d.form.paste" | "live2d.form.set_opacities" | "live2d.form.set" | "live2d.source.set"
             | "live2d.artpath.point.set" | "live2d.artpath.point.add" | "live2d.artpath.point.delete"
@@ -975,6 +976,7 @@ impl Session {
             "live2d.authoring.inspect" | "live2d.authoring.read" | "live2d.animation.read" | "live2d.authoring.linear_weights" | "live2d.authoring.primary_forms" | "live2d.authoring.morph_forms" => self.op_authoring(request),
             "live2d.form.set_vertex" => self.op_authoring_set_vertex(request),
             "live2d.form.path_deform" => self.op_authoring_edit(request, authoring_edit::path_deform),
+            "live2d.form.reflect_motion" => self.op_authoring_edit(request, authoring_edit::reflect_motion),
             "live2d.form.set_opacity" => self.op_authoring_set_opacity(request),
             "live2d.form.paste" => self.op_authoring_edit(request, authoring_edit::paste_form),
             "live2d.form.set_opacities" => self.op_authoring_edit(request, authoring_edit::set_opacities),

@@ -1444,6 +1444,49 @@ fn native_id_change_saves_reopens_and_undoes() {
 }
 
 #[test]
+fn reflect_motion_edits_an_explicit_default_key_of_an_asymmetric_even_grid() {
+    let dir = temp_dir();
+    let path = dir.join("pair.cmo3");
+    let saved = dir.join("reflected.cmo3");
+    let xml = native_morph_artmesh_xml("<f xs.n='opacity'>0.75</f>", "<f xs.n='opacity'>0.25</f>")
+        .replace("xs.n='defaultValue'>0<", "xs.n='defaultValue'>-1<")
+        .replace("<f>-1</f><f>1</f>", "<f>-1</f><f>0.75</f>");
+    let original = authoring_bytes(&xml);
+    fs::write(&path, &original).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":path}))).clone();
+    let args = json!({"sourceGuid":"mesh-guid","formGuid":"form-guid","fromFormGuid":"upper-form-guid",
+        "coordinateType":"Canvas","axis":"horizontal","center":"guide","guide":10.0,"expectedRevision":opened["revision"]});
+    session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    let reflect = |session: &mut Session, arguments: &Value| {
+        session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"live2d_form_reflect_motion","arguments":arguments}})).unwrap()
+    };
+    for (field, value) in [("axis",json!("both")),("fromFormGuid",json!("form-guid")),("formGuid",json!("missing")),
+        ("coordinateType",json!("DeformerLocal")),("center",json!("space")),("guide",json!(1e50)),
+        ("rotationGuid",json!("stray")),("referenceFormGuid",json!("form-guid")),("extra",json!(1))] {
+        let mut invalid = args.clone();
+        invalid[field] = value;
+        assert_eq!(reflect(&mut session, &invalid)["result"]["isError"], true, "{invalid}");
+        assert_eq!(session.snapshot(), opened);
+    }
+    let response = reflect(&mut session, &args);
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let mut expected = opened["model"].clone();
+    expected["sources"][0]["forms"][0]["data"]["positions"] = json!([19.0,2.0,-10.0,40.0,15.0,6.0]);
+    assert_eq!(session.snapshot()["model"], expected);
+    assert_eq!(reflect(&mut session, &args)["result"]["isError"], true);
+    assert_eq!(result(&request(&mut session,json!({"op":"undo"})))["model"], opened["model"]);
+    assert_eq!(result(&request(&mut session,json!({"op":"redo"})))["model"], expected);
+    result(&request(&mut session,json!({"op":"save","path":saved})));
+    let mut reopened = Session::new();
+    assert_eq!(result(&request(&mut reopened,json!({"op":"open","path":saved})))["model"], expected);
+    assert_eq!(fs::read(path).unwrap(), original);
+    let container = soul2d_core::caff::CaffDocument::parse(&fs::read(saved).unwrap()).unwrap();
+    assert_eq!(container.main_xml(), xml.replace("1 2 3 4 5 6", "19 2 -10 40 15 6").as_bytes());
+}
+
+#[test]
 fn native_path_bend_updates_only_the_selected_form_and_keeps_controller_data() {
     let directory = temp_dir();
     let source = directory.join("path.cmo3");

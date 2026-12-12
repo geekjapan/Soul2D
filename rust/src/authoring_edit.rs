@@ -7,6 +7,9 @@ use serde_json::{Number, Value};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+mod reflection;
+pub(crate) use reflection::reflect_motion;
+
 const MAX_SCALARS: usize = 5_000_000;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

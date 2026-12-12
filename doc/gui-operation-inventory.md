@@ -57,6 +57,7 @@ every GUI action is covered.
 | Soul2D panel Timeline visibility | View > Panels > Timeline | `editor_panel_set {panel:"timeline", visible:bool}` | `resource://soul2d/editor/state`, `panels.timeline` | Covered by the shared editor operation |
 | Soul2D Mirror View | Viewport toolbar > Mirror View | `editor_camera_set {mirror:bool}` | `resource://soul2d/editor/state`, `camera.mirror` | GUI and tool set the same viewport camera field |
 | Soul2D New | File > New | `new {}` | Snapshot, history and editor document path | ACP project-reset approval; dirty/unsaved/dialog/closing refusal before prompting |
+| Soul2D reflect motion | Outline > Live2D source forms > Reflect motion | `live2d_form_reflect_motion {sourceGuid,formGuid,fromFormGuid,coordinateType,axis,center,expectedRevision}` | Selected grid cell in the returned snapshot | Active CMO3 with distinct keys. One undo step. |
 | Soul2D bend a form | Outline > Live2D source forms > Bend along path | `live2d_form_path_deform {sourceGuid,formGuid,coordinateType,path,target,expectedRevision}` | Form positions in the model resource | Drag moves a preview, release commits one revision |
 | Soul2D Open | File > Open | `open {path}` or `FileCommand_OpenFile {file}` | Snapshot and editor document path | ACP project-reset approval binds resolved input file and current document |
 | Soul2D recovery Restore | Recovery offer > Restore | `editor_recovery_restore {id}` after `editor_recovery_list` | Snapshot and untitled editor document | ACP project-reset approval; ID resolves through regular-file listing, excludes own snapshot |
@@ -297,7 +298,7 @@ Palettes and tool details follow in the next section; dialogs and the viewport c
 | パラメータ > パラメータ設定 |  | PAR03 | parameter_set_axes, parameter_set_defaults, parameter_rename, live2d_parameter_edit | covered (parameter_set_axes) |
 | パラメータ > パラメータグループ設定 |  | UI13 | parameter_group_create, parameter_group_delete, parameter_group_set_color, parameter_move | covered (parameter_group_create) |
 | パラメータ > 四隅のフォームを自動生成 | Ctrl+4 | PAR15 | parameter_synthesize_corners | covered (parameter_synthesize_corners) |
-| パラメータ > 動きの反転 |  | PAR20 | parameter_mirror, parameter_duplicate_flip, parameter_mirrored_autofill | covered (parameter_mirror) on INX; tracked (PAR20, #184) on CMO3 |
+| パラメータ > 動きの反転 |  | PAR20 | parameter_mirror, parameter_duplicate_flip, parameter_mirrored_autofill, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
 | パラメータ > 顔の動きを自動生成 > 顔のデフォーマを生成 |  | PAR16 | deformer_generate_humanoid | covered (deformer_generate_humanoid); the face is part of the tree |
 | パラメータ > 顔の動きを自動生成 > 顔の動きを生成 |  | PAR16 | deformer_generate_face_turn | covered (deformer_generate_face_turn) |
 | パラメータ > 揺れの動きを自動生成 |  | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
@@ -857,7 +858,7 @@ Dialogs follow below; the viewport context menus are the slice after.
 | パレットメニュー > パラメータグループ設定 | UI13 | parameter_group_create, parameter_move | covered (parameter_group_create) |
 | パレットメニュー > すべてのパラメータ値をデフォルトとして設定 | PAR28 | parameter_set_all_defaults | covered (parameter_set_all_defaults) |
 | パレットメニュー > 四隅のフォームを自動生成 | PAR15 | parameter_synthesize_corners | covered (parameter_synthesize_corners) |
-| パレットメニュー > 動きの反転 | PAR20 | parameter_mirror, parameter_duplicate_flip | covered (parameter_mirror) on INX; tracked (PAR20, #184) on CMO3 |
+| パレットメニュー > 動きの反転 | PAR20 | parameter_mirror, parameter_duplicate_flip, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
 | パレットメニュー > 顔の動きを自動生成 > 顔のデフォーマを生成 | PAR16 | deformer_generate_humanoid | covered (deformer_generate_humanoid) |
 | パレットメニュー > 顔の動きを自動生成 > 顔の動きを生成 | PAR16 | deformer_generate_face_turn | covered (deformer_generate_face_turn) |
 | パレットメニュー > 揺れの動きを自動生成 | PAR17 | deformer_generate_sway | covered (deformer_generate_sway) |
@@ -1699,12 +1700,12 @@ This does not establish the remaining physics controls or Cubism menu semantics.
 
 | Field | Ledger | Soul2D command | Status |
 |---|---|---|---|
-| 反転設定 > 基本機能 > 水平方向に反転 | PAR20 | parameter_mirror | covered (parameter_mirror) on INX; tracked (PAR20, #184) on CMO3 |
-| 反転設定 > 基本機能 > 垂直方向に反転 | PAR20 | parameter_mirror | covered (parameter_mirror) axis 1 on INX; tracked (PAR20, #184) on CMO3 |
-| 反転設定 > OK | PAR20 | parameter_mirror | covered (parameter_mirror) |
-| 反転設定 > 反転する軸の設定 > キャンバスの中心を使用 | PAR20 | parameter_mirror | covered (parameter_mirror); the INX axis is the node origin |
-| 反転設定 > 反転する軸の設定 > ガイドを使用 | PAR20 |  | tracked (PAR20, #184) |
-| 反転設定 > 反転する軸の設定 > 回転デフォーマの中心点を使用 | PAR20 |  | tracked (PAR20, #184) |
+| 反転設定 > 基本機能 > 水平方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > 基本機能 > 垂直方向に反転 | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > OK | PAR20 | parameter_mirror, live2d_form_reflect_motion | explicit source and destination cells on CMO3, parameter tools on INX |
+| 反転設定 > 反転する軸の設定 > キャンバスの中心を使用 | PAR20 | parameter_mirror, live2d_form_reflect_motion | space center for root and deformer-local keys |
+| 反転設定 > 反転する軸の設定 > ガイドを使用 | PAR20 | live2d_form_reflect_motion | numeric guide in stored coordinates |
+| 反転設定 > 反転する軸の設定 > 回転デフォーマの中心点を使用 | PAR20 | live2d_form_reflect_motion | shared parent space |
 
 ### フォームの特殊な貼り付けオプション (Special form paste)
 
