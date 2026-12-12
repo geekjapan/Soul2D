@@ -269,7 +269,8 @@ The operation does not create keys or keep a live link.
 
 - Horizontal reflects X, vertical reflects Y. The space center is half
   the canvas dimension for a root object, 0.5 under a Warp and 0 under a
-  Rotation. A numeric guide is in those stored coordinates. A selected
+  Rotation. Use the active Canvas coordinates at the root and DeformerLocal
+  coordinates below a parent. A numeric guide is in those stored coordinates. A selected
   Rotation form can supply its origin when it shares the parent and space.
 - For an ArtMesh, select a third reference form to keep the artwork facing
   the same way. At each reference vertex, find the reference vertex nearest
@@ -371,7 +372,7 @@ before listing support here.
 | NEXT01 | Model parameter controllers and SDK export | INX animation controllers in `controller.rs` | Model-controller source authoring, `.paramctrl3.json` export and matching SDK evaluation are **MISSING**. ANI18 remains separate. |
 | NEXT02 | Saved visibility, lock and parameter state sets | Individual visibility, lock and parameter operations in the command manifest | Saved named sets, source representation and restore behavior are **UNTESTED**. Individual controls do not establish this workflow. |
 | NEXT03 | Atlas packing improvements | INX atlas packing and manual pins in `atlas.rs` | Per-texture targets and retained rotation/scale in native CMO3 atlas authoring are **UNTESTED**. IO04 does not imply successor acceptance. |
-| NEXT04 | PSD import with combined layers, groups and masks | PSD layer/group/mask parsing in `psd.rs` | The combined import and reimport workflow is **UNTESTED**. Issue #10 separately tracks creation of native CMO3 data. |
+| NEXT04 | PSD import with combined layers, groups and masks | PSD layer/group/mask parsing in `psd.rs` | The combined import and reimport workflow is **UNTESTED**. Issue #10 covers building an editable INX model from a layered PSD. |
 | NEXT05 | External API editing operations | [The successor API inventory](cubism-successor-api.md) records 36 added methods/events and related native tools, reviewed on 2026-11-09. API01 retains its separate **ACCEPTED_MAPPING**. | Native edit-session permission, begin/end and cancellation contracts, donor-free creation, and other named gaps remain **MISSING**. All successor vendor workflows and field equivalence remain **UNTESTED**. |
 | NEXT06 | Saved-version display and overwrite warnings | Readers retain the XML `fileFormatVersion` as document metadata | The native version display, cross-version overwrite warning and user choice are **UNTESTED**. Retained metadata alone does not establish them. |
 
