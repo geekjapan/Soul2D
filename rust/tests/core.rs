@@ -5431,6 +5431,60 @@ fn flat_numbers(value: &Value) -> Vec<f64> {
 }
 
 #[test]
+fn linked_can3_conversion_keeps_keyed_defaults_ranges_names_and_loss_details() {
+    let directory = temp_dir();
+    let source = directory.join("source.cmo3");
+    let can3 = directory.join("linked.can3");
+    let inx = directory.join("linked.inx");
+    fs::write(&source, authoring_bytes(include_str!("fixtures/cmo3-underscore-playback.xml"))).unwrap();
+    let xml = CAN3_KEY_EDITOR_XML.replace(">Scene</s>", ">   </s>").replace("</CMovieInfo>",
+        r#"<b xs.n="isLoopMotion">true</b></CMovieInfo><s xs.n="tag">S</s>"#);
+    for value in ["0", "5e-10", "2", "1e39"] {
+        let inx = directory.join(format!("value-{value}.inx"));
+        let xml = xml.replace(r#"doubleValue">1</d>"#, &format!(r#"doubleValue">{value}</d>"#));
+        fs::write(&can3, authoring_bytes(&xml)).unwrap();
+        let mut session = Session::new();
+        result(&request(&mut session, json!({"op":"open","path":source})));
+        let report = request(&mut session, json!({"op":"live2d.convert.inx","animation":can3,"path":inx}));
+        let losses = &result(&report)["animations"]["notConverted"];
+        assert_eq!(losses["sceneSettings"][0]["loop"], true);
+        assert_eq!(losses["sceneSettings"][0]["tag"], "S");
+        let mut reopened = Session::new();
+        let opened = request(&mut reopened, json!({"op":"open","path":inx}));
+        let clip = &result(&opened)["model"]["animations"]["scene-guid"];
+        assert_eq!(clip["lanes"].as_array().unwrap().len(), 1);
+        let keys = clip["lanes"][0]["keyframes"].as_array().unwrap();
+        assert_eq!(keys[0]["frame"], 0);
+        assert_eq!(keys.last().unwrap()["frame"], 119);
+        if value == "0" { assert_eq!(keys.len(), 2); }
+        let expected = value.parse::<f64>().unwrap().min(1.0);
+        assert_eq!(keys.last().unwrap()["value"], expected);
+        result(&request(&mut reopened, json!({"op":"animation.seek","name":"scene-guid","frame":10})));
+        result(&request(&mut reopened, json!({"op":"animation.rename","name":"scene-guid","new_name":"Edit"})));
+    }
+    let unbound = include_str!("fixtures/can3-underscore-opacity.xml").replacen("part-guid-a", "part-guid-b", 1);
+    fs::write(&can3, authoring_bytes(&unbound)).unwrap();
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open","path":can3})));
+    result(&request(&mut session, json!({"op":"live2d.model.attach","path":source})));
+    let report = request(&mut session, json!({"op":"live2d.convert.inx","path":inx}));
+    let losses = &result(&report)["animations"]["notConverted"];
+    for field in ["unboundLegacyPartCurves", "unboundUnderscorePartCurves"] {
+        assert_eq!(losses[field].as_array().unwrap().len(), 1, "{losses}");
+        assert_eq!(losses[field][0]["sceneGuid"], "scene-guid");
+    }
+    let bytes = fs::read(&inx).unwrap();
+    result(&request(&mut session, json!({"op":"open","path":source})));
+    let before = session.snapshot();
+    fs::write(&can3, authoring_bytes(&xml.replace(">60</f>", ">0.01</f>"))).unwrap();
+    let rejected = request(&mut session, json!({"op":"live2d.convert.inx","animation":can3,"path":inx}));
+    assert_eq!(rejected["succeeded"], false, "{rejected}");
+    assert!(rejected["message"].as_str().unwrap().contains("timestep"), "{rejected}");
+    assert_eq!(fs::read(&inx).unwrap(), bytes);
+    assert_eq!(session.snapshot(), before);
+}
+
+#[test]
 fn linked_can3_conversion_reports_known_omitted_tracks_without_changing_sources() {
     let directory = temp_dir();
     let source = directory.join("source.cmo3");
