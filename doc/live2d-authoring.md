@@ -695,6 +695,32 @@ makes them worse). These experiments did not identify the cause of the remaining
 difference. Core arithmetic and the preview's rotation-chain calculation remain
 hypotheses. The reported residuals stay below 0.09 px.
 
+### Soul2D preview regression cases
+
+The local tests below fix Soul2D's behavior where the captured Core poses
+leave more than one interpretation. They use constructed geometry with
+known coordinates. They do not extend the Core measurements.
+
+| Case | Expected observation |
+| --- | --- |
+| Reflected Rotation | Reflect each selected axis about the local origin before scaling and rotating. Translate last. Test all four axis combinations. |
+| Quad warp | Use the triangular outer ring outside the bilinear grid and the corner affine map beyond that ring. The ring diagonal distinguishes the two interpolators. |
+| Shared Glue vertex | Apply each source in reverse authoring order to the updated positions. The tests swap the sources and use intensities 0.5 and 1.5. An intensity above one can move past the other endpoint. Reject a non-finite result. |
+| Draw order | Truncate fractional orders before comparing. Resolve ties by palette order. The tests exchange the palette positions and cross an integer boundary. |
+| Keys | Hold the ordinary endpoints. Wrap repeating values before finding the nearest key. Include the neutral position in morph snapping. Exact authoring queries keep their original precision. |
+
+Run these checks from the repository root.
+
+```sh
+cargo test --offline --locked --manifest-path rust/Cargo.toml --target-dir out/rust --lib -- \
+    native_scene::tests authoring_scene::tests moc3::tests
+```
+
+For separate runtime playback, INX readback and pixel comparisons, see
+[linked poses](format-conversion-map.md#linked-grids-for-combined-poses).
+
+### Limits of the Core captures
+
 What that comparison does not cover:
 
 - No compared model reflects a rotation deformer. The preview warns when it
@@ -823,9 +849,10 @@ parameter value lies outside an axis's keyed span, and takes a value closer than
 0.001 to a key as that key (`clampToKeys` on the morph query); the weight and
 form queries still reject samples outside the span and do not snap. Cubism Core
 6.0.1 snaps this way: 0.0009 from a key gives the keyform and 0.0011 does not,
-with keys 1 apart and with keys 30 apart. The preview snaps keyform axes of
-non-repeating parameters only: Core was not measured on a repeating parameter,
-on a morph-target key or with keys closer than 0.002. Whether Cubism holds or extrapolates
+with keys 1 apart and with keys 30 apart. Soul2D selects the nearest key strictly within
+0.001, breaking exact ties toward the smaller key. Repeating axes measure
+distance across the wrap. A morph includes the neutral key at zero. These
+last three cases and keys closer than 0.002 were not measured with Core. Whether Cubism holds or extrapolates
 outside the keyed span was not checked against the editor. A texture whose
 `minFilter` names a mipmap mode (`LINEAR_MIPMAP_LINEAR` in every sample CMO3) is
 minified through a box-filtered mip chain with linear mixing between levels; a

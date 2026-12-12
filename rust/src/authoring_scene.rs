@@ -506,7 +506,7 @@ fn morph_forms_for_scene(
             reject_primary_morph_overlap(grid, target_set, budget)?;
             let base_form_guid = default_form_guid(scene, grid, budget)?;
             let all_weights = morph_target_weights(
-                scene, target_set, &extended_targets, &values_by_guid, budget,
+                scene, target_set, &extended_targets, &values_by_guid, clamp_to_keys, budget,
             )?;
             let mut active_weights = Vec::new();
             for weight in &all_weights {
@@ -648,6 +648,20 @@ fn weight_request<'scene, 'request>(
 /// keyform and 0.0011 does not, with keys 1 apart and with keys 30 apart.
 const KEY_SNAP: f64 = 0.001;
 
+fn preview_key(value: f64, keys: impl Iterator<Item = f64>, period: Option<f64>) -> f64 {
+    let mut nearest = value;
+    let mut distance = KEY_SNAP;
+    for key in keys {
+        let direct = (value - key).abs();
+        let gap = period.map_or(direct, |span| direct.min((span - direct).abs()));
+        if gap < distance || (gap == distance && gap < KEY_SNAP && key < nearest) {
+            nearest = key;
+            distance = gap;
+        }
+    }
+    nearest
+}
+
 fn primary_weights_for_values(
     scene: &Scene,
     source_guid: Option<&str>,
@@ -681,13 +695,18 @@ fn primary_weights_for_values(
                     // maximum is its minimum one period on, as Cubism Core evaluates it.
                     (Some(parameter), ..) => {
                         let turned = crate::native_range_value(value, parameter.minimum, parameter.maximum, true);
-                        if turned >= parameter.maximum { parameter.minimum } else { turned }
+                        let wrapped = if turned >= parameter.maximum { parameter.minimum } else { turned };
+                        if clamp_to_keys {
+                            preview_key(wrapped, axis.keys.iter().copied(), Some(parameter.maximum - parameter.minimum))
+                        } else {
+                            wrapped
+                        }
                     }
                     // A preview holds the end keyform outside the keyed span instead of refusing the frame, and takes
                     // a value closer than `KEY_SNAP` to a key as that key.
                     (None, true, Some(first), Some(last)) if first <= last => {
                         let held = value.clamp(*first, *last);
-                        axis.keys.iter().copied().find(|key| (key - held).abs() < KEY_SNAP).unwrap_or(held)
+                        preview_key(held, axis.keys.iter().copied(), None)
                     }
                     _ => value,
                 });
@@ -878,6 +897,7 @@ fn morph_target_weights(
     targets: &MorphTargets,
     extended_targets: &[MorphTarget],
     values_by_guid: &HashMap<&str, f64>,
+    preview: bool,
     budget: &mut Budget,
 ) -> Result<Vec<MorphWeight>, String> {
     let limits = morph_constraint_limits(scene, targets, values_by_guid, budget)?;
@@ -931,6 +951,11 @@ fn morph_target_weights(
         if !value.is_finite() || value < parameter.minimum || value > parameter.maximum {
             return Err("authoring morph sample is outside its parameter range".into());
         }
+        let value = if preview {
+            preview_key(value, group.iter().map(|target| target.key_value).chain([0.0]), None)
+        } else {
+            value
+        };
         let group_weights = morph_blend_weights(&group, value, budget)?;
         for (target, weight) in group.iter().zip(group_weights) {
             output.push(MorphWeight {
@@ -2559,6 +2584,26 @@ pub(crate) mod tests {
             true, &mut Budget::new(MAX_SCALARS)).unwrap()).unwrap();
         assert_eq!(at(2.0)["sources"][0]["axisValues"], json!([-2.0]));
         assert_eq!(at(2.0)["sources"][0]["weights"], at(-2.0)["sources"][0]["weights"]);
+        assert_eq!(at(4.0009)["sources"][0]["weights"], at(0.0)["sources"][0]["weights"]);
+        assert_eq!(at(-3.0009)["sources"][0]["weights"], at(1.0)["sources"][0]["weights"]);
+        assert_eq!(at(4.0011)["sources"][0]["weights"].as_array().unwrap().len(), 2);
+        let mesh = scene.sources.iter_mut().find(|s| s.guid == "mesh-guid").unwrap();
+        mesh.grid.as_mut().unwrap().axes[0].keys = vec![-2.0, -1.9995];
+        let sample = |value, preview| {
+            let values = HashMap::from([("parameter-2-guid", value), ("parameter-guid", 0.0)]);
+            let result = primary_weights_for_values(&scene, Some("mesh-guid"), &values, preview,
+                &mut Budget::new(MAX_SCALARS)).unwrap();
+            serde_json::to_value(result).unwrap()["sources"][0]["axisValues"][0].as_f64().unwrap()
+        };
+        assert_eq!(sample(1.9998, true), -2.0);
+        assert_eq!(sample(-1.9996, true), -1.9995);
+        assert_eq!(sample(-1.9995, true), -1.9995);
+        assert_eq!(sample(-1.9996, false), -1.9996);
+        scene.parameters.iter_mut().find(|p| p.guid == "parameter-2-guid").unwrap().repeat = false;
+        let values = HashMap::from([("parameter-2-guid", -1.9995), ("parameter-guid", 0.0)]);
+        let result = primary_weights_for_values(&scene, Some("mesh-guid"), &values, true,
+            &mut Budget::new(MAX_SCALARS)).unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap()["sources"][0]["axisValues"], json!([-1.9995]));
     }
 
     #[test]
@@ -3715,6 +3760,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn morph_preview_uses_the_closest_key_including_neutral_without_changing_exact_queries() {
+        let mut scene = morph_evaluation_scene();
+        let morphs = scene.sources[0].morph_targets.as_mut().unwrap();
+        morphs.targets[1].key_value = 0.0005;
+        let weight = |value: f64, preview: bool| {
+            let result = morph_forms_for_scene(&scene, &json!({"sourceGuid":"mesh-guid",
+                "parameterValues":{"ParamMorph":value}, "clampToKeys":preview}), &mut Budget::new(MAX_SCALARS)).unwrap();
+            let weights = &result["sources"][0]["morphWeights"];
+            if weights.as_array().unwrap().is_empty() { 0.0 } else { weights[0]["weight"].as_f64().unwrap() }
+        };
+        assert_eq!(weight(0.0001, true), 0.0);
+        assert_eq!(weight(0.00025, true), 0.0);
+        assert_eq!(weight(0.0004, true), 1.0);
+        assert_eq!(weight(0.0005, true), 1.0);
+        assert_eq!(weight(0.00025, false), 0.5);
+        assert_eq!(weight(0.9, true), 1.0);
+    }
+
+    #[test]
     fn morph_forms_add_multiple_parameter_deltas_and_report_only_active_weights() {
         let scene = morph_evaluation_scene();
         let result = morph_forms_for_scene(
@@ -3975,8 +4039,8 @@ pub(crate) mod tests {
         }
         let values = scene.parameters.iter().map(|p| (p.guid.as_str(), p.default)).collect();
         let targets = scene.sources[0].morph_targets.as_ref().unwrap();
-        assert!(morph_target_weights(&scene, targets, &[], &values, &mut Budget::new(64)).is_err());
-        assert!(morph_target_weights(&scene, targets, &[], &values, &mut Budget::new(1000)).is_ok());
+        assert!(morph_target_weights(&scene, targets, &[], &values, false, &mut Budget::new(64)).is_err());
+        assert!(morph_target_weights(&scene, targets, &[], &values, false, &mut Budget::new(1000)).is_ok());
         let grid = KeyformGrid {
             axes: vec![KeyformAxis {
                 binding_ref: "axis".into(), parameter_guid: scene.parameters[0].guid.clone(),

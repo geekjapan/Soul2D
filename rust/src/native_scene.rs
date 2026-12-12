@@ -928,13 +928,13 @@ fn apply_glue(
         for (slot_a, slot_b, weight_a, weight_b) in pairs.into_iter().flatten() {
             for axis in 0..2 {
                 let (from, to) = (vertices[&a][slot_a + axis], vertices[&b][slot_b + axis]);
-                if !((to - from) * weight_a).is_finite() || !((to - from) * weight_b).is_finite() {
+                let next_a = from + (to - from) * weight_a;
+                let next_b = to - (to - from) * weight_b;
+                if !next_a.is_finite() || !next_b.is_finite() {
                     return Err("native Glue produced non-finite coordinates".into());
                 }
-                vertices.get_mut(&a).ok_or("native Glue target is missing")?[slot_a + axis] =
-                    from + (to - from) * weight_a;
-                vertices.get_mut(&b).ok_or("native Glue target is missing")?[slot_b + axis] =
-                    to - (to - from) * weight_b;
+                vertices.get_mut(&a).ok_or("native Glue target is missing")?[slot_a + axis] = next_a;
+                vertices.get_mut(&b).ok_or("native Glue target is missing")?[slot_b + axis] = next_b;
             }
         }
     }
@@ -1872,6 +1872,32 @@ mod tests {
         let (vertices, warnings) = rendered_vertices(&stale);
         assert_eq!(vertices, [json!([12.0, 10.0, 40.0, 8.0, 8.0, 40.0]), json!([12.0, 10.0, 40.0, 24.0, 8.0, 40.0])]);
         assert!(warnings.iter().any(|warning| warning == GLUE_STALE_PAIR));
+    }
+
+    #[test]
+    fn unequal_glue_intensities_compose_in_source_order_reversed_and_do_not_clamp() {
+        let mesh = json!({"data":{"type":"ArtMesh","vertexUids":[7]}});
+        let by_guid = HashMap::from([("a".into(), &mesh), ("b".into(), &mesh), ("c".into(), &mesh)]);
+        let link = |id: &str, target: &str| json!({"guid":id,"forms":[], "data":{
+            "type":"Glue","targetArtMeshAGuid":"a","targetArtMeshBGuid":target,
+            "bindVertexUids":[7,7],"weights":[0.75,0.25]}});
+        let weak = json!({"evaluatedForms":[{"data":{"type":"Glue","intensity":0.5}}]});
+        let strong = json!({"evaluatedForms":[{"data":{"type":"Glue","intensity":1.5}}]});
+        let forms = HashMap::from([("weak".into(), &weak), ("strong".into(), &strong)]);
+        let mut links = [link("weak", "b"), link("strong", "c")];
+        let map = |links: &[Value]| {
+            let mut vertices = HashMap::from([
+                ("a".into(), vec![0.0, 0.0]), ("b".into(), vec![8.0, 0.0]), ("c".into(), vec![0.0, 8.0])
+            ]);
+            let mut warnings = Vec::new();
+            apply_glue(links, &by_guid, &forms, &mut vertices, &mut warnings).unwrap();
+            assert!(warnings.is_empty());
+            [vertices["a"].clone(), vertices["b"].clone(), vertices["c"].clone()]
+        };
+        // Strong first moves A past C to (0,9). Weak uses this new position.
+        assert_eq!(map(&links), [vec![3.0, 5.625], vec![7.0, 1.125], vec![0.0, 5.0]]);
+        links.reverse();
+        assert_eq!(map(&links), [vec![-0.375, 9.0], vec![7.0, 0.0], vec![1.125, 5.0]]);
     }
 
     #[test]
@@ -2838,6 +2864,22 @@ mod tests {
     }
 
     #[test]
+    fn fractional_draw_order_ties_use_both_palette_orders_and_cross_the_next_integer() {
+        for blue_first in [true, false] {
+            let mut scene = grouped_preview_scene();
+            let pair = if blue_first { ["blue-mesh","red-mesh"] } else { ["red-mesh","blue-mesh"] };
+            set_root_part_children(&mut scene, &["unsupported-affecter", pair[0], pair[1]]);
+            set_source_draw_order(&mut scene, "blue-mesh", 501.1);
+            for (red, on_top) in [(500.99, false), (501.02, !blue_first), (501.98, !blue_first), (502.0, true)] {
+                set_source_draw_order(&mut scene, "red-mesh", red);
+                let model = scene.render_model(&BTreeMap::new()).unwrap().0;
+                let expected = if on_top { [204, 0, 51, 239] } else { [51, 0, 204, 239] };
+                assert_eq!(rendered_pixel(&scene, &model), expected, "{red}, {pair:?}");
+            }
+        }
+    }
+
+    #[test]
     fn numeric_zsort_remains_ahead_of_the_palette_tiebreak() {
         let mut scene = preview_scene();
         scene.parsed = authoring_scene::tests::overlapping_native_preview_scene();
@@ -3460,6 +3502,23 @@ mod tests {
     }
 
     #[test]
+    fn a_quad_warp_uses_the_triangular_outer_ring_and_then_the_corner_affine_map() {
+        let bent = [0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 20.0, 20.0];
+        let map = |x, y| warp_point([x, y], &bent, 1, 1, true).unwrap();
+        assert_eq!(map(0.5, 0.5), [7.5, 7.5]);
+        assert_eq!(map(1.0, 0.5), [15.0, 10.0]);
+        // Midpoint of the ring diagonal from (42.5,12.5) to (20,20). Bilinear would give (30,15).
+        assert_eq!(map(2.0, 0.5), [31.25, 16.25]);
+        assert_eq!(map(0.5, 2.0), [16.25, 31.25]);
+        assert_eq!(map(3.0, 0.5), [45.0, 20.0]);
+        assert_eq!(map(-3.0, 4.0), [-27.5, 42.5]);
+        for x in [1.0, 3.0] {
+            let (left, right) = (map(x - 1e-8, 0.5), map(x + 1e-8, 0.5));
+            assert!((left[0] - right[0]).hypot(left[1] - right[1]) < 1e-6);
+        }
+    }
+
+    #[test]
     fn warp_cells_are_triangle_pairs_and_the_outside_goes_over_to_one_affine_map() {
         // One cell whose far corner is pulled out: the two triangles meet on the diagonal from (1,0) to (0,1).
         let bent = [0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 20.0, 20.0];
@@ -3491,6 +3550,20 @@ mod tests {
         preview_scene()
             .to_canvas(point, Some(target), &sources, &forms, &mut HashSet::new(), 0, &mut Vec::new(), &mut HashMap::new())
             .unwrap()
+    }
+
+    #[test]
+    fn reflected_rotation_flips_local_axes_before_scaling_and_rotating() {
+        let root = crate::authoring_hierarchy::ROOT_DEFORMER_GUID;
+        for (x, y, expected) in [
+            (false, false, [2.0, 26.0]), (true, false, [2.0, 14.0]),
+            (false, true, [18.0, 26.0]), (true, true, [18.0, 14.0]),
+        ] {
+            let rot = deformer("r", root, json!({"type":"Rotation","baseAngle":30.0}),
+                json!({"type":"Rotation","angle":60.0,"scale":2.0,"origin":[10.0,20.0],"reflectX":x,"reflectY":y}));
+            let mapped = map_through(&[rot], [3.0, 4.0], "r");
+            assert!((mapped[0] - expected[0]).hypot(mapped[1] - expected[1]) < 1e-10, "{mapped:?}");
+        }
     }
 
     #[test]
