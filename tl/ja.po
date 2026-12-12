@@ -4809,6 +4809,30 @@ msgstr "PSDファイルをインポート..."
 msgid "Import KRA..."
 msgstr "KRAファイルをインポート..."
 
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend along path"
+msgstr "パスに沿って曲げる"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Drag a handle to bend this form. Release to apply."
+msgstr "ハンドルをドラッグして形状を曲げ、離すと適用します。"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend start"
+msgstr "曲げの始点"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend center"
+msgstr "曲げの中心"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend end"
+msgstr "曲げの終点"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "A bend needs a form with distinct vertices."
+msgstr "曲げるには位置の異なる頂点が必要です。"
+
 #: rust/src/editor_windows.rs
 msgid "Import Live2D model"
 msgstr "Live2Dモデルをインポート"

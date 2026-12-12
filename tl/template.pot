@@ -631,6 +631,30 @@ msgstr ""
 msgid "Import KRA..."
 msgstr ""
 
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend along path"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Drag a handle to bend this form. Release to apply."
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend start"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend center"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend end"
+msgstr ""
+
+#: rust/src/editor_live2d_forms.rs
+msgid "A bend needs a form with distinct vertices."
+msgstr ""
+
 #: rust/src/editor_windows.rs
 msgid "Import Live2D model"
 msgstr ""

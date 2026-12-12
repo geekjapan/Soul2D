@@ -1814,6 +1814,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "live2d_authoring_primary_forms" => "live2d.authoring.primary_forms",
         "live2d_authoring_morph_forms" => "live2d.authoring.morph_forms",
         "live2d_form_set_vertex" => "live2d.form.set_vertex",
+        "live2d_form_path_deform" => "live2d.form.path_deform",
         "live2d_form_set_opacity" => "live2d.form.set_opacity",
         "live2d_form_paste" => "live2d.form.paste",
         "live2d_form_set_opacities" => "live2d.form.set_opacities",
@@ -3116,6 +3117,18 @@ flip-pair partners. The clipboard is used up.",
                 ("position", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","formGuid","coordinateType","vertexIndex","position","expectedRevision"])),
+        tool("live2d_form_path_deform", "Bend one ArtMesh or Warp keyform using an open path and its new handle \
+             positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior \
+             vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is \
+             samples per segment (default 40). Changes stored vertices only. Existing controllers stay intact.",
+            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+                ("coordinateType", string_schema()),
+                ("path", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
+                ("target", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
+                ("indices", json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":1,"uniqueItems":true})),
+                ("resolution", json!({"type":"integer","minimum":1,"maximum":1000})),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["sourceGuid","formGuid","coordinateType","path","target","expectedRevision"])),
         tool("live2d_runtime_inspect", "Read a Live2D runtime model without changing the session: a .model3.json (its \
              file references, groups and hit areas, and the .moc3 it names, which must stay inside its folder) or a \
              .moc3 alone. Answers version, canvas {pixelsPerUnit, origin, size}, parts (IDs), deformers {ids, warp, \

@@ -285,16 +285,32 @@ the models, save/reopen preserved the edited model, and the original input
 and binary hashes stayed unchanged. This bounds preservation to that model
 and operation. No model, geometry or vendor code is distributed with this record.
 
-GEO19 remains open. Define placement separately from mesh deformation, including
-binding and influence calculations, selected parameter keyforms, coordinate
-spaces, levels and main/sub targets. A control-point metadata setter alone does
-not establish deformation. An independently owned minimal fixture must exercise
-the supported contract through Session, MCP, resource readback, operating
-guidance and the GUI, including revisions, atomic refusal, Undo/Redo and
-save/reopen with unrelated data retained. The Cubism workflow, geometry and
-render comparisons remain **NOT_RUN**; the ledger's S5 source identifier does
-not mean implementation or acceptance. Private evidence is indexed in
+Private evidence is indexed in
 [Issue #13](https://github.com/geekjapan/Soul2D/issues/13#issuecomment-6699283423).
+
+### GEO19 model editing contract
+
+Soul2D provides two ways to bend a model. In an INX project, insert a
+`PathDeformer` above the selected Parts, define its curve and key its
+control points. The curve can drive multiple descendants and stays editable.
+For a stored ArtMesh or Warp keyform use a one-shot bend. Place an open
+path in the coordinates of that form and specify where each handle should
+move. The placement has no effect until applied. Applying stores the moved
+vertices in one history step. It leaves every other form, mesh topology,
+texture and controller definition in place.
+
+The one-shot bend uses the same sampled Catmull–Rom path as the INX mesh
+tool. Each chosen vertex keeps its offsets along and across the tangent at
+the nearest interior point. The target uses the corresponding curve
+parameter. Endpoints and vertices outside the ends remain pinned. Selection
+sets the influence to one, or zero for an omitted vertex. The default
+selection is the whole form. The tool does not interpret controller edit
+levels, extrapolate binding weights or move linked sub-mesh keyforms.
+
+An independent, public [CC0 project](https://github.com/LunaTheFoxgirl/archlive2d/tree/31664b6e5dbdb32fddb7c253b1b559259ed483d2)
+contains thirteen controller records, including an open three-point curve.
+This establishes a preservation case. The definition above is Soul2D's own
+geometry operation. Vendor comparisons remain **NOT_RUN**.
 
 ### Successor feature backlog
 

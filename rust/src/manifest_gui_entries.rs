@@ -429,6 +429,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_expression_reset", &[
         "Live2D runtime panels",
     ]),
+    ("live2d_form_path_deform", &[
+        "Outline > Live2D source forms > Bend along path",
+    ]),
     ("live2d_form_set", &[
         "Live2D panels",
     ]),

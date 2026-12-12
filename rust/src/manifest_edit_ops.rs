@@ -252,6 +252,7 @@ pub const DOCUMENT_EDIT: &[&str] = &[
     "live2d_delete",
     "live2d_duplicate",
     "live2d_form_paste",
+    "live2d_form_path_deform",
     "live2d_form_set",
     "live2d_form_set_opacities",
     "live2d_form_set_opacity",

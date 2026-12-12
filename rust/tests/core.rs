@@ -1444,6 +1444,60 @@ fn native_id_change_saves_reopens_and_undoes() {
 }
 
 #[test]
+fn native_path_bend_updates_only_the_selected_form_and_keeps_controller_data() {
+    let directory = temp_dir();
+    let source = directory.join("path.cmo3");
+    let saved = directory.join("bent.cmo3");
+    let xml = native_artmesh_xml("<f xs.n='opacity'>0.75</f>").replace("<CArtMeshSource xs.id='mesh'>",
+        "<CArtMeshSource xs.id='mesh'><CControllerExtension xs.n='extension'>\
+         <s xs.n='opaque'>Keep &amp; ignore</s></CControllerExtension>");
+    let bytes = authoring_bytes(&xml);
+    fs::write(&source, &bytes).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let args = json!({"sourceGuid":"mesh-guid","formGuid":"form-guid","coordinateType":"Canvas",
+        "path":[[1,0],[5,0]],"target":[[1,10],[5,10]],"expectedRevision":opened["revision"]});
+    session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    let call = |s: &mut Session, args: &Value| s.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"live2d_form_path_deform","arguments":args}})).unwrap();
+    for (field, value) in [("resolution", json!(0)), ("resolution", json!(1001)), ("coordinateType", json!("Local")),
+        ("sourceGuid", json!("missing")), ("formGuid", json!("other")), ("target", json!([[0,0]])),
+        ("indices", json!([1,1])), ("indices", json!([3])), ("indices", json!([])), ("bad", json!(true)),
+        ("path", json!([[1,0],[1,0]])), ("target", json!([[0,0],[0,0]]))] {
+        let mut invalid = args.clone();
+        invalid[field] = value;
+        assert_eq!(call(&mut session, &invalid)["result"]["isError"], true, "{invalid}");
+        assert_eq!(session.snapshot(), opened);
+    }
+    for (key, value) in [("target", args["path"].clone()), ("indices", json!([0,2]))] {
+        let mut noop = args.clone();
+        noop[key] = value;
+        let reply = call(&mut session, &noop);
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(session.snapshot(), opened);
+    }
+    let reply = call(&mut session, &args);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let changed = session.snapshot();
+    assert_eq!(changed["revision"], opened["revision"].as_u64().unwrap() + 1);
+    let mut expected = opened["model"].clone();
+    expected["sources"][0]["forms"][0]["data"]["positions"] = json!([1.0,2.0,3.0,14.0,5.0,6.0]);
+    assert_eq!(changed["model"], expected);
+    assert_eq!(call(&mut session, &args)["result"]["isError"], true);
+    let resource = session.handle_mcp(&json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+        "params":{"uri":"resource://vsoul/snapshot"}})).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(resource["result"]["contents"][0]["text"].as_str().unwrap()).unwrap(), changed);
+    assert_eq!(result(&request(&mut session, json!({"op":"undo"})))["model"], opened["model"]);
+    assert_eq!(result(&request(&mut session, json!({"op":"redo"})))["model"], expected);
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    let mut reopened = Session::new();
+    assert_eq!(result(&request(&mut reopened, json!({"op":"open","path":saved})))["model"], expected);
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    let edited = soul2d_core::caff::CaffDocument::parse(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(edited.main_xml(), xml.replace("1 2 3 4 5 6", "1 2 3 14 5 6").as_bytes());
+}
+
+#[test]
 fn native_opacity_edit_shares_noop_revision_history_and_saved_state_with_vertex_edit() {
     let directory = temp_dir();
     let source = directory.join("source.cmo3");

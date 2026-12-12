@@ -71,24 +71,12 @@ struct XmlIndex<'doc> {
 }
 
 pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String> {
-    if model.get("format").and_then(Value::as_str) != Some("live2d.authoring.source.v1") {
-        return Err("authoring edit requires a source.v1 model".into());
-    }
-    let object = request
-        .as_object()
-        .ok_or("authoring vertex edit request must be an object")?;
-    let source_guid = required_nonempty_string(object.get("sourceGuid"), "sourceGuid")?;
-    let form_guid = required_nonempty_string(object.get("formGuid"), "formGuid")?;
-    let coordinate_type = Some(required_nonempty_string(
-        object.get("coordinateType"),
-        "coordinateType",
-    )?);
-    let vertex_index = object
+    let vertex_index = request
         .get("vertexIndex")
         .and_then(Value::as_u64)
         .and_then(|index| usize::try_from(index).ok())
         .ok_or("vertexIndex must be a non-negative integer")?;
-    let position = object
+    let position = request
         .get("position")
         .and_then(Value::as_array)
         .filter(|position| position.len() == 2)
@@ -101,16 +89,47 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
         return Err("authoring vertex position exceeds native float range".into());
     }
 
+    let (owner, form, positions) = form_vertices(model, request)?;
+    if vertex_index >= positions.len() / 2 {
+        return Err("vertexIndex is outside the primary form".into());
+    }
+    let mut result = model.clone();
+    let target = &mut result["sources"][owner]["forms"][form]["data"]["positions"];
+    target[vertex_index * 2] = json_number(position[0])?;
+    target[vertex_index * 2 + 1] = json_number(position[1])?;
+    Ok(result)
+}
+
+pub(crate) fn path_deform(model: &Value, request: &Value) -> Result<Value, String> {
+    let (owner, form, positions) = form_vertices(model, request)?;
+    let mut vertices: Vec<[f64; 2]> = positions.chunks_exact(2).map(|xy| [xy[0], xy[1]]).collect();
+    crate::mesh_edit::bend_form(&mut vertices, request)?;
+    let mut result = model.clone();
+    let target = &mut result["sources"][owner]["forms"][form]["data"]["positions"];
+    for (index, coordinate) in vertices.into_iter().flatten().enumerate() {
+        if !(coordinate as f32).is_finite() {
+            return Err("authoring vertex position exceeds native float range".into());
+        }
+        if coordinate != positions[index] {
+            target[index] = json_number(coordinate)?;
+        }
+    }
+    Ok(result)
+}
+
+fn form_vertices(model: &Value, request: &Value) -> Result<(usize, usize, Vec<f64>), String> {
+    if model["format"] != "live2d.authoring.source.v1" {
+        return Err("authoring edit requires a source.v1 model".into());
+    }
+    let source_guid = required_nonempty_string(request.get("sourceGuid"), "sourceGuid")?;
+    let form_guid = required_nonempty_string(request.get("formGuid"), "formGuid")?;
+    let coordinate_type = Some(required_nonempty_string(request.get("coordinateType"), "coordinateType")?);
     let sources = model
         .get("sources")
         .and_then(Value::as_array)
         .ok_or("authoring source model lacks sources")?;
-    let mut owners = sources
-        .iter()
-        .filter(|source| source.get("guid").and_then(Value::as_str) == Some(source_guid));
-    let owner = owners
-        .next()
-        .ok_or("authoring edit source GUID was not found")?;
+    let mut owners = sources.iter().enumerate().filter(|(_, source)| source["guid"] == source_guid);
+    let (owner_index, owner) = owners.next().ok_or("authoring edit source GUID was not found")?;
     if owners.next().is_some() {
         return Err("authoring edit source GUID is ambiguous".into());
     }
@@ -149,16 +168,7 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
     if positions.len() != expected_positions {
         return Err("authoring primary form vertex count differs from its source".into());
     }
-    if vertex_index >= positions.len() / 2 {
-        return Err("vertexIndex is outside the primary form".into());
-    }
-
-    let mut result = model.clone();
-    let target = &mut result["sources"][owner_index(sources, source_guid)?]["forms"][form_index]
-        ["data"]["positions"];
-    target[vertex_index * 2] = json_number(position[0])?;
-    target[vertex_index * 2 + 1] = json_number(position[1])?;
-    Ok(result)
+    Ok((owner_index, form_index, positions))
 }
 
 pub(crate) fn set_opacity(model: &Value, request: &Value) -> Result<Value, String> {

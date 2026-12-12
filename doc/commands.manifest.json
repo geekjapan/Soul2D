@@ -16169,6 +16169,86 @@
       ]
     },
     {
+      "description": "Bend one ArtMesh or Warp keyform using an open path and its new handle positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is samples per segment (default 40). Changes stored vertices only. Existing controllers stay intact.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Live2D source forms > Bend along path"
+      ],
+      "headless_ok": true,
+      "id": "live2d_form_path_deform",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "coordinateType": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "formGuid": {
+            "type": "string"
+          },
+          "indices": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "path": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 1024,
+            "minItems": 2,
+            "type": "array"
+          },
+          "resolution": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sourceGuid": {
+            "type": "string"
+          },
+          "target": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 1024,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "sourceGuid",
+          "formGuid",
+          "coordinateType",
+          "path",
+          "target",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Edit the stored settings of one primary form in the active CMO3: drawOrder (integer 0..1000) of an ArtMesh or ArtPath form, multiplyColor or screenColor ([r,g,b] or [r,g,b,a] in 0..1) of an ArtMesh or Part form, angle, origin [x,y], scale and reflectX/reflectY of a rotation deformer form, intensity (0..1) of a Glue form. ArtPath drawOrder requires one existing private literal integer through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. It changes stored order, not ArtPath rendering. Every key is optional; other fields the file does not store are copied from the same field elsewhere in the file, and refused when the file stores it nowhere. coordinateType is omitted for Part and Glue forms. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
