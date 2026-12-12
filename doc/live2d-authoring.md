@@ -1558,8 +1558,18 @@ with the current `expectedRevision`:
   A cycle, singular or folded warp, incompatible keys, generated forms,
   shared writable slots or an inaccurate inverse leave the model unchanged.
   These checks cover Soul2D's stored key poses. Interpolation between keys
-  can differ under nonlinear transforms. Pixel output and the behavior of
-  another editor have not been compared.
+  can differ under nonlinear transforms. Scrub between keys after moving a
+  Part. Undo the move if the resulting path is unsuitable.
+- `native_deformer_reparent_keeps_key_pixels_and_exposes_nonlinear_inbetweens`
+  checks a triangle moving under two nested quads and a rotation. For
+  normalized time `t`, the moving vertex's canvas Y changes from `42 - 5t` to
+  `42 - 5t²`. The largest sampled difference is 1.25 units at the midpoint.
+  The 128 × 128 renders matched at both stored keys. At one quarter, one half
+  and three quarters, 151, 200 and 151 pixels respectively changed between
+  transparent and visible on Linux. Including changes to sampled texture
+  values, 2,533, 2,018 and 2,253 RGBA pixels differed. Undo restored the five
+  original images. Redo, save and a fresh session reproduced the five edited
+  images. This measures Soul2D's renderer on a synthetic input.
 - **Live2D objects → Add Parameter** creates and selects an unkeyed NORMAL parameter
   in the root parameter group, including the first parameter in an empty group.
   The default ID is the first available `Param`, `Param2`, etc. The display

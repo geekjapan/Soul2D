@@ -5721,6 +5721,54 @@ fn native_deformer_reparent_preserves_keyed_meshes_through_nested_warp_cells_and
 }
 
 #[test]
+fn native_deformer_reparent_keeps_key_pixels_and_exposes_nonlinear_inbetweens() {
+    let dir = temp_dir();
+    let original = dir.join("unwarped.cmo3");
+    let saved = dir.join("warped.cmo3");
+    let mesh = native_morph_artmesh_xml("", "")
+        .replace("1 2 3 4 5 6", "1 2 11 2 1 12")
+        .replace("1 2 30 40 5 6", "1 2 8.5 12 1 12");
+    fs::write(&original, authoring_bytes(&nested_warp_xml(&mesh, true))).unwrap();
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open","path":original})));
+    let sweep = |session: &mut Session, warped: bool| {
+        [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| {
+            result(&request(session, json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":2.0*t-1.0})));
+            // The middle vertex goes from (11,2) to (8.5,12). In the quad it follows (1-t/2,t).
+            // The quad maps x to 1+(10+5v)u, then the rotation maps y to 20+2x.
+            let y = 42.0 - 5.0 * if warped { t * t } else { t };
+            assert_native_points(session, &[[6.0, 22.0], [6.0 - 20.0 * t, y], [-14.0, 22.0]]);
+            let response = request(session, json!({"op":"render","width":128,"height":128,"bounds":[-20,16,12,48]}));
+            let png = result(&response)["png"].as_str().unwrap();
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert!(image.pixels().filter(|p| p[3] > 0).count() > 2000);
+            image
+        })
+    };
+    let before = sweep(&mut session, false);
+    native_move(&mut session, "mesh-guid", "inner-guid");
+    let after = sweep(&mut session, true);
+    for i in 0..5 {
+        let changed = before[i].pixels().zip(after[i].pixels()).filter(|(a, b)| a != b).count();
+        let coverage = before[i].pixels().zip(after[i].pixels())
+            .filter(|(a, b)| (a[3] != 0) != (b[3] != 0)).count();
+        eprintln!("quarter {i}/4: {changed} different pixels, {coverage} changed coverage");
+        assert_eq!(changed == 0, i == 0 || i == 4);
+        // Area = 20 * (5t - 5t²) / 2 at four samples per unit. Allow one raster row at the sloped edge.
+        let area: usize = [0, 150, 200, 150, 0][i];
+        assert!(coverage.abs_diff(area) <= 80);
+    }
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(sweep(&mut session, false), before);
+    result(&request(&mut session, json!({"op":"redo"})));
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    let mut reopened = Session::new();
+    result(&request(&mut reopened, json!({"op":"open","path":saved})));
+    assert_eq!(sweep(&mut reopened, true), after);
+}
+
+#[test]
 fn native_deformer_reparent_moves_warp_and_rotation_subtrees_and_keeps_the_child_frame() {
     let directory = temp_dir();
     let source = directory.join("rotation.cmo3");
