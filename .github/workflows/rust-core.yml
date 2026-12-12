@@ -89,6 +89,8 @@ jobs:
         run: ./tools/build-rust-core.sh --locked --all-targets --features gui
       - name: Run Rust tests including GUI and doc tests
         run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --no-fail-fast
+      - name: Verify linked animation conversion and every reopened key
+        run: python -I tools/measure-linked-conversion.py --core ./out/rust/debug/soul2d-core${{ matrix.exe }} --keys 1500
       - name: Verify the reusable four-color CMO3 fixture
         run: |
           cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --example four-color-cmo3

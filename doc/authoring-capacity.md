@@ -253,6 +253,36 @@ The two receipts had no budget failures. Recalculation from individual runs
 confirmed all minima, medians and maxima, and all 166 recorded source hashes
 matched the measured tree. No vendor editor or third-party model was used.
 
+## Linked animation conversion
+
+Run `python3 -I tools/measure-linked-conversion.py` after building the core. The harness
+expands the synthetic CAN3 key fixture to one linear key per frame with alternating values,
+attaches the repository's physics editor model and exports INX. It reopens each output and
+checks every frame number and value. CI repeats the 1,500-key check without a timing threshold.
+
+The Linux debug core on 2026-12-12 reused verified bindings and ordered curve keys for the
+duration of one conversion. The following times cover the `live2d.convert.inx` request including
+writing the INX. Opening files, attaching the model and checking the output are separate.
+The baseline is `616c3ce`. CPU time comes from Linux user and system ticks at 0.01 s resolution.
+
+| Keys | Baseline CPU seconds | Updated CPU seconds | Updated wall seconds | Reopened keys checked |
+| ---: | ---: | ---: | ---: | ---: |
+| 500 | 0.27 | 0.02 | 0.039 | 500 |
+| 1,500 | 2.27 | 0.06 | 0.131 | 1,500 |
+| 20,000 | unmeasured | 0.68 | 1.349 | 20,000 |
+
+For the two baseline cases the INX SHA-256 matched across builds. These are single-run
+measurements for one channel on a small model. See [animated INX](format-conversion-map.md#active-can3-and-its-attached-model--animated-inx)
+for a textured model with multiple channels.
+
+Across the selected scenes one conversion allows 100 × 1,024² evaluation steps, 5,000,000
+stored sample values and 200,000 emitted keys. Each sampled frame charges the scene count,
+parameter count, number of model tracks in that scene and number of model curves on the chosen
+resource. A stored column charges the full scene length. Parameters staying at their rest value
+need no column. Flat stretches in a nonconstant lane keep their endpoints. The report records
+`evaluationSteps`, `sampledValues` and `keyframes` under `animations`. A budget failure stops the
+copy before file creation. These limits supplement the model sampling and parser limits.
+
 ## Completed measurements on 2026-10-27
 
 [Run 40444207528](https://github.com/geekjapan/Soul2D/actions/runs/40444207528)

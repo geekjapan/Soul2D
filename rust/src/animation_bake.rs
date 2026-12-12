@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_BAKE_STEPS: u64 = 4000;
-const MAX_BAKE_KEYS: u64 = 200_000;
+pub(crate) const MAX_BAKE_KEYS: u64 = 200_000;
 const MAX_BAKE_TIMESTEP: f64 = 10.0;
 
 struct Output {

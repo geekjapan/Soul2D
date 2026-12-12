@@ -2,6 +2,7 @@
 //! or feeds one axis of a linked grid. All samples use the default pose for the remaining controls.
 //! The report records skipped combinations and features that no longer have their own editable objects.
 
+use crate::animation_bake::MAX_BAKE_KEYS;
 use crate::model_import::Texture;
 use crate::native_scene::NativeScene;
 use serde_json::{json, Value};
@@ -418,6 +419,44 @@ struct Clip {
     part_columns: BTreeMap<String, Vec<f64>>,
 }
 
+// A short XML track can request a very long scene. Bound work and allocations before expanding it.
+struct AnimationBudget {
+    work: usize,
+    values: usize,
+    keys: usize,
+}
+
+impl AnimationBudget {
+    fn new() -> Self {
+        Self { work: MAX_EVALUATED_SCALARS, values: MAX_GRID_SCALARS, keys: MAX_BAKE_KEYS as usize }
+    }
+
+    fn scene(&mut self, frames: usize, per_frame: usize) -> Result<(), String> {
+        self.work = self.work.checked_sub(frames.saturating_mul(per_frame.max(1)))
+            .ok_or_else(|| format!("CAN3 conversion exceeds {MAX_EVALUATED_SCALARS} evaluation steps"))?;
+        Ok(())
+    }
+
+    fn record(
+        &mut self, columns: &mut BTreeMap<String, Vec<f64>>, id: String, frame: usize, frames: usize,
+        value: f64, default: f64,
+    ) -> Result<(), String> {
+        use std::collections::btree_map::Entry;
+        let column = match columns.entry(id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            // A parameter without an active curve contributes its exact default to the preview.
+            Entry::Vacant(_) if value == default => return Ok(()),
+            Entry::Vacant(entry) => {
+                self.values = self.values.checked_sub(frames)
+                    .ok_or_else(|| format!("CAN3 conversion exceeds {MAX_GRID_SCALARS} sampled values"))?;
+                entry.insert(vec![default; frames])
+            }
+        };
+        column[frame] = value;
+        Ok(())
+    }
+}
+
 impl Converted {
     pub(crate) fn with_animation(
         mut self, animation: &Value, resource: Option<&str>, scene: &NativeScene, runtime: bool,
@@ -447,7 +486,10 @@ fn add_can3_animations(
 ) -> Result<Value, String> {
     let resource = crate::native_playback::select_resource(animation, resource_guid)?;
     let scenes = animation["scenes"].as_array().ok_or("animation scenes are missing")?;
+    let mut sampler = crate::native_playback::Sampler::new(animation, scene.source(), &resource)?;
+    let mut budget = AnimationBudget::new();
     let mut skipped = Vec::new();
+    let mut other_tracks = Vec::new();
     let mut clips = Vec::new();
     let mut part_guids = BTreeSet::new();
     let mut known_can3_tracks = Vec::new();
@@ -473,24 +515,34 @@ fn add_can3_animations(
         }
         let frames = clip["durationFrames"].as_i64().ok_or("animation durationFrames must be an integer")?;
         let fps = clip["fps"].as_f64().filter(|fps| *fps > 0.0).ok_or("animation FPS must be positive")?;
-        let drives_model = clip["tracks"]
-            .as_array()
-            .is_some_and(|tracks| tracks.iter().any(|track| track["resourceGuid"].as_str() == Some(resource.as_str())));
+        let mut drives_model = false;
+        let mut work = scenes.len() + converted.defaults.len();
+        for track in clip["tracks"].as_array().into_iter().flatten() {
+            work += 1;
+            if track["resourceGuid"].as_str() != Some(resource.as_str()) {
+                other_tracks.push(json!({"sceneGuid":guid, "trackGuid":track["guid"], "resourceGuid":track["resourceGuid"]}));
+                continue;
+            }
+            drives_model = true;
+            for field in ["parameterCurves", "partOpacityCurves", "legacyPartOpacityCurves", "underscorePartOpacityCurves"] {
+                work += track[field].as_array().map_or(0, Vec::len);
+            }
+        }
         if frames < 1 || frames > crate::animation::MAX_ANIMATION_LENGTH || !drives_model {
             skipped.push(json!({"scene": name, "frames": frames, "drivesModel": drives_model}));
             continue;
         }
         let mut columns: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         let mut part_columns: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-        for frame in 0..frames {
-            let sampled =
-                crate::native_playback::sample(animation, scene.source(), &resource, guid, frame as f64, &converted.defaults)?;
-            for (id, value) in &sampled.values {
-                columns.entry(id.clone()).or_insert_with(|| vec![f64::NAN; frames as usize])[frame as usize] = *value;
+        budget.scene(frames as usize, work)?;
+        for frame in 0..frames as usize {
+            let sampled = crate::native_playback::sample_bound(&mut sampler, guid, frame as f64, &converted.defaults)?;
+            for (id, value) in sampled.values {
+                let default = converted.defaults.get(&id).copied().unwrap_or(0.0);
+                budget.record(&mut columns, id, frame, frames as usize, value, default)?;
             }
-            for (part, value) in &sampled.part_opacities {
-                let column = part_columns.entry(part.clone()).or_insert_with(|| vec![f64::NAN; frames as usize]);
-                column[frame as usize] = *value;
+            for (part, value) in sampled.part_opacities {
+                budget.record(&mut part_columns, part, frame, frames as usize, value, f64::NAN)?;
             }
         }
         part_guids.extend(part_columns.keys().cloned());
@@ -514,7 +566,7 @@ fn add_can3_animations(
                 *unknown_parameters.entry(id.clone()).or_insert(0usize) += 1;
                 continue;
             };
-            lanes.extend(lane(*uuid, values, converted.defaults.get(id).copied().unwrap_or(0.0)));
+            lanes.extend(lane(*uuid, values, converted.defaults.get(id).copied().unwrap_or(0.0), &mut budget)?);
         }
         let parameter_lanes = lanes.len();
         for (part, values) in &clip.part_columns {
@@ -524,7 +576,7 @@ fn add_can3_animations(
             };
             let filled: Vec<f64> =
                 values.iter().map(|value| if value.is_nan() { *part_rest } else { *value }).collect();
-            lanes.extend(lane(*uuid, &filled, *part_rest));
+            lanes.extend(lane(*uuid, &filled, *part_rest, &mut budget)?);
         }
         part_lanes += lanes.len() - parameter_lanes;
         keyframes_written += lanes.iter().map(|lane| lane["keyframes"].as_array().map_or(0, Vec::len)).sum::<usize>();
@@ -549,10 +601,13 @@ fn add_can3_animations(
         "keyframes": keyframes_written,
         "partOpacityParameters": part_parameters.len(),
         "partOpacityLanes": part_lanes,
+        "sampledValues": MAX_GRID_SCALARS - budget.values,
+        "evaluationSteps": MAX_EVALUATED_SCALARS - budget.work,
         "skippedScenes": skipped,
         "notConverted": {
             "partOpacityLanes": part_not_converted, "curvesOfUnknownParameters": unknown_parameters,
             "knownCan3Tracks": known_can3_tracks,
+            "otherModelTracks": other_tracks,
             "uninspected": ["formAnimation", "controllers", "events", "unknownXml"],
         },
         "bezierHandles": "baked into frame-exact Linear keyframes",
@@ -561,9 +616,9 @@ fn add_can3_animations(
 
 /// A Forced Linear lane over `values`; `None` when the lane never leaves `default`. Only the frames where the
 /// value changes (and the first and the last) are written.
-fn lane(uuid: u32, values: &[f64], default: f64) -> Option<Value> {
+fn lane(uuid: u32, values: &[f64], default: f64, budget: &mut AnimationBudget) -> Result<Option<Value>, String> {
     if values.iter().all(|value| value.is_nan() || (*value - default).abs() < KEY_EPSILON) {
-        return None;
+        return Ok(None);
     }
     let keyframes: Vec<Value> = values
         .iter()
@@ -576,9 +631,13 @@ fn lane(uuid: u32, values: &[f64], default: f64) -> Option<Value> {
                     || differs(values.get(frame.wrapping_sub(1)))
                     || differs(values.get(frame + 1)))
         })
-        .map(|(frame, value)| json!({"frame": frame, "value": value, "tension": 0.5}))
-        .collect();
-    Some(json!({"uuid": uuid, "target": 0, "interpolation": "Linear", "merge_mode": "Forced", "keyframes": keyframes}))
+        .map(|(frame, value)| {
+            budget.keys = budget.keys.checked_sub(1)
+                .ok_or_else(|| format!("CAN3 conversion exceeds {MAX_BAKE_KEYS} baked keys"))?;
+            Ok(json!({"frame": frame, "value": value, "tension": 0.5}))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Some(json!({"uuid": uuid, "target": 0, "interpolation": "Linear", "merge_mode": "Forced", "keyframes": keyframes})))
 }
 
 /// A one-channel Linear binding with one value per axis point.
@@ -853,4 +912,30 @@ fn number(parameter: &Value, field: &str) -> Result<f64, String> {
         .as_f64()
         .filter(|value| value.is_finite())
         .ok_or_else(|| format!("native parameter {field} is missing"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversion_charges_each_frame_column_and_written_key_at_its_boundary() {
+        let mut budget = AnimationBudget { work: 12, values: 4, keys: 4 };
+        assert!(budget.scene(usize::MAX, 2).is_err());
+        budget.scene(4, 3).unwrap();
+        assert!(budget.scene(1, 0).is_err());
+        let mut columns = BTreeMap::new();
+        budget.record(&mut columns, "rest".into(), 0, 4, 0.25, 0.25).unwrap();
+        assert!(columns.is_empty());
+        budget.record(&mut columns, "move".into(), 2, 4, 0.75, 0.25).unwrap();
+        budget.record(&mut columns, "move".into(), 3, 4, 0.25, 0.25).unwrap();
+        assert_eq!(columns["move"], [0.25, 0.25, 0.75, 0.25]);
+        assert!(budget.record(&mut columns, "over".into(), 0, 1, 0.0, f64::NAN).is_err());
+        assert!(!columns.contains_key("over"));
+        let baked = lane(7, &columns["move"], 0.25, &mut budget).unwrap().unwrap();
+        assert_eq!(baked["keyframes"].as_array().unwrap().len(), 4);
+        assert_eq!(budget.keys, 0);
+        assert!(lane(8, &[0.0; 4], 0.0, &mut budget).unwrap().is_none());
+        assert!(lane(9, &[1.0], 0.0, &mut budget).unwrap_err().contains("baked keys"));
+    }
 }

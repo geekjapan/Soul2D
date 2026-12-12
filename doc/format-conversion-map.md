@@ -194,6 +194,9 @@ The report uses the lossy mapping below. `animations.resourceGuid` identifies
 the only model included. `animations.direction` is `model3+CAN3 -> INX` for a
 runtime package. Inspect `animations.skippedScenes`, `lanes`, `partOpacityLanes`,
 `animations.notConverted` and `notConverted.runtimeReferences` for omissions.
+The `otherModelTracks` list identifies each skipped model track by scene, track and
+resource GUID. See [conversion limits](authoring-capacity.md#linked-animation-conversion)
+for the sampling and key budgets.
 The `uninspected` categories list unsupported capabilities without asserting
 their presence. Keep the source files for native hierarchy, deformer, controller,
 event, media, physics and unknown data. No reverse writer is implied.
