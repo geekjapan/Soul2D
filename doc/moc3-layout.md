@@ -225,7 +225,7 @@ The desktop check requires Linux, Xvfb, xauth and ImageMagick. It captures only 
 ./tools/build-rust-core.sh --locked --features gui
 model="Live2D/arch chan model0.model3.json"
 python3 -I tools/verify-model-pair.py "Live2D/cmo3/Arch Chan Model0.cmo3" "$model" \
-    --check-arch --pixels --output out/paired
+    --check-arch --pixels --atlas-control --output out/paired
 xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/verify-editor-model3.py \
     "$model" --output out/runtime-desktop
 ```
@@ -245,8 +245,25 @@ in every image. These are separate measurements in encoded RGB, rounded to the n
 The command above requires four distinct renders per input, a maximum difference of one
 level on opaque pairs and at most two levels for alpha and for both background composites.
 The report records straight-channel differences separately, including faint edge pixels.
-The underlying reason for the raw differences is unresolved. Both readers use Soul2D's evaluator
-and renderer. The comparison does not establish Cubism parity.
+
+The optional `--atlas-control` check isolates one input to the renderer. It verifies the hashes
+of this CC0 example, copies the runtime files into a temporary directory and uses the CMO3
+atlas there. It leaves both originals in place. All 29 Parts use slot 0. The two 2,048 × 2,048
+premultiplied textures used by the renderer differed at 8,261 texels, including 2,381 with
+different alpha. After the swap the runtime texture matched the source texture byte for byte.
+All four runtime geometry snapshots were identical before and after the swap.
+
+| Pose | Original source vs runtime | Runtime before vs after texture swap | Source vs runtime using the same atlas |
+| --- | ---: | ---: | ---: |
+| Default | 783 | 773 | 10 |
+| First parameter minimum | 806 | 795 | 11 |
+| First parameter maximum | 754 | 743 | 11 |
+| Last joint sample | 745 | 737 | 8 |
+
+Each count is the number of differing RGBA pixels out of 115,200. Changing the texture alone
+reproduced the 36-level peak. With the same atlas the maximum difference was one level in
+each image. The cause of the remaining differences is unresolved. These measurements apply
+to this pair in Soul2D. The runtime-only workflow requires no source atlas or CMO3.
 
 The desktop check needs only the runtime package. It opens a generated CAN3, attaches the package
 and seeks to frames 0, 5, 10 and 0. In the recorded run all 34,102 sampled opaque interior pixels
