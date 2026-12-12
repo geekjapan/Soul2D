@@ -159,8 +159,14 @@ fn number_text(value: f64) -> String {
 fn element_spans(text: &str, node: Node<'_, '_>) -> Result<(Range<usize>, Range<usize>), String> {
     let range = node.range();
     let element = &text[range.clone()];
-    let open_len = element
-        .find('>')
+    let mut quote = None;
+    let open_len = element.bytes()
+        .position(|byte| match quote {
+            Some(end) if byte == end => { quote = None; false }
+            Some(_) => false,
+            None if matches!(byte, b'"' | b'\'') => { quote = Some(byte); false }
+            None => byte == b'>',
+        })
         .map(|index| index + 1)
         .ok_or("authoring element is truncated")?;
     if element[..open_len].ends_with("/>") {
@@ -179,26 +185,14 @@ fn count_patch(
     new_count: usize,
     patches: &mut Vec<Patch>,
 ) -> Result<(), String> {
-    let (open, _) = element_spans(text, list)?;
-    let head = &text[open.clone()];
-    let Some(attr) = head.find("count=") else {
+    let Some(attribute) = list.attribute_node("count") else {
         return Ok(());
     };
-    let start = open.start + attr + "count=".len();
-    let quote = text[start..]
-        .chars()
-        .next()
-        .filter(|c| matches!(c, '\'' | '"'))
-        .ok_or("authoring count attribute lacks a quote")?;
-    let digits = start + 1;
-    let end = text[digits..]
-        .find(quote)
-        .map(|end| digits + end)
-        .ok_or("authoring count attribute is unterminated")?;
-    if text[digits..end].parse::<usize>().is_err() {
+    let range = attribute.range_value();
+    if text[range.clone()].parse::<usize>().is_err() {
         return Err("authoring count attribute is not a number".into());
     }
-    patches.push(Patch { range: digits..end, value: new_count.to_string() });
+    patches.push(Patch { range, value: new_count.to_string() });
     Ok(())
 }
 
@@ -255,6 +249,12 @@ fn inline_slot<'d, 'i>(
     Ok(node)
 }
 
+fn has_namespace_data(node: Node<'_, '_>) -> bool {
+    node.tag_name().namespace().is_some()
+        || node.attributes().any(|attribute| attribute.namespace().is_some())
+        || node.namespaces().any(|ns| node.parent_element().and_then(|p| p.lookup_namespace_uri(ns.name())) != Some(ns.uri()))
+}
+
 /// Checks a leaf element is safe to replace whole: right tag and name, no alias, no child elements, no externally
 /// referenced `xs.id`, and no attributes beyond `xs.n`, `xs.id` and the listed ones. Returns the `xs.id` attribute
 /// fragment to carry over, if any.
@@ -265,7 +265,7 @@ fn check_leaf(
     extra: &[&str],
     inbound: &HashSet<&str>,
 ) -> Result<String, String> {
-    if !node.has_tag_name(tag) || node.attribute("xs.n") != Some(name) {
+    if !node.has_tag_name(tag) || node.attribute("xs.n") != Some(name) || has_namespace_data(node) {
         return Err(format!("authoring physics {name} is not inline {tag} storage"));
     }
     if node.attribute("xs.ref").is_some() || node.children().any(|child| !child.is_text()) {
@@ -335,7 +335,7 @@ fn parameter_leaf_patch(
     guid_objects: &HashMap<&str, &str>,
     inbound: &HashSet<&str>,
 ) -> Result<Patch, String> {
-    if !node.has_tag_name("CParameterGuid") || node.attribute("xs.n") != Some(name) {
+    if !node.has_tag_name("CParameterGuid") || node.attribute("xs.n") != Some(name) || has_namespace_data(node) {
         return Err(format!("authoring physics {name} is not a CParameterGuid field"));
     }
     if node.attribute("xs.id").is_some() || referenced(node, inbound) {
@@ -380,12 +380,7 @@ fn cloned_item<'d, 'i>(
     for (field, value) in &values {
         item_scalar(graph, inbound, by_id, guid_objects, group, list, donor, field, value, &mut patches)?;
     }
-    for node in donor.descendants().filter(|node| node.attribute("xs.n") == Some("guid")) {
-        if let Some(attribute) = node.attributes().find(|attribute| attribute.name() == "uuid") {
-            let guid = crate::animation_source::new_guid()?;
-            patches.push(Patch { range: attribute.range_value(), value: guid });
-        }
-    }
+    fresh_identities(donor, &mut patches)?;
     let range = donor.range();
     let mut out = text[range.clone()].to_owned();
     patches.sort_by_key(|patch| patch.range.start);
@@ -414,8 +409,7 @@ fn replace_leaf(
     {
         return Err(format!("authoring physics {name} is referenced elsewhere"));
     }
-    if node
-        .attributes()
+    if has_namespace_data(node) || node.attributes()
         .any(|attribute| !matches!(attribute.name(), "xs.n" | "xs.id"))
     {
         return Err(format!("authoring physics {name} carries an unknown attribute"));
@@ -814,7 +808,7 @@ fn initialize_set(text: &str, original: Option<&str>) -> Result<String, String> 
             contents.end..contents.end
         }
         (Some(old), Some(resolved), Some(field)) if resolved == field && field.has_tag_name("null")
-            && field.attributes().len() == 1 && field.children().next().is_none()
+            && !has_namespace_data(field) && field.attributes().len() == 1 && field.children().next().is_none()
             && &text[field.range()] == old => field.range(),
         _ => return Err("initializing physics requires absent settings or an empty inline null".into()),
     };
@@ -854,6 +848,10 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
     let duplicate = optional_bool(object, "duplicate", false)?;
     let field = request_string(object, "field")?;
     let value = object.get("value");
+    if duplicate && (group_index.is_none() || list_name.is_some() || item_index.is_some() || insert_at.is_some()
+        || remove || field.is_some() || value.is_some()) {
+        return Err("authoring physics duplicate requires only a group".into());
+    }
     if insert_at.is_some() && group_index.is_some() && list_name.is_none() {
         return Err("authoring physics insert requires a list".into());
     }
@@ -895,9 +893,8 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
             let element = first_group(&by_id, &guid_objects, &id, &guid, value)?;
             patches.extend(selection_patch(text, &graph, &inbound, set, Some(&guid))?);
             selected_after = Some(Some(guid));
-            if item_insert_offset(text, list, &slots, 0, &mut patches, &element)? {
-                count_patch(text, list, 1, &mut patches)?;
-            }
+            item_insert_offset(text, list, &slots, 0, &mut patches, &element)?;
+            count_patch(text, list, 1, &mut patches)?;
             Verify::Value {
                 path: vec![json!("groups"), json!(0), json!("name")],
                 expected: value["name"].clone(),
@@ -915,17 +912,15 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
             }
             let ids: Vec<u64> = slots.iter().filter_map(|slot| direct_field(*slot, "id")?.attribute("idstr")?
                 .strip_prefix("PhysicsSetting")?.parse().ok()).collect();
-            let id = format!("PhysicsSetting{}", ids.iter().max().copied().unwrap_or(slots.len() as u64) + 1);
+            let next_id = ids.iter().max().copied().unwrap_or(slots.len() as u64)
+                .checked_add(1).ok_or("authoring physics setting ID overflow")?;
+            let id = format!("PhysicsSetting{next_id}");
             let id_field = direct_field(node, "id").ok_or("authoring physics group lacks an id field")?;
             let mut local = Vec::new();
-            let idstr = id_field.attributes().find(|attribute| attribute.name() == "idstr")
+            let idstr = id_field.attribute_node("idstr")
                 .ok_or("authoring physics group id lacks idstr")?;
             local.push(Patch { range: idstr.range_value(), value: id });
-            for inner in node.descendants().filter(|inner| inner.attribute("xs.n") == Some("guid")) {
-                if let Some(attribute) = inner.attributes().find(|attribute| attribute.name() == "uuid") {
-                    local.push(Patch { range: attribute.range_value(), value: crate::animation_source::new_guid()? });
-                }
-            }
+            fresh_identities(node, &mut local)?;
             let range = node.range();
             let mut copy = text[range.clone()].to_owned();
             local.sort_by_key(|patch| patch.range.start);
@@ -994,6 +989,7 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
             if !subtree_unreferenced(slot, &inbound) {
                 return Err("authoring physics group is referenced elsewhere".into());
             }
+            check_item_removal(&graph, slot)?;
             if let Some(guid) = values::guid_field(&graph, slot, "guid")? {
                 let identity = direct_field(slot, "guid").ok_or("authoring physics group identity is inherited")?;
                 check_leaf(identity, "CPhysicsSettingsGuid", "guid", &["uuid", "note"], &inbound)?;
@@ -1145,9 +1141,8 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
                         Some(donor) => cloned_item(text, &graph, &inbound, &by_id, &guid_objects, group_node, list_name, donor, value)?,
                         None => element,
                     };
-                    if item_insert_offset(text, list_node, &items, insert, &mut patches, &element)? {
-                        count_patch(text, list_node, items.len() + 1, &mut patches)?;
-                    }
+                    item_insert_offset(text, list_node, &items, insert, &mut patches, &element)?;
+                    count_patch(text, list_node, items.len() + 1, &mut patches)?;
                     if list_name == "vertices" {
                         renumber_outputs(&graph, &inbound, group_node, insert, 1, &mut patches)?;
                     }
@@ -1163,6 +1158,10 @@ fn edit_text(text: &str, model: &Value, request: &Value) -> Result<(Value, Strin
         _ => return Err("unsupported authoring physics edit".into()),
     };
 
+    // A scalar edit must not replace a stored spelling or add history when the typed value already matches.
+    if matches!(check, Verify::Value { .. }) && verify(&view_document(&graph, &inbound, &by_guid)?, &check).is_ok() {
+        return Ok((model.clone(), text.to_owned()));
+    }
     let range = set.range();
     let mut body = text[range.clone()].to_owned();
     patches.sort_by_key(|patch| patch.range.start);
@@ -1340,6 +1339,35 @@ fn item_scalar<'d, 'i>(
     Ok(json_key(list, field))
 }
 
+fn fresh_identities(owner: Node<'_, '_>, patches: &mut Vec<Patch>) -> Result<(), String> {
+    for node in owner.descendants().filter(|node| node.attribute("xs.n") == Some("guid")) {
+        let uuid = node.attribute_node("uuid").filter(|id| !id.value().trim().is_empty()
+            && node.attribute("xs.ref").is_none() && !has_namespace_data(node))
+            .ok_or("authoring physics copy needs private inline GUIDs, detach shared settings first")?;
+        patches.push(Patch { range: uuid.range_value(), value: crate::animation_source::new_guid()? });
+    }
+    Ok(())
+}
+
+/// A group owns its item GUIDs as well as the group identity checked against the selection.
+fn check_item_removal(graph: &Graph<'_, '_>, slot: Node<'_, '_>) -> Result<(), String> {
+    let mut owned = HashSet::new();
+    for node in slot.descendants().filter(|n| n.attribute("xs.n") == Some("guid") && !n.has_tag_name("CPhysicsSettingsGuid")) {
+        let uuid = node.attribute("uuid").filter(|s| !s.is_empty() && node.attribute("xs.ref").is_none())
+            .ok_or("authoring physics removal requires private item GUIDs")?;
+        owned.insert((node.tag_name().name(), uuid));
+    }
+    if !owned.is_empty() {
+        for node in slot.document().descendants().filter(|n| n.is_element() && !slot.range().contains(&n.range().start)) {
+            let target = graph.resolve(node)?;
+            if target.attribute("uuid").is_some_and(|id| owned.contains(&(target.tag_name().name(), id))) {
+                return Err("authoring physics item has an opaque or ambiguous GUID link".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Remove one list item, renumbering outputs when a vertex removal shifts the strand.
 fn item_remove(
     graph: &Graph<'_, '_>,
@@ -1361,6 +1389,7 @@ fn item_remove(
     if !subtree_unreferenced(slot, inbound) {
         return Err("authoring physics item is referenced elsewhere".into());
     }
+    check_item_removal(graph, slot)?;
     if list == "vertices" {
         if items.len() <= MIN_STRAND_VERTICES {
             return Err("authoring physics strand needs at least two vertices".into());
@@ -1578,7 +1607,7 @@ fn item_insert(
 }
 
 /// The byte offset an inserted element goes to: before the slot at `insert`, after the previous slot, or inside an
-/// empty list. Returns true when the list element still needs its `count` patched.
+/// empty list. The caller patches the count separately.
 fn item_insert_offset(
     text: &str,
     list: Node<'_, '_>,
@@ -1586,34 +1615,31 @@ fn item_insert_offset(
     insert: usize,
     patches: &mut Vec<Patch>,
     element: &str,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     if insert < items.len() {
         let start = items[insert].range().start;
         patches.push(Patch { range: start..start, value: element.to_owned() });
-        return Ok(true);
+        return Ok(());
     }
     if let Some(last) = items.last() {
         let end = last.range().end;
         patches.push(Patch { range: end..end, value: element.to_owned() });
-        return Ok(true);
+        return Ok(());
     }
     let (open, inner) = element_spans(text, list)?;
     if inner.is_empty() && text[open.clone()].ends_with("/>") {
         // A self-closing empty list expands around the new item, carrying its attributes and the new count.
-        let tag = list.tag_name().name();
-        let attrs: String = list
-            .attributes()
-            .filter(|attribute| attribute.name() != "count")
-            .map(|attribute| format!(" {}='{}'", attribute.name(), escape_attribute(attribute.value())))
-            .collect();
+        let head = &text[open.clone()];
+        let tag = head[1..].split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap();
+        let count = if list.attribute("count").is_none() { " count='1'" } else { "" };
         patches.push(Patch {
-            range: list.range(),
-            value: format!("<{tag}{attrs} count='1'>{element}</{tag}>"),
+            range: open.end - 2..open.end,
+            value: format!("{count}>{element}</{tag}>"),
         });
-        return Ok(false);
+        return Ok(());
     }
     patches.push(Patch { range: inner.end..inner.end, value: element.to_owned() });
-    Ok(true)
+    Ok(())
 }
 
 /// The presets of the user for the inputs of a physics group (PHY02, issue #236), in
@@ -2115,6 +2141,7 @@ fn without_storage_flags(mut value: Value) -> Value {
     match &mut value {
         Value::Object(object) => {
             object.remove("shared"); object.remove("editable");
+            object.remove("translationScaleXEditable"); object.remove("translationScaleYEditable");
             for value in object.values_mut() { *value = without_storage_flags(value.take()); }
         },
         Value::Array(values) => for value in values { *value = without_storage_flags(value.take()); },

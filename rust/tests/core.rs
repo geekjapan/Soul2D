@@ -3912,6 +3912,37 @@ fn physics3_translation_outputs_preserve_axes_and_export_angle_from_x() {
 }
 
 #[test]
+fn physics3_detach_makes_shared_translation_axes_editable_after_reopen() {
+    for kind in ["SRC_TO_X", "SRC_TO_Y"] {
+        let xml = physics3_output_scale_xml(kind, false).replace(
+            "<GVector2 xs.n='translationScale'><f xs.n='x'>22.25</f><f xs.n='y'>-37.5</f></GVector2>",
+            "<GVector2 xs.n='translationScale' xs.ref='vector'/>").replace("</CPhysicsSettingsSourceSet>",
+            "</CPhysicsSettingsSourceSet><GVector2 xs.id='vector'><f xs.n='x'>22.25</f><f xs.n='y'>-37.5</f></GVector2>");
+        let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "shared.cmo3");
+        let output = |session: &mut Session| physics3_read(session)["groups"][0]["outputs"][0].clone();
+        assert_eq!(output(&mut session)["translationScaleXEditable"], false);
+        result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,"detach":true})));
+        assert_eq!(output(&mut session)["translationScaleXEditable"], true);
+        assert_eq!(output(&mut session)["translationScaleYEditable"], true);
+        result(&request(&mut session, json!({"op":"undo"})));
+        assert_eq!(session.snapshot()["model"], before["model"]);
+        result(&request(&mut session, json!({"op":"redo"})));
+        let revision = session.snapshot()["revision"].clone();
+        result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+            "group":0,"list":"outputs","index":0,"field":"translationScaleY","value":5.5})));
+        let saved = directory.join("saved.cmo3");
+        result(&request(&mut session, json!({"op":"save","path":saved})));
+        let mut reopened = Session::new();
+        result(&request(&mut reopened, json!({"op":"open","path":saved})));
+        let after = output(&mut reopened);
+        assert_eq!(after["translationScaleX"], 22.25);
+        assert_eq!(after["translationScaleY"], 5.5);
+        assert_eq!(after, output(&mut session));
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
 fn physics3_translation_refuses_aliases_missing_components_and_incompatible_types() {
     let xml = physics3_output_scale_xml("SRC_TO_X", false);
     for source in [physics3_output_scale_xml("SRC_TO_G_ANGLE", false), physics3_output_scale_xml("FUTURE", false),
@@ -3919,6 +3950,7 @@ fn physics3_translation_refuses_aliases_missing_components_and_incompatible_type
             "<Other xs.ref='vector'/><GVector2 xs.n='translationScale' xs.id='vector'>"),
         xml.replace("<f xs.n='x'>22.25</f>", ""),
         xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' note='keep'>22.25</f>"),
+        xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' xmlns:future='urn:test' future:xs.id='keep'>22.25</f>"),
         xml.replace("<f xs.n='x'>22.25</f>", "<f xs.n='x' xs.ref='other'/><f xs.id='other'>22.25</f>")] {
         let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&source), "protected.cmo3");
         assert_ne!(physics3_read(&mut session)["groups"][0]["outputs"][0]["translationScaleXEditable"], true);
@@ -4145,6 +4177,12 @@ fn physics3_first_group_refusals_preserve_the_document() {
         "inputs":[], "outputs":[], "vertices":[]});
     let empty = "<CPhysicsSettingsSourceSet xs.n='physicsSettingsSourceSet'>\
         <carray_list xs.n='_sourceCubismPhysics' count='0'/></CPhysicsSettingsSourceSet>";
+    let xml = native_artmesh_xml("").replace("<CDrawableSourceSet",
+        "<null xs.n='physicsSettingsSourceSet' xmlns:keep='urn:future'/><CDrawableSourceSet");
+    let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "namespace.cmo3");
+    physics3_refuse(&mut session, &before, &json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+        "initialize":true,"insert":0,"value":group}));
+    fs::remove_dir_all(directory).unwrap();
     for set in [empty.to_owned(), "<null xs.n='physicsSettingsSourceSet'/>".into(), String::new(),
         empty.replace("<carray_list xs.n='_sourceCubismPhysics' count='0'/>", "<null xs.n='_sourceCubismPhysics'/>"),
         empty.replace("count='0'", "count='1'"),
@@ -4466,6 +4504,58 @@ fn physics3_groups_are_copied_and_parameters_named_the_way_the_file_does() {
     let reopened = result(&request(&mut Session::new(), json!({"op":"open","path":saved}))).clone();
     assert_eq!(reopened["model"], inserted["model"]);
     fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn physics3_scalar_noops_keep_spelling_and_list_edits_only_update_the_real_count() {
+    let xml = native_physics_xml()
+        .replace("xs.n='inputs' count='1'", "xs.n='inputs' future_count='27' count = '1'")
+        .replace(">-10</f>", ">-10.00</f>");
+    let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&xml), "noops.cmo3");
+    for mut edit in [
+        json!({"list":"inputs","index":0,"field":"weight","value":50}),
+        json!({"list":"vertices","index":1,"field":"radius","value":3}),
+        json!({"field":"normalization.position.min","value":-10}),
+    ] {
+        edit["op"] = json!("live2d.physics3.edit");
+        edit["expectedRevision"] = json!(revision);
+        edit["group"] = json!(0);
+        result(&request(&mut session, edit));
+        assert_eq!(session.snapshot(), before);
+    }
+    result(&request(&mut session, json!({"op":"live2d.physics3.edit","expectedRevision":revision,
+        "group":0,"list":"inputs","insert":1,"value":{"source":"ParamTest","type":"Y"}})));
+    let after = session.snapshot();
+    assert!(after["model"]["physicsSource"].as_str().unwrap().contains("future_count='27' count = '2'"));
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn physics3_rejects_conflicting_duplicate_and_ambiguous_identity_changes() {
+    let duplicate = json!({"duplicate":true});
+    let xml = native_physics_xml();
+    let shared = |tag: &str, identity: &str| xml.replacen(&format!("<{tag}>"),
+        &format!("<{tag}><{identity} xs.n='guid' xs.ref='g'/>"), 1).replace("</CPhysicsSettingsSourceSet>",
+        &format!("</CPhysicsSettingsSourceSet><{identity} xs.id='g' uuid='shared-guid'/>"));
+    let linked = xml.replacen("<CPhysicsOutput>", "<CPhysicsOutput><CPhysicsDataGuid xs.n='guid' uuid='opaque'/>", 1)
+        .replace("</CPhysicsSettingsSourceSet>", "</CPhysicsSettingsSourceSet><Future><CPhysicsDataGuid uuid='opaque'/></Future>");
+    for (source, mut edit, why) in [
+        (xml.clone(), json!({"duplicate":true,"remove":true}), "duplicate"),
+        (xml.replace("PhysicsSetting7", "PhysicsSetting18446744073709551615"), duplicate.clone(), "overflow"),
+        (shared("CPhysicsSettingsSource", "CPhysicsSettingsGuid"), duplicate, "private inline GUID"),
+        (shared("CPhysicsOutput", "CPhysicsDataGuid"), json!({"list":"outputs","insert":1,
+            "value":{"destination":"ParamTest","vertexIndex":1}}), "private inline GUID"),
+        (linked.clone(), json!({"list":"outputs","index":0,"remove":true}), "opaque"),
+        (linked, json!({"remove":true}), "opaque"),
+    ] {
+        let (mut session, revision, before, directory) = physics3_session(authoring_bytes(&source), "protected.cmo3");
+        edit["op"] = json!("live2d.physics3.edit");
+        edit["expectedRevision"] = json!(revision);
+        edit["group"] = json!(0);
+        let message = physics3_refuse(&mut session, &before, &edit);
+        assert!(message.contains(why), "{edit}: {message}");
+        fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 #[test]
