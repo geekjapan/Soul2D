@@ -83,13 +83,20 @@ remain protected. See [native editing](live2d-authoring.md#native-session-editin
 The [object](../tools/verify-model-objects.py) and [stroke](../tools/verify-strokes.py) checks
 compare pixels with independent color and shape expectations. [The X11 replay](../tools/verify-editor-inx.py)
 also sends the edits over MCP to two fresh production editors. At zoom 12 it compares uniform
-regions against the corresponding rendered PNG over the window background. The tolerance is two
-levels per RGB channel. The run checked **9,318 samples in ten model views** and **7,168 in seven
-stroke views**. Of those, 2,904 and 780 respectively differed from the background. All matched.
+regions against the corresponding rendered PNG over the window background. It evaluates the
+gradient independently at 88 window pixel centers to account for the different render sizes.
+The tolerance is two levels per RGB channel.
+
+| Views | Samples | Foreground samples | Largest channel difference |
+| --- | ---: | ---: | ---: |
+| 11 model poses and material settings | 10,273 | 3,203 | 0 |
+| 11 stroke views | 11,210 | 1,242 | 1 |
+
 The views cover multiply and screen colors, opacity, alpha composition, mask inversion, offscreen
-grouping, a keyed line, vertex motion, a scaled image brush and traced masks. The gradient and
-pose overrides use the separate headless checks. These screen samples do not check every edge
-or every button. [INX strokes](../user-doc/tutorial/en/04-brush-strokes.md) are editable.
+grouping, a keyed rotation, stroke interpolation, vertex motion, a scaled image brush and traced
+masks. A temporary pose uses the live parameter controls. Restoring the values must reproduce
+the complete prior snapshot. These screen samples do not check every edge or every button.
+[INX strokes](../user-doc/tutorial/en/04-brush-strokes.md) are editable.
 A stored source ArtPath has separate point and brush editing limits and no native stroke renderer.
 
 ### 10. Start with a layered PSD
