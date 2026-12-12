@@ -57,11 +57,17 @@ def score(ref, masks, require_pass=False):
     assert set(truth) == set(range(len(names) + 1))  # 0 is the transparent background.
     predicted = {}
     hits = bytearray(w*h)
-    for name, png in masks.items():
-        pw, ph, channels, weights = decode(png)
-        assert (w, h, 1) == (pw, ph, channels)
-        predicted[name] = bytes(v >= 128 for v in weights)
-        for i, value in enumerate(predicted[name]):
+    for name, images in masks.items():
+        # Several meshes may have the same inferred identity. Count their union once.
+        selected = bytearray(w*h)
+        for png in images if isinstance(images, list) else [images]:
+            pw, ph, channels, weights = decode(png)
+            assert (w, h, 1) == (pw, ph, channels)
+            for i, value in enumerate(weights):
+                if value >= 128:
+                    selected[i] = 1
+        predicted[name] = selected
+        for i, value in enumerate(selected):
             hits[i] += value
     rows = {}
     for owner, name in enumerate(names, 1):
@@ -149,6 +155,71 @@ def skeleton(client, parts, render):
     return roll, rest, moved
 
 
+def recognition(client, ref, dest, parts, render, rest):
+    """Blind the name hints and score the proposed and reviewed identity of each source mask."""
+    owners = {p["id"]:p["name"] for p in parts}
+    masks = {i:image(client, "read", "resource://soul2d/part-split/masks/" + name)
+             for i, name in owners.items()}
+
+    def labeled(items, reviewed):
+        groups = {}
+        for row in items:
+            if row["name"] is not None:
+                groups.setdefault(row["name"], []).append(masks[row["node"]])
+        return score(ref, groups, require_pass=reviewed)
+
+    revision = client.call("snapshot")["revision"]
+    for index, node in enumerate(owners, 943):
+        client.call("node_rename", {"id":node, "name":f"Layer {index}", "expectedRevision":revision})
+        revision += 1
+    before = client.call("snapshot")
+    assert before["revision"] == revision
+    req = {"provider":"local-v1", "layout":ref.name, "useNames":False}
+    refuse(client, "deformer_recognize", dict(req, provider="remote"))
+    refuse(client, "deformer_recognize", dict(req, nodes=[parts[0]["id"]]*2))
+    guess = client.call("deformer_recognize", req)
+    write(dest / "geometry.json", guess)
+    assert guess["reviewRequired"] and guess["revision"] == revision
+    assert {item["node"] for item in guess["items"]} == set(owners)
+    assert all(item["original"].startswith("Layer ") and item["basis"] != "name" for item in guess["items"])
+    assert client.call("snapshot") == before
+    stats = {"before":labeled(guess["items"], False),
+             "correct":sum(item["name"] == owners[item["node"]] for item in guess["items"])}
+    # Replay the reviewed labels in this test only, outside the inference process.
+    assignments = [{"node":node, "name":name} for node, name in owners.items()]
+    review = {"provider":"local-v1", "reviewed":True, "expectedRevision":revision,
+              "assignments":assignments, "rename":True, "controls":True}
+    tool = "deformer_accept_recognition"
+    for wrong in [dict(reviewed=False), dict(expectedRevision=revision-1), dict(assignments=[]),
+                  dict(assignments=assignments[:1]*2), dict(assignments=[dict(assignments[0], name="invalid")])]:
+        refuse(client, tool, dict(review, **wrong))
+    assert client.call("snapshot") == before
+    accepted = client.call(tool, review)
+    after = client.call("snapshot")
+    assert after["revision"] == revision+1 == accepted["revision"]
+    assert after["history"]["position"] == before["history"]["position"] + 1
+    roles = client.read("resource://soul2d/illustration/roles")
+    assert roles == client.call("deformer_recognition_read")
+    assert {p["node"]:p["name"] for p in roles["parts"]} == owners
+    stats["after"] = labeled(roles["parts"], True)
+    assert stats["correct"] == len(owners), "geometry-only recognition regressed"
+    assert image(client, "render", render) == rest
+    controls = accepted["controls"]
+    assert [c["name"] for c in controls] == ["Face::Turn X", "Hair::Sway"]
+    poses = {}
+    for c, target in zip(controls, ["faceTurn", "sway"]):
+        assert c["nodes"] and roles["targets"][target] == c["nodes"]
+        pose = image(client, "render", dict(render, values={str(c["parameter"]):[1,0]}))
+        assert pose != rest and pose not in poses.values()
+        poses[c["parameter"]] = pose
+    assert client.call("undo")["model"] == before["model"]
+    assert client.call("deformer_recognition_read")["parts"] == []
+    assert client.call("redo")["model"] == after["model"]
+    client.call("save", {"path":str((dest / "identified.inx").resolve())})
+    stats["poses"] = {c["name"]:hashlib.sha256(poses[c["parameter"]]).hexdigest() for c in controls}
+    return stats, poses, roles
+
+
 def check(args, layout):
     from contextlib import closing
     core = runpy.run_path(str(ROOT / "tools/verify-acp-agent.py"))["Core"]
@@ -197,6 +268,8 @@ def check(args, layout):
         assert client.call("redo")["model"] == split["model"]
         assert image(client, "render", render) == stacked
         client.call("save", {"path":str((dest / "split.inx").resolve())})
+        result["recognition"], poses, roles = recognition(client, ref, dest, committed["created"], render, stacked)
+        client.call("open", {"path":str((dest / "split.inx").resolve())})
         roll, rest, moved = skeleton(client, committed["created"], render)
         assert rest == stacked, f"{layout} neutral rig changed pixels"
         client.call("save", {"path":str((dest / "rigged.inx").resolve())})
@@ -215,6 +288,13 @@ def check(args, layout):
         assert image(client, "render", render) == rest, f"{layout} rest changed after reopening"
         pose = dict(render, values={str(roll):[1,0]})
         assert image(client, "render", pose) == moved, f"{layout} Head rotation changed after reopening"
+        client.call("open", {"path":str((dest / "identified.inx").resolve())})
+        refuse(client, "deformer_recognize", {"provider":"local-v1", "layout":layout})
+        loaded = client.read("resource://soul2d/illustration/roles")
+        assert all(loaded[k] == roles[k] for k in ("parts", "grids", "targets"))
+        assert image(client, "render", render) == stacked
+        for key, expected in poses.items():
+            assert image(client, "render", dict(render, values={str(key):[1,0]})) == expected
     result["meshCount"] = len(committed["created"])
     result["replayed"] = True
     result["reopenedPoseSha256"] = hashlib.sha256(moved).hexdigest()

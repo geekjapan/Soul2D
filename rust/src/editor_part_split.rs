@@ -19,6 +19,7 @@ struct Presented {
 pub(crate) struct PartSplitReview {
     source_path: String,
     extend_under: u32,
+    add_marker: bool,
     automesh: bool,
     /// `split.plan` result keyed by the draft revision it was read at; the Err variant is cached too.
     read: Option<(u64, Result<Value, String>)>,
@@ -27,6 +28,57 @@ pub(crate) struct PartSplitReview {
     selected: Option<String>,
     feedback: String,
     presented: Option<Presented>,
+}
+
+// Reconstruct only a complete, single partition. A hand-authored plan can also contain
+// raster masks, post-processing or different padding. Never discard those steps implicitly.
+fn editable_points<'a>(plan: &'a Value, selected: &str) -> Option<&'a [Value]> {
+    let parts = plan["parts"].as_array()?;
+    let first = parts.first()?;
+    let seeds = first["steps"][0]["seeds"].as_array()?;
+    if seeds.len() != parts.len() { return None; }
+    let mut seen = std::collections::HashSet::new();
+    let mut points = None;
+    for part in parts {
+        let step = &part["steps"][0];
+        if part["steps"].as_array()?.len() != 1 || step["op"] != "regionV1" || step["mode"] != "add"
+            || part["padding"] != first["padding"] || part["extendUnder"] != first["extendUnder"]
+            || step["seeds"].as_array()? != seeds {
+            return None;
+        }
+        let label = usize::try_from(step["label"].as_u64()?).ok()?;
+        if !seen.insert(label) { return None; }
+        let group = seeds.get(label)?.as_array()?;
+        if part["name"] == selected {
+            points = Some(group.as_slice());
+        }
+    }
+    points
+}
+
+fn marker_request(plan: &Value, selected: &str, point: [u32; 2], add: bool) -> Option<Value> {
+    editable_points(plan, selected)?;
+    let parts = plan["parts"].as_array()?;
+    let first = parts.first()?;
+    let mut markers = Vec::new();
+    for part in parts {
+        let step = &part["steps"][0];
+        let label = usize::try_from(step["label"].as_u64()?).ok()?;
+        let mut points: Vec<[u32; 2]> = serde_json::from_value(step["seeds"][label].clone()).ok()?;
+        if part["name"] == selected {
+            if add {
+                points.push(point);
+            } else {
+                let nearest = points.iter_mut().min_by_key(|[x,y]| {
+                    u64::from(x.abs_diff(point[0])).pow(2) + u64::from(y.abs_diff(point[1])).pow(2)
+                })?;
+                *nearest = point;
+            }
+        }
+        markers.push(json!({"name":part["name"],"points":points}));
+    }
+    Some(json!({"op":"split.propose","provider":"local-v1","markers":markers,
+        "padding":first["padding"].as_u64().unwrap_or(0),"extendUnder":first["extendUnder"].as_u64().unwrap_or(0)}))
 }
 
 impl PartSplitReview {
@@ -153,14 +205,41 @@ impl PartSplitReview {
                 .clicked()
             {
                 self.selected = Some(name.to_owned());
-                self.overlay = None;
+                if self.overlay.as_ref().is_some_and(|(which, _)| which.is_some()) {
+                    self.overlay = None;
+                }
             }
         }
+        let mut correction = None;
         if let Some((_, texture)) = &self.overlay {
             let size = texture.size_vec2();
             let fit = 220.0_f32.min(ui.available_width()).max(1.0);
             let scale = fit / size.x.max(size.y).max(1.0);
-            ui.image((texture.id(), size * scale));
+            let edit = self.selected.as_deref().filter(|_| review && enabled && !applied)
+                .and_then(|name| editable_points(&plan["plan"], name).map(|points| (name, points)));
+            let sense = if edit.is_some() { egui::Sense::click() } else { egui::Sense::hover() };
+            let image = ui.add(egui::Image::new((texture.id(), size * scale)).sense(sense)
+                .alt_text(tr("Split overlay")));
+            if let Some((name, points)) = edit {
+                let source = &plan["plan"]["source"];
+                let dims = egui::vec2(source["width"].as_f64().unwrap_or(1.) as f32,
+                    source["height"].as_f64().unwrap_or(1.) as f32);
+                for point in points {
+                    let pixel = egui::vec2(point[0].as_f64().unwrap_or(0.) as f32, point[1].as_f64().unwrap_or(0.) as f32);
+                    let pos = image.rect.min + (pixel + egui::Vec2::splat(0.5)) / dims * image.rect.size();
+                    ui.painter().circle(pos, 3., egui::Color32::WHITE, (1., egui::Color32::BLACK));
+                }
+                ui.checkbox(&mut self.add_marker, tr("Add a marker"));
+                ui.weak(format!("{} {name}", if self.add_marker { tr("Click to add a marker for") }
+                    else { tr("Click to move the nearest marker for") }));
+                if image.clicked() {
+                    if let Some(pos) = image.interact_pointer_pos() {
+                        let p = (pos - image.rect.min) / image.rect.size() * dims;
+                        let point = [p.x.clamp(0.,dims.x - 1.) as u32, p.y.clamp(0.,dims.y - 1.) as u32];
+                        correction = marker_request(&plan["plan"], name, point, self.add_marker);
+                    }
+                }
+            }
         }
         if !self.feedback.is_empty() {
             ui.label(self.feedback.clone());
@@ -182,7 +261,11 @@ impl PartSplitReview {
             ui.ctx().request_repaint();
         }
 
-        let mut action: Option<Value> = None;
+        let mut action = correction.filter(|_| armed).map(|mut request| {
+            request["draftRevision"] = json!(draft_revision);
+            request["expectedRevision"] = json!(document_revision);
+            request
+        });
         let mut preview: Option<Option<String>> = None;
         ui.horizontal(|ui| {
             if ui.button("Preview all parts").clicked() {
@@ -366,7 +449,7 @@ mod tests {
         assert!(find(&rig.draw(), Role::Button, "Propose bust parts").is_none());
         rig.click(Role::CheckBox, "Allow local-v1 for this session");
         rig.click(Role::Button, "Propose bust parts");
-        assert_eq!(rig.controller.snapshot()["partSplit"]["parts"], 6);
+        assert_eq!(rig.controller.snapshot()["partSplit"]["parts"], 7);
         let rev = rig.controller.snapshot()["revision"].clone();
         rig.draw();
         rig.click(Role::Button, "Apply reviewed split");
@@ -377,6 +460,39 @@ mod tests {
         assert_eq!(rig.controller.snapshot()["partSplit"]["applied"], true);
         rig.click(Role::CheckBox, "Allow local-v1 for this session");
         assert!(!rig.controller.with_session(|s| s.local_illustration_enabled()));
+    }
+
+    #[test]
+    fn overlay_click_corrects_only_the_selected_region_and_requires_review_again() {
+        let mut rig = Rig::new("split-marker-correction");
+        rig.controller.with_session(|s| s.set_local_illustration_provider(true));
+        let proposal = json!({"op":"split.propose","provider":"local-v1","draftRevision":rig.draft_revision(),
+            "expectedRevision":rig.controller.snapshot()["revision"],"padding":2,
+            "markers":[{"name":"Left","points":[[1,2]]},{"name":"Right","points":[[6,2]]}]});
+        let result = rig.controller.core_request(&proposal);
+        assert_eq!(result["succeeded"], true, "{result}");
+        rig.draw();
+        rig.click(Role::Button, "Preview all parts");
+        rig.click(Role::Button, "Right: 32 px at [4,0,4,8]");
+        rig.click(Role::CheckBox, "Add a marker");
+        let revision = rig.draft_revision();
+        rig.draw();
+        rig.click(Role::Image, "Split overlay");
+        assert_eq!(rig.draft_revision(), revision + 1, "{}", rig.panel.feedback);
+        assert!(rig.panel.overlay.is_none());
+        rig.draw();
+        rig.click(Role::Button, "Apply reviewed split");
+        assert_ne!(rig.controller.snapshot()["partSplit"]["applied"], true);
+        let mut plan = rig.controller.with_session(|s| s.handle_request(&json!({"op":"split.plan"})))
+            ["result"]["plan"].clone();
+        assert_eq!(editable_points(&plan, "Left").unwrap(), &[json!([1,2])]);
+        assert_eq!(editable_points(&plan, "Right").unwrap(), &[json!([6,2]),json!([4,4])]);
+        plan["parts"].as_array_mut().unwrap().swap(0,1);
+        let moved = marker_request(&plan, "Right", [4,6], false).unwrap();
+        assert_eq!(moved["markers"][0],json!({"name":"Right","points":[[6,2],[4,6]]}));
+        assert_eq!(moved["padding"],2);
+        plan["parts"][1]["steps"].as_array_mut().unwrap().push(json!({"op":"alpha"}));
+        assert!(marker_request(&plan,"Right",[6,0],false).is_none());
     }
 
     #[test]

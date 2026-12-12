@@ -8,8 +8,10 @@ undoable write.
 
 The editor offers **Split this image** inside Coding agent for an open draft and an HTTP-capable ACP agent.
 It prepares text only. Send remains explicit, and the ACP endpoint refuses `split_apply`: a person applies the
-current draft from **Part split review**. This entry and gate have fixture-agent tests; real AI-agent, provider
-consent and native GUI acceptance remain pending. Source and mask PNG resources are documented in the split Skill.
+current draft from **Part split review**. Keep image payloads out of logs. Start with `illustration_providers`
+and respect the host setting. Only `local-v1` is available, with no network or fees. On a reviewed split,
+use [deformers](deformers.md) to propose identities, then let the artist accept them in **Part recognition**.
+Read the source and mask resources and the revision requirements in the split Skill.
 
 ## Sequence
 

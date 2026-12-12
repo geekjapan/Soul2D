@@ -50,6 +50,7 @@ and are marked (ja).
   [layered export](3d-layered-export.md).
 - [MMD motion and pose readers](mmd-motion.md) (partly ja) and [motion sync from WAV speech](motion-sync.md).
 - [Part split](part-split.md): split an illustration into parts.
+- [Illustration quality](illustration-quality.md) records named masks, recognition and exact reconstruction checks.
 
 ## Depth and bones
 

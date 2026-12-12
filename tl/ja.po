@@ -5221,6 +5221,70 @@ msgstr "各パーツにメッシュを作成"
 msgid "Close split draft"
 msgstr "分割案を閉じる"
 
+#: rust/src/editor_ui/recognition.rs
+msgid "Ignore existing part names"
+msgstr "既存のパーツ名を使わない"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Propose part roles"
+msgstr "パーツの役割を提案"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Document changed. Discard the proposed roles and inspect again."
+msgstr "ドキュメントが変更されました。役割の提案を破棄してもう一度確認してください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Check each part. Left and right refer to the image. Skip anything uncertain."
+msgstr "各パーツを確認してください。左右は画像上の向きです。判断しにくい場合はスキップしてください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Skip part"
+msgstr "このパーツをスキップ"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Rename parts to match the skeleton"
+msgstr "スケルトンに合わせてパーツ名を変更"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Add face turn and hair sway controls"
+msgstr "顔の向きと髪の揺れのパラメータを追加"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Apply reviewed roles"
+msgstr "確認した役割を適用"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Created fitted deformers. Inspect the new grids in the node tree."
+msgstr "各部位に合わせてデフォーマを作成しました。ノードツリーで新しいグリッドを確認してください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Discard proposed roles"
+msgstr "役割の提案を破棄"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Part recognition"
+msgstr "パーツ認識"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Full body"
+msgstr "全身"
+
+#: rust/src/editor_part_split.rs
+msgid "Split overlay"
+msgstr "分割のプレビュー"
+
+#: rust/src/editor_part_split.rs
+msgid "Add a marker"
+msgstr "目印を追加する"
+
+#: rust/src/editor_part_split.rs
+msgid "Click to add a marker for"
+msgstr "クリックで目印を追加"
+
+#: rust/src/editor_part_split.rs
+msgid "Click to move the nearest marker for"
+msgstr "クリックで最寄りの目印を移動"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

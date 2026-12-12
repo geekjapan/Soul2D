@@ -198,6 +198,7 @@ pub const DOCUMENT_EDIT: &[&str] = &[
     "binding_weight_limits_set",
     "deform_continue",
     "deform_edit",
+    "deformer_accept_recognition",
     "deformer_apply_to_children",
     "deformer_bezier_controls",
     "deformer_bezier_warp",

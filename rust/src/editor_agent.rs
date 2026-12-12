@@ -1984,7 +1984,9 @@ impl<W: Write> AgentPanel<W> {
                  Inspect resource://soul2d/part-split/source and the overlays, propose masks, and review coverage.\n\
                  Leave the result as a draft: do not call split_apply. Ask the person to inspect Part split review\n\
                  and press Apply reviewed split. This replaces the Skill's raw apply step for ACP.\n\
-                 Do not invoke external segmentation or inpainting providers.\n\
+                 Check illustration_providers. Only use local-v1 if already enabled. Read current revisions before each proposal.\n\
+                 Do not invoke external segmentation or inpainting providers. Never log image bytes.\n\
+                 Leave role acceptance to the person in Part recognition.\n\
                  Follow this Skill for the taxonomy, mask operations and failure cases:\n\n{}",
                 include_str!("../../.cursor/skills/split-illustration/SKILL.md")
             ));

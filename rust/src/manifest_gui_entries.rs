@@ -123,6 +123,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("deform_edit", &[
         "Parameters panel, armed bindings",
     ]),
+    ("deformer_accept_recognition", &[
+        "Part recognition",
+    ]),
+    ("deformer_recognition_read", &[
+        "Part recognition",
+    ]),
+    ("deformer_recognize", &[
+        "Part recognition",
+    ]),
     ("depth_import_psd", &[
         "File > Import > Import Depth Map...",
         "Tools panel",

@@ -67,6 +67,7 @@ Soul2D で動きをプレビューし、書き出した動画で音声を確認�
   [パラメータの定義](user-doc/tutorial/ja/02-parameter-definition.md)。
 - [INX のアニメーションに画像・ガイド・音声を使う](user-doc/tutorial/ja/03-animation-media.md)。
 - [INX モデルに線を描き、トレース、アニメーション、マスクを使う](user-doc/tutorial/ja/04-brush-strokes.md)。
+- [オフラインでイラストを分割し、部位を確認して顔と髪を動かす](user-doc/tutorial/ja/05-illustration.md)。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
 - [CMO3 と CAN3 の処理上限](doc/authoring-capacity.md)（英語）に、検証済みの編集操作とファイルの制限をまとめています。
   描画用の作業メモリが 640 MiB の上限を超えた場合は、出力画像の幅と高さを小さくして再度お試しください。

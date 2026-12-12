@@ -1,5 +1,6 @@
 mod can3_linked;
 mod media_tracks;
+mod recognition;
 mod strokes;
 
 use can3_linked::Can3Media;
@@ -1051,6 +1052,7 @@ struct EditorView<'a> {
     motion3: &'a mut crate::editor_motion3::Motion3Panel,
     part_split_review: &'a mut crate::editor_part_split::PartSplitReview,
     strokes: &'a mut strokes::Panel,
+    recognition: &'a mut recognition::Panel,
     forms: &'a mut crate::editor_live2d_forms::FormEditor,
     objects: &'a mut crate::editor_live2d_objects::ObjectEditor,
     physics_groups: &'a mut crate::editor_physics_groups::PhysicsGroups,
@@ -1134,6 +1136,7 @@ macro_rules! editor_view {
             motion3: &mut $app.motion3,
             part_split_review: &mut $app.part_split_review,
             strokes: &mut $app.strokes,
+            recognition: &mut $app.recognition,
             forms: &mut $app.forms,
             objects: &mut $app.objects,
             physics_groups: &mut $app.physics_groups,
@@ -1473,6 +1476,9 @@ impl EditorView<'_> {
                 }
                 if call["op"] == "split.apply" {
                     return Err("Split application needs human review. Use Apply reviewed split in Part split review.".to_owned());
+                }
+                if call["op"] == "deformer.accept_recognition" {
+                    return Err("Recognition needs human review. Use Apply reviewed roles in Part recognition.".into());
                 }
                 if call["op"] == "editor.settings.set" {
                     crate::editor_windows::validate_setting(&settings_locales,
@@ -2032,6 +2038,7 @@ impl EditorView<'_> {
             || self.timeline_tension_draft.is_some() || self.timeline_weight_draft.is_some() || self.form_time_draft.is_some()
             || self.sequence_panel.has_draft() || self.media_tracks.has_draft() || self.parameters.has_draft()
             || self.objects.has_draft() || self.physics_groups.has_draft() || self.strokes.has_draft()
+            || self.recognition.has_draft()
             || self.tools.merge.planned.is_some() || !self.tools.merge.rows.is_empty()
             || self.viewport.editing() || self.parameters.values.editing_trs()
             || self.marker_at.as_ref().is_some_and(|(name, frame)| {
@@ -2449,6 +2456,7 @@ impl EditorView<'_> {
         self.motion3.reset();
         self.part_split_review.reset();
         *self.strokes = strokes::Panel::default();
+        *self.recognition = recognition::Panel::default();
         self.forms.reset();
         self.objects.reset();
         self.physics_groups.reset();
@@ -2801,6 +2809,7 @@ pub struct EditorApp {
     motion3: crate::editor_motion3::Motion3Panel,
     part_split_review: crate::editor_part_split::PartSplitReview,
     strokes: strokes::Panel,
+    recognition: recognition::Panel,
     forms: crate::editor_live2d_forms::FormEditor,
     objects: crate::editor_live2d_objects::ObjectEditor,
     physics_groups: crate::editor_physics_groups::PhysicsGroups,
@@ -2945,6 +2954,7 @@ impl EditorApp {
             motion3: crate::editor_motion3::Motion3Panel::new(),
             part_split_review: crate::editor_part_split::PartSplitReview::default(),
             strokes: strokes::Panel::default(),
+            recognition: recognition::Panel::default(),
             forms: crate::editor_live2d_forms::FormEditor::new(),
             objects: crate::editor_live2d_objects::ObjectEditor::new(),
             physics_groups: crate::editor_physics_groups::PhysicsGroups::default(),
@@ -3049,6 +3059,7 @@ impl EditorApp {
     fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
         if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
         if self.strokes.has_draft() {return Some("Apply or discard the stroke draft before saving.");}
+        if self.recognition.has_draft() {return Some("Apply or discard the proposed part roles before saving.");}
         if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
         if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
         if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
@@ -8888,6 +8899,11 @@ impl eframe::App for EditorApp {
                             self.inx_preview_controls(ui);
                             ui.separator();
                             self.motion3_panel(ui);
+                            ui.collapsing(tr("Part recognition"), |ui| {
+                                if self.recognition.show(ui, &mut self.controller) {
+                                    self.preview_dirty = true;
+                                }
+                            });
                             ui.collapsing(tr("Brush strokes"), |ui| {
                                 if self.strokes.show(ui, &mut self.controller) {
                                     self.preview_dirty = true;
@@ -14033,6 +14049,7 @@ impl EditorApp {
         self.controller.panel_drafts =
             self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
                 || self.media_tracks.has_draft() || self.strokes.has_draft()
+                || self.recognition.has_draft()
                 || self.parameters.values.has_draft() || self.can3_creation_dirty();
     }
 
@@ -16257,6 +16274,42 @@ mod shell_flow_tests {
         let output = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         assert!(texts(&output).iter().any(|t| t == "Left: 16 px at [0,0,2,8]"), "{:?}", texts(&output));
         assert!(!texts(&output).iter().any(|t| t == "Left: 32 px at [0,0,4,8]"));
+    }
+
+    #[test]
+    fn recognition_requires_local_review_and_stale_roles_cannot_be_applied() {
+        let (mut app, dir) = app("recognition-review");
+        let path = dir.join("Head.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([110, 160, 240, 255])).save(&path).unwrap();
+        app.command(json!({"op":"merge.images","paths":[path]}));
+        app.controller.with_session(|s| s.set_local_illustration_provider(true));
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 3000.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        harness.click(Role::Button, "Part recognition", |ctx| app.update(ctx, &mut frame));
+        harness.click(Role::Button, "Propose part roles", |ctx| app.update(ctx, &mut frame));
+        let before = app.controller.snapshot().clone();
+        assert!(app.recognition.has_draft());
+        assert!(app.native_save_refusal("head.inx").is_some());
+        let apply = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"deformer_accept_recognition","arguments":{"reviewed":true,
+                "assignments":[{"node":2,"name":"Head"}],"provider":"local-v1","expectedRevision":before["revision"]}}});
+        let response = editor_view!(app, &harness.ctx)
+            .mcp(&mut app.controller, &apply, McpOrigin::Agent(&mut crate::editor_agent::HostApproval::default()))
+            .into_message().unwrap();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains("Apply reviewed roles"), "{response}");
+        assert_eq!(app.controller.snapshot(), &before);
+        app.command(json!({"op":"parameter.create","name":"Changed","dimensions":1}));
+        let output = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(texts(&output).iter().any(|t| t.contains("Discard the proposed roles")), "{:?}", texts(&output));
+        harness.click(Role::Button, "Discard proposed roles", |ctx| app.update(ctx, &mut frame));
+        assert!(!app.recognition.has_draft());
+        harness.click(Role::Button, "Propose part roles", |ctx| app.update(ctx, &mut frame));
+        let revision = app.controller.snapshot()["revision"].as_u64().unwrap();
+        harness.click(Role::Button, "Apply reviewed roles", |ctx| app.update(ctx, &mut frame));
+        assert!(!app.recognition.has_draft());
+        assert_eq!(app.controller.snapshot()["revision"], revision + 1);
     }
 
     #[test]

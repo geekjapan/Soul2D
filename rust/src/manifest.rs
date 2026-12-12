@@ -68,6 +68,7 @@ const IMPORT: &[&str] = &[
 
 /// D `ngManifestEffectSlug` value for the tools whose effect is known by name.
 pub fn effect_of(tool: &str) -> Option<&'static str> {
+    if matches!(tool, "deformer_recognize" | "deformer_recognition_read") { return Some("-"); }
     if matches!(tool, "split_propose" | "split_part_set") { return Some("session-state"); }
     if matches!(tool, "editor_coding_agent_prompt_set" | "editor_live2d_objects_discard"
         | "editor_live2d_forms_discard" | "editor_motion3_discard" | "editor_flip_pairing_cancel"

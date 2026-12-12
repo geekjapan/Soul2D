@@ -304,84 +304,8 @@ impl Partition {
     }
 }
 
-fn initial_markers(source: &Source, layout: &str) -> Result<Vec<Marker>, String> {
-    check_size(source)?;
-    let full = match layout {
-        "bust" => false,
-        "full" => true,
-        _ => return Err("choose a bust or full layout, or supply named markers".into()),
-    };
-    let (w, h) = (source.width, source.height);
-    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for i in 0..source.len() {
-        if source.alpha(i) == 0 {
-            continue;
-        }
-        let (x, y) = (i as u32 % w, i as u32 / w);
-        x0 = x0.min(x);
-        y0 = y0.min(y);
-        x1 = x1.max(x);
-        y1 = y1.max(y);
-    }
-    if x1 <= x0 || y1 <= y0 {
-        return Err("the illustration has no visible area".into());
-    }
-    // Coordinates are relative to the foreground. A left suffix always means screen left.
-    let positions: &[(&str, u32, u32)] = if full {
-        &[
-            ("Chest", 50, 37),
-            ("UpperArm.L", 19, 39),
-            ("UpperArm.R", 81, 39),
-            ("Thigh.L", 38, 77),
-            ("Thigh.R", 62, 77),
-            ("Head", 50, 14),
-            ("Eye.L", 41, 14),
-            ("Eye.R", 59, 14),
-            ("Mouth", 50, 20),
-            ("HairFront", 50, 4),
-        ]
-    } else {
-        &[
-            ("Chest", 50, 85),
-            ("Head", 50, 43),
-            ("Eye.L", 35, 39),
-            ("Eye.R", 65, 39),
-            ("Mouth", 50, 54),
-            ("HairFront", 50, 9),
-        ]
-    };
-    let mut used = HashSet::new();
-    let mut markers = Vec::new();
-    for &(name, px, py) in positions {
-        let x = x0 + (x1 - x0) * px / 100;
-        let y = y0 + (y1 - y0) * py / 100;
-        let feature = name.starts_with("Eye.") || name == "Mouth";
-        let radius = ((x1 - x0).min(y1 - y0) / if full { 14 } else { 10 }).max(1);
-        let mut best = None;
-        for i in 0..source.len() {
-            if source.alpha(i) == 0 {
-                continue;
-            }
-            let point = [i as u32 % w, i as u32 / w];
-            let dx = u64::from(point[0].abs_diff(x));
-            let dy = u64::from(point[1].abs_diff(y));
-            let dist = dx * dx + dy * dy;
-            let score = if feature && dist <= u64::from(radius).pow(2) {
-                let light = (0..3).map(|c| u64::from(source.rgba[4 * i + c])).sum::<u64>();
-                128 * dist + light * u64::from(radius).pow(2)
-            } else {
-                1024 * dist
-            };
-            if best.is_none_or(|prior| (score, point) < prior) && !used.contains(&point) {
-                best = Some((score, point));
-            }
-        }
-        let point = best.ok_or("the illustration has too few visible marker positions")?.1;
-        used.insert(point);
-        markers.push(Marker { name: name.into(), points: vec![point] });
-    }
-    Ok(markers)
-}
+mod landmarks;
+use landmarks::initial_markers;
 
 impl Session {
     /// Host-only switch. No Session command, project, MCP request or persisted preference can grant this.
@@ -407,7 +331,7 @@ impl Session {
 
     pub(crate) fn op_illustration_providers(&self) -> Result<Value, String> {
         Ok(json!({"providers":[{"id":NAME,"enabled":self.local_illustration,
-            "capabilities":["segmentation","edgeExtension"],"network":false,"billable":false,
+            "capabilities":["segmentation","edgeExtension","recognition"],"network":false,"billable":false,
             "maxPixels":MAX_PIXELS,"maxMarkers":MAX_SEEDS}]}))
     }
 

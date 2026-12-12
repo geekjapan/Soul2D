@@ -98,6 +98,7 @@ const ANIMATION_TEMPLATES_URI: &str = "resource://soul2d/animation/templates";
 const PHYSICS_SOURCE_URI: &str = "resource://soul2d/document/physics-source";
 const PHYSICS3_PRESETS_URI: &str = "resource://soul2d/physics3/presets";
 const PART_SPLIT_PLAN_URI: &str = "resource://soul2d/part-split/plan";
+const RECOGNITION_URI: &str = "resource://soul2d/illustration/roles";
 const PART_SPLIT_SOURCE_URI: &str = "resource://soul2d/part-split/source";
 const PART_SPLIT_MASK_PREFIX: &str = "resource://soul2d/part-split/masks/";
 const OBJECT_NAMES_CSV_URI: &str = "resource://soul2d/object/names-csv";
@@ -1682,6 +1683,9 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "deformer_generate_sway" => "deformer.generate_sway",
         "deformer_generate_face_turn" => "deformer.generate_face_turn",
         "deformer_generate_humanoid" => "deformer.generate_humanoid",
+        "deformer_recognize" => "deformer.recognize",
+        "deformer_accept_recognition" => "deformer.accept_recognition",
+        "deformer_recognition_read" => "deformer.recognition.read",
         "physics_set" => "physics.set",
         "physics_preset_save" => "physics.preset.save",
         "physics_preset_delete" => "physics.preset.delete",
@@ -4018,9 +4022,30 @@ flip-pair partners. The clipboard is used up.",
                 ("axis", json!({"type":"string","enum":["x","y"]})), ("amount", number_schema()),
                 ("flip", json!({"type":"boolean"})), ("replaceKeys", json!({"type":"boolean"}))],
                 &["nodes", "parameter", "axis"])),
+        tool("deformer_recognize", "Propose editable mesh identities, warp roles and bones from names and neutral \
+             geometry. Requires host consent for local-v1. Choose layout bust or full. Pass useNames=false to \
+             consider only rest geometry. Default selection is all Parts. Inspect bounds and correct uncertain \
+             names against the rendered image. This call never edits the model.",
+            schema(&[("provider", json!({"enum":["local-v1"]})), ("layout",json!({"enum":["bust","full"]})),
+                ("nodes",node_ids_schema()), ("useNames",json!({"type":"boolean"}))], &["provider","layout"])),
+        tool("deformer_accept_recognition", "Generate fitted humanoid grids from human-reviewed assignments \
+             [{node, name}] using choices from deformer_recognize. Omit unwanted meshes and correct mistakes before \
+             applying. Optional rename updates the part names. Optional controls creates Face::Turn X and Hair::Sway \
+             for the available targets in the same undo step. Read the result at resource://soul2d/illustration/roles. \
+             The editor's ACP client must leave acceptance to the person reviewing the proposal.",
+            schema(&[("provider",json!({"enum":["local-v1"]})), ("expectedRevision",integer_schema()),
+                ("reviewed",json!({"type":"boolean","enum":[true]})),
+                ("assignments",json!({"type":"array","minItems":1,"maxItems":256,
+                    "items":{"type":"object","required":["node","name"],"additionalProperties":false,
+                        "properties":{"node":integer_schema(),"name":string_schema()}}})),
+                ("parent",integer_schema()), ("margin",number_schema()), ("divisions",integer_schema()),
+                ("rename",json!({"type":"boolean"})), ("controls",json!({"type":"boolean"}))],
+                &["provider","expectedRevision","reviewed","assignments"])),
+        tool("deformer_recognition_read", "Read reviewed mesh identities, fitted grids and face and sway target UUIDs. \
+             This reads the saved INX model even when the provider is off.",schema(&[],&[])),
         tool("deformer_generate_humanoid", "Generate the humanoid GridDeformer tree (Cubism's automatic deformer \
              generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that \
-             role. Roles and nesting: Body > Arm L, Arm R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair \
+             role. Roles and nesting: Body > Arm L, Arm R, Leg L, Leg R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair \
              R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes \
              GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with \
              their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the \
@@ -6397,6 +6422,8 @@ fn read_resource(session: &Session, params: &Value) -> Result<Value, (i64, Strin
             return Err((-32002, "no active CMO3 document".to_owned()));
         }
         session.physics_source_view().map_err(|error| (-32002, error))?
+    } else if uri == RECOGNITION_URI {
+        session.recognition_result().map_err(|error| (-32002, error))?
     } else if uri == PART_SPLIT_PLAN_URI {
         if snapshot["documentFormat"] != "inx" {
             return Err((-32002, "split plans require an INP/INX document".to_owned()));
@@ -6530,6 +6557,7 @@ fn soul2d_resources(snapshot: &Value) -> Vec<Value> {
     }
     if snapshot["documentFormat"] == "inx" {
         out.push(resource(PART_SPLIT_PLAN_URI, "Read: split draft plan, per-part statistics and revisions"));
+        out.push(resource(RECOGNITION_URI, "Reviewed mesh identities and generated face and hair targets"));
     }
     if snapshot["documentFormat"] == "live2d.cmo3" {
         out.push(resource(PHYSICS_SOURCE_URI, "Read: full-precision CMO3 physics settings"));

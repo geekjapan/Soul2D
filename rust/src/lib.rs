@@ -104,6 +104,7 @@ mod physics_runtime;
 mod scene_deform;
 mod psd_depth;
 mod random_pose;
+mod recognition;
 mod render;
 mod gltf_export;
 mod gltf_mesh;
@@ -1205,6 +1206,9 @@ impl Session {
             "deformer.bezier_warp" => self.op_deformer_bezier(request, true),
             "deformer.generate_face_turn" => self.op_deformer_generate_face_turn(request),
             "deformer.generate_sway" => self.op_deformer_generate_sway(request),
+            "deformer.recognize" => self.op_deformer_recognize(request),
+            "deformer.accept_recognition" => self.op_deformer_accept_recognition(request),
+            "deformer.recognition.read" => self.recognition_result(),
             "deformer.generate_humanoid" => self.op_deformer_generate_humanoid(request),
             "depth.list" => self.op_depth_list(request),
             "depth.set" => self.op_depth_set(request),

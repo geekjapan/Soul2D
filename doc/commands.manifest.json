@@ -10453,6 +10453,89 @@
       ]
     },
     {
+      "description": "Generate fitted humanoid grids from human-reviewed assignments [{node, name}] using choices from deformer_recognize. Omit unwanted meshes and correct mistakes before applying. Optional rename updates the part names. Optional controls creates Face::Turn X and Hair::Sway for the available targets in the same undo step. Read the result at resource://soul2d/illustration/roles. The editor's ACP client must leave acceptance to the person reviewing the proposal.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_accept_recognition",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "assignments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "node": {
+                  "maximum": 4294967294,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "node",
+                "name"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "controls": {
+            "type": "boolean"
+          },
+          "divisions": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "margin": {
+            "type": "number"
+          },
+          "parent": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          },
+          "rename": {
+            "type": "boolean"
+          },
+          "reviewed": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "expectedRevision",
+          "reviewed",
+          "assignments"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Apply one GridDeformer to its children and delete it: its keyed deform offsets are added to each direct child's deform binding on the same parameter, key by key, and the children take its place in the tree with their world transforms kept, so every pose looks the same. Refused for a dynamic or rig-driven grid, a grid with a binding other than deform, a child that is not a Part, Mask, MeshGroup, GridDeformer or PathDeformer, a child that passes the grid on to its own children, a child with a transform binding, and a child that interpolates a shared parameter differently. One undo step.",
       "effect": "document-edit",
       "headless_ok": true,
@@ -10879,7 +10962,7 @@
       ]
     },
     {
-      "description": "Generate the humanoid GridDeformer tree (Cubism's automatic deformer generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that role. Roles and nesting: Body > Arm L, Arm R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the larger extent, default 0.05, at least 1 unit) with divisions cells per axis (default 4). A role with no mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], notGenerated}. Running it again is refused while the 'Warp <role>' names exist. One undo step.",
+      "description": "Generate the humanoid GridDeformer tree (Cubism's automatic deformer generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that role. Roles and nesting: Body > Arm L, Arm R, Leg L, Leg R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the larger extent, default 0.05, at least 1 unit) with divisions cells per axis (default 4). A role with no mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], notGenerated}. Running it again is refused while the 'Warp <role>' names exist. One undo step.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "deformer_generate_humanoid",
@@ -10986,6 +11069,72 @@
         "required": [
           "nodes",
           "parameter"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Read reviewed mesh identities, fitted grids and face and sway target UUIDs. This reads the saved INX model even when the provider is off.",
+      "effect": "-",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_recognition_read",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Propose editable mesh identities, warp roles and bones from names and neutral geometry. Requires host consent for local-v1. Choose layout bust or full. Pass useNames=false to consider only rest geometry. Default selection is all Parts. Inspect bounds and correct uncertain names against the rendered image. This call never edits the model.",
+      "effect": "-",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_recognize",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "layout": {
+            "enum": [
+              "bust",
+              "full"
+            ]
+          },
+          "nodes": {
+            "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
+            "items": {
+              "maximum": 4294967294,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          },
+          "useNames": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "layout"
         ],
         "type": "object"
       },
