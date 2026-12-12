@@ -253,6 +253,49 @@ The two receipts had no budget failures. Recalculation from individual runs
 confirmed all minima, medians and maxima, and all 166 recorded source hashes
 matched the measured tree. No vendor editor or third-party model was used.
 
+### Repeat after the preview changes
+
+On the same host and date we repeated both checks at
+`eb94252a0907e7015a4ff1cd96f66ef66df48010`. The desktop command was unchanged.
+For the batch we added `--features gui` to the release test build and used
+`--message-format=json`. The batch started at load averages 12.47, 13.42 and
+18.49. The desktop check started at 10.01, 13.81 and 19.57. The host load and
+the enabled features differed between runs. Times do not isolate the effect
+of a code change.
+
+All 35 batch runs passed. Each cell gives the median and range across five runs.
+
+| Workload | Elapsed seconds | Peak resident MiB |
+| --- | --- | --- |
+| 2,000 additional meshes, 1,000 parameters, 100×100 warp | 3.590 [2.544, 5.291] | 385.559 [385.383, 385.734] |
+| 1,000 textures and meshes, 500 warps and 500 rotations | 4.160 [3.635, 6.732] | 503.145 [502.895, 503.320] |
+| 20,000-key CAN3 curve | 9.461 [7.034, 11.670] | 909.418 [901.891, 909.848] |
+| Four 2048×2048 textures | 0.709 [0.571, 0.859] | 92.484 [92.352, 92.594] |
+| 1,027 keyed parameters, 5,337 forms | 13.361 [8.480, 14.553] | 600.633 [600.445, 600.992] |
+| Texture refusal and recovery | 0.103 [0.081, 0.164] | 76.730 [76.637, 77.051] |
+| Seven source and two render refusals with an unsaved edit | 2.342 [1.796, 3.250] | 268.781 [268.473, 269.121] |
+
+All ten fresh editors passed the desktop budgets. Peak RSS in MiB was 220.867
+[219.508, 222.176] for editing and 408.297 [407.891, 408.410] for playback.
+The median playback peak rose by 64.309 MiB. The native preview now retains up
+to 64 MiB of decoded textures and mip levels between frames. This workload
+includes four 2048×2048 RGBA textures. The process measurement includes other
+allocations as well.
+
+| Edit operation | Median / max seconds | Playback operation | Median / max seconds |
+| --- | --- | --- | --- |
+| Open | 0.386 / 1.113 | Open | 0.363 / 0.458 |
+| Pan | 0.128 / 0.393 | Attach and seek | 1.051 / 1.533 |
+| Opacity | 0.225 / 0.289 | Last frame | 0.099 / 0.134 |
+| Refuse stale edit | 0.091 / 0.318 | Intermediate frame | 0.085 / 0.139 |
+| Undo | 0.258 / 0.601 | Refuse invalid attachment | 0.076 / 0.104 |
+| | | First frame | 0.095 / 0.099 |
+
+Independent readback checked the 35 test logs, 55 screen capture hashes,
+editor exits, both build receipts and their source hashes (eight batch,
+177 desktop). The times and memory figures above agree with the individual
+samples. The host still differs from the reference runner.
+
 ## Linked animation conversion
 
 Run `python3 -I tools/measure-linked-conversion.py` after building the core. The harness

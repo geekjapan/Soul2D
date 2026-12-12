@@ -188,9 +188,12 @@ Nearest, Linear and Cubic choices. No extrapolated vendor cache is written.
 ### 9. Measure workloads and refuse oversized input
 
 [The capacity measurements](authoring-capacity.md#standalone-linux-measurements-on-2026-12-12)
-cover 35 fresh release processes and ten desktop runs on the specified Linux host. A
-20,000-key animation peaked at 909.113 MiB across five batch runs. The refusal probes
-kept unsaved work available for recovery. A [separate conversion check](authoring-capacity.md#linked-animation-conversion)
+cover two rounds of 35 fresh release processes and ten desktop runs on the specified
+Linux host. A 20,000-key animation peaked at 909.113 MiB in the first round and
+909.848 MiB in the [repeat after the preview changes](authoring-capacity.md#repeat-after-the-preview-changes).
+Peak desktop playback memory increased. All measured operations met their time and
+memory budgets. Refusal kept unsaved work available for recovery. A
+[separate conversion check](authoring-capacity.md#linked-animation-conversion)
 compared every reopened key up to 20,000 and exercised the 200,000-key limit.
 These are measurements of the listed synthetic inputs. Mixed projects can reach other
 limits sooner.
