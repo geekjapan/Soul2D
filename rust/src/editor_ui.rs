@@ -8800,13 +8800,6 @@ impl eframe::App for EditorApp {
                 if ui.button(tr("New")).clicked() {
                     self.command(json!({"op":"new"}));
                 }
-                if ui.add_enabled(self.controller.snapshot()["modified"] != true, egui::Button::new(tr("Create linked animation")))
-                    .on_hover_text(tr("Start a separate linked animation. Use Create animation to add a clip to this INX model."))
-                    .clicked()
-                {
-                    self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
-                        "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
-                }
                 ui.separator();
                 if ui
                     .add_enabled(can_undo, egui::Button::new(tr("Undo")))
@@ -8819,6 +8812,14 @@ impl eframe::App for EditorApp {
                     .clicked()
                 {
                     self.command(json!({"op":"redo"}));
+                }
+                ui.separator();
+                if ui.add_enabled(self.controller.snapshot()["modified"] != true, egui::Button::new(tr("Create linked animation")))
+                    .on_hover_text(tr("Start a separate linked animation. Use Create animation to add a clip to this INX model."))
+                    .clicked()
+                {
+                    self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
+                        "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
                 }
             });
         });
