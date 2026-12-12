@@ -128,10 +128,12 @@ def encode_minimal_psd(width, height, layers):
 
     info = bytearray(be16(len(layers)))
     pixels = bytearray()
-    for name, rgba in layers:
-        info += be32(0) + be32(0) + be32(height) + be32(width)
+    for name, rgba, *bounds in layers:
+        left, top, w, h = bounds[0] if bounds else (0, 0, width, height)
+        assert len(bounds) <= 1 and len(rgba) == w * h * 4
+        info += be32(top) + be32(left) + be32(top + h) + be32(left + w)
         info += be16(4)
-        channel_len = be32(2 + width * height)
+        channel_len = be32(2 + w * h)
         for channel_id in (0, 1, 2, 0xFFFF):
             info += be16(channel_id) + channel_len
         info += b'8BIMnorm' + bytes([255, 0, 0, 0])
@@ -139,7 +141,7 @@ def encode_minimal_psd(width, height, layers):
         pascal = bytes([len(raw_name)]) + raw_name
         pascal += bytes((-len(pascal)) % 4)
         info += be32(8 + len(pascal)) + be32(0) + be32(0) + pascal
-        count = width * height
+        count = w * h
         for channel in range(4):
             pixels += b'\x00\x00'
             pixels += bytes(rgba[index * 4 + channel] for index in range(count))

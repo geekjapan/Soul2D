@@ -30,6 +30,8 @@ The goal is to build, rig, pose, animate and save an editable model in Soul2D
 without Cubism Pro. Use an INX project for this workflow.
 [Model compatibility](doc/acceptance-scope.md) concerns how the model looks
 and moves. Cubism project file interchange is outside that goal.
+Try the [standalone modeling tutorial](user-doc/tutorial/en/03-standalone-model.md)
+to turn a layered PSD into an editable puppet and a looping GIF.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 

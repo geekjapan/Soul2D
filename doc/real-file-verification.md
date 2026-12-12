@@ -386,12 +386,15 @@ Findings:
   is one the engine has is not listed again. The editor's status line adds `, N blend modes not applied`.
   `tools/verify-real-files.py` compares the Krita value with the layer tree. Not covered: Cubism also maps alpha blend
   modes to Over (issue 193, not implemented here) and warns on a PSD export (there is no PSD export).
-- **Odd canvas sizes shift detail by up to half a pixel** (not fixed; intended). The part quad uses integer half
-  extents, as D does (`quad_half`), so a layer of odd height is drawn one pixel short. In E39 the picture is the
+- **Results before full-size layer quads.** The historical import used integer half
+  extents, so it drew a layer of odd height one pixel short. In E39 the picture is the
   top one of two opaque 1100x765 layers; this tool's own composite of the two layers reproduces `mergedimage.png`
   exactly (mean difference 0.0) and both stored textures match byte for byte. The render still differs by 1.44 at 1:1 and 2.56 at half size. The difference is
   smallest in the middle rows (0.2) and grows to 3.8 in the last eighth of the rows, while the columns are flat. That
   fits the one-pixel quad, but it is an inference, not a measurement of the quad. The flat E39P00 gives 0.00.
+  New imports and newly added Parts now use half-pixel centres and extents. Texture replacement still retains the
+  artist's existing mesh. The synthetic `model_import` test checks a 1×3 strip and a 1×1 corner pixel after INX
+  storage. This test does not remeasure E39.
 
 ## What is not verified
 

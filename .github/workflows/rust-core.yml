@@ -111,6 +111,13 @@ jobs:
           git diff --exit-code -- doc/commands.manifest.json
       - name: Verify core FFI, CLI and MCP behavior
         run: python tools/verify-rust-core.py
+      - name: Build a self-contained puppet and replay it without the layered source
+        env:
+          INOCHI_CONFIG_PATH: ${{ runner.temp }}/model-workflow-config
+        run: |
+          python -I tools/verify-model-workflow.py \
+            --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
+            --njc ./out/rust/debug/njc${{ matrix.exe }}
       - name: Verify MCP stdio initialization
         run: python tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core${{ matrix.exe }} --mcp
       - name: Verify scripted HTTP MCP editing and persistence

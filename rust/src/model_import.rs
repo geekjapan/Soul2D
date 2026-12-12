@@ -33,8 +33,7 @@ pub struct ImportOptions {
     pub group_node_type: String,
     /// UUID of the root; every created node takes the next number.
     pub first_id: u32,
-    /// Part quads cover every texel of their layer. D halves the size with integer division, so a layer of odd
-    /// width or height is drawn one pixel short; the part split needs the flattened picture exact.
+    /// Cover every texel of a layer. Set false to reproduce the integer half extents of the D importer.
     pub exact_quads: bool,
 }
 
@@ -44,7 +43,7 @@ impl Default for ImportOptions {
             keep_structure: true,
             group_node_type: "DynamicComposite".into(),
             first_id: 1,
-            exact_quads: false,
+            exact_quads: true,
         }
     }
 }
@@ -1165,7 +1164,7 @@ fn merge_source(
             target,
             matched_by,
             texture: extracted.texture,
-            world: layer_world(doc, layer, false),
+            world: layer_world(doc, layer, true),
         });
     }
     let targeted: HashSet<u32> = layers.iter().filter_map(|layer| layer.target).collect();
@@ -1410,7 +1409,7 @@ pub fn apply_merge(
                     id,
                     name: &layer.name,
                     path: &layer.path,
-                    half: quad_half(layer.width, layer.height, false),
+                    half: quad_half(layer.width, layer.height, true),
                     slot: slots.len() - 1,
                     enabled: true,
                     zsort: 0.0,
@@ -1618,7 +1617,7 @@ fn image_part(id: u32, name: &str, image: &ImageFile, slot: usize, zsort: f32) -
         id,
         name,
         path: "",
-        half: quad_half(image.width, image.height, false),
+        half: quad_half(image.width, image.height, true),
         slot,
         enabled: true,
         zsort,

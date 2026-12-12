@@ -102,9 +102,8 @@ Masks are derived on every `split.part.set`, `split.plan` and `split.overlay`, s
 
 `split.open {path}` takes a `.psd` (matched on the extension, case-insensitively). The draft works on the flattened
 document, built the cheapest correct way the crate offers: the layers go through the PSD importer and the CPU
-renderer draws the result at the document size. One thing differs from `import.psd`: each layer's quad covers
-every texel. A layer import halves the size with integer division, as D does, so a layer of odd width or height is
-drawn one pixel short there; the split source keeps the last row and column
+renderer draws the result at the document size. Both `import.psd` and the split source keep the last row and
+column of odd-sized layers by using half-pixel centres and extents
 (`an_odd_sized_psd_keeps_its_last_row_and_column`).
 That is the compositing path of the editor itself, so groups, layer opacity, clipping, hidden layers and the blend
 modes the importer maps (Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight,

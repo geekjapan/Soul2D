@@ -1,0 +1,67 @@
+English | [日本語](../ja/03-standalone-model.md)
+
+# Make and animate a model in Soul2D
+
+Start with a layered PSD and save your work as an INX project. The example
+below creates an original eight-Part character, turns the face, moves the
+hair and exports a looping GIF. It uses the local editor engine, with no
+Cubism installation, network service or image upload.
+
+## Try the finished project
+
+From the repository root, build the editor and run the example with a new
+output directory.
+
+```sh
+./tools/build-rust-core.sh --locked --features gui
+python3 tools/verify-model-workflow.py --output out/model-demo
+./out/rust/debug/soul2d-editor
+```
+
+Choose **File > Open** and select `out/model-demo/model.inx`. Open the
+**Turn** animation. Frame 0 turns the face one way, frame 6 passes through
+the neutral pose, frame 12 turns it the other way and frame 24 returns to
+the start. Compare the playback with `turn.gif` in the same directory.
+The example moves the source to `detached.psd` before reopening the INX
+in another process. You can move the INX on its own.
+
+## Start from your own layers
+
+1. Separate the artwork into Parts that can move independently. Give
+   left and right eyes distinct names. Keep a copy of the original PSD.
+2. Use **File > Import > Import PSD...**. Check the layer order and
+   transparency. A one-pixel-wide feature should still be visible.
+   See [Model structuring](01-model-structuring.md).
+3. Add mesh vertices where the artwork should bend. Put a grid deformer
+   above the face and another above the front hair. Add the standard
+   parameters from the root node's Inspector. Check their ranges in
+   [Parameter definition](02-parameter-definition.md).
+4. Set the left, center and right poses on the face deformer. Set the
+   two extremes and the resting pose for the hair. Scrub each control
+   independently and check the combined pose.
+5. Save under a new `.inx` name. Reopen it, adjust a key and try Undo
+   before animating the parameters. Add a Camera that includes the hair
+   at both extremes before exporting.
+
+## Repeat the example through MCP
+
+The [example script](../../../tools/verify-model-workflow.py) starts a
+private HTTP host and uses the shipped `njc` client. Its values refer to
+this fixture. Use the returned IDs and your own model's bounds.
+
+| Step | Tools and checks |
+|---|---|
+| Import | `import_psd` with `keepStructure` enabled. Compare the rest render with the layers. |
+| Rig | `automesh_generate` on the face, torso and front hair. Pass a reviewed map of role names to Part IDs to `deformer_generate_humanoid`. Check the children of each generated grid and the list of missing roles. |
+| Key | `parameter_create_standard`, then `deformer_generate_face_turn` on the face grid with `ParamAngleX` and `deformer_generate_sway` on the front hair grid with `ParamHairFront`. The example replaces keys only on new grids. |
+| Animate | `animation_create`, `animation_set` and `animation_key_set` create 25 frames at 24 fps. Face values are −30, 30, −30 and hair values are 1, −1, 1 at frames 0, 12 and 24. |
+| Deliver | `node_create` adds a Camera. `node_property_set` sets its viewport. After `save`, `open` and `animation_seek`, compare `render` at four frames and write `export_gif`. |
+
+## Start from an existing runtime model
+
+Use **File > Import > Import Live2D model...** and select a
+`.model3.json` that you have permission to edit. Its `.moc3` and PNGs
+must be available below the same directory. Inspect the pose extremes,
+then save a new INX. Deformation is sampled into editable keys. The
+original controller hierarchy, physics and external motions are outside
+this import. See the [conversion report](../../../doc/format-conversion-map.md).
