@@ -92,7 +92,7 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | [depth-map-draw](families/depth-map-draw.md) | depth values, depth operations, DepthDraw layers, PSD depth import | 40 | run (PSD import and several DepthDraw tools not) |
 | [depth-bones-rig](families/depth-bones-rig.md) | DepthRigRoot, bones, sources, posing, MMD, glTF rig and mesh import | 47 | run for create, skeleton, bones, sources, influence rule, drag; rest manifest only |
 | [physics](families/physics.md) | SimplePhysics (INX) | 18 | run for `physics_set`, `physics_step`, `physics_reset`; two `Inspector_Apply_SimplePhysics*` names run, the rest inferred |
-| [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, model templates | 18 | run for images and INP; PSD and Krita manifest only |
+| [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, runtime models, model templates | 19 | run for images and INP; see the map for other formats |
 | [split](families/split.md) | `split_*` (pointer to the split-illustration skill) | 10 | run |
 | [atlas-export](families/atlas-export.md) | atlas planning, INP/image/frame/GIF/video/glTF export, codec probe, command preview, collect | 19 | run except video; shared reads have focused tests |
 | [textures](families/textures.md) | `texture_get`, `texture_set`, `texture_export`, `texture_replace`, texture clean-up, `image_process` | 9 | run except premultiply, `texture_set`, `texture_export` and `texture_replace` |

@@ -53,6 +53,30 @@ Report unsupported content explicitly. Refuse an unsafe conversion before
 publishing an output or changing the active document or history. Retain
 save conflict checks and protect the original files.
 
+## Runtime model to editable INX
+
+Choose **File > Import > Import Live2D model...** or call
+`import_model3 {path}` with the path of a `.model3.json`. The manifest,
+the referenced `.moc3` and the PNGs are sufficient. Keep the referenced
+files in the manifest's directory or subdirectories. The reader checks
+resolved paths, supported versions and the [attachment limits](moc3-layout.md#attachment-refusal-checks)
+before the session is replaced. An import has no project path. Save the
+result under a new `.inx` name.
+
+The project embeds the textures and editable Parts. One-dimensional keys
+sample the same scene evaluator used for runtime preview, with the other
+parameters at their defaults. The sampling includes stored blend-shape
+keys. The artist can change the resulting vertices, opacity and drawing
+order or animate the imported parameters. Combined poses can differ from
+the original, especially where several deformers act on the same mesh.
+
+Inspect `imported.runtime.baked`, `warnings` and `notConverted` in the
+tool response. `notConverted.runtimeReferences` names additional reference
+categories such as Physics or Motions. The importer reads only Moc and
+Textures. Use the [runtime preview](live2d-authoring.md) to check the
+source rig independently. The imported model can be edited without any
+source files or vendor software.
+
 ## CMO3 → INX, lossy mode
 
 Approved by the owner on 2026-10-20 (the standing instruction to follow the

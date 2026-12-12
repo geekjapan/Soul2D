@@ -277,21 +277,14 @@ pub enum NodeAction<'a> {
 
 /// Check draft and unsaved-document gates for new, open, recovery, import, save and INP export operations.
 pub fn file_op_gate(dirty_draft: bool, modified: bool, request: &Value) -> Result<(), String> {
-    match request.get("op").and_then(Value::as_str) {
-        Some("new") | Some("open") | Some("import.psd") | Some("import.kra") | Some("import.inp")
-        | Some("import.folder") | Some("editor.recovery.restore") | Some("save") | Some("export.inp") => {}
-        _ => return Ok(()),
+    let replaces = replaces_document(request) || request["op"] == "editor.recovery.restore";
+    if !replaces && !matches!(request["op"].as_str(), Some("save" | "export.inp")) {
+        return Ok(());
     }
     if dirty_draft {
         return Err(FILE_OP_BLOCKED_MESSAGE.to_owned());
     }
-    if modified
-        && matches!(
-            request.get("op").and_then(Value::as_str),
-            Some("new") | Some("open") | Some("import.psd") | Some("import.kra") | Some("import.inp") | Some("import.folder")
-                | Some("editor.recovery.restore")
-        )
-    {
+    if modified && replaces {
         return Err(UNSAVED_REPLACEMENT_MESSAGE.to_owned());
     }
     Ok(())
@@ -473,7 +466,7 @@ fn has_assigned_physics(node: &Value) -> bool {
 pub fn replaces_document(request: &Value) -> bool {
     matches!(
         request.get("op").and_then(Value::as_str),
-        Some("new" | "open" | "import.psd" | "import.kra" | "import.inp" | "import.folder")
+        Some("new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder")
     )
 }
 

@@ -341,6 +341,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "File > Import > Import KRA...",
         "Tools panel",
     ]),
+    ("import_model3", &[
+        "File > Import > Import Live2D model...",
+    ]),
     ("import_psd", &[
         "File > Import > Import PSD...",
         "Help > Welcome",

@@ -424,6 +424,7 @@ pub const SESSION_STATE: &[&str] = &[
     "import_folder",
     "import_inp",
     "import_kra",
+    "import_model3",
     "import_psd",
     "live2d_animation_advance",
     "live2d_animation_attach",

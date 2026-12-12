@@ -631,6 +631,26 @@ msgstr ""
 msgid "Import KRA..."
 msgstr ""
 
+#: rust/src/editor_windows.rs
+msgid "Import Live2D model"
+msgstr ""
+
+#: rust/src/editor_windows.rs
+msgid "Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."
+msgstr ""
+
+#: rust/src/editor_windows.rs
+msgid "Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Warnings"
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Save the editable model as a new INX project."
+msgstr ""
+
 #: rust/src/editor_windows.rs:1989 rust/src/editor_windows.rs:1990 rust/src/editor_windows.rs:1991 rust/src/editor_windows.rs:1999 rust/src/editor_windows.rs:2985
 msgid "Export"
 msgstr ""

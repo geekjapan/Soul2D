@@ -3516,7 +3516,7 @@
       ]
     },
     {
-      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "Live2DCommand_FormSetOpacity",
@@ -3555,7 +3555,7 @@
       ]
     },
     {
-      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "Live2DCommand_FormSetVertex",
@@ -14294,6 +14294,31 @@
             ],
             "type": "string"
           },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. Meshes, textures and sampled single-parameter keys are embedded. Deformers and Glue are baked. Combined poses may differ. Inspect imported.runtime for losses, warnings and omitted references. Save to a new .inx path. No authoring project or vendor software is required.",
+      "effect": "import",
+      "guiEntry": [
+        "File > Import > Import Live2D model..."
+      ],
+      "headless_ok": true,
+      "id": "import_model3",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
           "path": {
             "type": "string"
           }

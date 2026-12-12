@@ -823,7 +823,12 @@ impl HostApproval {
                     if plan.replaced { ui.label("An existing entry will be replaced."); }
                 },
                 ApprovalTarget::NewDocument => { ui.label("Target: New document (replaces the current document)"); },
-                ApprovalTarget::SourceFile(path) => { ui.label(format!("Input file: {}", path.display())); },
+                ApprovalTarget::SourceFile(path) => {
+                    ui.label(format!("Input file: {}", path.display()));
+                    if request.call["op"] == "import.model3" {
+                        ui.label("Also reads the referenced .moc3 and PNG files within this folder and its subfolders.");
+                    }
+                },
                 ApprovalTarget::SourceDirectory(path) => { ui.label(format!("Input folder: {}", path.display())); },
                 ApprovalTarget::Recovery(path) => {
                     ui.label(format!("Recovery snapshot: {}", request.call["id"].as_str().unwrap_or_default()));
@@ -4075,7 +4080,7 @@ mod tests {
 
     #[test]
     fn parked_document_file_calls_expire_without_executing() {
-        for (tool, event) in ["save", "render", "new", "open", "import.psd", "import.kra", "import.inp", "import.folder", "editor.recovery.restore",
+        for (tool, event) in ["save", "render", "new", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
             "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export", "texture.export"]
             .into_iter().flat_map(|tool|

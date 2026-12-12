@@ -4809,6 +4809,26 @@ msgstr "PSDファイルをインポート..."
 msgid "Import KRA..."
 msgstr "KRAファイルをインポート..."
 
+#: rust/src/editor_windows.rs
+msgid "Import Live2D model"
+msgstr "Live2Dモデルをインポート"
+
+#: rust/src/editor_windows.rs
+msgid "Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."
+msgstr "編集用のINXプロジェクトを作るには .model3.json を選択します。モデルとPNGは同じフォルダかその下に置いてください。"
+
+#: rust/src/editor_windows.rs
+msgid "Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."
+msgstr "デフォーマの効果をパラメータのキーに記録します。複数のキーを組み合わせたポーズは変わる場合があります。物理演算とモーションのファイルは読み込みません。"
+
+#: rust/src/editor_ui.rs
+msgid "Warnings"
+msgstr "警告"
+
+#: rust/src/editor_ui.rs
+msgid "Save the editable model as a new INX project."
+msgstr "編集用モデルを新しいINXプロジェクトとして保存してください。"
+
 #: source/soul2d/windows/welcome.d:255
 msgid "Recent Projects"
 msgstr "最近開いたプロジェクト..."

@@ -62,6 +62,7 @@ every GUI action is covered.
 | Soul2D recovery Keep for later | Recovery offer > Keep for later | `editor_recovery_keep {}` | Editor state `windows.recoveryOffer {pending,drawEligible}` | Shared transient offer dismissal; no file, document, draft or settings change; files offered again at next startup |
 | Soul2D PSD import | File > Import > Import PSD... | `import_psd {path}` | Snapshot and import report | ACP import approval replaces document; input contents read after consent |
 | Soul2D KRA import | File > Import > Import KRA... | `import_kra {path}` | Snapshot and import report | ACP import approval; shared dirty/unsaved/document-dialog gates |
+| Soul2D runtime model import | File > Import > Import Live2D model... | `import_model3 {path}` | Editable INX snapshot and `imported.runtime` | ACP confirms the manifest and local model and texture reads. Unsaved work and drafts block replacement. |
 | Soul2D INP import | File > Import > Import soul2d_live puppet... | `import_inp {path}` or `FileCommand_ImportINP` | Snapshot and untitled editor document | ACP import approval; exact normalized call and input path |
 | Soul2D image folder import | File > Import > Import Image Folder... | `import_folder {path}` or `FileCommand_ImportImageFolder` | Snapshot and import report | ACP import approval names resolved input folder; contents read at execution |
 | Soul2D Save / Save As | File > Save / Save As | `save {path}` or `FileCommand_SaveFile {file}` | Saved document reopened through `open`; snapshot/history | ACP approval binds exact call, resolved output and document revision/draft state |
@@ -1846,6 +1847,7 @@ Table routing counts on 2026-11-08: 66 rows, with 53 marked `covered`, one bound
 | File > Save As... | MenuAction::Command(FileCommand.ShowSaveFileAsDialog), host file dialog | save | covered (save); `path` |
 | File > Import > Import PSD... | MenuAction::ImportPsd, host file dialog | import_psd | covered (import_psd) |
 | File > Import > Import KRA... | MenuAction::Prompt(ImportKra), host file dialog | import_kra | covered (import_kra) |
+| File > Import > Import Live2D model... | MenuAction::Prompt(ImportModel3), host file dialog | import_model3 | covered (import_model3) |
 | File > Import > Import soul2d_live puppet | MenuAction::Prompt(ImportInp), host file dialog | import_inp | covered (import_inp) |
 | File > Import > Import Image Folder | MenuAction::Prompt(ImportFolder), host file dialog | import_folder | covered (import_folder) |
 | File > Import > Import Depth Map... | MenuAction::PsdDepth, PSD Depth Map window | depth_import_psd_plan, depth_import_psd | covered (depth_import_psd); the window's fields are the call's arguments |

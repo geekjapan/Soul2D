@@ -2104,6 +2104,7 @@ pub(crate) enum PromptKind {
     SaveAs,
     ImportPsd,
     ImportKra,
+    ImportModel3,
     ImportInp,
     ImportFolder,
     Export(ExportKind),
@@ -2147,6 +2148,7 @@ impl PathPrompt {
             PromptKind::SaveAs => (env.t("Save As..."), env.t("Save")),
             PromptKind::ImportPsd => ("Import PSD".to_owned(), env.t("Import")),
             PromptKind::ImportKra => (env.t("Import KRA...").trim_end_matches('.').to_owned(), env.t("Import")),
+            PromptKind::ImportModel3 => (env.t("Import Live2D model"), env.t("Import")),
             PromptKind::Export(ExportKind::Image) => (env.t("Export Image...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::Export(ExportKind::Frames) => (env.t("Export Frames"), env.t("Export")),
             PromptKind::Export(ExportKind::Inp) => (env.t("Export soul2d_live puppet"), env.t("Export")),
@@ -2167,6 +2169,10 @@ impl PathPrompt {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                if self.kind == PromptKind::ImportModel3 {
+                    ui.label(env.t("Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."));
+                    ui.label(env.t("Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."));
+                }
                 let caption = ui.label(match self.kind {
                     PromptKind::Workspace => "Name",
                     PromptKind::TextureExport | PromptKind::TextureReplace => "Directory",
@@ -2192,6 +2198,7 @@ impl PathPrompt {
                             PromptKind::SaveAs => Request::SaveAs(path.clone()),
                             PromptKind::ImportPsd => Request::Core(import_request(env.store, "import.psd", &path)),
                             PromptKind::ImportKra => Request::Core(import_request(env.store, "import.kra", &path)),
+                            PromptKind::ImportModel3 => Request::Core(json!({"op": "import.model3", "path": path})),
                             PromptKind::Export(kind) => Request::Export(kind, path.clone()),
                             PromptKind::ImportInp => Request::Core(json!({"op": "import.inp", "path": path})),
                             PromptKind::ImportFolder => Request::Core(json!({"op": "import.folder", "path": path})),
@@ -2245,6 +2252,7 @@ pub(crate) fn browse(kind: PromptKind, typed: &str) -> Option<String> {
             .add_filter("Live2D animation", &["can3"]).save_file(),
         PromptKind::ImportPsd => dialog.add_filter("Photoshop document", &["psd"]).pick_file(),
         PromptKind::ImportKra => dialog.add_filter("Krita document", &["kra"]).pick_file(),
+        PromptKind::ImportModel3 => dialog.add_filter("Live2D model (.model3.json)", &["json"]).pick_file(),
         PromptKind::ImportInp => dialog.add_filter("soul2d_live puppet", &["inp"]).pick_file(),
         PromptKind::MergeInp => dialog.add_filter("Soul2D project", &["inx", "inp"]).pick_file(),
         PromptKind::Export(ExportKind::Inp) => dialog.add_filter("soul2d_live puppet", &["inp"]).save_file(),
@@ -4017,6 +4025,7 @@ impl Windows {
                             action = Some(MenuAction::Prompt(PromptKind::ImportKra));
                         }
                         for (kind, label) in [
+                            (PromptKind::ImportModel3, "Import Live2D model"),
                             (PromptKind::ImportInp, "Import soul2d_live puppet"),
                             (PromptKind::ImportFolder, "Import Image Folder"),
                         ] {
@@ -5229,6 +5238,7 @@ mod frame_tests {
             (PromptKind::ImportKra, "Import", json!({"op": "import.kra", "path": "/p/a|b.inp",
                 "keepStructure": true, "layerGroupNodeType": "Node"})),
             (PromptKind::ImportInp, "Import", json!({"op": "import.inp", "path": "/p/a|b.inp"})),
+            (PromptKind::ImportModel3, "Import", json!({"op": "import.model3", "path": "/p/a|b.inp"})),
             (PromptKind::ImportFolder, "Import", json!({"op": "import.folder", "path": "/p/a|b.inp"})),
             (PromptKind::MergeInp, "Merge", json!({"op": "merge.inp", "path": "/p/a|b.inp"})),
             (PromptKind::MergeImages, "Merge", json!({"op": "merge.images", "paths": "/p/a|b.inp", "parent": 7})),
@@ -5273,6 +5283,7 @@ mod frame_tests {
         rig.store.set("hasDoneQuickSetup", true).unwrap();
         for (path, kind) in [
             (["File", "Import", "Import KRA..."], Some(PromptKind::ImportKra)),
+            (["File", "Import", "Import Live2D model..."], Some(PromptKind::ImportModel3)),
             (["File", "Export", "Export Image..."], Some(PromptKind::Export(ExportKind::Image))),
             (["File", "Export", "Export Frames..."], Some(PromptKind::Export(ExportKind::Frames))),
             (["File", "Export", "Export soul2d_live puppet..."], Some(PromptKind::Export(ExportKind::Inp))),

@@ -828,7 +828,8 @@ impl Session {
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
             && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.inp" | "import.folder" | "snapshot" | "parameters" | "save" | "undo" | "redo"
+            "new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
@@ -872,7 +873,8 @@ impl Session {
             return error("operation is not supported for the active CAN3 animation document");
         }
         if self.document.is_native() && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.inp" | "import.folder" | "snapshot" | "parameters" | "save" | "undo" | "redo"
+            "new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
@@ -926,6 +928,9 @@ impl Session {
             "merge.psd.plan" => self.op_merge_plan(request, LayerFile::Psd),
             "merge.psd.apply" => self.op_merge_apply(request, LayerFile::Psd),
             "import.kra" => self.op_import_model(request, LayerFile::Kra),
+            "import.model3" => required_string(request, "path")
+                .and_then(moc3::import_model)
+                .and_then(|model| self.replace_import(model, None)),
             "merge.kra.plan" => self.op_merge_plan(request, LayerFile::Kra),
             "merge.kra.apply" => self.op_merge_apply(request, LayerFile::Kra),
             "export.inp" => self.op_export_inp(request),
@@ -3722,17 +3727,22 @@ impl Session {
     /// `incImport!KRA`. Replaces the session exactly like `new` does (the editor refuses it while the
     /// current document has unsaved changes).
     fn op_import_model(&mut self, request: &Value, format: LayerFile) -> Result<Value, String> {
-        let bytes = read_bounded_file(required_string(request, "path")?, format.max_bytes(), format.label())?;
+        let path = required_string(request, "path")?;
+        let bytes = read_bounded_file(path, format.max_bytes(), format.label())?;
         let options = model_import::ImportOptions::from_request(request, 1)?;
         let limits = psd::Limits::default();
         let imported = match format {
             LayerFile::Psd => model_import::import_psd(&bytes, &options, &limits),
             LayerFile::Kra => model_import::import_kra(&bytes, &options, &limits),
         }?;
+        self.replace_import(imported, (format == LayerFile::Psd).then_some(path))
+    }
+
+    fn replace_import(&mut self, imported: model_import::ImportedModel, psd: Option<&str>) -> Result<Value, String> {
         let mut document = Document::parse(&model_import::inx_bytes(&imported.model, &imported.textures)?)?;
         prepare_model(&mut document.model)?;
-        if format == LayerFile::Psd {
-            link_psd(&mut document.model, required_string(request, "path")?);
+        if let Some(path) = psd {
+            link_psd(&mut document.model, path);
         }
         let nodes = count_nodes(&document.model["nodes"]).saturating_sub(1);
         let revision = self.revision.saturating_add(1);

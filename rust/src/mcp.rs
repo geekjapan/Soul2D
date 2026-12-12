@@ -1612,6 +1612,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "merge_psd_plan" => "merge.psd.plan",
         "merge_psd_apply" => "merge.psd.apply",
         "import_kra" => "import.kra",
+        "import_model3" => "import.model3",
         "merge_kra_plan" => "merge.kra.plan",
         "merge_kra_apply" => "merge.kra.apply",
         "export_inp" => "export.inp",
@@ -2086,6 +2087,14 @@ fn tools() -> Vec<Value> {
                     "part": integer_schema(),
                 }, "required": ["layer", "action"]}})),
             ], &[]),
+        ),
+        tool(
+            "import_model3",
+            "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. \
+             Meshes, textures and sampled single-parameter keys are embedded. Deformers and Glue are baked. \
+             Combined poses may differ. Inspect imported.runtime for losses, warnings and omitted references. \
+             Save to a new .inx path. No authoring project or vendor software is required.",
+            closed_schema(&[("path", string_schema())], &["path"]),
         ),
         tool(
             "import_kra",

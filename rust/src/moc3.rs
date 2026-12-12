@@ -428,7 +428,7 @@ pub(crate) fn inspect(request: &Value) -> Result<Value, String> {
         .ok_or("the .model3.json has no FileReferences")?;
     let moc = references["Moc"].as_str().ok_or("the .model3.json names no Moc")?;
     let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let moc_path = sibling(folder, moc, "Moc")?;
+    let moc_path = package_file(folder, moc, ".moc3")?;
     let mut model = read(&crate::read_bounded_file(&moc_path.to_string_lossy(), MAX_MOC3_BYTES, ".moc3")?)?;
     let textures = references["Textures"].as_array().cloned().unwrap_or_default();
     if let Some(over) = model["drawables"].as_array().into_iter().flatten()
@@ -1405,6 +1405,19 @@ fn sibling(folder: &Path, reference: &str, what: &str) -> Result<std::path::Path
     Ok(folder.join(path))
 }
 
+fn package_file(folder: &Path, reference: &str, kind: &str) -> Result<std::path::PathBuf, String> {
+    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+    let file = sibling(folder, reference, kind)?.canonicalize()
+        .map_err(|error| format!("could not open {kind} file: {error}"))?;
+    if !file.starts_with(folder.canonicalize().map_err(|error| error.to_string())?) {
+        return Err(format!("the .model3.json {kind} reference must stay inside its folder"));
+    }
+    if !file.is_file() || file.to_str().is_none() {
+        return Err(format!("the .model3.json {kind} reference must name a regular file with a UTF-8 path"));
+    }
+    Ok(file)
+}
+
 fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget: u64, rgba_budget: u64) -> Result<Vec<(String, Vec<u8>)>, String> {
     if references.len() > MAX_RUNTIME_TEXTURES {
         return Err("too many runtime textures".into());
@@ -1414,7 +1427,7 @@ fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget:
     let mut textures = Vec::new();
     for texture in references {
         let name = texture.as_str().ok_or("a .model3.json texture reference is not a string")?;
-        let file = sibling(folder, name, "texture")?;
+        let file = package_file(folder, name, "texture")?;
         let data = crate::read_bounded_file(&file.to_string_lossy(), MAX_TEXTURE_BYTES.min(remaining), "texture")?;
         let [width, height] = png_size(&data)?;
         crate::model_import::check_picture_size(name, width, height)?;
@@ -1429,6 +1442,30 @@ fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget:
 /// The native scene of a `.model3.json`: its `.moc3` with every keyform and its textures. A `.moc3` alone names
 /// no textures and is refused.
 pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, Vec<String>), String> {
+    let (scene, warnings, _) = read_package(path, guids)?;
+    Ok((scene, warnings))
+}
+
+pub(crate) fn import_model(path: &str) -> Result<crate::model_import::ImportedModel, String> {
+    if !path.to_ascii_lowercase().ends_with(".model3.json") {
+        return Err("select the .model3.json that references the model and its textures".into());
+    }
+    let manifest = Path::new(path).canonicalize().map_err(|error| format!("could not open .model3.json: {error}"))?;
+    let path = manifest.to_str().ok_or("the model path is not UTF-8")?;
+    let (scene, warnings, omitted) = read_package(path, &RuntimeGuids::default())?;
+    let converted = crate::native_convert::to_inx(&scene)?;
+    crate::evaluation::evaluate(&converted.model, &Default::default())?;
+    let mut report = converted.report;
+    report["notConverted"]["runtimeReferences"] = json!(omitted);
+    report["warnings"].as_array_mut().ok_or("missing conversion warnings")?.extend(warnings.into_iter().map(Value::String));
+    Ok(crate::model_import::ImportedModel {
+        model: converted.model,
+        textures: converted.textures,
+        report: [("runtime".to_owned(), report)].into_iter().collect(),
+    })
+}
+
+fn read_package(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, Vec<String>, Vec<String>), String> {
     if path.to_ascii_lowercase().ends_with(".moc3") {
         return Err("attach the .model3.json: a .moc3 alone names no textures".into());
     }
@@ -1437,7 +1474,7 @@ pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, V
     let references = model3.get("FileReferences").filter(|value| value.is_object())
         .ok_or("the .model3.json has no FileReferences")?;
     let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let moc = sibling(folder, references["Moc"].as_str().ok_or("the .model3.json names no Moc")?, "Moc")?;
+    let moc = package_file(folder, references["Moc"].as_str().ok_or("the .model3.json names no Moc")?, ".moc3")?;
     let bytes = crate::read_bounded_file(&moc.to_string_lossy(), MAX_MOC3_BYTES, ".moc3")?;
     let textures = read_runtime_textures(folder, references["Textures"].as_array().map(Vec::as_slice).unwrap_or_default(),
         MAX_RUNTIME_TEXTURE_BYTES, MAX_RUNTIME_TEXTURE_RGBA_BYTES)?;
@@ -1447,7 +1484,9 @@ pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, V
     let name = moc.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let (scene, warnings) = runtime_scene(&bytes, &name, &textures, guids)?;
     let blobs = textures.into_iter().enumerate().map(|(at, (_, data))| (format!("moc3-texture-{at}"), data)).collect();
-    Ok((NativeScene::from_runtime(ParsedScene::from_scene(scene), blobs)?, warnings))
+    let omitted = references.as_object().into_iter().flat_map(|object| object.keys())
+        .filter(|name| !matches!(name.as_str(), "Moc" | "Textures")).cloned().collect();
+    Ok((NativeScene::from_runtime(ParsedScene::from_scene(scene), blobs)?, warnings, omitted))
 }
 
 #[cfg(test)]
@@ -1803,6 +1842,83 @@ mod tests {
     }
 
     #[test]
+    fn import_model3_makes_a_standalone_editable_project_with_moving_keys() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("soul2d-model3-{}-{unique}", std::process::id()));
+        let package = dir.join("source");
+        std::fs::create_dir_all(package.join("images")).unwrap();
+        let manifest = package.join("model.model3.json");
+        let bytes = fixture().bytes();
+        std::fs::write(package.join("model.moc3"), &bytes).unwrap();
+        std::fs::write(package.join("images/model.png"), png()).unwrap();
+        std::fs::write(&manifest, json!({"Version":3, "FileReferences":{
+            "Moc":"model.moc3", "Textures":["images/model.png"], "Physics":"unopened.physics3.json"
+        }}).to_string()).unwrap();
+        let mut session = crate::Session::new();
+        let before = session.snapshot();
+        session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+        let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"import_model3","arguments":{"path":manifest}}})).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let imported: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let report = &imported["imported"]["runtime"];
+        assert_eq!(report["notConverted"]["runtimeReferences"], json!(["Physics"]));
+        assert_eq!(report["deformBindings"], 1);
+        let model = &imported["model"];
+        assert_eq!(model["param"][0]["name"], "ParamA");
+        assert_eq!(model["param"][0]["axis_points"][0], json!([0.0, 0.5, 1.0]));
+        let parameter = model["param"][0]["uuid"].to_string();
+        let part = &model["param"][0]["bindings"][0]["node"];
+        let resource = session.handle_mcp(&json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+            "params":{"uri":"resource://vsoul/snapshot"}})).unwrap();
+        let view: Value = serde_json::from_str(resource["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(view, session.snapshot());
+        assert_eq!(view["model"], *model);
+        assert_eq!(view["revision"], before["revision"].as_u64().unwrap() + 1);
+        assert_eq!(view["canUndo"], false);
+
+        let call = |session: &mut crate::Session, request: Value| {
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["succeeded"], true, "{request}: {reply}");
+            reply["result"].clone()
+        };
+        let pose = |session: &mut crate::Session, value: f64| {
+            call(session, json!({"op":"render","width":120,"height":100,"bounds":[0,0,120,100],
+                "values":{(parameter.clone()):[value,0.0]}}))["png"].clone()
+        };
+        let start = pose(&mut session, -1.0);
+        let end = pose(&mut session, 1.0);
+        assert!(start.as_str().unwrap().len() > 100);
+        assert_ne!(start, end);
+        call(&mut session, json!({"op":"node.rename","id":part,"name":"Cheek"}));
+        let edited = session.snapshot()["model"].clone();
+        assert_ne!(edited, *model);
+        assert_eq!(call(&mut session, json!({"op":"undo"}))["model"], *model);
+        assert_eq!(call(&mut session, json!({"op":"redo"}))["model"], edited);
+        let saved = dir.join("independent.inx");
+        call(&mut session, json!({"op":"save","path":saved}));
+        assert_eq!(std::fs::read(package.join("model.moc3")).unwrap(), bytes);
+        std::fs::remove_dir_all(package).unwrap();
+        let mut reopened = crate::Session::new();
+        assert_eq!(call(&mut reopened, json!({"op":"open","path":saved}))["model"], edited);
+        assert_eq!(pose(&mut reopened, -1.0), start);
+        assert_eq!(pose(&mut reopened, 1.0), end);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_model_references_stay_in_the_package_after_symlink_resolution() {
+        let dir = std::env::temp_dir().join(format!("soul2d-model3-link-{}", std::process::id()));
+        let package = dir.join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(dir.join("outside.moc3"), fixture().bytes()).unwrap();
+        std::os::unix::fs::symlink("../outside.moc3", package.join("linked.moc3")).unwrap();
+        assert!(package_file(&package, "linked.moc3", ".moc3").unwrap_err().contains("inside its folder"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refused_runtime_attachments_preserve_the_previous_model_and_session() {
         let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("soul2d-moc3-session-{}-{unique}", std::process::id()));
@@ -1872,6 +1988,10 @@ mod tests {
             let refused = session.handle_request(&json!({"op":"live2d.model.attach","path":refused_path,"resourceGuid":"res-guid"}));
             assert_eq!(refused["succeeded"], false, "{refused}");
             assert!(refused["message"].as_str().unwrap().contains(message), "{message}: {refused}");
+            assert_eq!(session.snapshot(), before);
+            let import = session.handle_request(&json!({"op":"import.model3","path":refused_path}));
+            assert_eq!(import["succeeded"], false, "{import}");
+            assert!(import["message"].as_str().unwrap().contains(message), "{message}: {import}");
             assert_eq!(session.snapshot(), before);
             assert_eq!(call(&mut session, json!({"op":"scene.geometry"})), geometry);
             assert_eq!(call(&mut session, json!({"op":"render","width":32,"height":32,"bounds":[0,0,100,100]})), rendered);

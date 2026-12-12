@@ -59,7 +59,8 @@ const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreensh
     "texture_export",
 ];
 const IMPORT: &[&str] = &[
-    "import_psd", "import_kra", "import_inp", "import_folder", "FileCommand_ImportINP", "FileCommand_ImportImageFolder", "merge_psd_apply", "merge_kra_apply", "merge_inp",
+    "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "FileCommand_ImportINP",
+    "FileCommand_ImportImageFolder", "merge_psd_apply", "merge_kra_apply", "merge_inp",
     "FileCommand_MergeINP", "Motion3Command_Import",
     "merge_images", "FileCommand_MergeImageFiles", "motion3_import", "split_apply", "rig_apply_mmd_pose", "rig_bake_mmd_motion",
     "rig_import_gltf", "mesh_import_gltf", "object_import_csv", "model_template_apply",

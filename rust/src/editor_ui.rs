@@ -1475,7 +1475,7 @@ impl EditorView<'_> {
                     }
                     Ok(match call["op"].as_str() {
                         Some("new") => ApprovalTarget::NewDocument,
-                        Some("open" | "import.psd" | "import.kra" | "import.inp" | "import.folder") => {
+                        Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
                             if call["op"] == "import.folder" {
@@ -3055,6 +3055,16 @@ impl EditorApp {
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
                 self.file_path = self.controller.project_path().map(|path| path.display().to_string()).unwrap_or_default();
+                if request["op"] == "import.model3" {
+                    let report = &response["result"]["imported"]["runtime"];
+                    self.notice = format!("{} {}  •  {} {}  •  {}",
+                        tr("Parameters"), report["parameters"], tr("Warnings"),
+                        report["warnings"].as_array().map_or(0, Vec::len),
+                        tr("Save the editable model as a new INX project."));
+                    if let Some(warning) = report["warnings"][0].as_str() {
+                        self.notice.push_str(&format!(" {warning}"));
+                    }
+                }
                 if request["untitled"] == true {
                     self.adopt_recovery(request["path"].as_str().unwrap_or_default());
                 }
@@ -26037,6 +26047,11 @@ mod editor_state_tests {
             "editor_recovery_restore" => json!({"id":SNAPSHOT_NEW}),
             "import_psd" => json!({"path":super::tools_tests::base_psd(dir)}),
             "import_kra" => json!({"path":super::tools_tests::base_kra(dir)}),
+            "import_model3" => {
+                let path = dir.join("incoming.model3.json");
+                std::fs::write(&path, b"{}").unwrap();
+                json!({"path":path})
+            }
             "import_folder" | "FileCommand_ImportImageFolder" => {
                 let folder = dir.join("incoming-images");std::fs::create_dir_all(&folder).unwrap();
                 image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(folder.join("part.png")).unwrap();
@@ -26125,7 +26140,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             for event in ["draft", "modified", "dialog", "closing"] {
                 let mut app = app_with_two_snapshots(&format!("acp-preflight-{tool}-{event}"));
                 let message = replacement_message(&app, tool);
@@ -26228,7 +26243,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["open", "import_psd", "import_kra", "import_inp", "editor_recovery_restore"] {
+        for tool in ["open", "import_psd", "import_kra", "import_model3", "import_inp", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-invalid-{tool}"));
             let message = replacement_message(&app, tool);
             let path = if tool == "editor_recovery_restore" { recovery_dir_of(&app).join(SNAPSHOT_NEW) }
@@ -26254,7 +26269,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-denied-{tool}"));
             let message = replacement_message(&app, tool);
             let before = document(&app);

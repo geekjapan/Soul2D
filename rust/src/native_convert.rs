@@ -463,7 +463,7 @@ fn report(
         .count();
     let with_morph_targets = sources
         .iter()
-        .filter(|source| source["morphTargets"].as_array().is_some_and(|targets| !targets.is_empty()))
+        .filter(|source| source["morphTargets"]["targets"].as_array().is_some_and(|targets| !targets.is_empty()))
         .count();
     let mut blend_modes: BTreeMap<String, usize> = BTreeMap::new();
     let mut nodes = 0usize;
@@ -506,6 +506,11 @@ fn count_nodes(node: &Value, nodes: &mut usize, blend_modes: &mut BTreeMap<Strin
 fn parameter_keys(sources: &[Value]) -> Result<BTreeMap<String, Vec<f64>>, String> {
     let mut keys: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for source in sources {
+        for target in source["morphTargets"]["targets"].as_array().into_iter().flatten() {
+            let id = target["parameterId"].as_str().ok_or("a blend shape names no parameter")?;
+            let key = target["keyValue"].as_f64().filter(|key| key.is_finite()).ok_or("a blend shape key is not finite")?;
+            keys.entry(id.to_owned()).or_default().push(key);
+        }
         for axis in source["grid"]["axes"].as_array().into_iter().flatten() {
             let id = axis["parameterId"].as_str().ok_or("a keyform grid axis names no parameter")?;
             let list = keys.entry(id.to_owned()).or_default();

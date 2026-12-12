@@ -121,7 +121,7 @@ panel and preference setters, all three workspace writes and `editor_layout_rese
 require this approval, even without a settings destination. The window names the resolved output file, source
 document and revision. A document edit, replacement, draft-state change or resolved-target change refuses
 the old call. Dirty drafts block Save. Pathless captures remain usable without approval. Capture uses the
-preview at execution time. `new`, `open` / `FileCommand_OpenFile`, `editor_recovery_restore`, `import_psd`, `import_kra`,
+preview at execution time. `new`, `open` / `FileCommand_OpenFile`, `editor_recovery_restore`, `import_psd`, `import_kra`, `import_model3`,
 `import_inp` / `FileCommand_ImportINP` and `import_folder` / `FileCommand_ImportImageFolder` also require
 approval before replacing the document. The prompt distinguishes a new document, an input file, an input
 folder and a listed recovery snapshot. Dirty drafts, unsaved changes, a pending document dialog or closing refuse
