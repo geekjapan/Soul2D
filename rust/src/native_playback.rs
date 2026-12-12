@@ -520,6 +520,79 @@ enum CurveKind {
     Step,
 }
 
+pub fn sample_linked(animation: &Value, scene_guid: &str, frame: f64) -> Result<Value, String> {
+    if !frame.is_finite() { return Err("frame must be finite".into()); }
+    let scene = animation["scenes"].as_array().into_iter().flatten()
+        .find(|scene| scene["guid"] == scene_guid).ok_or("animation scene was not found")?;
+    let duration = integer_field(scene, "durationFrames")?;
+    let fps = finite_field(scene, "fps")?;
+    if duration < 0 || fps <= 0.0 { return Err("invalid linked scene timing".into()); }
+    let frame = frame.clamp(0.0, (duration - 1).max(0) as f64);
+    let mut tracks = Vec::new();
+    for (field, family) in [("imageTracks", "Image"), ("guideTracks", "Guide"), ("soundTracks", "Sound")] {
+        for track in scene[field].as_array().into_iter().flatten() {
+            let start = integer_field(track, "start")?;
+            let length = integer_field(track, "duration")?;
+            if length < 0 { return Err("animation track duration must be nonnegative".into()); }
+            let end = start.checked_add(length).ok_or("animation track interval overflows")?;
+            let local = frame - start as f64 + integer_field(track, "internalOffset")? as f64;
+            let active = duration > 0 && frame >= start as f64 && frame < end as f64;
+            let mut values = json!({});
+            if active {
+                if let Some(volume) = track.get("fixedVolumeDb") {
+                    values["volume"] = volume.clone();
+                }
+                for field in ["visualCurves", "soundCurves"] {
+                    for curve in track[field].as_array().into_iter().flatten() {
+                        let id = curve["id"].as_str().ok_or("linked scalar ID is missing")?;
+                        let points = curve["points"].as_array().ok_or("linked scalar points are missing")?;
+                        let types = curve["curveTypes"].as_array().ok_or("linked scalar types are missing")?;
+                        if points.len() != types.len() { return Err(format!("incomplete linked scalar {id}")); }
+                        if let Some(value) = sample_curve(points, types, local)? {
+                            if !value.is_finite() { return Err(format!("nonfinite value for {id}")); }
+                            values[id] = json!(value);
+                        }
+                    }
+                }
+                for channel in track["pointChannels"].as_array().into_iter().flatten() {
+                    let id = channel["id"].as_str().ok_or("linked point ID is missing")?;
+                    let points = channel["points"].as_array().ok_or("linked points are missing")?;
+                    if let Some(position) = sample_position(points, local)? {
+                        values[id] = json!(position);
+                    }
+                }
+            }
+            tracks.push(json!({"family":family,"trackGuid":track["guid"],"resourceGuid":track["resourceGuid"],
+                "name":track["name"],"active":active,"localFrame":local,"values":values}));
+        }
+    }
+    Ok(json!({"sceneGuid":scene_guid, "frame":frame, "fps":fps, "durationFrames":duration, "tracks":tracks}))
+}
+
+fn sample_position(points: &[Value], frame: f64) -> Result<Option<[f64; 2]>, String> {
+    if points.is_empty() { return Ok(None); }
+    let mut previous: Option<(f64, [f64; 2])> = None;
+    let mut sample = None;
+    for point in points {
+        let at = finite_field(point, "frame")?;
+        let position = [finite_field(point, "x")?, finite_field(point, "y")?];
+        if previous.is_some_and(|(time, _)| time >= at) {
+            return Err("visual point frames must be strictly increasing".into());
+        }
+        if sample.is_none() && frame <= at {
+            sample = Some(match previous {
+                None => position,
+                Some((time, start)) => {
+                    let ratio = (frame - time) / (at - time);
+                    std::array::from_fn(|axis| start[axis] + (position[axis] - start[axis]) * ratio)
+                }
+            });
+        }
+        previous = Some((at, position));
+    }
+    Ok(sample.or_else(|| previous.map(|(_, value)| value)))
+}
+
 fn sample_curve(points: &[Value], types: &[Value], frame: f64) -> Result<Option<f64>, String> {
     if points.is_empty() {
         return Ok(None);

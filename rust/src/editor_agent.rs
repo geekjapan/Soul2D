@@ -4080,7 +4080,7 @@ mod tests {
 
     #[test]
     fn parked_document_file_calls_expire_without_executing() {
-        for (tool, event) in ["save", "render", "new", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
+        for (tool, event) in ["save", "render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
             "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export", "texture.export"]
             .into_iter().flat_map(|tool|
@@ -4094,7 +4094,7 @@ mod tests {
                 "export.collect" | "depth.draw.export_png" => (json!({"op":tool,"dir":path}), ApprovalTarget::Output(path.clone())),
                 "texture.export" => (json!({"op":tool,"directory":path}), ApprovalTarget::Output(path.clone())),
                 "export.frames" => (json!({"op":tool,"path":path}), ApprovalTarget::Outputs(vec![soul2d_core::normalize_target_path(&path).unwrap()])),
-                "new" => (json!({"op":tool}), ApprovalTarget::NewDocument),
+                "new" | "live2d.animation.create" => (json!({"op":tool}), ApprovalTarget::NewDocument),
                 "editor.recovery.restore" => (json!({"op":tool,"id":"rust-recovery-test.inx"}), ApprovalTarget::Recovery(path)),
                 "import.folder" => (json!({"op":tool,"path":std::env::temp_dir()}), ApprovalTarget::SourceDirectory(std::env::temp_dir())),
                 "save" | "render" | "export.inp" | "export.image" | "export.video.start" | "export.gltf" | "export.gif" | "view.screenshot" |

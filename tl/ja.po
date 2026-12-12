@@ -4809,6 +4809,198 @@ msgstr "PSDファイルをインポート..."
 msgid "Import KRA..."
 msgstr "KRAファイルをインポート..."
 
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Local media file"
+msgstr "ローカルのメディアファイル"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add image"
+msgstr "画像を追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add guide"
+msgstr "ガイドを追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add WAV"
+msgstr "WAV を追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Guides appear in preview only. WAV starts at this frame. Listen in the exported video."
+msgstr "ガイドはプレビューにのみ表示します。WAV はこのフレームから再生し、書き出した動画で音声を確認できます。"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Images and guides"
+msgstr "画像とガイド"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Sound"
+msgstr "音声"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Media track"
+msgstr "メディアトラック"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Image channel"
+msgstr "画像チャンネル"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Volume (dB)"
+msgstr "音量 (dB)"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Image key value"
+msgstr "画像キーの値"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Tension"
+msgstr "張力"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set volume key"
+msgstr "音量キーを設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set image key"
+msgstr "画像キーを設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete media key"
+msgstr "メディアキーを削除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Reset media fields"
+msgstr "メディアの入力値をリセット"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set fixed volume"
+msgstr "固定音量を設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Unmute sound"
+msgstr "ミュートを解除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Mute sound"
+msgstr "音声をミュート"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Start here"
+msgstr "ここから開始"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Behind model"
+msgstr "モデルの背面へ"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "In front of model"
+msgstr "モデルの前面へ"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Include in export"
+msgstr "書き出しに含める"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Use as guide"
+msgstr "ガイドとして使用"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete media track"
+msgstr "メディアトラックを削除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "The document, track or frame changed. Return to the original target or reset the media fields."
+msgstr "ドキュメント、トラックまたはフレームが変わりました。元の対象に戻るか、メディアの入力値をリセットしてください。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Edit fixed volume..."
+msgstr "固定音量を編集…"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Add volume channel"
+msgstr "音量チャンネルを追加"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Fixed volume unavailable"
+msgstr "固定音量を取得できません"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Add image channel"
+msgstr "画像チャンネルを追加"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link files"
+msgstr "ファイルをリンク"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link a CMO3 model, PNG or JPEG image or guide, or WAV sound."
+msgstr "CMO3 モデル、PNG・JPEG の画像やガイド、WAV 音声をリンクします。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link another CMO3 model or PNG/JPEG image using an existing resource as a template."
+msgstr "既存のリソースをひな形にして、別の CMO3 モデルまたは PNG・JPEG 画像をリンクします。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Resource path"
+msgstr "リソースのパス"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Linked preview"
+msgstr "リンク先のプレビュー"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Pause preview"
+msgstr "プレビューを一時停止"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Play preview"
+msgstr "プレビューを再生"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Scene frame"
+msgstr "シーンのフレーム"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "In CAN3 source / edit anchors, open Link files, link an image, guide or sound and add a track."
+msgstr "CAN3 source / edit anchors の「ファイルをリンク」で画像、ガイド、音声をリンクし、トラックを追加してください。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Preview an explicit local image or use the colored guides. Sound shows its level in dB."
+msgstr "ローカル画像を選択するか色付きのガイドを使います。音量は dB で表示します。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Preview file"
+msgstr "プレビュー用ファイル"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Clear preview images"
+msgstr "プレビュー画像をクリア"
+
+#: rust/src/editor_ui.rs
+msgid "Create linked animation"
+msgstr "リンク式アニメーションを作成"
+
+#: rust/src/editor_ui.rs
+msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
+msgstr "リンク式のアニメーションを別に作成します。現在の INX モデルにクリップを追加するには「アニメーションを作成」を使います。"
+
+#: rust/src/editor_ui.rs
+msgid "Media tracks"
+msgstr "メディアトラック"
+
+#: rust/src/editor_ui.rs
+msgid "Pause and step to a whole frame to edit media tracks."
+msgstr "メディアトラックを編集するには一時停止し、整数フレームへ移動してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Create animation"
+msgstr "アニメーションを作成"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete image channel"
+msgstr "画像チャンネルを削除"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

@@ -32,7 +32,7 @@ const READ_ONLY: &[&str] = &[
     // Operations that take `&self` (checked over the dispatch arms on 2026-10-21): a compose preview and an influence read.
     "depth_draw_compose", "rig_preview_influence", "DepthBoneCommand_PreviewDepthBoneInfluence",
     "animation_sample", "animation_trajectory", "deformer_validate", "deformer_bezier_controls", "motion3_list", "motion3_read", "motion3_sample", "motion3_pose", "motion3_bindings",
-    "live2d_animation_list", "live2d_animation_read", "live2d_animation_bindings", "live2d_expression_list",
+    "live2d_animation_list", "live2d_animation_read", "live2d_animation_sample", "live2d_animation_bindings", "live2d_expression_list",
     "live2d_authoring_inspect", "live2d_authoring_read", "live2d_authoring_linear_weights",
     "live2d_authoring_primary_forms", "live2d_authoring_morph_forms", "CommandScopeCommand_GetCurrentCommandScope",
     "Motion3Command_List", "Motion3Command_Read", "Motion3Command_Sample", "Motion3Command_Pose",
@@ -46,7 +46,7 @@ const READ_ONLY: &[&str] = &[
     "animation_image_read", "model_statistics", "depth_draw_diagnostics", "depth_draw_manifest_get", "live2d_physics3_read",
     "image_process", "mesh_select", "depth_import_psd_plan", "export",
 ];
-const PROJECT_RESET: &[&str] = &["new", "open", "FileCommand_OpenFile", "editor_recovery_restore"];
+const PROJECT_RESET: &[&str] = &["new", "live2d_animation_create", "open", "FileCommand_OpenFile", "editor_recovery_restore"];
 const CLIPBOARD_WRITE: &[&str] = &["editor_address_dialog"];
 /// Tools that write a file. `editor_settings_set`, `editor_shortcut_set` and the `editor_workspace_*` tools write the
 /// settings file.

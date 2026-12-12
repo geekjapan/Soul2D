@@ -4,6 +4,21 @@ Status: dedicated production HTTP MCP proofs cover parameter-key insertion/delet
 
 Read CAN3 scenes, attach them to an explicit CMO3 for bounded parameter and GUID-bound PartOpacity playback, add or delete parameter, modern PartOpacity, legacy-colon PartOpacity or underscore-map PartOpacity keys, parameter curves and model tracks, edit anchors, handles or segment types, and rename, retime or add a scene. INX animations are in animation.md; Motion3 clips are in motion3.md.
 
+Prefer [INX animations](animation.md) for an editable model, animated media, vertex keys and video export.
+Use a separate linked animation document to edit existing supported CAN3 layouts or organize external resources.
+A clean session can start one using `live2d_animation_create`. Link each file explicitly, then call
+`live2d_animation_track_add` with the current revision, scene GUID, resource GUID and a name.
+The resource selects the family. Image and Guide start with six empty scalar and two point channels.
+Sound starts at 0 dB. No existing media track is required. Imported files can reuse their listed resource GUIDs.
+`live2d_animation_sample` reports active intervals, local frames, interpolated scalars and linear point pairs.
+The standalone preview draws selected local images or placeholders and shows dB without playing audio.
+
+An Image can gain or lose a listed scalar or an `xy` or `anchor` channel when its attribute registry is unambiguous.
+Only projects created by Soul2D (`soul2dAnimationVersion: 1`) can enable the Sound channel `volume`.
+Use the scalar key, handle and type operations with that ID. Values and handles range from -48 through +6 dB.
+An empty or deleted volume channel uses `fixedVolumeDb`. Imported Sound retains fixed volume only.
+The linked project can be reopened in Soul2D. No vendor save or playback equivalence is assumed.
+
 The CAN3 Outline provides a new-scene form and per-scene deletion through the same Session operations as
 `live2d_animation_scene_add` and `live2d_animation_scene_delete`. The form starts with Scene, 30 FPS and 60 frames,
 and remains available with no scenes. Edited form values must be added or discarded before saving, replacing or
@@ -15,10 +30,10 @@ GUI deletion names the exact scene and GUID and deletes all stored contents. Its
 curve-entry counts cover the known projected families. Confirmation
 uses the revision captured when it opened. A concurrent edit disables confirmation until the user cancels and
 reviews again. Cancel preserves the creation form; closing Outline does not hide the confirmation window.
-The new-track form uses the selected scene and an existing linked-model resource. A sole resource is selected
+The new-track form uses the selected scene and any listed linked resource. A sole resource is selected
 initially; multiple resources require an explicit choice. This choice does not change the preview's runtime model
 binding. An edited track form keeps its original scene and revision; a concurrent edit or different scene selection
-disables Add until the user discards and reviews it. Add starts at frame zero with the scene duration and no curves.
+disables Add until the user discards and reviews it. Add starts at frame zero with the scene duration.
 No resource or model file is created. Track drafts use the same save, replacement, close and EOF guards as scenes.
 
 Model-track deletion displays the exact scene/track GUIDs, track name, resource GUID and the captured counts for all four
@@ -37,8 +52,8 @@ history and exact XML/CAFF preservation after save/reopen.
 Image tracks appear separately in each scene's `imageTracks` with `guid`, `name`, `resourceGuid`, `start`,
 `internalOffset`, `duration` and `visualCurves`. Their Image rows use the same deletion operation and revision-bound confirmation,
 show the retained image-resource GUID, and omit model-curve counts. Owned VisualDefault attributes and the exact
-source/group members are removed; linked image resources remain. Blank Image creation, metadata editing and
-playback are unsupported. Missing `imageTracks` never means delete-all. Referenced map keys and outside references
+source/group members are removed; linked image resources remain. Use track_add to create an Image. Renaming an existing track and changing its timing
+are unsupported. Missing `imageTracks` never means delete-all. Referenced map keys and outside references
 remain refused. Read the animation-source resource after deletion, then undo/redo or save/reopen as needed.
 `tools/verify-can3-image-tracks.py --core <core> --njc <njc>` checks an authored Image fixture; optional
 `--native-can3 <path>` checks the pinned Hiyori project. It compares the exact XML deletion spans, CAFF
@@ -92,7 +107,7 @@ three ownership references are exact. Populated Image maps must contain the matc
 Guide ownership layout, including both effects and distinct image-number attributes.
 
 Read `imageResources` for linked image GUIDs and optional stored names/paths. Paths are literal and never opened;
-these records remain read-only. `live2d_animation_track_duplicate` copies an existing Image, supported Guide or supported Sound track in the same scene
+use the explicit relink tool to replace an editable Image path. `live2d_animation_track_duplicate` copies an existing Image, supported Guide or supported Sound track in the same scene
 and parent group, preserving its timing, keys and caches while allocating private identities. Guide copies preserve
 both distinct image-number attributes and the linked directory resource without opening the directory.
 Sound copies require one SoundDefault effect with fixed volume and clone four private definitions, preserving
@@ -109,7 +124,7 @@ timing, resources and unrelated bytes remain. Invalid/stale/unsupported requests
 refuse atomically, including equal-value requests; supported current equality is
 a no-op after proof against the encoded current document, including pending copies.
 Unsaved-copy composition, Undo/Redo and save/reopen use the same Session
-operation as the native Fixed volume (dB) draft. Audio is never opened; Sound
+operation as the native Fixed volume (dB) draft. The fixed-volume operation never opens audio. Imported Sound
 keys, LipSync keys, playback equivalence and Cubism acceptance are not established.
 Copies of unsaved copies work, and deleting a donor does not remove its copies. Other effects, shared mutable
 storage and unknown references are refused. Read back the new `trackGuid`, then undo/redo or save/reopen.
@@ -174,15 +189,21 @@ other open creation drafts remain intact and become stale when the document revi
    If an owned existing Parts effect has no member list, modern addition creates a list for the new modern members only, preserving absent legacy/underscore membership, existing map entries and effect registration. The insertion owner must be the effect itself or inline unshared ICMvEffect with the matching track backlink.
    An empty unmapped attribute with matching ID, GUID, source identity and range is reused instead of duplicated. Its existing member stays in place; only missing map/member references are added. With an absent/null effect, a detached attribute may have only its sequence backlink, and the new effect lists reused and fresh attributes in curve order. Conflicts, multiple candidates, stored keys or outside owners are refused. Later unsaved key edits use the same storage and preserve its opaque fields.
    For deletion, provide sceneGuid, trackGuid, curveId and optional partOpacityMapKey. A supplied selector chooses only the exact underscore map key; duplicate curve IDs require it and invalid selectors never fall back. Deletion removes the owned map entry, optional mapped member and attribute, preserving siblings, the effect and its registry. Shared, aliased, nested shared or externally referenced removed storage is refused. Re-adding an original curve requires matching source identity, and resets its keys while retaining supported original metadata and opaque fields.
-   `live2d_animation_resource_add {modelPath, expectedRevision}` links a readable CMO3 as a new resource and answers its `resourceGuid`; save copies the file's own resource entry, so a CAN3 without one refuses it. `live2d_animation_track_add {sceneGuid, resourceGuid, name, expectedRevision}` adds one empty model track bound to an existing linked-model resource; the answer carries its new `trackGuid`, and the track starts at frame 0 with offset 0 and the scene's duration. `live2d_animation_track_delete {sceneGuid, trackGuid, expectedRevision}` deletes an owned model track and its owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions. Exact raw map identities are used; modern members are required and mapped members may be absent or one bare reference. Unowned map/list entries, shared mutable or nested shared storage, and outside references are refused. Inline unshared Part inheritance is supported. Each is one undo step; a stale revision answers "CAN3 track edit revision conflict". An added track or a newly added scene can take curve and key edits before the first save.
+   `live2d_animation_resource_add {modelPath, expectedRevision}` links a readable CMO3 as a new resource and answers its `resourceGuid`; imported files need a supported resource template. `live2d_animation_track_add {sceneGuid, resourceGuid, name, expectedRevision}` adds a track bound to the selected resource; the answer carries its new `trackGuid`, and the track starts at frame 0 with offset 0 and the scene's duration. `live2d_animation_track_delete {sceneGuid, trackGuid, expectedRevision}` deletes an owned model track and its owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions. Exact raw map identities are used; modern members are required and mapped members may be absent or one bare reference. Unowned map/list entries, shared mutable or nested shared storage, and outside references are refused. Inline unshared Part inheritance is supported. Each is one undo step; a stale revision answers "CAN3 track edit revision conflict". An added track or a newly added scene can take curve and key edits before the first save.
    Read the snapshot and animation-source resource after each operation. Refused operations must leave revision, history, model and source files unchanged. Save and reopen to verify persistence.
-   Track moves, scene reordering, image resource creation and legacy/underscore PartOpacity curve creation and reordering are outside its scope. Native GUI curve creation/deletion is unverified and Cubism vendor acceptance is NOT_RUN.
+   Track moves, scene reordering and legacy/underscore PartOpacity curve creation and reordering are outside its scope. Native GUI curve creation/deletion is unverified and Cubism vendor acceptance is NOT_RUN.
 5. Confirm: read `animation-source` again; `history_summary`; `save` writes the CAN3 (session.md).
 
 ## Tools
 
 | Tool | Purpose and minimum arguments |
 | --- | --- |
+| `live2d_animation_create` | `{name,fps,durationFrames,expectedRevision}` starts a standalone linked project and returns its first sceneGuid. Save any pending edits first. |
+| `live2d_animation_sample` | `{sceneGuid,frame}` samples fractional Image, Guide and Sound frames without reading files or attaching a model. |
+| `live2d_animation_guide_resource_add` | `{imagePath,expectedRevision}` links a static PNG or JPEG to a Soul2D project and returns resourceGuid. |
+| `live2d_animation_sound_resource_add` | `{audioPath,expectedRevision}` links a WAV to a Soul2D project and returns resourceGuid. |
+| `live2d_animation_channel_add` | `{sceneGuid,trackGuid,curveId,expectedRevision}` creates a missing Image channel or a Soul2D Sound volume channel. |
+| `live2d_animation_channel_delete` | `{sceneGuid,trackGuid,curveId,expectedRevision}` removes that channel with all its keys. |
 | `live2d_animation_read` / `Live2DCommand_AnimationRead` | `{path}` read only. |
 | `live2d_animation_list` | `{}` read only. |
 | `live2d_animation_bindings` / `Live2DCommand_AnimationBindings` | `{modelPath, resourceGuid, path?}` read only; undeclared arguments are refused. |
@@ -196,18 +217,18 @@ other open creation drafts remain intact and become stale when the document revi
 | `live2d_animation_point_set` | `{sceneGuid, trackGuid, curveId, anchorFrame, x, y, expectedRevision}` edits existing Image or supported Guide `xy` or `anchor` points. |
 | `live2d_animation_point_delete` | `{sceneGuid, trackGuid, curveId, anchorFrame, expectedRevision}` deletes one existing Image or supported Guide `xy` or `anchor` point; preserves an empty channel. |
 | `live2d_animation_point_add` | `{sceneGuid, trackGuid, curveId, anchorFrame, x, y, corner, expectedRevision}` adds an explicit point to a supported Image/Guide channel with increasing frames. |
-| `live2d_animation_key_add` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, value, expectedRevision, type?}` inserts a parameter, modern PartOpacity, legacy-colon PartOpacity or underscore-map PartOpacity key; omitted `type` is `LINEAR`. |
-| `live2d_animation_key_delete` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, expectedRevision}` deletes an existing parameter, modern PartOpacity, legacy-colon PartOpacity or underscore-map PartOpacity key. |
+| `live2d_animation_key_add` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, value, expectedRevision, type?}` inserts a parameter, PartOpacity, Image or Guide scalar, or Soul2D Sound volume key. The default `type` is `LINEAR`. |
+| `live2d_animation_key_delete` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, expectedRevision}` deletes an existing parameter, PartOpacity, Image or Guide scalar, or Soul2D Sound volume key. |
 | `live2d_animation_curve_add` | `{sceneGuid, trackGuid, modelPath, parameterId? or partId?, expectedRevision}` adds an empty parameter or modern PartOpacity curve. Select exactly one ID. A parameter curve stores the parameter's default as `baseValue`. |
 | `live2d_animation_curve_delete` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, expectedRevision}` deletes a parameter or any PartOpacity curve. Exact underscore map keys disambiguate duplicate attribute IDs; a supplied selector never falls back. The owned map entry, optional mapped member and attribute are removed together. |
 | `live2d_animation_resource_add` | `{modelPath, expectedRevision}` links a CMO3 as a new resource and answers its `resourceGuid`; with `track_add` this places a model on the canvas. |
-| `live2d_animation_image_resource_add` | `{imagePath, expectedRevision}` validates a bounded static PNG/JPEG and links its canonical path and basename as a new Image resource using a stored owned donor. Returns `resourceGuid`; one undo step. Does not embed the image or create a track. Unsupported donor references, custom names and ambiguous memberships are refused. |
+| `live2d_animation_image_resource_add` | `{imagePath, expectedRevision}` validates a bounded static PNG/JPEG and links its canonical path and basename as a new Image resource. Imported files require an owned donor. Returns `resourceGuid`; one undo step. Does not embed the image or create a track. Unsupported donor references, custom names and ambiguous memberships are refused. |
 | `live2d_animation_image_resource_relink` | `{resourceGuid, imagePath, expectedRevision}` validates a static PNG/JPEG and changes only an existing Image resource's stored path. Every track sharing the resource uses the link. Keeps name, keys and transforms; one undo step, matching path is a no-op. Requires a plain unshared stored path. Does not resize or recenter. |
-| `live2d_animation_track_add` | `{sceneGuid, resourceGuid, name, expectedRevision}` adds an empty model track. |
+| `live2d_animation_track_add` | `{sceneGuid, resourceGuid, name, expectedRevision}` adds a Model, Image, Guide or Sound track. |
 | `live2d_animation_track_duplicate` | `{sceneGuid, trackGuid, name, expectedRevision}` copies an owned Image, supported Guide or supported Sound track, preserving its stored keys, caches and linked resource. Returns the new `trackGuid`. |
-| `live2d_animation_track_delete` | `{sceneGuid, trackGuid, expectedRevision}` deletes an owned Model, Image, supported Sound or supported GuideImage track, retaining linked resources and shared identities. Read IDs from `tracks`, `imageTracks`, `soundTracks` or `guideTracks`. Local FormEdit data supports distinct shared keyforms and frames with matching time-remapping links and caches; empty inline keyforms with exclusively owned dummy remapping attributes and sparse maps are also supported. Foreign parameter-group frame-step attributes are preserved; same-owner attributes use ordinary ownership checks. Global maps, nonempty inline keyforms and outside references into deleted storage are refused. Sound requires one SoundDefault effect and one fixed volume attribute. GuideImage requires VisualDefault and GuideImageDefault with eleven owned attributes, including separate list and named image-number attributes. Guide directories are never opened. Sound/Guide creation and playback, and Sound key edits remain unsupported. |
-| `live2d_animation_handle_set` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, side, expectedRevision}` plus at least one of `frame`, `value`; Model or supported Image/Guide scalar. Image/Guide reject the Part selector. |
-| `live2d_animation_curve_type_set` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, type, expectedRevision}`; Model or supported Image/Guide scalar. Image/Guide reject the Part selector. |
+| `live2d_animation_track_delete` | `{sceneGuid, trackGuid, expectedRevision}` deletes an owned Model, Image, supported Sound or supported GuideImage track, retaining linked resources and shared identities. Read IDs from `tracks`, `imageTracks`, `soundTracks` or `guideTracks`. Local FormEdit data supports distinct shared keyforms and frames with matching time-remapping links and caches; empty inline keyforms with exclusively owned dummy remapping attributes and sparse maps are also supported. Foreign parameter-group frame-step attributes are preserved; same-owner attributes use ordinary ownership checks. Global maps, nonempty inline keyforms and outside references into deleted storage are refused. Sound requires one SoundDefault effect and one fixed volume attribute. GuideImage requires VisualDefault and GuideImageDefault with eleven owned attributes, including separate list and named image-number attributes. Guide directories are never opened. Sound automation in a Soul2D project is removed with the track. |
+| `live2d_animation_handle_set` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, side, expectedRevision}` plus `frame`, `value` or both. Use a Model channel, Image or Guide scalar, or Soul2D Sound volume key. Only PartOpacity accepts the Part selector. |
+| `live2d_animation_curve_type_set` | `{sceneGuid, trackGuid, curveId, partOpacityMapKey?, anchorFrame, type, expectedRevision}` for a Model channel, Image or Guide scalar, or Soul2D Sound volume key. Only PartOpacity accepts the Part selector. |
 | `live2d_animation_scene_set` | `{sceneGuid, expectedRevision}` plus at least one of `name`, `fps`, `durationFrames`, `loop`, `tag` |
 | `live2d_animation_scene_delete` | `{sceneGuid, expectedRevision}` deletes an owned scene with supported Model, Image, Sound and Guide tracks, including parameter curves, all three PartOpacity families and supported shared-keyform FormEdit data. Unsupported raw members and shared, aliased, nested shared or externally referenced target storage are refused; inline unshared Part inheritance is supported. Unrelated surviving scenes are preserved. The last scene may be deleted when no stored `currentScene` needs a surviving target; otherwise deletion is refused. Linked model, image, sound and guide-directory resources remain. Guide tracks use the same strict layout checks as track deletion. |
 | `live2d_animation_scene_add` | `{name, fps, durationFrames, expectedRevision}`; where the last scene shows `scene.tag`, the new scene shows a copy of it. |

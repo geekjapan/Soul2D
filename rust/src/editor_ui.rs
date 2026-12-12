@@ -1,3 +1,7 @@
+mod can3_linked;
+mod media_tracks;
+
+use can3_linked::Can3Media;
 use base64::Engine;
 use eframe::egui;
 use serde_json::{json, Value};
@@ -46,7 +50,7 @@ impl From<DraftView<'_>> for OwnedDraft {
 enum Can3ScalarAction {
     Select(Can3KeyTarget, Can3ScalarKind),
     New(Can3KeyDraft),
-    Delete(Value),
+    Command(Value),
 }
 
 #[derive(PartialEq)]
@@ -90,7 +94,7 @@ struct TrackDeleteConfirmation {
 #[derive(Clone, Copy)]
 enum TrackDeleteDetails {
     Model { curve_counts: [usize; 4] },
-    Image,
+    Linked { field: &'static str, kind: &'static str },
 }
 
 enum Can3DeleteConfirmation {
@@ -121,6 +125,13 @@ struct Can3KeyDraft {
     frame: i32,
     value: f64,
     curve_type: &'static str,
+    point: Option<Can3PointDraft>,
+}
+
+struct Can3PointDraft {
+    y: f64,
+    corner: bool,
+    editing: bool,
 }
 
 impl Can3CurveDraft {
@@ -261,7 +272,7 @@ fn agent_briefing(controller: &EditorController) -> String {
 fn pending_action_kind(action: &PendingAction) -> &'static str {
     match action {
         PendingAction::Request(request) => match request["op"].as_str() {
-            Some("new") => "new",
+            Some("new" | "live2d.animation.create") => "new",
             Some("open") => "open",
             Some(op) if op.starts_with("import") => "import",
             _ => "replace",
@@ -994,6 +1005,7 @@ struct EditorView<'a> {
     timeline_weight_draft: &'a mut Option<(String, f64)>,
     form_time_draft: &'a mut Option<f64>,
     sequence_panel: &'a mut crate::editor_sequence::SequencePanel,
+    media_tracks: &'a mut media_tracks::Panel,
     marker_at: &'a mut Option<(String, i64)>,
     marker_text: &'a mut String,
     marker_to: &'a mut i64,
@@ -1029,6 +1041,7 @@ struct EditorView<'a> {
     can3_track_draft: &'a mut Option<Can3TrackDraft>,
     can3_curve_draft: &'a mut Option<Can3CurveDraft>,
     can3_key_draft: &'a mut Option<Can3KeyDraft>,
+    can3_media: &'a mut Can3Media,
     can3_curve_track_guid: &'a mut String,
     can3_part_choices: &'a mut Can3PartChoices,
     native_resource_guid: &'a mut String,
@@ -1080,6 +1093,7 @@ macro_rules! editor_view {
             timeline_weight_draft: &mut $app.timeline_weight_draft,
             form_time_draft: &mut $app.form_time_draft,
             sequence_panel: &mut $app.sequence_panel,
+            media_tracks: &mut $app.media_tracks,
             marker_at: &mut $app.timeline_marker_at,
             marker_text: &mut $app.timeline_marker_text,
             marker_to: &mut $app.timeline_marker_to,
@@ -1109,6 +1123,7 @@ macro_rules! editor_view {
             can3_track_draft: &mut $app.can3_track_draft,
             can3_curve_draft: &mut $app.can3_curve_draft,
             can3_key_draft: &mut $app.can3_key_draft,
+            can3_media: &mut $app.can3_media,
             can3_curve_track_guid: &mut $app.can3_curve_track_guid,
             can3_part_choices: &mut $app.can3_part_choices,
             native_resource_guid: &mut $app.native_resource_guid,
@@ -1474,7 +1489,7 @@ impl EditorView<'_> {
                         if let Some(refusal) = &replacement_refusal { return Err(refusal.clone()) }
                     }
                     Ok(match call["op"].as_str() {
-                        Some("new") => ApprovalTarget::NewDocument,
+                        Some("new" | "live2d.animation.create") => ApprovalTarget::NewDocument,
                         Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
@@ -2001,7 +2016,7 @@ impl EditorView<'_> {
     fn other_retained_document_edits(&self, snapshot: &Value) -> bool {
         self.animation_draft.has_draft() || self.timeline_value_draft.is_some()
             || self.timeline_tension_draft.is_some() || self.timeline_weight_draft.is_some() || self.form_time_draft.is_some()
-            || self.sequence_panel.has_draft() || self.parameters.has_draft()
+            || self.sequence_panel.has_draft() || self.media_tracks.has_draft() || self.parameters.has_draft()
             || self.objects.has_draft() || self.physics_groups.has_draft()
             || self.tools.merge.planned.is_some() || !self.tools.merge.rows.is_empty()
             || self.viewport.editing() || self.parameters.values.editing_trs()
@@ -2399,6 +2414,7 @@ impl EditorView<'_> {
         *self.controller_places = (Value::Null, Value::Null);
         *self.form_places = (Value::Null, Vec::new());
         *self.sequence_panel = Default::default();
+        *self.media_tracks = Default::default();
         *self.marker_at = None;
         self.marker_text.clear();
         *self.marker_to = 0;
@@ -2411,6 +2427,7 @@ impl EditorView<'_> {
         *self.can3_track_draft = None;
         *self.can3_curve_draft = None;
         *self.can3_key_draft = None;
+        *self.can3_media = Can3Media::default();
         self.can3_curve_track_guid.clear();
         *self.can3_part_choices = Can3PartChoices::default();
         self.native_resource_guid.clear();
@@ -2807,6 +2824,7 @@ pub struct EditorApp {
     can3_track_draft: Option<Can3TrackDraft>,
     can3_curve_draft: Option<Can3CurveDraft>,
     can3_key_draft: Option<Can3KeyDraft>,
+    can3_media: Can3Media,
     can3_curve_track_guid: String,
     can3_part_choices: Can3PartChoices,
     expression_path: String,
@@ -2845,6 +2863,7 @@ pub struct EditorApp {
     /// The form frame typed for the playhead's frame in the Form edits menu, written when the field is let go.
     form_time_draft: Option<f64>,
     sequence_panel: crate::editor_sequence::SequencePanel,
+    media_tracks: media_tracks::Panel,
     motion_sync_panel: crate::editor_motion_sync::MotionSyncPanel,
     /// The drawn vertices of the node whose form is edited, and the revision, parameter values, clip, frame and node
     /// they were read for.
@@ -2942,6 +2961,7 @@ impl EditorApp {
             can3_track_draft: None,
             can3_curve_draft: None,
             can3_key_draft: None,
+            can3_media: Can3Media::default(),
             can3_curve_track_guid: String::new(),
             can3_part_choices: Can3PartChoices::default(),
             expression_path: String::new(),
@@ -2971,6 +2991,7 @@ impl EditorApp {
             form_read: Value::Null,
             form_time_draft: None,
             sequence_panel: crate::editor_sequence::SequencePanel::default(),
+            media_tracks: media_tracks::Panel::default(),
             motion_sync_panel: crate::editor_motion_sync::MotionSyncPanel::default(),
             form_places: (Value::Null, Vec::new()),
             parameters: ParameterPanelState::default(),
@@ -3009,6 +3030,7 @@ impl EditorApp {
     }
 
     fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
+        if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
         if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
         if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
         if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
@@ -3718,9 +3740,9 @@ impl EditorApp {
         let still = !self.controller.playing() && !self.viewport.physics;
         let snapshot = self.controller.snapshot();
         let previewed = snapshot["animation"]["name"].as_str().zip(snapshot["animation"]["frame"].as_f64());
-        let sequence_preview = previewed.filter(|(name, _)| {
+        let image_preview = previewed.filter(|(name, _)| {
             self.solo_rendered.is_none() && snapshot["model"]["animations"][*name]["images"]
-                .as_array().into_iter().flatten().any(|track| track["sequence"].is_object())
+                .as_array().is_some_and(|tracks| !tracks.is_empty())
         }).map(|(name, frame)| (name.to_owned(), frame));
         let onion = previewed.filter(|_| self.viewport.onion && still && self.solo_rendered.is_none()).map(|(name, frame)| {
             json!({"op":"animation.onion", "name":name, "frame":frame, "width":width, "height":height, "bounds":bounds})
@@ -3728,7 +3750,7 @@ impl EditorApp {
         let mut response = onion.map_or(Value::Null, |onion| self.controller.core_request(&onion));
         self.onion_drawn = response["succeeded"].as_bool() == Some(true);
         if !self.onion_drawn {
-            if let Some((name, at)) = sequence_preview {
+            if let Some((name, at)) = image_preview {
                 let frame = soul2d_core::export::CameraFrame { name: name.clone(), width, height, bounds };
                 let rendered = self.controller.with_session(|session| {
                     soul2d_core::export::render_clip_frame(session, &frame, &name, at, true)
@@ -4239,7 +4261,7 @@ impl EditorApp {
             ui.label("Animation name");
             ui.text_edit_singleline(&mut self.new_animation_name);
             let name = self.new_animation_name.clone();
-            if ui.button("Create animation").clicked() {
+            if ui.button(tr("Create animation")).clicked() {
                 self.command(json!({"op":"animation.create", "name":name}));
                 self.animation_name = name.clone();
             }
@@ -4249,6 +4271,9 @@ impl EditorApp {
                 self.animation_name = name;
             }
         });
+        if self.media_tracks.has_draft() && ui.button(tr("Reset media fields")).clicked() {
+            self.media_tracks.reset();
+        }
         if names.is_empty() {
             ui.label("No authored INX animations.");
             return;
@@ -4440,7 +4465,7 @@ impl EditorApp {
         let snapshot = self.controller.snapshot();
         let revision = snapshot["revision"].as_u64().unwrap_or_default();
         let model = json!({
-            "resources":snapshot["model"]["resources"],
+            "resources":can3_linked::resources(&snapshot["model"]),
             "scenes":snapshot["model"]["scenes"].as_array().into_iter().flatten()
                 .map(|scene| json!({"guid":scene["guid"], "name":scene["name"]})).collect::<Vec<_>>(),
         });
@@ -4452,7 +4477,7 @@ impl EditorApp {
         let editing = !self.closing && self.unsaved.is_none() && self.tools.prompt.is_none()
             && self.can3_delete.is_none();
         ui.add_enabled_ui(editing, |ui| {
-            ui.strong("New CAN3 model track");
+            ui.strong("New CAN3 track");
             let selected = scenes.into_iter().flatten().find(|scene| scene["guid"] == self.native_scene_guid);
             let label = ui.label("New track scene");
             let previous_scene = self.native_scene_guid.clone();
@@ -4506,7 +4531,7 @@ impl EditorApp {
             let has_resource = model["resources"].as_array().into_iter().flatten()
                 .any(|resource| resource["guid"] == draft.resource_guid);
             if stale { ui.label("CAN3 or scene selection changed; discard and review the track form again."); }
-            if !has_resource { ui.label("Choose an existing linked model resource. This form does not create resources."); }
+            if !has_resource { ui.label("Choose an existing linked model resource, image, guide or sound. Use Link files to add one."); }
             let mut request = None;
             let mut discard = false;
             ui.horizontal(|ui| {
@@ -4652,29 +4677,50 @@ impl EditorApp {
                 ui.label(format!("Scene {}, track {}, curve {}", draft.scene_guid, draft.track_guid, draft.curve_id));
                 if let Some(key) = &draft.map_key { ui.label(format!("Map key: {key}")); }
                 if stale { ui.label("CAN3 changed; discard and review the key form again."); }
+                let editing = draft.point.as_ref().is_some_and(|point| point.editing);
                 let label = ui.label("New key frame");
-                ui.add(egui::DragValue::new(&mut draft.frame).range(i32::MIN..=i32::MAX)).labelled_by(label.id);
-                let label = ui.label("New key value");
+                ui.add_enabled(!editing, egui::DragValue::new(&mut draft.frame).range(i32::MIN..=i32::MAX))
+                    .labelled_by(label.id);
+                let label = ui.label(if draft.point.is_some() { "Point X" } else { "New key value" });
                 ui.add(egui::DragValue::new(&mut draft.value).speed(0.01)).labelled_by(label.id);
-                let label = ui.label("New key type");
-                egui::ComboBox::from_id_salt("can3-key-type").selected_text(draft.curve_type).show_ui(ui, |ui| {
-                    for kind in ["LINEAR", "SMOOTH", "BEZIER", "STEP"] {
-                        ui.selectable_value(&mut draft.curve_type, kind, kind);
-                    }
-                }).response.labelled_by(label.id);
+                let mut valid = draft.value.is_finite();
+                if let Some(point) = &mut draft.point {
+                    let label = ui.label("Point Y");
+                    ui.add(egui::DragValue::new(&mut point.y).speed(0.01)).labelled_by(label.id);
+                    valid &= point.y.is_finite();
+                    if !editing { ui.checkbox(&mut point.corner, "Corner"); }
+                } else {
+                    let label = ui.label("New key type");
+                    egui::ComboBox::from_id_salt("can3-key-type").selected_text(draft.curve_type).show_ui(ui, |ui| {
+                        for kind in ["LINEAR", "SMOOTH", "BEZIER", "STEP"] {
+                            ui.selectable_value(&mut draft.curve_type, kind, kind);
+                        }
+                    }).response.labelled_by(label.id);
+                }
                 ui.horizontal(|ui| {
-                    add = ui.add_enabled(enabled && !stale && draft.value.is_finite(), egui::Button::new("Add CAN3 key")).clicked();
+                    let button = if editing { "Apply point" } else { "Add CAN3 key" };
+                    add = ui.add_enabled(enabled && !stale && valid, egui::Button::new(button)).clicked();
                     discard = ui.button("Discard new key").clicked();
                 });
             });
         });
         if add {
-            let mut request = json!({"op":"live2d.animation.key.add", "sceneGuid":draft.scene_guid,
-                "trackGuid":draft.track_guid, "curveId":draft.curve_id, "anchorFrame":draft.frame,
-                "value":draft.value, "type":draft.curve_type, "expectedRevision":draft.expected_revision});
-            if let Some(key) = &draft.map_key { request["partOpacityMapKey"] = json!(key); }
-            self.command(request);
-            if self.controller.snapshot()["revision"].as_u64() != Some(revision) { self.can3_key_draft = None; }
+            let mut request = json!({"sceneGuid":draft.scene_guid, "trackGuid":draft.track_guid,
+                "curveId":draft.curve_id, "anchorFrame":draft.frame, "expectedRevision":draft.expected_revision});
+            if let Some(point) = &draft.point {
+                request["op"] = json!(if point.editing { "live2d.animation.point.set" } else { "live2d.animation.point.add" });
+                request["x"] = json!(draft.value);
+                request["y"] = json!(point.y);
+                if !point.editing { request["corner"] = json!(point.corner); }
+            } else {
+                request["op"] = json!("live2d.animation.key.add");
+                request["value"] = json!(draft.value);
+                request["type"] = json!(draft.curve_type);
+                if let Some(key) = &draft.map_key { request["partOpacityMapKey"] = json!(key); }
+            }
+            if matches!(self.command_in(request, None), BrowserActionResult::Succeeded) {
+                self.can3_key_draft = None;
+            }
         } else if discard { self.can3_key_draft = None; }
     }
 
@@ -4689,7 +4735,7 @@ impl EditorApp {
             action = Some(Can3ScalarAction::New(Can3KeyDraft {
                 scene_guid: scene.to_owned(), track_guid: track.to_owned(), curve_id: id.to_owned(),
                 map_key: map_key.map(str::to_owned), expected_revision: revision,
-                frame: 0, value: 0.0, curve_type: "LINEAR",
+                frame: 0, value: 0.0, curve_type: "LINEAR", point: None,
             }));
         }
         for (index, point) in curve["points"].as_array().into_iter().flatten().enumerate() {
@@ -4706,7 +4752,7 @@ impl EditorApp {
                         let mut request = json!({"op":"live2d.animation.key.delete", "sceneGuid":scene,
                             "trackGuid":track, "curveId":id, "anchorFrame":frame, "expectedRevision":revision});
                         if let Some(key) = map_key { request["partOpacityMapKey"] = json!(key); }
-                        action = Some(Can3ScalarAction::Delete(request));
+                        action = Some(Can3ScalarAction::Command(request));
                     }
                 });
                 for side in [Can3HandleSide::Previous, Can3HandleSide::Next] {
@@ -4732,7 +4778,7 @@ impl EditorApp {
 
     fn can3_tree(&mut self, ui: &mut egui::Ui) {
         let mut scalar_action = None;
-        let mut sound_volume = None;
+        let mut linked_action = None;
         let mut delete = None;
         let mut delete_track = None;
         let mut delete_curve = None;
@@ -4767,6 +4813,7 @@ impl EditorApp {
             });
         });
         self.can3_track_form(ui, can_edit);
+        self.can3_linked_controls(ui, can_edit);
         self.can3_curve_form(ui, can_edit);
         let revision = self.controller.snapshot()["revision"].as_u64().unwrap_or_default();
         let model = &self.controller.snapshot()["model"];
@@ -4790,50 +4837,10 @@ impl EditorApp {
                             });
                         }
                         ui.label(format!("FPS {}, duration {} frames", scene["fps"], scene["durationFrames"]));
-                        for (family, track) in ["imageTracks", "guideTracks"].into_iter()
-                            .flat_map(|field| scene[field].as_array().into_iter().flatten().map(move |track| (field, track)))
-                        {
-                            let track_guid = track["guid"].as_str().unwrap_or_default();
-                            let name = track["name"].as_str().unwrap_or(track_guid);
-                            let kind = if family == "imageTracks" { "Image" } else { "Guide" };
-                            egui::CollapsingHeader::new(format!("{kind}: {name}"))
-                                .id_salt((&scene_guid, family, track_guid)).show(ui, |ui| {
-                                    ui.label(format!("Track GUID: {track_guid}"));
-                                    ui.label(format!("{kind} resource GUID: {}", track["resourceGuid"].as_str().unwrap_or_default()));
-                                    if family == "imageTracks" && ui.add_enabled(can_edit, egui::Button::new(format!("Delete image track \"{name}\"..."))).clicked() {
-                                        delete_track = Some(TrackDeleteConfirmation {
-                                            scene_guid:scene_guid.clone(), track_guid:track_guid.to_owned(), track_name:name.to_owned(),
-                                            resource_guid:track["resourceGuid"].as_str().unwrap_or_default().to_owned(),
-                                            details:TrackDeleteDetails::Image, expected_revision:revision,
-                                        });
-                                    }
-                                    for curve in track["visualCurves"].as_array().into_iter().flatten() {
-                                        let id = curve["id"].as_str().unwrap_or_default();
-                                        egui::CollapsingHeader::new(id).id_salt((&scene_guid, track_guid, id)).show(ui, |ui| {
-                                            if let Some(action) = Self::can3_scalar_keys(ui, &scene_guid, track_guid, curve,
-                                                revision, can_edit, self.can3_key_draft.is_none()) { scalar_action = Some(action); }
-                                        });
-                                    }
-                                });
-                        }
-                        for track in scene["soundTracks"].as_array().into_iter().flatten() {
-                            let track_guid = track["guid"].as_str().unwrap_or_default();
-                            let name = track["name"].as_str().unwrap_or(track_guid);
-                            egui::CollapsingHeader::new(format!("Sound: {name}"))
-                                .id_salt((&scene_guid, "soundTracks", track_guid)).show(ui, |ui| {
-                                    ui.label(format!("Track GUID: {track_guid}"));
-                                    ui.label(format!("Sound resource GUID: {}", track["resourceGuid"].as_str().unwrap_or_default()));
-                                    ui.label(format!("Start {}, offset {}, duration {}",
-                                        track["start"], track["internalOffset"], track["duration"]));
-                                    if let Some(value) = track["fixedVolumeDb"].as_f64() {
-                                        ui.label(format!("Fixed volume: {value} dB"));
-                                        if ui.add_enabled(can_edit, egui::Button::new("Edit fixed volume...")).clicked() {
-                                            sound_volume = Some((scene_guid.clone(), track_guid.to_owned()));
-                                        }
-                                    } else {
-                                        ui.label("Fixed volume unavailable");
-                                    }
-                                });
+                        if let Some(action) = can3_linked::track_controls(
+                            ui, scene, revision, can_edit, self.can3_key_draft.is_none(), model["soul2dAnimationVersion"] == 1,
+                        ) {
+                            linked_action = Some(action);
                         }
                         for track in scene["tracks"].as_array().into_iter().flatten() {
                             let track_guid =
@@ -4890,11 +4897,17 @@ impl EditorApp {
         } else {
             ui.label("CAN3 model lacks scenes.");
         }
-        if let Some((scene, track)) = sound_volume {
-            match self.controller.select_can3_sound_volume(&scene, &track) {
-                Ok(()) => self.notice.clear(),
-                Err(message) => self.notice = message,
+        match linked_action {
+            Some(can3_linked::Action::Volume(scene, track)) => {
+                match self.controller.select_can3_sound_volume(&scene, &track) {
+                    Ok(()) => self.notice.clear(),
+                    Err(message) => self.notice = message,
+                }
             }
+            Some(can3_linked::Action::DeleteTrack(target)) => delete_track = Some(target),
+            Some(can3_linked::Action::DeleteChannel(target)) => delete_curve = Some(target),
+            Some(can3_linked::Action::Key(action)) => scalar_action = Some(action),
+            None => {}
         }
         match scalar_action {
             Some(Can3ScalarAction::Select(target, Can3ScalarKind::Anchor)) => {
@@ -4908,7 +4921,7 @@ impl EditorApp {
                 }
             }
             Some(Can3ScalarAction::New(draft)) => self.can3_key_draft = Some(draft),
-            Some(Can3ScalarAction::Delete(request)) => self.command(request),
+            Some(Can3ScalarAction::Command(request)) => self.command(request),
             None => {},
         }
         if let Some(confirmation) = delete {
@@ -4982,7 +4995,9 @@ impl EditorApp {
             || snapshot["revision"].as_u64() != Some(pending.expected_revision);
         let track = snapshot["model"]["scenes"].as_array()
             .and_then(|scenes| scenes.iter().find(|scene| scene["guid"] == pending.scene_guid))
-            .and_then(|scene| scene[match pending.details { TrackDeleteDetails::Model { .. } => "tracks", TrackDeleteDetails::Image => "imageTracks" }].as_array())
+            .and_then(|scene| scene[match pending.details {
+                TrackDeleteDetails::Model { .. } => "tracks", TrackDeleteDetails::Linked { field, .. } => field,
+            }].as_array())
             .and_then(|tracks| tracks.iter().find(|track| track["guid"] == pending.track_guid));
         let (mut open, mut cancel, mut confirm) = (true, false, false);
         egui::Window::new("Delete CAN3 track?").id(egui::Id::new("can3_track_delete"))
@@ -4998,9 +5013,10 @@ impl EditorApp {
                         ui.label(format!("Parameter: {}, PartOpacity: {}, legacy: {}, underscore: {}.",
                             curve_counts[0], curve_counts[1], curve_counts[2], curve_counts[3]));
                     }
-                    TrackDeleteDetails::Image => {
-                        ui.label(format!("Image resource GUID: {}", pending.resource_guid));
-                        ui.label("Deletes this image track and its stored contents. The linked image resource is retained. Undo is available.");
+                    TrackDeleteDetails::Linked { kind, .. } => {
+                        ui.label(format!("{kind} resource GUID: {}", pending.resource_guid));
+                        let kind = kind.to_lowercase();
+                        ui.label(format!("Deletes this {kind} track and its stored contents. The linked {kind} resource is retained. Undo is available."));
                     }
                 }
                 if stale || track.is_none() { ui.label("CAN3 changed; cancel and review the track again before deleting."); }
@@ -5025,9 +5041,14 @@ impl EditorApp {
         let snapshot = self.controller.snapshot();
         let stale = snapshot["documentFormat"] != "live2d.can3"
             || snapshot["revision"].as_u64() != Some(pending.expected_revision);
+        let field = match pending.family {
+            "visualCurves" | "pointChannels" => "imageTracks",
+            "soundCurves" => "soundTracks",
+            _ => "tracks",
+        };
         let curve = snapshot["model"]["scenes"].as_array()
             .and_then(|scenes| scenes.iter().find(|scene| scene["guid"] == pending.scene_guid))
-            .and_then(|scene| scene["tracks"].as_array())
+            .and_then(|scene| scene[field].as_array())
             .and_then(|tracks| tracks.iter().find(|track| track["guid"] == pending.track_guid))
             .and_then(|track| track[pending.family].as_array())
             .and_then(|curves| curves.iter().find(|curve| curve["id"] == pending.curve_id
@@ -5050,7 +5071,8 @@ impl EditorApp {
                 });
             });
         let request = confirm.then(|| {
-            let mut request = json!({"op":"live2d.animation.curve.delete", "sceneGuid":pending.scene_guid,
+            let op = if field == "tracks" { "live2d.animation.curve.delete" } else { "live2d.animation.channel.delete" };
+            let mut request = json!({"op":op, "sceneGuid":pending.scene_guid,
                 "trackGuid":pending.track_guid, "curveId":pending.curve_id, "expectedRevision":pending.expected_revision});
             if let Some(key) = &pending.map_key { request["partOpacityMapKey"] = json!(key); }
             request
@@ -5064,7 +5086,7 @@ impl EditorApp {
 
     fn native_preview_controls(&mut self, ui: &mut egui::Ui, is_animation: bool) {
         ui.heading("Live2D native preview");
-        ui.label("Linked files, playback and expressions are session-only; Save writes the source document.");
+        ui.label("Preview attachments, playback and expressions last for this session. Save writes the source document.");
         let preview = self.controller.snapshot()["nativePlayback"].clone();
         let values = self.lightweight.frozen(self.controller.playing())
             .unwrap_or(&self.controller.snapshot()["values"]).clone();
@@ -5235,7 +5257,7 @@ impl EditorApp {
             ui.label("The CAN3 contains no scenes to play.");
         }
         if !attached {
-            ui.label(if is_animation { "Attach a model to enable timeline playback." }
+            ui.label(if is_animation { "Attach a model for model playback. Linked preview works without a model." }
                 else { "Attach a CAN3 animation to enable timeline playback." });
         }
         ui.separator();
@@ -8766,6 +8788,13 @@ impl eframe::App for EditorApp {
                 if ui.button(tr("New")).clicked() {
                     self.command(json!({"op":"new"}));
                 }
+                if ui.add_enabled(self.controller.snapshot()["modified"] != true, egui::Button::new(tr("Create linked animation")))
+                    .on_hover_text(tr("Start a separate linked animation. Use Create animation to add a clip to this INX model."))
+                    .clicked()
+                {
+                    self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
+                        "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
+                }
                 ui.separator();
                 if ui
                     .add_enabled(can_undo, egui::Button::new(tr("Undo")))
@@ -8905,6 +8934,13 @@ impl eframe::App for EditorApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.draft_editor(ui, owned_draft, draft_dirty, draft_stale);
             ui.separator();
+            let snapshot = self.controller.snapshot();
+            if snapshot["documentFormat"] == "live2d.can3" && !snapshot["nativePlayback"]["resourceGuid"].is_string() {
+                ui.heading(tr("Linked preview"));
+                let height = (ui.available_height() * 0.6).max(168.0);
+                egui::ScrollArea::vertical().show(ui, |ui| self.linked_preview(ui, height));
+                return;
+            }
             match format.as_str() {
                 "inx" | "live2d.cmo3" | "live2d.can3" => {
                     let inx = format == "inx";
@@ -11097,6 +11133,7 @@ impl EditorApp {
         let (mut form_edit, mut form_mode) = (self.form_edit, self.form_mode);
         let mut form_time_draft = self.form_time_draft.take();
         let mut sequence_panel = std::mem::take(&mut self.sequence_panel);
+        let mut media_tracks = std::mem::take(&mut self.media_tracks);
         let mut motion_sync_panel = std::mem::take(&mut self.motion_sync_panel);
         let form_read = self.form_read.clone();
         let mut reload_forms = false;
@@ -11111,6 +11148,17 @@ impl EditorApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(format!("Timeline: {name}"));
                     ui.label(timeline_clock_text(playhead, view.length, view.timestep));
+                    let config = egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    egui::containers::menu::MenuButton::new(tr("Media tracks")).config(config).ui(ui, |ui| {
+                        if let Some(frame) = timeline_key_frame(playhead, view.length) {
+                            egui::ScrollArea::vertical().max_height(540.0).show(ui, |ui| {
+                                media_tracks.show(ui, snapshot, &name, frame, &mut requests);
+                            });
+                        } else {
+                            ui.label(tr("Pause and step to a whole frame to edit media tracks."));
+                        }
+                    });
                     ui.menu_button("Image sequences and timing", |ui| {
                         if let Some(frame) = timeline_key_frame(playhead, view.length) {
                             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
@@ -11766,6 +11814,7 @@ impl EditorApp {
         }
         self.timeline_templates = templates;
         self.sequence_panel = sequence_panel;
+        self.media_tracks = media_tracks;
         let mut baked = false;
         while let Some(request) = motion_sync_panel.take_request() {
             self.remote_quit.cancel("speech_analysis_operation");
@@ -11845,6 +11894,9 @@ impl EditorApp {
         let mut result = BrowserActionResult::Succeeded;
         for request in requests {
             result = self.command_in(request.clone(), execution.as_deref_mut());
+            if matches!(result, BrowserActionResult::Succeeded) {
+                self.media_tracks.applied(request);
+            }
         }
         // Edits drop the session preview; seek again so the preview and playhead stay on the frame. The seek's "ok"
         // would hide a refused last edit on the status line, so the refusal is put back.
@@ -28138,6 +28190,108 @@ mod editor_state_tests {
     }
 
     #[test]
+    fn can3_linked_gui_creates_a_project_links_an_image_and_edits_pair_keys() {
+        use crate::editor_test_support::{has, Harness};
+        use egui::accesskit::Role;
+        let name = "linked-image-gui";
+        let mut app = app(name);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 1200.0);
+        harness.click(Role::Button, "Create linked animation", |ctx| app.update(ctx, &mut frame));
+        assert_eq!(app.controller.snapshot()["documentFormat"], "live2d.can3");
+        let out = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(has(&out, Role::Button, "Play preview"));
+        assert_eq!(app.controller.status(), "ok");
+        let png = temp_dir(name).join("sample.png");
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([66, 98, 194, 255])).save(&png).unwrap();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 4000.0);
+        let click = |app: &mut EditorApp, harness: &mut Harness, label: &str| {
+            harness.click(Role::Button, label, |ctx| draw_can3_scalar_gui(app, ctx))
+        };
+        click(&mut app, &mut harness, "Link files");
+        harness.text("Resource path", png.to_str().unwrap(), |ctx| draw_can3_scalar_gui(&mut app, ctx));
+        click(&mut app, &mut harness, "Link Image");
+        assert_eq!(app.controller.snapshot()["model"]["imageResources"][0]["name"], "sample.png");
+        click(&mut app, &mut harness, "Add CAN3 track");
+        let baseline = app.controller.snapshot()["model"].clone();
+        assert_eq!(baseline["scenes"][0]["imageTracks"][0]["name"], "Track");
+        click(&mut app, &mut harness, "Scene");
+        click(&mut app, &mut harness, "Image: Track");
+        click(&mut app, &mut harness, "xy");
+        click(&mut app, &mut harness, "New point \"xy\"...");
+        for (label, value) in [("New key frame", 3.0), ("Point X", 5.25), ("Point Y", -2.0)] {
+            set_can3_scalar_number(&mut app, &mut harness, label, value);
+        }
+        assert!(app.native_save_refusal("draft.can3").is_some());
+        click(&mut app, &mut harness, "Add CAN3 key");
+        let point = |app: &EditorApp| app.controller.snapshot()["model"]["scenes"][0]
+            ["imageTracks"][0]["pointChannels"][0]["points"][0].clone();
+        assert_eq!(point(&app), json!({"frame":3,"x":5.25,"y":-2.0,"corner":true}));
+        click(&mut app, &mut harness, "Edit point 3 in \"xy\"");
+        set_can3_scalar_number(&mut app, &mut harness, "Point X", 12.5);
+        click(&mut app, &mut harness, "Apply point");
+        assert_eq!(point(&app)["x"], 12.5);
+        harness.click(Role::Button, "Use file for Track", |ctx| app.update(ctx, &mut frame));
+        let out = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(has(&out, Role::Button, "Play preview"));
+        assert!(has(&out, Role::Button, "Clear preview images"));
+        click(&mut app, &mut harness, "Delete point 3 in \"xy\"");
+        assert_eq!(app.controller.snapshot()["model"], baseline);
+        app.command(json!({"op":"undo"}));
+        assert_eq!(point(&app)["x"], 12.5);
+        let saved = temp_dir(name).join("edited.can3");
+        app.command(json!({"op":"save","path":saved}));
+        app.command(json!({"op":"open","path":saved}));
+        assert_eq!(point(&app)["x"], 12.5);
+    }
+
+    #[test]
+    fn can3_linked_gui_adds_and_deletes_image_channels_and_sound_automation() {
+        mod fixture { include!("../tests/common/visual_scalar.rs"); }
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        for sound in [true, false] {
+            let (xml, label, guid, channel, field, family) = if sound {
+                (include_str!("../tests/fixtures/can3-sound-volume.xml").replacen("<root ", r#"<root soul2dAnimationVersion="1" "#, 1),
+                    "Sound: Sound 0", "sound-guid-0", "volume", "soundTracks", "soundCurves")
+            } else {
+                (fixture::xml(false, "opacity", "attrOpacity"),
+                    "Image: Background", "image-track-guid", "rotate", "imageTracks", "visualCurves")
+            };
+            let mut app = can3_app_with_xml(&format!("add-channel-{sound}"), &xml);
+            let baseline = app.controller.snapshot()["model"].clone();
+            let scene = &baseline["scenes"][0];
+            let mut harness = Harness::new();
+            harness.screen = egui::vec2(1600.0, 4000.0);
+            let click = |app: &mut EditorApp, harness: &mut Harness, label: &str| {
+                harness.click(Role::Button, label, |ctx| draw_can3_scene_gui(app, ctx))
+            };
+            click(&mut app, &mut harness, scene["name"].as_str().unwrap());
+            click(&mut app, &mut harness, label);
+            if !sound { click(&mut app, &mut harness, "Add image channel"); }
+            click(&mut app, &mut harness, &format!("Add {channel} channel"));
+            for (frame, value) in [(0, -15.0), (12, -3.0)] {
+                begin_can3_key(&mut app, &mut harness, "scene-guid", guid, channel, None);
+                set_can3_key_fields(&mut app, &mut harness, frame, value, "BEZIER");
+                click(&mut app, &mut harness, "Add CAN3 key");
+            }
+            let edited = app.controller.snapshot()["model"].clone();
+            let channels = edited["scenes"][0][field][0][family].as_array().unwrap();
+            let curve = channels.iter().find(|curve| curve["id"] == channel).unwrap();
+            assert_eq!(curve["curveTypes"], json!(["BEZIER", "BEZIER"]));
+            click(&mut app, &mut harness, &format!("Delete channel \"{channel}\"..."));
+            click(&mut app, &mut harness, "Confirm curve deletion");
+            assert_eq!(app.controller.snapshot()["model"], baseline);
+            app.command(json!({"op":"undo"}));
+            assert_eq!(app.controller.snapshot()["model"], edited);
+            app.command(json!({"op":"redo"}));
+            assert_eq!(app.controller.snapshot()["model"], baseline);
+        }
+    }
+
+    #[test]
     fn can3_sound_fixed_volume_gui_edits_through_accessible_widgets_and_reopens() {
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
@@ -28663,11 +28817,14 @@ mod editor_state_tests {
         use egui::accesskit::Role;
         let row=app.controller.snapshot()["model"]["scenes"].as_array().unwrap().iter().find(|row|row["guid"]==scene).unwrap();
         let scene_name=row["name"].as_str().unwrap().to_owned();
-        let (family, track_row) = ["tracks", "imageTracks", "guideTracks"].into_iter()
+        let (family, track_row) = ["tracks", "imageTracks", "guideTracks", "soundTracks"].into_iter()
             .flat_map(|field| row[field].as_array().into_iter().flatten().map(move |row| (field, row)))
             .find(|(_, row)| row["guid"] == track).unwrap();
         let name = track_row["name"].as_str().unwrap();
-        let track_name = match family { "imageTracks" => format!("Image: {name}"), "guideTracks" => format!("Guide: {name}"), _ => name.to_owned() };
+        let track_name = match family {
+            "imageTracks" => format!("Image: {name}"), "guideTracks" => format!("Guide: {name}"),
+            "soundTracks" => format!("Sound: {name}"), _ => name.to_owned(),
+        };
         let curve_label=map_key.map(|key|format!("{curve_id} [{key}]")).unwrap_or_else(||curve_id.to_owned());
         let mut output=harness.frame(Vec::new(),|ctx|draw_can3_scene_gui(app,ctx));
         if !has(&output,Role::Button,&track_name) {output=harness.click(Role::Button,&scene_name,|ctx|draw_can3_scene_gui(app,ctx));}

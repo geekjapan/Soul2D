@@ -13625,6 +13625,341 @@ fn can3_image_track_delete_preserves_models_resources_and_native_history() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+const CAN3_LINKED_EMPTY: &str = include_str!("fixtures/can3-linked-empty.xml");
+
+fn linked_edit(session: &mut Session, operation: &str, mut args: Value) -> Value {
+    let revision = session.snapshot()["revision"].as_u64().unwrap();
+    args["expectedRevision"] = json!(revision);
+    let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":format!("live2d_animation_{operation}"), "arguments":args}})).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(session.snapshot()["revision"], revision + 1, "{operation}");
+    reply["result"]["structuredContent"].clone()
+}
+
+#[test]
+fn can3_linked_new_project_places_explicit_files_without_templates_or_automatic_access() {
+    let directory = temp_dir();
+    let mut session = Session::new();
+    let args = json!({"name":"線 & Film", "fps":30, "durationFrames":60});
+    let created = linked_edit(&mut session, "create", args.clone());
+    let scene = &created["sceneGuid"];
+    assert_eq!(created["model"]["scenes"][0]["name"], "線 & Film");
+    assert_eq!(created["model"]["scenes"][0]["loop"], false);
+    let png = directory.join("静止画 & test.png");
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([40, 70, 90, 200])).save(&png).unwrap();
+    let wav = directory.join("tone.wav");
+    fs::write(&wav, b"RIFF&\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00").unwrap();
+    let cmo3 = curve_cmo3(&directory);
+    for (op, args, field) in [
+        ("resource_add", json!({"modelPath":cmo3}), "tracks"),
+        ("image_resource_add", json!({"imagePath":png}), "imageTracks"),
+        ("guide_resource_add", json!({"imagePath":png}), "guideTracks"),
+        ("sound_resource_add", json!({"audioPath":wav}), "soundTracks"),
+    ] {
+        let linked = linked_edit(&mut session, op, args);
+        let placed = linked_edit(&mut session, "track_add", json!({"sceneGuid":scene,
+            "resourceGuid":linked["resourceGuid"],"name":field}));
+        assert_eq!(placed["model"]["scenes"][0][field][0]["resourceGuid"], linked["resourceGuid"]);
+        result(&request(&mut session, json!({"op":"undo"})));
+        assert_eq!(session.snapshot()["model"], linked["model"]);
+        result(&request(&mut session, json!({"op":"redo"})));
+        assert_eq!(session.snapshot()["model"], placed["model"]);
+    }
+    let current = session.snapshot();
+    for mut bad in [
+        json!({"op":"live2d.animation.create","name":"Unsafe","fps":30,"durationFrames":30}),
+        json!({"op":"live2d.animation.guide_resource.add","imagePath":wav}),
+        json!({"op":"live2d.animation.sound_resource.add","audioPath":png}),
+        json!({"op":"live2d.animation.track.add","resourceGuid":"missing","sceneGuid":scene,"name":"Orphan"}),
+    ] {
+        bad["expectedRevision"] = current["revision"].clone();
+        assert_eq!(request(&mut session, bad)["succeeded"], false);
+        assert_eq!(session.snapshot(), current);
+    }
+    for source in [png, wav, cmo3] { fs::remove_file(source).unwrap(); }
+    let saved = directory.join("standalone.can3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    result(&request(&mut session, json!({"op":"open","path":saved})));
+    assert_eq!(session.snapshot()["model"], current["model"]);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+fn linked_sample(session: &mut Session, scene: &str, frame: f64, track: &str) -> Value {
+    let before = session.snapshot();
+    let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
+        "params":{"name":"live2d_animation_sample", "arguments":{"sceneGuid":scene,"frame":frame}}})).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert_eq!(session.snapshot(), before);
+    reply["result"]["structuredContent"]["tracks"].as_array().unwrap().iter()
+        .find(|row| row["trackGuid"] == track).unwrap().clone()
+}
+
+#[test]
+fn can3_linked_sound_automation_follows_local_time_and_restores_fixed_level() {
+    let directory = temp_dir();
+    let target = "sound-guid-1";
+    let identity = json!({"sceneGuid":"scene-guid","trackGuid":target,"curveId":"volume"});
+    let xml = can3_sound_volume_xml();
+    let (mut imported, _) = can3_key_fixture_session(&directory, &xml);
+    let before = imported.snapshot();
+    let mut add = identity.clone();
+    add["op"] = json!("live2d.animation.channel.add");
+    add["expectedRevision"] = before["revision"].clone();
+    assert_eq!(request(&mut imported, add)["succeeded"], false);
+    assert_eq!(imported.snapshot(), before);
+    let owned = xml.replacen("<root ", r#"<root soul2dAnimationVersion="1" "#, 1);
+    let (mut session, source) = can3_key_fixture_session(&directory, &owned);
+    let original = fs::read(&source).unwrap();
+    linked_edit(&mut session, "sound_volume_set", json!({"sceneGuid":"scene-guid","trackGuid":target,"value":-15.0}));
+    let fixed = session.snapshot()["model"].clone();
+    linked_edit(&mut session, "channel_add", identity.clone());
+    assert_eq!(linked_sample(&mut session, "scene-guid", 10.0, target)["values"]["volume"], -15.0);
+    for (frame, value) in [(12, -8.0), (2, -32.0)] {
+        linked_edit(&mut session, "key_add", json!({"sceneGuid":"scene-guid","trackGuid":target,"curveId":"volume",
+            "anchorFrame":frame,"value":value,"type":"LINEAR"}));
+    }
+    assert_eq!(linked_sample(&mut session, "scene-guid", 9.99, target)["active"], false);
+    assert_eq!(linked_sample(&mut session, "scene-guid", 110.0, target)["active"], false);
+    let mid = linked_sample(&mut session, "scene-guid", 15.0, target);
+    assert_eq!(mid["localFrame"], 7.0);
+    assert_eq!(mid["values"]["volume"], -20.0);
+    for (side, anchor, frame) in [("next",2,4),("previous",12,10)] {
+        linked_edit(&mut session, "handle_set", json!({"sceneGuid":"scene-guid","trackGuid":target,
+            "curveId":"volume","anchorFrame":anchor,"side":side,"frame":frame,"value":-4}));
+    }
+    for (kind, expected) in [("STEP",-32.0),("BEZIER",-8.0),("SMOOTH",-8.0)] {
+        linked_edit(&mut session, "curve_type_set", json!({"sceneGuid":"scene-guid","trackGuid":target,
+            "curveId":"volume","anchorFrame":2,"type":kind}));
+        let actual = linked_sample(&mut session, "scene-guid", 15.0, target)["values"]["volume"].as_f64().unwrap();
+        assert!((actual - expected).abs() < 1e-9, "{kind} {actual}");
+    }
+    let current = session.snapshot();
+    for mut command in [
+        json!({"op":"live2d.animation.key.set","anchorFrame":2,"value":6.1}),
+        json!({"op":"live2d.animation.handle.set","anchorFrame":2,"side":"next","value":-48.1}),
+        json!({"op":"live2d.animation.handle.set","anchorFrame":2,"side":"next","frame":11}),
+        json!({"op":"live2d.animation.channel.add"}),
+        json!({"op":"live2d.animation.channel.delete","expectedRevision":0}),
+        json!({"op":"live2d.animation.channel.delete","unknown":1}),
+    ] {
+        command.as_object_mut().unwrap().extend(identity.as_object().unwrap().clone());
+        if command.get("expectedRevision").is_none() { command["expectedRevision"] = current["revision"].clone(); }
+        assert_eq!(request(&mut session, command)["succeeded"], false);
+        assert_eq!(session.snapshot(), current);
+    }
+    let mut noop = identity.clone();
+    noop["op"] = json!("live2d.animation.key.set");
+    noop["anchorFrame"] = json!(2);
+    noop["value"] = json!(-32);
+    noop["expectedRevision"] = current["revision"].clone();
+    result(&request(&mut session, noop));
+    assert_eq!(session.snapshot(), current);
+    let saved = directory.join("automation.can3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    result(&request(&mut session, json!({"op":"open","path":saved})));
+    assert_eq!(session.snapshot()["model"], current["model"]);
+    let copy = linked_edit(&mut session, "track_duplicate",
+        json!({"sceneGuid":"scene-guid","trackGuid":target,"name":"Mix"}));
+    let copy_id = &copy["trackGuid"];
+    linked_edit(&mut session, "track_delete", json!({"sceneGuid":"scene-guid","trackGuid":target}));
+    linked_edit(&mut session, "key_delete", json!({"sceneGuid":"scene-guid","trackGuid":copy_id,
+        "curveId":"volume","anchorFrame":2}));
+    assert_eq!(linked_sample(&mut session, "scene-guid", 15.0, copy_id.as_str().unwrap())["values"]["volume"], -8.0);
+    result(&request(&mut session, json!({"op":"open","path":saved})));
+    linked_edit(&mut session, "channel_delete", identity);
+    assert_eq!(session.snapshot()["model"], fixed);
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], current["model"]);
+    result(&request(&mut session, json!({"op":"redo"})));
+    assert_eq!(session.snapshot()["model"], fixed);
+    assert_eq!(linked_sample(&mut session, "scene-guid", 15.0, target)["values"]["volume"], -15.0);
+    assert_eq!(fs::read(source).unwrap(), original);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn can3_linked_missing_scalar_and_pair_channels_edit_copy_delete_and_reopen() {
+    let directory = temp_dir();
+    let xml = can3_visual_key_xml("opacity", "attrOpacity");
+    let (mut session, source) = can3_key_fixture_session(&directory, &xml);
+    let original = fs::read(&source).unwrap();
+    let target = "image-track-guid";
+    let old = session.snapshot()["model"].clone();
+    let identity = |id: &str| json!({"sceneGuid":"scene-guid","trackGuid":target,"curveId":id});
+    for channel in ["rotate","anchor","scalex","shear","artPathWidth","scaley"] {
+        linked_edit(&mut session, "channel_add", identity(channel));
+        for (frame, value) in [(14,10), (2,30)] {
+            let mut args = identity(channel);
+            args["anchorFrame"] = json!(frame);
+            if channel == "anchor" {
+                args["x"] = json!(value);
+                args["y"] = json!(frame);
+                args["corner"] = json!(false);
+                linked_edit(&mut session, "point_add", args);
+            } else {
+                args["value"] = json!(value);
+                args["type"] = json!("LINEAR");
+                linked_edit(&mut session, "key_add", args);
+            }
+        }
+    }
+    let current = session.snapshot();
+    let values = &linked_sample(&mut session, "scene-guid", 5.0, target)["values"];
+    assert_eq!(values["rotate"], 25.0);
+    assert_eq!(values["anchor"], json!([25.0,5.0]));
+    for channel in ["opacity","rotate","unknown","frameStep","volume"] {
+        let mut command = identity(channel);
+        command["op"] = json!("live2d.animation.channel.add");
+        command["expectedRevision"] = current["revision"].clone();
+        assert_eq!(request(&mut session, command)["succeeded"], false);
+        assert_eq!(session.snapshot(), current);
+    }
+    let copy = linked_edit(&mut session, "track_duplicate",
+        json!({"sceneGuid":"scene-guid","trackGuid":target,"name":"Duplicate"}));
+    linked_edit(&mut session, "track_delete", json!({"sceneGuid":"scene-guid","trackGuid":target}));
+    assert_eq!(linked_sample(&mut session, "scene-guid", 5.0, copy["trackGuid"].as_str().unwrap())["values"], *values);
+    for _ in 0..2 { result(&request(&mut session, json!({"op":"undo"}))); }
+    assert_eq!(session.snapshot()["model"], current["model"]);
+    let saved = directory.join("channels.can3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    result(&request(&mut session, json!({"op":"open","path":saved})));
+    assert_eq!(session.snapshot()["model"], current["model"]);
+    for channel in ["rotate","anchor","scalex","shear","artPathWidth","scaley"] {
+        linked_edit(&mut session, "channel_delete", identity(channel));
+    }
+    assert_eq!(session.snapshot()["model"], old);
+    assert_eq!(fs::read(source).unwrap(), original);
+    fs::remove_dir_all(directory).unwrap();
+    for corrupted in [
+        xml.replace(r#"xs.id="image-visual">"#, r#"xs.id="image-visual"><null xs.n="attrRotate"/>"#),
+        xml.replace(r#"<CAttrId xs.n="key" idstr="opacity"/>"#, r#"<CAttrId xs.n="key" idstr="rotate"/>"#),
+        xml.replace("</shared>", r#"<Opaque xs.ref="image-visual"/></shared>"#),
+    ] {
+        let directory = temp_dir();
+        let (mut session, _) = can3_key_fixture_session(&directory, &corrupted);
+        let before = session.snapshot();
+        let mut command = identity("rotate");
+        command["op"] = json!("live2d.animation.channel.add");
+        command["expectedRevision"] = before["revision"].clone();
+        assert_eq!(request(&mut session, command)["succeeded"], false);
+        assert_eq!(session.snapshot(), before);
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn can3_linked_first_tracks_are_editable_without_a_donor_and_keep_resources() {
+    let directory = temp_dir();
+    let (mut session, source) = can3_key_fixture_session(&directory, CAN3_LINKED_EMPTY);
+    let original = fs::read(&source).unwrap();
+    let baseline = session.snapshot();
+    for family in ["image", "guide", "sound"] {
+        let field = format!("{family}Tracks");
+        let before = session.snapshot()["model"].clone();
+        assert_eq!(before[format!("{family}Resources")][0]["guid"], family);
+        assert_eq!(before["scenes"][0][&field], json!([]));
+        let name = format!("{family} <線> & \"light\"");
+        let added = linked_edit(&mut session, "track_add", json!({
+            "sceneGuid":"scene-guid","resourceGuid":family,"name":name}));
+        let id = added["trackGuid"].as_str().unwrap();
+        let track = &added["model"]["scenes"][0][&field][0];
+        assert_eq!(track["name"], name);
+        assert_eq!(track["guid"], id);
+        assert_eq!(track["duration"], 83);
+        assert_eq!(track["start"], 0);
+        assert_eq!(track["internalOffset"], 0);
+        assert_eq!(track["resourceGuid"], family);
+        result(&request(&mut session, json!({"op":"undo"})));
+        assert_eq!(session.snapshot()["model"], before);
+        result(&request(&mut session, json!({"op":"redo"})));
+        assert_eq!(session.snapshot()["model"], added["model"]);
+        if family == "sound" {
+            assert_eq!(track["fixedVolumeDb"], 0.0);
+            linked_edit(&mut session, "sound_volume_set", json!({"sceneGuid":"scene-guid","trackGuid":id,"value":-12.5}));
+            assert_sound_volume_noop(&mut session, id);
+        } else {
+            assert_eq!(track["visualCurves"], json!(["scalex","scaley","rotate","shear","opacity","artPathWidth"]
+                .map(|id| json!({"id":id,"points":[],"curveTypes":[]}))));
+            assert_eq!(track["pointChannels"], json!([{"id":"xy","points":[]},{"id":"anchor","points":[]}]));
+            for (frame, value) in [(24, 90), (0, 20)] {
+                linked_edit(&mut session, "key_add", json!({"sceneGuid":"scene-guid","trackGuid":id,
+                    "curveId":"opacity","anchorFrame":frame,"value":value,"type":"BEZIER"}));
+                linked_edit(&mut session, "point_add", json!({"sceneGuid":"scene-guid","trackGuid":id,
+                    "curveId":"xy","anchorFrame":frame,"x":frame,"y":-4.25,"corner":true}));
+            }
+            linked_edit(&mut session, "handle_set", json!({"sceneGuid":"scene-guid","trackGuid":id,
+                "curveId":"opacity","anchorFrame":0,"side":"next","frame":4.5,"value":29.0}));
+        }
+        let edited = session.snapshot()["model"]["scenes"][0][&field][0].clone();
+        let copy = linked_edit(&mut session, "track_duplicate", json!({
+            "sceneGuid":"scene-guid","trackGuid":id,"name":"Copy"}));
+        let mut expected_copy = edited;
+        expected_copy["name"] = json!("Copy");
+        expected_copy["guid"] = copy["trackGuid"].clone();
+        assert_eq!(copy["model"]["scenes"][0][&field][1], expected_copy);
+        linked_edit(&mut session, "track_delete", json!({"sceneGuid":"scene-guid","trackGuid":id}));
+        assert_eq!(session.snapshot()["model"]["scenes"][0][&field], json!([expected_copy]));
+    }
+    let model = session.snapshot()["model"].clone();
+    let saved = directory.join("with-tracks.can3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    result(&request(&mut session, json!({"op":"open","path":saved})));
+    assert_eq!(session.snapshot()["model"], model);
+    let xml = saved_main_xml(&saved);
+    let parsed = roxmltree::Document::parse(&xml).unwrap();
+    assert!(parsed.root_element().attribute("soul2dAnimationVersion").is_none());
+    assert!(!parsed.descendants().any(|node| node.has_tag_name("Soul2DVolume")));
+    let ids: std::collections::HashSet<_> = parsed.descendants().filter_map(|node| node.attribute("xs.id")).collect();
+    assert!(parsed.descendants().filter_map(|node| node.attribute("xs.ref")).all(|id| ids.contains(id)));
+    assert!(xml.contains(r#"<s xs.n="futureField">preserve &amp; 0.123456000</s>"#));
+    let children = parsed.descendants().find(|n| n.attribute("xs.n") == Some("_childTrackGuids")).unwrap();
+    assert_eq!(children.attribute("count"), Some("3"));
+    let serials: Vec<_> = parsed.descendants().filter_map(|node| node.attribute("xs.idx")).collect();
+    assert!(serials.len() >= 4);
+    assert_eq!(serials.iter().collect::<std::collections::HashSet<_>>().len(), serials.len());
+    for family in ["imageTracks","soundTracks","guideTracks"] {
+        let guid = &model["scenes"][0][family][0]["guid"];
+        linked_edit(&mut session, "track_delete", json!({"sceneGuid":"scene-guid","trackGuid":guid}));
+    }
+    assert_eq!(session.snapshot()["model"], baseline["model"]);
+    assert_eq!(fs::read(source).unwrap(), original);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn can3_linked_track_in_unsaved_scene_cancels_cleanly_and_refuses_invalid_ownership() {
+    let directory = temp_dir();
+    let (mut session, source) = can3_key_fixture_session(&directory, CAN3_LINKED_EMPTY);
+    let original = fs::read(&source).unwrap();
+    let baseline = session.snapshot();
+    let created = linked_edit(&mut session, "scene_add", json!({"name":"New", "fps":24, "durationFrames":37}));
+    let scene = &created["sceneGuid"];
+    let added = linked_edit(&mut session, "track_add", json!({"sceneGuid":scene,"resourceGuid":"sound","name":"Audio"}));
+    assert_eq!(added["model"]["scenes"][1]["soundTracks"][0]["duration"], 37);
+    linked_edit(&mut session, "scene_delete", json!({"sceneGuid":scene}));
+    assert_eq!(session.snapshot()["model"], baseline["model"]);
+    let saved = directory.join("cancelled.can3");
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    assert_eq!(fs::read(saved).unwrap(), original);
+    for xml in [
+        CAN3_LINKED_EMPTY.replace(r#"xs.n="_childTrackGuids" count="0""#, r#"xs.n="_childTrackGuids" xs.id="shared" count="0""#),
+        CAN3_LINKED_EMPTY.replace(r#"xs.idx="21""#, r#"xs.idx="18446744073709551615""#),
+        CAN3_LINKED_EMPTY.replace(r#"<CResourceGuid xs.id="sound-guid""#, r#"<CTrackGuid xs.id="sound-guid""#),
+        CAN3_LINKED_EMPTY.replace("</shared>", r#"<Opaque xs.ref="group"/></shared>"#),
+    ] {
+        let (mut session, _) = can3_key_fixture_session(&directory, &xml);
+        let before = session.snapshot();
+        for revision in [before["revision"].clone(), json!(u64::MAX)] {
+            let reply = request(&mut session, json!({"op":"live2d.animation.track.add","sceneGuid":"scene-guid",
+                "resourceGuid":"sound","name":"New","expectedRevision":revision}));
+            assert_eq!(reply["succeeded"], false, "{reply}");
+            assert_eq!(session.snapshot(), before);
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn can3_grouped_image_xml() -> String {
     let image = include_str!("fixtures/can3-image-track.xml");
     let parsed = roxmltree::Document::parse(image).unwrap();

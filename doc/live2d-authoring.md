@@ -42,6 +42,71 @@ step: default-pose geometry must resolve keyform interpolation, coordinate space
 deformer transforms, texture resource transforms, and masks. Copying the first
 keyform or raw positions is insufficient for equivalent animation.
 
+## Animation editing without Cubism
+
+For model work start with INX and [the animation tutorial](../user-doc/tutorial/en/03-animation-media.md).
+A clip combines parameter lanes, vertex offsets through `animation.form.key`, media tracks and sound.
+Use `animation.create`, the timeline and `animation.sample` without attaching a CMO3. The clip remains
+editable after saving and reopening the INX. It keeps paths to external images and WAV files.
+
+- `animation.image.add` takes an optional `guide` flag. `animation.image.set` accepts
+  `motionKey: {id, frame, value, interpolation?, tension?}`. A first key creates that channel.
+  Null value deletes a key. `deleteMotionChannel` removes a named channel. Existing group locks and track
+  locks apply. Image and guide keys use the clip's scalar interpolation modes. Exact keys return their
+  values. x/y place the image in world coordinates. Uniform scale is followed by independent scaleX/scaleY,
+  horizontal shear and rotation in degrees. anchorX/anchorY move the pivot in pixels from the image center.
+  Opacity multiplies group opacity. Regular preview and video use the same transforms. Export skips guides.
+- `animation.audio.add` and `animation.audio.set` accept fixed `volumeDb` and
+  `volumeKey: {frame, value, type?}`. The local frame counts from the track start. LINEAR interpolates dB,
+  STEP holds the earlier key. The ends hold the nearest key. Remove a key with `deleteVolumeKey`.
+  With no keys, the track uses its fixed level or 0 dB. The supported range is -48 through +6 dB,
+  with at most 128 keys per track. Moving the start also moves the keys. Out-of-clip keys are refused.
+  The FFmpeg path applies gain per audio sample before delaying and mixing tracks. A WAV plays once.
+  The editor displays scheduled gain and does not play audio.
+- `animation.sample` reports `images[].values` before group placement and `audio[].volumeDb` at a
+  fractional frame. No linked files are opened by this read. Media add, set and delete accept an optional
+  `expectedRevision`. Use it to guard indexed changes. A successful change is one undo step.
+
+Run the standalone HTTP check with the debug binaries. It creates a Part from a PNG, keys the model vertices
+and media, checks the drawn geometry, and reopens both an INX and a separate linked project. Add
+`--check-video` when local FFmpeg supports FFV1 and Vorbis. It checks the rendered model and image positions,
+guide exclusion and decoded audio levels. Each run writes its inputs, outputs and command log under
+`out/verification/animation-media/`.
+
+```sh
+python3 -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc
+```
+
+### Linked animation projects
+
+`live2d.animation.create {name, fps, durationFrames, expectedRevision}` starts a separate project with one scene
+in a clean session. Soul2D writes a version marker and uses its own linked project layout under `.can3`.
+This workflow is independent of Cubism Editor. Saving and reopening in Soul2D is the supported round trip.
+It does not establish vendor acceptance or field-for-field compatibility.
+
+Link explicit files with `live2d.animation.resource.add` (CMO3), `image_resource.add` (static PNG or JPEG),
+`guide_resource.add` (static PNG or JPEG) or `sound_resource.add` (local RIFF/WAVE). The resource GUID
+selects the family for `live2d.animation.track.add`. Fresh Image, Guide and Sound tracks need no donor track.
+A visual track starts with empty scalar and point channels. Sound starts with a 0 dB fixed volume.
+An existing document can place its listed Model, Image, Guide and Sound resources. Imported projects retain
+their original format restrictions for linking files. Soul2D-specific storage is never added to an imported
+project without the version marker.
+
+`live2d.animation.channel.add` and `channel.delete` edit missing or present Image scalar, `xy` and `anchor`
+channels where the effect's attribute registry and private sequence ownership are explicit. Ambiguous or
+shared layouts are refused. Sound channel `volume` is available only in projects created by Soul2D.
+Its scalar keys and handles use absolute dB in the same range as the fixed level. Deleting or emptying the
+channel restores that fixed value. Existing CAN3 form structures stay subject to their documented restrictions.
+Use INX Form edits to author new vertex animation.
+
+`live2d.animation.sample {sceneGuid, frame}` is a read-only, file-free linked-track sampler. A track is active
+from its start to the exclusive end. Its local frame is scene frame minus start plus internal offset.
+Soul2D linearly samples point pairs and evaluates scalar LINEAR, STEP, SMOOTH and BEZIER segments using
+the stored handles for both cubic modes. **Linked preview** occupies the main panel without a model and
+appears in the outline when a model is attached. Choose up to eight local preview images explicitly.
+The panel animates transformed images or colored placeholders and displays sound
+levels. It does not open linked paths on its own. Model attachment and parameter playback are separate.
+
 ## CAN3 parameter-key source reads
 
 `live2d.animation.read` requires a CAN3 file `path`; stdio MCP exposes
@@ -65,7 +130,7 @@ Each scene also has `imageTracks` with `guid`, `name`,
 model-only `tracks` array and does not affect model playback or curve selectors.
 The existing track-delete operation accepts both Model and Image tracks. Image deletion removes
 the owned track, VisualDefault effect and attributes, and its source/group members;
-it retains the linked image resource. Image metadata edits, blank creation and playback
+it retains the linked image resource. Track renaming and timing edits
 are unsupported. Omitting this list from a rewritten projection does not request
 deletion. Shared or externally referenced owned storage is refused before history
 changes; referenced attribute-map keys remain unsupported.
@@ -81,7 +146,7 @@ track with one SoundDefault effect and one fixed volume attribute. The track,
 its GUID, effect and volume definition are removed with the source/group members.
 Linked audio resources and shared identity objects stay, even after their final
 track is deleted. Additional effects, shared mutable storage, inconsistent
-memberships and outside references are refused. Sound creation, key editing,
+memberships and outside references are refused. Imported Sound automation,
 reordering and audio playback are unsupported.
 
 `live2d.animation.sound_volume.set {sceneGuid, trackGuid, value, expectedRevision}`
@@ -125,7 +190,7 @@ IDs match. Deletion removes fifteen owned definitions and the source/group membe
 retaining the linked guide-directory resource and shared metadata. Empty effect maps
 need explicit zero counts and string keys. Unknown effects, shared mutable storage,
 outside references and other layouts are refused. Guide directories are never opened.
-Guide creation and playback remain unsupported. Scene deletion includes
+Guide tracks can be added to a listed Guide resource. Scene deletion includes
 supported Guide tracks and preserves linked directory resources and shared identities.
 
 Model-track deletion also supports local FormEdit data whose keyform objects and
@@ -179,7 +244,7 @@ and `anchorFrame`, with `expectedRevision`. Coordinates round to finite f32;
 equivalent f32 values preserve the original token and do not add history.
 Both stored coordinate copies change together. Frames, corner flags, base points,
 point order/count, other channels and unrelated data stay unchanged. Shared or
-inconsistent storage is refused. Point interpolation remains unsupported.
+inconsistent storage is refused. Linked preview uses linear point interpolation.
 `live2d.animation.point.delete` removes one existing point using the same scene, track,
 channel, frame and revision selectors, without coordinate arguments. It preserves the
 channel even when empty, the base point, retained point order and unrelated bytes.
@@ -206,7 +271,7 @@ the complete supported Guide ownership layout, including both effects and distin
 
 `imageResources` separately lists linked image GUIDs in their stored order. `name`
 and `sourceFile` appear only when stored; missing and empty values remain distinct.
-Paths are returned literally and are not opened. These resource records are read-only.
+Reading the resource returns literal paths without opening them. Use the explicit Image relink operation to change a path.
 
 `live2d.animation.track.duplicate {sceneGuid, trackGuid, name, expectedRevision}`
 copies an existing Image, supported Guide or supported Sound track into the same scene and parent group. It returns
@@ -249,7 +314,7 @@ stored, and an edit of a stored one is refused. A donor curve that stores no `ba
 a curve added to a stored track gets the minimal template, and inside an added track or scene the save
 is refused. Part curves show none.
 
-This response omits non-parameter channels, other non-model tracks, sequence caches
+Beyond the listed model and linked track families, this response omits sequence caches
 other than a stored `baseValue`, and auxiliary attributes. It does not load linked models, evaluate/play curves,
 edit keys, convert animation to INX, or establish Cubism Editor compatibility.
 Those remain part of the native animation phase.
@@ -287,7 +352,7 @@ The GUI has a dedicated source inspector for resources, scenes, model tracks,
 parameter channels, anchors and controls. It does not enter the INX node,
 binding, animation or physics editors, the CMO3 form editor, or the Motion3 panel.
 Separate Image rows offer revision-bound deletion confirmation and identify the
-linked image resource that will remain. Model-track creation and curve controls
+linked image resource that will remain. Parameter and PartOpacity curve controls
 continue to use only model tracks.
 Each anchor's Edit value button loads a double-precision draft. Apply uses its
 captured revision; a concurrent document change requires discarding and selecting
@@ -303,11 +368,11 @@ read tool remains available for inspecting another file without replacing the
 active document. Embedded MCP exposes `Live2DCommand_AnimationKeySet`; Rust stdio
 MCP exposes `live2d_animation_key_set` with the same fields. `live2d_animation_scene_set` and
 `live2d_animation_scene_add` rename, retime and add scenes (see `doc/rust-migration.md`, ANI05).
-`live2d_animation_resource_add` links a CMO3 as a new linked-model resource (ANI01, #210); save copies the
-file's own resource entry with the file name and absolute path, so a CAN3 without one refuses it, and
+`live2d_animation_resource_add` links a CMO3 as a new linked-model resource (ANI01, #210). Import edits copy the
+file's own resource entry with a fresh identity and absolute path. New Soul2D projects can create the first link.
 `live2d_animation_track_add` then places the model in a scene.
 `live2d_animation_image_resource_add {imagePath, expectedRevision}` adds a linked Image resource
-using an existing owned Image resource as its donor. It validates a bounded static PNG or JPEG,
+using an owned resource template in imported files. It validates a bounded static PNG or JPEG,
 stores its canonical path and basename, and returns `resourceGuid`. It neither embeds the image
 nor creates a track. Ambiguous memberships, unknown donor references and non-null custom names
 are refused. Model and Image additions can coexist before saving. Each addition is one undo step;
@@ -335,8 +400,8 @@ The existing segment check runs when the prior affected segment was valid. Endpo
 the final stored type are editable without an interval. Same-frame canonical recreation and new
 keys can receive later handle/type edits before saving. New float scalar writes that overflow finite
 32-bit storage are refused; existing raw scalar units and decimal tokens otherwise retain their current
-handling. Sound key controls remain unsupported. Dedicated Image/Guide handle/type editor controls and
-Cubism playback equivalence remain unverified.
+handling. Sound keys require a Soul2D volume channel. The editor provides Image and Guide controls.
+Cubism playback equivalence remains unverified.
 `python3 -I tools/verify-can3-image-controls.py --core ./out/rust/debug/soul2d-core --njc ./out/rust/debug/njc`
 checks an owned Image fixture over HTTP MCP on Linux/macOS. It verifies key insertion, handle/type edits,
 no-op, stale/Part-selector/float-overflow refusals, Undo/Redo and save/reopen, preserving source and non-main

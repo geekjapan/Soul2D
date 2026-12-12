@@ -466,7 +466,7 @@ fn has_assigned_physics(node: &Value) -> bool {
 pub fn replaces_document(request: &Value) -> bool {
     matches!(
         request.get("op").and_then(Value::as_str),
-        Some("new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder")
+        Some("new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder")
     )
 }
 

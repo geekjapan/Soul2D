@@ -1,9 +1,14 @@
 mod animation;
+mod audio_volume;
+pub use audio_volume::sample_audio_levels;
+mod image_motion;
+pub use image_motion::{sample_image_pose, ImagePose, ImageTransform, IMAGE_CHANNELS};
 mod animation_bake;
 mod animation_clone;
 mod frame_step;
 mod app_shell;
 mod animation_source;
+pub use animation_source::image_channel_ids as animation_image_channel_ids;
 pub mod acp;
 pub mod atlas;
 pub mod autosave;
@@ -67,6 +72,7 @@ mod native_pose;
 mod native_physics;
 mod native_blend;
 mod native_playback;
+pub use native_playback::sample_linked as sample_linked_tracks;
 mod native_convert;
 mod native_scene;
 pub mod mcp_http;
@@ -845,7 +851,7 @@ impl Session {
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
             && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
@@ -861,9 +867,12 @@ impl Session {
             | "live2d.animation.sound_volume.set"
             | "live2d.animation.key.add" | "live2d.animation.key.delete"
             | "live2d.animation.curve.add" | "live2d.animation.curve.delete"
+            | "live2d.animation.channel.add" | "live2d.animation.channel.delete"
+            | "live2d.animation.sample"
             | "live2d.animation.track.add" | "live2d.animation.track.delete" | "live2d.animation.track.duplicate"
             | "live2d.animation.scene.delete" | "live2d.animation.resource.add" | "live2d.animation.image_resource.add"
             | "live2d.animation.image_resource.relink"
+            | "live2d.animation.guide_resource.add" | "live2d.animation.sound_resource.add"
             | "live2d.authoring.inspect"
                     | "live2d.animation.attach"
                     | "live2d.model.attach"
@@ -890,7 +899,7 @@ impl Session {
             return error("operation is not supported for the active CAN3 animation document");
         }
         if self.document.is_native() && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
@@ -1043,9 +1052,14 @@ impl Session {
             "live2d.animation.key.delete" => self.op_animation_set_key(request, animation_source::delete_key),
             "live2d.animation.curve.add" => self.op_animation_curve(request, false),
             "live2d.animation.curve.delete" => self.op_animation_curve(request, true),
-            "live2d.animation.track.add" => self.op_animation_track(request, false),
-            "live2d.animation.track.delete" => self.op_animation_track(request, true),
-            "live2d.animation.track.duplicate" => self.op_animation_track_duplicate(request),
+            "live2d.animation.channel.add" | "live2d.animation.channel.delete" =>
+                self.op_animation_set_key(request, animation_source::edit_channel),
+            "live2d.animation.track.add" | "live2d.animation.track.delete" | "live2d.animation.track.duplicate" =>
+                self.op_animation_track(request),
+            "live2d.animation.create" => self.op_animation_create(request),
+            "live2d.animation.sample" => self.op_linked_animation_sample(request),
+            "live2d.animation.guide_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Guide),
+            "live2d.animation.sound_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Sound),
             "live2d.animation.resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Model),
             "live2d.animation.image_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Image),
             "live2d.animation.image_resource.relink" => self.op_animation_image_relink(request),
@@ -2021,7 +2035,7 @@ impl Session {
         Ok(reply)
     }
 
-    fn op_animation_track(&mut self, request: &Value, delete: bool) -> Result<Value, String> {
+    fn op_animation_track(&mut self, request: &Value) -> Result<Value, String> {
         if !self.document.is_animation() {
             return Err("track editing requires an active CAN3 document".into());
         }
@@ -2031,40 +2045,54 @@ impl Session {
         if revision != self.revision {
             return Err("CAN3 track edit revision conflict".into());
         }
-        let mut track_guid = None;
-        let candidate = if delete {
-            animation_source::delete_track(&self.document.model, request)?
+        if request["op"] == "live2d.animation.track.delete" {
+            self.commit_model(animation_source::delete_track(&self.document.model, request)?)?;
+            return Ok(self.snapshot());
+        }
+        let guid = animation_source::new_guid()?;
+        let (candidate, addition) = if request["op"] == "live2d.animation.track.duplicate" {
+            let (model, copy) = animation_source::duplicate_track(
+                &self.document.model, request, self.document.animation_track_additions(), &guid)?;
+            (model, Some(copy))
         } else {
-            let guid = animation_source::new_guid()?;
-            track_guid = Some(guid.clone());
             animation_source::add_track(&self.document.model, request, &guid)?
         };
-        self.commit_model(candidate)?;
-        let mut reply = self.snapshot();
-        if let Some(guid) = track_guid {
-            reply["trackGuid"] = json!(guid);
-        }
-        Ok(reply)
-    }
-
-    fn op_animation_track_duplicate(&mut self, request: &Value) -> Result<Value, String> {
-        if !self.document.is_animation() {
-            return Err("track copying requires an active CAN3 document".into());
-        }
-        let revision = request["expectedRevision"].as_u64()
-            .ok_or("expectedRevision must be an unsigned integer")?;
-        if revision != self.revision { return Err("CAN3 track copy revision conflict".into()); }
-        let guid = animation_source::new_guid()?;
-        let (candidate, copy) = animation_source::duplicate_track(
-            &self.document.model, request, self.document.animation_copies(), &guid)?;
-        let original = self.document.clone();
-        self.document.add_animation_copy(copy);
-        if let Err(error) = self.commit_model(candidate) {
-            self.document = original;
-            return Err(error);
+        if let Some(addition) = addition {
+            let original = self.document.clone();
+            self.document.add_animation_track(addition);
+            if let Err(error) = self.commit_model(candidate) {
+                self.document = original;
+                return Err(error);
+            }
+        } else {
+            self.commit_model(candidate)?;
         }
         let mut reply = self.snapshot();
         reply["trackGuid"] = json!(guid);
+        Ok(reply)
+    }
+
+    fn op_linked_animation_sample(&self, request: &Value) -> Result<Value, String> {
+        if !self.document.is_animation() {
+            return Err("linked track sampling requires an active CAN3 document".into());
+        }
+        animation_source::strict_keys(request, "live2d.animation.sample", &["op", "sceneGuid", "frame"])?;
+        native_playback::sample_linked(&self.document.model, required_string(request, "sceneGuid")?,
+            request["frame"].as_f64().ok_or("frame must be a number")?)
+    }
+
+    fn op_animation_create(&mut self, request: &Value) -> Result<Value, String> {
+        if request["expectedRevision"].as_u64() != Some(self.revision) {
+            return Err("CAN3 project creation revision conflict".into());
+        }
+        if self.is_modified() {
+            return Err("save current changes before creating an animation project".into());
+        }
+        let guid = animation_source::new_guid()?;
+        let document = Document::parse(&animation_source::project(request, &guid)?)?;
+        self.replace_document(document, self.revision.saturating_add(1), None, None);
+        let mut reply = self.snapshot();
+        reply["sceneGuid"] = json!(guid);
         Ok(reply)
     }
 
@@ -2075,6 +2103,8 @@ impl Session {
         let (op, path_key) = match kind {
             animation_source::ResourceKind::Model => ("live2d.animation.resource.add", "modelPath"),
             animation_source::ResourceKind::Image => ("live2d.animation.image_resource.add", "imagePath"),
+            animation_source::ResourceKind::Guide => ("live2d.animation.guide_resource.add", "imagePath"),
+            animation_source::ResourceKind::Sound => ("live2d.animation.sound_resource.add", "audioPath"),
         };
         animation_source::strict_keys(request, op, &["op", path_key, "expectedRevision"])?;
         let revision = request["expectedRevision"]
@@ -2087,13 +2117,14 @@ impl Session {
         if path.is_empty() {
             return Err(format!("{path_key} must be a nonempty string"));
         }
-        if kind == animation_source::ResourceKind::Model {
-            self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
-        }
-        let absolute = if kind == animation_source::ResourceKind::Image {
-            validated_linked_image(path)?
-        } else {
-            std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+        use animation_source::ResourceKind;
+        let absolute = match kind {
+            ResourceKind::Image | ResourceKind::Guide => validated_linked_image(path)?,
+            ResourceKind::Sound => PathBuf::from(export::wav_file(path)?),
+            ResourceKind::Model => {
+                self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
+                std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+            }
         };
         let absolute = absolute.to_str().ok_or_else(|| format!("{path_key} is not valid UTF-8"))?;
         let guid = animation_source::new_guid()?;
@@ -2795,6 +2826,10 @@ impl Session {
     }
 
     fn op_animation_edit(&mut self, request: &Value, op: &str) -> Result<Value, String> {
+        if (op.starts_with("animation.audio.") || op.starts_with("animation.image."))
+            && request.get("expectedRevision").is_some_and(|v| v.as_u64() != Some(self.revision)) {
+            return Err("media edit expectedRevision does not match the document".into());
+        }
         let candidate = animation::apply(&self.document.model, request, op)?;
         self.commit_model(candidate)?;
         Ok(self.snapshot())
@@ -2924,7 +2959,16 @@ impl Session {
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
         let values = animation::sample(&self.document.model, name, frame, &self.runtime_values, true)?;
-        Ok(json!({"values": values_json(&values)}))
+        let mut result = json!({"values": values_json(&values)});
+        let audio = sample_audio_levels(&self.document.model["animations"][name], frame)?;
+        if !audio.is_empty() {
+            result["audio"] = Value::Array(audio);
+        }
+        let images = image_motion::samples(&self.document.model["animations"][name], frame)?;
+        if !images.is_empty() {
+            result["images"] = Value::Array(images);
+        }
+        Ok(result)
     }
 
     fn op_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
@@ -7786,19 +7830,23 @@ fn flip_flag(request: &Value) -> Result<bool, String> {
 }
 
 fn validated_linked_image(path: &str) -> Result<std::path::PathBuf, String> {
+    linked_image(path).map(|(absolute, _)| absolute)
+}
+
+pub fn linked_image(path: &str) -> Result<(PathBuf, image::RgbaImage), String> {
     if path.is_empty() { return Err("imagePath must be a nonempty string".into()); }
     let absolute = std::fs::canonicalize(path).map_err(|_| "imagePath cannot be resolved")?;
     let name = absolute.to_str().ok_or("imagePath is not valid UTF-8")?;
     let bytes = read_bounded_file(name, 256 * 1024 * 1024, "image")?;
-    match absolute.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => { model_import::decode_complete_png(name, &bytes)?; }
+    let image = match absolute.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => model_import::decode_complete_png(name, &bytes)?,
         Some("jpg" | "jpeg") => {
             jpeg::check_complete(&bytes)?;
-            model_import::decode_rgba(name, None, &bytes)?;
+            model_import::decode_rgba(name, None, &bytes)?
         }
         _ => return Err("imagePath must name a static PNG or JPEG".into()),
-    }
-    Ok(absolute)
+    };
+    Ok((absolute, image))
 }
 
 fn read_bounded_file(path: &str, limit: u64, kind: &str) -> Result<Vec<u8>, String> {

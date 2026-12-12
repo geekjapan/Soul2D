@@ -71,7 +71,7 @@ enum Storage {
     Animation {
         template: Arc<crate::caff::CaffDocument>,
         initial: Arc<Value>,
-        copies: Arc<Vec<crate::animation_source::AnimationTrackCopy>>,
+        additions: Arc<Vec<crate::animation_source::LinkedTrackAddition>>,
     },
 }
 
@@ -99,7 +99,7 @@ impl Document {
                     storage: Storage::Animation {
                         template: Arc::new(template),
                         initial: Arc::new(model.clone()),
-                        copies: Arc::default(),
+                        additions: Arc::default(),
                     },
                     model,
                 });
@@ -145,8 +145,8 @@ impl Document {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        if let Storage::Animation { template, initial, copies } = &self.storage {
-            return crate::animation_source::rewrite_with_copies(template, initial, &self.model, copies);
+        if let Storage::Animation { template, initial, additions } = &self.storage {
+            return crate::animation_source::rewrite_with_linked_tracks(template, initial, &self.model, additions);
         }
         if let Storage::Caff { template, initial, additions, payloads } = &self.storage {
             let bytes = crate::authoring_edit::rewrite_with_copies(template, initial, &self.model, additions)?;
@@ -268,16 +268,16 @@ impl Document {
         }
     }
 
-    pub(crate) fn animation_copies(&self) -> &[crate::animation_source::AnimationTrackCopy] {
+    pub(crate) fn animation_track_additions(&self) -> &[crate::animation_source::LinkedTrackAddition] {
         match &self.storage {
-            Storage::Animation { copies, .. } => copies,
+            Storage::Animation { additions, .. } => additions,
             _ => &[],
         }
     }
 
-    pub(crate) fn add_animation_copy(&mut self, copy: crate::animation_source::AnimationTrackCopy) {
-        if let Storage::Animation { copies, .. } = &mut self.storage {
-            Arc::make_mut(copies).push(copy);
+    pub(crate) fn add_animation_track(&mut self, addition: crate::animation_source::LinkedTrackAddition) {
+        if let Storage::Animation { additions, .. } = &mut self.storage {
+            Arc::make_mut(additions).push(addition);
         }
     }
 

@@ -371,6 +371,7 @@ impl Placement {
 pub struct Layer {
     pub image: RgbaImage,
     pub placement: Placement,
+    pub transform: crate::ImageTransform,
 }
 
 /// What a clip draws with the model (ANI04): image tracks behind it and in front of it, each list top track first,
@@ -451,7 +452,7 @@ fn placed(clip: &Value, own: Placement, hidden: bool, group: Option<&str>) -> Op
 }
 
 /// Whether a track of `clip` is in a hidden group, so it is not exported.
-fn in_hidden_group(clip: &Value, track: &Value) -> bool {
+pub(crate) fn in_hidden_group(clip: &Value, track: &Value) -> bool {
     let group = track.get("group").and_then(Value::as_str);
     group.is_some() && placed(clip, Placement::IDENTITY, false, group).is_none()
 }
@@ -478,7 +479,13 @@ pub fn clip_scene_at(model: &Value, name: &str, frame: f64, keep: bool, include_
         if !include_guides && flag(track, "guide") {
             continue;
         }
-        let Some(placement) = placed(clip, Placement::of(track), flag(track, "hidden"), group(track).as_deref()) else {
+        let length = clip["length"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        let pose = match crate::sample_image_pose(track, length, frame) {
+            Ok(pose) => pose,
+            Err(error) => { left_out.push(error); continue; }
+        };
+        let own = Placement { x:pose.x, y:pose.y, scale:pose.scale, opacity:pose.opacity };
+        let Some(placement) = placed(clip, own, flag(track, "hidden"), group(track).as_deref()) else {
             continue;
         };
         if tried == crate::animation::MAX_IMAGE_TRACKS {
@@ -503,7 +510,7 @@ pub fn clip_scene_at(model: &Value, name: &str, frame: f64, keep: bool, include_
         match image_file(path) {
             Ok((_, image)) => {
                 if keep {
-                    let layer = Layer { image, placement };
+                    let layer = Layer { image, placement, transform:pose.transform };
                     if flag(track, "front") { scene.front.push(layer) } else { scene.back.push(layer) }
                 }
             }
@@ -585,15 +592,19 @@ fn draw_layer(canvas: &mut [[f32; 4]], frame: &CameraFrame, layer: &Layer) {
     let [x0, y0, x1, y1] = frame.bounds;
     let Placement { x, y, scale, opacity } = layer.placement;
     let (columns, rows) = layer.image.dimensions();
-    let (left, top) = (x - f64::from(columns) * scale / 2.0, y - f64::from(rows) * scale / 2.0);
+    let transform = layer.transform;
+    let (sine, cosine) = transform.rotate.to_radians().sin_cos();
+    let center_x = f64::from(columns) / 2.0 + transform.anchor_x;
+    let center_y = f64::from(rows) / 2.0 + transform.anchor_y;
     for py in 0..height {
-        let row = ((y0 + (py as f64 + 0.5) * (y1 - y0) / height as f64 - top) / scale).floor();
-        if !(0.0..f64::from(rows)).contains(&row) {
-            continue;
-        }
+        let dy = (y0 + (py as f64 + 0.5) * (y1 - y0) / height as f64 - y) / scale;
         for px in 0..width {
-            let column = ((x0 + (px as f64 + 0.5) * (x1 - x0) / width as f64 - left) / scale).floor();
-            if !(0.0..f64::from(columns)).contains(&column) {
+            let dx = (x0 + (px as f64 + 0.5) * (x1 - x0) / width as f64 - x) / scale;
+            let local_y = cosine * dy - sine * dx;
+            let local_x = cosine * dx + sine * dy - transform.shear * local_y;
+            let row = (local_y / transform.scale_y + center_y).floor();
+            let column = (local_x / transform.scale_x + center_x).floor();
+            if !(0.0..f64::from(rows)).contains(&row) || !(0.0..f64::from(columns)).contains(&column) {
                 continue;
             }
             let pixel = layer.image.get_pixel(column as u32, row as u32);
@@ -967,7 +978,7 @@ fn render_video_frames_planned(
 ) -> Result<(), String> {
     let before = session.snapshot()["animation"].clone();
     let animated_images = session.document.model["animations"][&plan.animation]["images"]
-        .as_array().into_iter().flatten().any(|image| image.get("sequence").is_some());
+        .as_array().into_iter().flatten().any(|image| image.get("sequence").is_some() || image.get("motion").is_some());
     let static_scene = (!animated_images).then(|| clip_scene(&session.document.model, &plan.animation, true).0);
     let run: Result<(), String> = (|| {
         for (index, pose) in plan.plan.poses.iter().enumerate() {
@@ -1173,15 +1184,17 @@ pub struct EncoderSettings {
     pub transparency: bool,
     /// Extra user options, split on whitespace and inserted before the output file.
     pub ffmpeg_options: String,
-    /// Sounds muxed in, mixed at full volume, padded with silence or cut to the video's length.
+    /// Sounds muxed in after applying each track's gain and delay.
     pub audio: Vec<AudioInput>,
 }
 
-/// A local sound file for a video, starting `delay_ms` after the first frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub use crate::audio_volume::VolumeEnvelope;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioInput {
     pub path: String,
     pub delay_ms: u64,
+    pub volume: Option<VolumeEnvelope>,
 }
 
 /// Image sequences have no audio track.
@@ -1257,7 +1270,9 @@ pub fn clip_audio(
         let input = match (wav_file(path), shown) {
             (Err(error), _) => Err(error),
             (Ok(_), None) => Err(format!("audio file {path} never shows in the video")),
-            (Ok(path), Some(seconds)) => Ok(AudioInput { path, delay_ms: (seconds * 1000.0).round() as u64 }),
+            (Ok(path), Some(seconds)) => VolumeEnvelope::read(clip, track)
+                .map_err(|reason| format!("audio file {path} {reason}"))
+                .map(|volume| AudioInput { path, delay_ms: (seconds * 1000.0).round() as u64, volume }),
         };
         match input {
             Ok(input) => inputs.push(input),
@@ -1472,16 +1487,19 @@ pub fn ffmpeg_command(settings: &EncoderSettings) -> Result<EncoderCommand, Stri
             args.extend(["-protocol_whitelist", "file", "-i", &audio.path].map(str::to_owned));
         }
         args.extend([text("-map"), text("0:v")]);
-        let delay = |audio: &AudioInput| match audio.delay_ms {
-            0 => String::new(),
-            ms => format!("adelay={ms}:all=1,"),
+        let filters = |audio: &AudioInput| {
+            let mut chain = audio.volume.as_ref().map(VolumeEnvelope::filter).unwrap_or_default();
+            if audio.delay_ms > 0 {
+                chain += &format!("adelay={}:all=1,", audio.delay_ms);
+            }
+            chain
         };
         match settings.audio.as_slice() {
-            [one] => args.extend([text("-map"), text("1:a:0"), text("-af"), format!("{}apad", delay(one))]),
+            [one] => args.extend([text("-map"), text("1:a:0"), text("-af"), format!("{}apad", filters(one))]),
             many => {
                 let mut graph = String::new();
                 for (index, audio) in many.iter().enumerate() {
-                    graph += &format!("[{}:a:0]{}anull[a{index}];", index + 1, delay(audio));
+                    graph += &format!("[{}:a:0]{}anull[a{index}];", index + 1, filters(audio));
                 }
                 for index in 0..many.len() {
                     graph += &format!("[a{index}]");
@@ -2106,7 +2124,7 @@ fn with_tail(message: &str, tail: &str) -> String {
 }
 
 /// Where and how [`export_video`] encodes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VideoOutput {
     /// Encoder executable; a stub in tests.
     pub program: String,
