@@ -5025,6 +5025,158 @@ msgstr "移動倍率 X"
 msgid "Translation scale Y"
 msgstr "移動倍率 Y"
 
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush strokes"
+msgstr "ブラシストローク"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "New stroke"
+msgstr "新しい線"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Edit selected stroke"
+msgstr "選択した線を編集"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Select a stroke Part in Nodes to edit it."
+msgstr "編集する線のパーツをノードで選択してください。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "The document changed. Discard this draft and select the stroke again."
+msgstr "文書が変わりました。下書きを破棄して、もう一度線を選択してください。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Apply stroke"
+msgstr "線を適用"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Create stroke"
+msgstr "線を作成"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Discard stroke draft"
+msgstr "線の下書きを破棄"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke name"
+msgstr "線の名前"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush and image"
+msgstr "ブラシと画像"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush name"
+msgstr "ブラシ名"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Smooth path"
+msgstr "パスを滑らかにする"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Round caps"
+msgstr "線端を丸くする"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Width scale"
+msgstr "線幅の倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Image scale X"
+msgstr "画像の横倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Image scale Y"
+msgstr "画像の縦倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Solid brush"
+msgstr "単色ブラシ"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Embedded texture"
+msgstr "埋め込みテクスチャ"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Local image"
+msgstr "ローカル画像"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush texture slot"
+msgstr "ブラシのテクスチャ番号"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush image path"
+msgstr "ブラシ画像のパス"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace texture alpha"
+msgstr "テクスチャの透明度をトレース"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace texture slot"
+msgstr "トレースするテクスチャ番号"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace samples"
+msgstr "トレースの分割数"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Drag a point to move it. Click the canvas to extend the base path."
+msgstr "点をドラッグして移動します。キャンバスをクリックして基本のパスを延ばします。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Path zoom"
+msgstr "パスの表示倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke point"
+msgstr "線の制御点"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Insert point"
+msgstr "制御点を挿入"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Remove point"
+msgstr "制御点を削除"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point width"
+msgstr "制御点の線幅"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point opacity"
+msgstr "制御点の不透明度"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point color"
+msgstr "制御点の色"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke keys"
+msgstr "線のキー"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke parameter"
+msgstr "線のパラメーター"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Base stroke"
+msgstr "基本の線"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke key value"
+msgstr "線のキー値"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Add stroke key"
+msgstr "線のキーを追加"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Remove stroke key"
+msgstr "線のキーを削除"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"

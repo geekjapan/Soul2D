@@ -110,6 +110,7 @@ mod gltf_mesh;
 mod gltf_rig;
 mod skeleton;
 mod standard_params;
+mod stroke;
 #[cfg(test)]
 mod conversion3d_tests;
 #[cfg(test)]
@@ -1090,6 +1091,8 @@ impl Session {
             "image.process" => pixels::process(request),
             "nodes.list" => Ok(nodes::list_nodes(&self.document.model)),
             "node.get" => self.op_node_get(request),
+            "stroke.create" | "stroke.edit" => self.op_stroke_write(request),
+            "stroke.read" => self.op_stroke_read(request),
             "node.create" => self.op_node_create(request),
             "physics.set" => self.op_physics_set(request),
             "physics.preset.save" | "physics.preset.delete" | "automesh.preset.save" | "automesh.preset.delete"
@@ -1383,6 +1386,7 @@ impl Session {
             None => empty_model(),
         };
         prepare_model(&mut model)?;
+        stroke::validate(&model, 0)?;
         let revision = self.revision.saturating_add(1);
         self.replace_document(Document::new(model), revision, None, None);
         Ok(self.snapshot())

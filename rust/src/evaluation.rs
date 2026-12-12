@@ -50,6 +50,7 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
         }
     }
     let mut output = model.clone();
+    crate::stroke::pose(model, &mut output, values)?;
     let mut transforms = HashMap::new();
     let mut offsets: BTreeMap<(u32, String), f64> = BTreeMap::new();
     let root = output

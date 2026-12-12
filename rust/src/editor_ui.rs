@@ -1,5 +1,6 @@
 mod can3_linked;
 mod media_tracks;
+mod strokes;
 
 use can3_linked::Can3Media;
 use base64::Engine;
@@ -1049,6 +1050,7 @@ struct EditorView<'a> {
     expression_name: &'a mut String,
     motion3: &'a mut crate::editor_motion3::Motion3Panel,
     part_split_review: &'a mut crate::editor_part_split::PartSplitReview,
+    strokes: &'a mut strokes::Panel,
     forms: &'a mut crate::editor_live2d_forms::FormEditor,
     objects: &'a mut crate::editor_live2d_objects::ObjectEditor,
     physics_groups: &'a mut crate::editor_physics_groups::PhysicsGroups,
@@ -1131,6 +1133,7 @@ macro_rules! editor_view {
             expression_name: &mut $app.expression_name,
             motion3: &mut $app.motion3,
             part_split_review: &mut $app.part_split_review,
+            strokes: &mut $app.strokes,
             forms: &mut $app.forms,
             objects: &mut $app.objects,
             physics_groups: &mut $app.physics_groups,
@@ -1187,6 +1190,14 @@ impl EditorView<'_> {
     /// One MCP message: the controller answers it and asks this view for the `editor.*` requests.
     fn mcp(&mut self, controller: &mut EditorController, message: &Value, mut origin: McpOrigin<'_>) -> RpcReply {
         let before_path = controller.project_path().map(Path::to_owned);
+        let before_model = controller.snapshot()["nativePlayback"]["modelPath"].clone();
+        // The preview can decode several large textures. Observing it through snapshots or resources
+        // must not trigger another render. Actual commands, including ACP edits, share this invalidation.
+        if message["method"] == "tools/call"
+            && message["params"]["name"].as_str().and_then(soul2d_core::manifest::effect_of) != Some("-")
+        {
+            *self.preview_dirty = true;
+        }
         let mut browser_scope = BrowserDispatchScope::default();
         let reply_capable = matches!(origin, McpOrigin::Client);
         let control_reply_capable = matches!(origin, McpOrigin::Client | McpOrigin::Agent(_));
@@ -1839,6 +1850,9 @@ impl EditorView<'_> {
         if attachment_request && response.as_ref().is_none_or(|reply| reply["result"]["isError"] == false) {
             *self.can3_part_choices = Can3PartChoices::default();
         }
+        if controller.snapshot()["nativePlayback"]["modelPath"] != before_model {
+            *self.preview_bounds = None;
+        }
         if controller.take_document_replaced() {
             // What the menu entries do after a replacement: nothing may still describe the old document (the
             // armed parameter id among it; the new document may use that id for another parameter). The toolbar
@@ -2017,7 +2031,7 @@ impl EditorView<'_> {
         self.animation_draft.has_draft() || self.timeline_value_draft.is_some()
             || self.timeline_tension_draft.is_some() || self.timeline_weight_draft.is_some() || self.form_time_draft.is_some()
             || self.sequence_panel.has_draft() || self.media_tracks.has_draft() || self.parameters.has_draft()
-            || self.objects.has_draft() || self.physics_groups.has_draft()
+            || self.objects.has_draft() || self.physics_groups.has_draft() || self.strokes.has_draft()
             || self.tools.merge.planned.is_some() || !self.tools.merge.rows.is_empty()
             || self.viewport.editing() || self.parameters.values.editing_trs()
             || self.marker_at.as_ref().is_some_and(|(name, frame)| {
@@ -2434,6 +2448,7 @@ impl EditorView<'_> {
         self.native_asset_path.clear();
         self.motion3.reset();
         self.part_split_review.reset();
+        *self.strokes = strokes::Panel::default();
         self.forms.reset();
         self.objects.reset();
         self.physics_groups.reset();
@@ -2785,6 +2800,7 @@ pub struct EditorApp {
     mcp_error: Option<String>,
     motion3: crate::editor_motion3::Motion3Panel,
     part_split_review: crate::editor_part_split::PartSplitReview,
+    strokes: strokes::Panel,
     forms: crate::editor_live2d_forms::FormEditor,
     objects: crate::editor_live2d_objects::ObjectEditor,
     physics_groups: crate::editor_physics_groups::PhysicsGroups,
@@ -2928,6 +2944,7 @@ impl EditorApp {
             mcp_error: None,
             motion3: crate::editor_motion3::Motion3Panel::new(),
             part_split_review: crate::editor_part_split::PartSplitReview::default(),
+            strokes: strokes::Panel::default(),
             forms: crate::editor_live2d_forms::FormEditor::new(),
             objects: crate::editor_live2d_objects::ObjectEditor::new(),
             physics_groups: crate::editor_physics_groups::PhysicsGroups::default(),
@@ -3031,6 +3048,7 @@ impl EditorApp {
 
     fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
         if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
+        if self.strokes.has_draft() {return Some("Apply or discard the stroke draft before saving.");}
         if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
         if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
         if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
@@ -3187,17 +3205,12 @@ impl EditorApp {
             match message {
                 HostMessage::Rpc { request, reply } => {
                     let revision = self.controller.snapshot()["revision"].clone();
-                    let model_path = self.controller.snapshot()["nativePlayback"]["modelPath"].clone();
                     self.sync_panel_drafts();
                     let response = editor_view!(self, ctx).mcp(&mut self.controller, &request, McpOrigin::Client);
                     if self.controller.snapshot()["revision"] != revision {
                         self.notice.clear();
                     }
-                    if self.controller.snapshot()["nativePlayback"]["modelPath"] != model_path {
-                        self.preview_bounds = None;
-                    }
                     let _ = reply.try_send(response);
-                    self.preview_dirty = true;
                 }
                 HostMessage::StdinClosed => { disconnected = true; eof = true; }
                 HostMessage::Failed => {
@@ -8352,7 +8365,6 @@ impl EditorApp {
             Request::Mcp(target, call) => {
                 self.sync_panel_drafts();
                 let response = editor_view!(self, ctx).mcp(&mut self.controller, &call, McpOrigin::Internal).into_message();
-                self.preview_dirty = true;
                 self.windows.deliver(target, response);
             }
             Request::FlipRead(request) => { self.open_flip_pairs(ctx, request, FlipStorageAuthority::Native); }
@@ -8875,6 +8887,11 @@ impl eframe::App for EditorApp {
                             self.inx_preview_controls(ui);
                             ui.separator();
                             self.motion3_panel(ui);
+                            ui.collapsing(tr("Brush strokes"), |ui| {
+                                if self.strokes.show(ui, &mut self.controller) {
+                                    self.preview_dirty = true;
+                                }
+                            });
                             egui::CollapsingHeader::new("Part split review")
                                 .default_open(false)
                                 .show(ui, |ui| {
@@ -14014,6 +14031,7 @@ impl EditorApp {
     fn sync_panel_drafts(&mut self) {
         self.controller.panel_drafts =
             self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
+                || self.media_tracks.has_draft() || self.strokes.has_draft()
                 || self.parameters.values.has_draft() || self.can3_creation_dirty();
     }
 
@@ -14022,14 +14040,11 @@ impl EditorApp {
         let Some(server) = &self.mcp_server else { return };
         let controller = &mut self.controller;
         let mut view = editor_view!(self, ctx);
-        let served = server.serve_pending(
+        server.serve_pending(
             mcp_listener::MAX_CONNECTIONS_PER_FRAME,
             mcp_listener::CONNECTION_BUDGET,
             &mut |message| view.mcp(controller, message, McpOrigin::Client),
         );
-        if served > 0 {
-            self.preview_dirty = true;
-        }
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
@@ -18612,6 +18627,30 @@ mod shell_flow_tests {
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(Path::new(&records[0].autosave).exists());
         assert_eq!(records[0].mainsave, main.display().to_string());
+    }
+
+    #[test]
+    fn mcp_preview_reads_keep_the_presented_frame_until_a_write() {
+        let (mut app, _) = app("preview-read");
+        let ctx = egui::Context::default();
+        app.preview_dirty = false;
+        for (method, params) in [
+            ("resources/read", json!({"uri":"resource://soul2d/editor/state"})),
+            ("tools/call", json!({"name":"snapshot","arguments":{}})),
+            ("tools/call", json!({"name":"nodes_list","arguments":{}})),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            let reply = editor_view!(app, &ctx).mcp(&mut app.controller, &request, McpOrigin::Client)
+                .into_message().unwrap();
+            assert!(reply.get("error").is_none() && reply["result"]["isError"] != true, "{reply}");
+            assert!(!app.preview_dirty);
+        }
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"node_create","arguments":{"className":"Node","name":"Stroke parent"}}});
+        let reply = editor_view!(app, &ctx).mcp(&mut app.controller, &request, McpOrigin::Client)
+            .into_message().unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(app.preview_dirty);
     }
 
     #[test]

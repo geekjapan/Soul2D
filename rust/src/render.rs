@@ -1249,6 +1249,12 @@ fn build_packet(
             object.insert("vertices".into(), Value::Array(vertices));
             object.insert("uvs".into(), Value::Array(uvs));
             object.insert("indices".into(), Value::Array(indices));
+            if draw.node.get("soul2dStroke").is_some() {
+                let colors = &draw.node["mesh"]["strokeColors"];
+                let count = colors.as_array().ok_or("missing stroke colors")?.len();
+                charge_packet_bytes(&mut resource_bytes, count as u64 * 4 * 8)?;
+                object.insert("vertexColors".into(), colors.clone());
+            }
         }
         if let Some((scope, source_bounds, surface)) = composite_data {
             let object = draw_value
@@ -3328,6 +3334,7 @@ fn raster_mask_source(
             .as_ref()
             .map(|(uvs, texture, threshold)| AlphaTest {
                 uvs: [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]],
+                colors: crate::stroke::colors(node, ids),
                 texture,
                 threshold: *threshold,
             });
@@ -3429,6 +3436,7 @@ fn raster_part(
             ],
             RasterTarget::Color {
                 uvs: [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]],
+                colors: crate::stroke::colors(node, ids),
                 texture,
                 mips: mips.map_or(&[][..], Vec::as_slice),
                 material,
@@ -3637,6 +3645,7 @@ pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<C
 
 struct AlphaTest<'a> {
     uvs: [[f64; 2]; 3],
+    colors: Option<[[f32; 4]; 3]>,
     texture: &'a CpuTexture,
     threshold: f32,
 }
@@ -3644,6 +3653,7 @@ struct AlphaTest<'a> {
 enum RasterTarget<'a> {
     Color {
         uvs: [[f64; 2]; 3],
+        colors: Option<[[f32; 4]; 3]>,
         texture: &'a CpuTexture,
         /// Levels 1 and below of `texture`; empty samples the base level only.
         mips: &'a [CpuTexture],
@@ -3741,6 +3751,7 @@ fn raster_triangle(
             match &mut target {
                 RasterTarget::Color {
                     uvs,
+                    colors,
                     texture,
                     mips,
                     material,
@@ -3755,8 +3766,12 @@ fn raster_triangle(
                         continue;
                     }
                     let uv = interpolate_uv(*uvs, weights);
-                    let source = sample_lod(texture, mips, uv[0], uv[1], lod);
-                    let src = material_color(source, *material);
+                    let source = if colors.is_some() {
+                        sample_brush(texture, uv)
+                    } else {
+                        sample_lod(texture, mips, uv[0], uv[1], lod)
+                    };
+                    let src = material_color(stroke_color(source, colors, weights, uv), *material);
                     let offset = pixel * 4;
                     let destination = [
                         canvas[offset],
@@ -3777,7 +3792,12 @@ fn raster_triangle(
                 } => {
                     if let Some(alpha) = alpha {
                         let uv = interpolate_uv(alpha.uvs, weights);
-                        if sample(alpha.texture, uv[0], uv[1])[3] <= alpha.threshold {
+                        let source = if alpha.colors.is_some() {
+                            sample_brush(alpha.texture, uv)
+                        } else {
+                            sample(alpha.texture, uv[0], uv[1])
+                        };
+                        if stroke_color(source, &alpha.colors, weights, uv)[3] <= alpha.threshold {
                             continue;
                         }
                     }
@@ -3916,6 +3936,30 @@ fn blend_pixel(destination: [f32; 4], source: [f32; 4], mode: BlendMode) -> [f32
         rgb[2].clamp(0.0, 1.0),
         alpha.clamp(0.0, 1.0),
     ]
+}
+
+/// The stroke supplies its own contour. Clamp filtering to the texel centers inside that contour,
+/// including a one-pixel solid tip whose alpha would otherwise fade toward all four edges.
+fn sample_brush(texture: &CpuTexture, uv: [f64; 2]) -> [f32; 4] {
+    let half_x = 0.5 / f64::from(texture.width);
+    let half_y = 0.5 / f64::from(texture.height);
+    sample(texture, uv[0].clamp(half_x, 1.0 - half_x), uv[1].clamp(half_y, 1.0 - half_y))
+}
+
+/// Apply the interpolated straight stroke color to a premultiplied sample. Transparent
+/// margins around a shrunken brush also apply when the Part is used as a stencil.
+fn stroke_color(
+    sample: [f32; 4], colors: &Option<[[f32; 4]; 3]>, weights: [f64; 3], uv: [f64; 2],
+) -> [f32; 4] {
+    let Some(colors) = colors else { return sample };
+    if uv.iter().any(|v| !(-1e-9..=1.000000001).contains(v)) {
+        return [0.0; 4];
+    }
+    let channel = |i: usize| {
+        colors[0][i] * weights[0] as f32 + colors[1][i] * weights[1] as f32 + colors[2][i] * weights[2] as f32
+    };
+    let alpha = channel(3);
+    std::array::from_fn(|i| sample[i] * alpha * if i == 3 { 1.0 } else { channel(i) })
 }
 
 fn interpolate_uv(uvs: [[f64; 2]; 3], weights: [f64; 3]) -> [f64; 2] {

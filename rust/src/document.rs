@@ -136,6 +136,7 @@ impl Document {
             .map_err(|error| format!("invalid puppet JSON: {error}"))?;
         let tail = bytes[tail_start..].to_vec();
         let textures = parse_tail(&tail)?;
+        crate::stroke::validate(&model, textures.len())?;
         Ok(Self {
             model,
             storage: Storage::Inx {
@@ -390,7 +391,8 @@ impl Document {
         if !self.is_inx() {
             self.with_model(model.clone()).encode().map(|_| ())
         } else {
-            crate::validate_model(model)
+            crate::validate_model(model)?;
+            crate::stroke::validate(model, self.textures().len())
         }
     }
 }

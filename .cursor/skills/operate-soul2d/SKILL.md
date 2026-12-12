@@ -87,7 +87,7 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | Map | Covers | Tool rows | Status |
 | --- | --- | --- | --- |
 | [nodes-inspector](families/nodes-inspector.md) | `node_*`, `NodeCommand_*`, `Node_*`, `Inspector_Apply_*` for nodes | 82 | run |
-| [mesh-deform](families/mesh-deform.md) | mesh edit and select, keypoint deform edit, welds | 10 | run |
+| [mesh-deform](families/mesh-deform.md) | mesh edit and select, keypoint deform edit, welds, INX brush strokes | 13 | run |
 | [automesh](families/automesh.md) | `automesh_generate`, `automesh_preset_*`, `cv_analyze` | 5 | run |
 | [deformers](families/deformers.md) | Grid, Path, MeshGroup shape and properties | 28 | run |
 | [parameters-bindings](families/parameters-bindings.md) | parameters, groups, links, bindings, keypoints, `value_set`, default form lock | 48 | run |

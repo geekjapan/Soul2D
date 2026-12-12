@@ -1658,6 +1658,9 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "image_process" => "image.process",
         "nodes_list" => "nodes.list",
         "node_get" => "node.get",
+        "stroke_create" => "stroke.create",
+        "stroke_edit" => "stroke.edit",
+        "stroke_read" => "stroke.read",
         "node_create" => "node.create",
         "node_move" => "node.move",
         "node_delete" => "node.delete",
@@ -2667,6 +2670,19 @@ flip-pair partners. The clipboard is used up.",
             "List node UUIDs, names, types, and parent links.",
             schema(&[], &[]),
         ),
+        tool("stroke_create",
+            "Create an editable INX stroke Part with manual points in parent-local units or trace an embedded texture. \
+             Supply exactly one of points or trace. Choose a brush texture slot, a local imagePath, or solid white by default. \
+             Keys use a scalar parameter, increasing values excluding the default and equal point counts.",
+            stroke_schema(true)),
+        tool("stroke_edit",
+            "Edit an INX stroke Part atomically. Provide changed brush fields, a whole points or keys array, \
+             a replacement trace, or a different texture or imagePath. Set texture to null for solid white. \
+             Remove keys and set parameter to null together to unbind. Read the new state with stroke_read.",
+            stroke_schema(false)),
+        tool("stroke_read",
+            "Read the editable INX stroke, its texture slot, revision and interpolated points at value or the current pose.",
+            schema(&[("node", integer_schema()), ("value", number_schema())], &["node"])),
         tool(
             "node_create",
             "Create Node children under one or more parents.",
@@ -6104,6 +6120,40 @@ fn string_schema() -> Value {
 fn integer_schema() -> Value {
     json!({ "type": "integer", "minimum": 1, "maximum": 4294967294u64 })
 }
+fn stroke_schema(create: bool) -> Value {
+    let component = json!({"type":"number","minimum":0,"maximum":1});
+    let point = schema(&[
+        ("position", pair_schema()), ("width", json!({"type":"number","minimum":0.001,"maximum":100000})),
+        ("opacity", component.clone()),
+        ("color", json!({"type":"array","minItems":3,"maxItems":3,"items":component})),
+    ], &["position","width"]);
+    let points = json!({"type":"array","minItems":2,"maxItems":512,"items":point});
+    let brush = schema(&[
+        ("name", string_schema()), ("widthScale", number_schema()), ("imageScale", pair_schema()),
+        ("smooth", json!({"type":"boolean"})), ("roundCaps", json!({"type":"boolean"})),
+    ], &[]);
+    let trace = schema(&[
+        ("slot", json!({"type":"integer","minimum":0})), ("axis", json!({"type":"string","enum":["x","y"]})),
+        ("samples", json!({"type":"integer","minimum":2,"maximum":512})),
+        ("threshold", json!({"type":"integer","minimum":1,"maximum":255})),
+    ], &["slot"]);
+    let key = schema(&[("value", number_schema()), ("points", points.clone())], &["value","points"]);
+    let mut fields = vec![
+        ("expectedRevision", json!({"type":"integer","minimum":0})), ("points", points), ("trace", trace),
+        ("texture", json!({"type":["integer","null"],"minimum":0})), ("imagePath", string_schema()),
+        ("brush", brush), ("parameter", json!({"type":["integer","null"],"minimum":1})),
+        ("keys", json!({"type":"array","maxItems":64,"items":key})),
+        ("interpolation", json!({"type":"string","enum":["Linear","Smooth","Stepped","Nearest"]})),
+    ];
+    if create {
+        fields.extend([("name",string_schema()),("parent",integer_schema())]);
+        schema(&fields, &["name","expectedRevision"])
+    } else {
+        fields.push(("node",integer_schema()));
+        schema(&fields, &["node","expectedRevision"])
+    }
+}
+
 fn image_motion_key_schema() -> Value {
     schema(&[
         ("id", json!({"type":"string","enum":crate::IMAGE_CHANNELS})), ("frame", frame_schema()),

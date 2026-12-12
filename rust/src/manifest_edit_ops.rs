@@ -356,6 +356,8 @@ pub const DOCUMENT_EDIT: &[&str] = &[
     "save",
     "sketch_snapshot",
     "split_apply",
+    "stroke_create",
+    "stroke_edit",
     "texture_replace",
     "texture_set",
     "tool_generate_fake_layer_names",

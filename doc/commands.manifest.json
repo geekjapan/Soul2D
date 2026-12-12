@@ -22915,6 +22915,475 @@
       ]
     },
     {
+      "description": "Create an editable INX stroke Part with manual points in parent-local units or trace an embedded texture. Supply exactly one of points or trace. Choose a brush texture slot, a local imagePath, or solid white by default. Keys use a scalar parameter, increasing values excluding the default and equal point counts.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Brush strokes > Create stroke"
+      ],
+      "headless_ok": true,
+      "id": "stroke_create",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "brush": {
+            "additionalProperties": true,
+            "properties": {
+              "imageScale": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roundCaps": {
+                "type": "boolean"
+              },
+              "smooth": {
+                "type": "boolean"
+              },
+              "widthScale": {
+                "type": "number"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "interpolation": {
+            "enum": [
+              "Linear",
+              "Smooth",
+              "Stepped",
+              "Nearest"
+            ],
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "points": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "color": {
+                        "items": {
+                          "maximum": 1,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "opacity": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "position": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "width": {
+                        "maximum": 100000,
+                        "minimum": 0.001,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "position",
+                      "width"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 512,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameter": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parent": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "color": {
+                  "items": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "opacity": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "position": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "width": {
+                  "maximum": 100000,
+                  "minimum": 0.001,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "position",
+                "width"
+              ],
+              "type": "object"
+            },
+            "maxItems": 512,
+            "minItems": 2,
+            "type": "array"
+          },
+          "texture": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trace": {
+            "additionalProperties": true,
+            "properties": {
+              "axis": {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "maximum": 512,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "slot": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threshold": {
+                "maximum": 255,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slot"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Edit an INX stroke Part atomically. Provide changed brush fields, a whole points or keys array, a replacement trace, or a different texture or imagePath. Set texture to null for solid white. Remove keys and set parameter to null together to unbind. Read the new state with stroke_read.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Brush strokes > Apply stroke"
+      ],
+      "headless_ok": true,
+      "id": "stroke_edit",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "brush": {
+            "additionalProperties": true,
+            "properties": {
+              "imageScale": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roundCaps": {
+                "type": "boolean"
+              },
+              "smooth": {
+                "type": "boolean"
+              },
+              "widthScale": {
+                "type": "number"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "interpolation": {
+            "enum": [
+              "Linear",
+              "Smooth",
+              "Stepped",
+              "Nearest"
+            ],
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "points": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "color": {
+                        "items": {
+                          "maximum": 1,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "opacity": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "position": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "width": {
+                        "maximum": 100000,
+                        "minimum": 0.001,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "position",
+                      "width"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 512,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "node": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "parameter": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "points": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "color": {
+                  "items": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "opacity": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "position": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "width": {
+                  "maximum": 100000,
+                  "minimum": 0.001,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "position",
+                "width"
+              ],
+              "type": "object"
+            },
+            "maxItems": 512,
+            "minItems": 2,
+            "type": "array"
+          },
+          "texture": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trace": {
+            "additionalProperties": true,
+            "properties": {
+              "axis": {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "maximum": 512,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "slot": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threshold": {
+                "maximum": 255,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slot"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "node",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Read the editable INX stroke, its texture slot, revision and interpolated points at value or the current pose.",
+      "effect": "-",
+      "guiEntry": [
+        "Outline > Brush strokes"
+      ],
+      "headless_ok": true,
+      "id": "stroke_read",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "node": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "node"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Write every INX texture slot as slot-N.png in an existing directory. The PNG holds the stored premultiplied pixels. The document does not change. An existing slot-N.png is refused before any write unless overwrite is true. A failed write can leave files already written. Confirm with resource://soul2d/textures/{slot}, which returns the same JSON as texture_get.",
       "effect": "file-write",
       "guiEntry": [

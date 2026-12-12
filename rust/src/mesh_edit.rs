@@ -1970,7 +1970,7 @@ fn parse_deform_tool(request: &Value, positions: &[Vec2]) -> Result<DeformTool, 
 // ---------------------------------------------------------- Part document I/O
 
 /// Welds that name this Part (its own links, or links from any other node to it).
-fn has_welds(model: &Value, id: u32) -> bool {
+pub(crate) fn has_welds(model: &Value, id: u32) -> bool {
     fn links_to(node: &Value, id: u32) -> bool {
         let own = node.get("uuid").and_then(Value::as_u64) == Some(u64::from(id));
         let linked = node.get("weldedLinks").and_then(Value::as_array).is_some_and(|links| {
@@ -1989,7 +1989,7 @@ fn has_welds(model: &Value, id: u32) -> bool {
     model.get("nodes").is_some_and(|root| links_to(root, id))
 }
 
-fn has_depth_payload(node: &Value) -> bool {
+pub(crate) fn has_depth_payload(node: &Value) -> bool {
     ["depths", "depth-ops", "depth-op-base-depths"]
         .iter()
         .any(|key| node.get(*key).is_some_and(|v| !v.is_null()))

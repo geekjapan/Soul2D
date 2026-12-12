@@ -688,6 +688,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("split_plan", &[
         "Part split review",
     ]),
+    ("stroke_create", &[
+        "Outline > Brush strokes > Create stroke",
+    ]),
+    ("stroke_edit", &[
+        "Outline > Brush strokes > Apply stroke",
+    ]),
+    ("stroke_read", &[
+        "Outline > Brush strokes",
+    ]),
     ("texture_export", &[
         "Tools > Puppet Texturing > Export textures...",
     ]),

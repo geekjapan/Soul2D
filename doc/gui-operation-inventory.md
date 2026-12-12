@@ -75,6 +75,9 @@ every GUI action is covered.
 | Soul2D panel Outline visibility | View > Panels > Outline | `editor_panel_set {panel:"outline", visible:bool}` | `resource://soul2d/editor/state`, `panels.outline` | Covered by the shared editor operation |
 | Soul2D panel Timeline visibility | View > Panels > Timeline | `editor_panel_set {panel:"timeline", visible:bool}` | `resource://soul2d/editor/state`, `panels.timeline` | Covered by the shared editor operation |
 | Soul2D Mirror View | Viewport toolbar > Mirror View | `editor_camera_set {mirror:bool}` | `resource://soul2d/editor/state`, `camera.mirror` | GUI and tool set the same viewport camera field |
+| Soul2D create stroke | Outline > Brush strokes > Create stroke | `stroke_create {name,points,expectedRevision}` | New Part UUID and texture slot | Use trace for automatic construction from alpha |
+| Soul2D edit stroke | Outline > Brush strokes > Apply stroke | `stroke_edit {node,expectedRevision}` | `stroke_read` and Part resource | Points, brush and scalar keys |
+| Soul2D inspect stroke | Outline > Brush strokes | `stroke_read {node}` | Part resource and sampled points | Posed center line in local coordinates |
 | Soul2D New | File > New | `new {}` | Snapshot, history and editor document path | ACP project-reset approval; dirty/unsaved/dialog/closing refusal before prompting |
 | Soul2D reflect motion | Outline > Live2D source forms > Reflect motion | `live2d_form_reflect_motion {sourceGuid,formGuid,fromFormGuid,coordinateType,axis,center,expectedRevision}` | Selected grid cell in the returned snapshot | Active CMO3 with distinct keys. One undo step. |
 | Soul2D bend a form | Outline > Live2D source forms > Bend along path | `live2d_form_path_deform {sourceGuid,formGuid,coordinateType,path,target,expectedRevision}` | Form positions in the model resource | Drag moves a preview, release commits one revision |

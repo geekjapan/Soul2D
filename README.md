@@ -69,6 +69,7 @@ Use copies of your models for experiments.
 - [Tutorials](user-doc/tutorial/en/01-model-structuring.md): structure a model and
   [define its parameters](user-doc/tutorial/en/02-parameter-definition.md).
 - [Animate images, guides and sound](user-doc/tutorial/en/03-animation-media.md) in an INX clip.
+- [Draw, trace, animate and clip brush strokes](user-doc/tutorial/en/04-brush-strokes.md) in an INX model.
 - [Command Browser](user-doc/command-browser.md): run actions and tools inside the editor.
 - [CMO3 and CAN3 capacity](doc/authoring-capacity.md) lists tested editing workflows and file limits.
   If a render exceeds the 640 MiB working-memory limit, try smaller output dimensions.

@@ -27,7 +27,7 @@ const READ_ONLY: &[&str] = &[
     "extdata_get", "export_video_status", "rig_list_bones", "rig_pick_bone", "rig_overlay", "rig_gpu_offsets",
     "cv_analyze", "split_plan", "split_components", "split_mask_inspect", "split_overlay", "automesh_preset_list", "physics_preset_list", "live2d_physics3_preset_list", "animation_bookmark_parameters",
     "animation_controller_read", "animation_motionsync_status",
-    "animation_form_read",
+    "animation_form_read", "stroke_read",
     "animation_template_list",
     // Operations that take `&self` (checked over the dispatch arms on 2026-10-21): a compose preview and an influence read.
     "depth_draw_compose", "rig_preview_influence", "DepthBoneCommand_PreviewDepthBoneInfluence",
