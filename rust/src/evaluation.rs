@@ -133,17 +133,15 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
                 continue;
             }
 
-            let mode = binding
-                .get("interpolate_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("Linear");
-            if !mode.eq_ignore_ascii_case("linear") {
-                return Err(format!(
-                    "parameter {id} binding channel {channel:?} uses unsupported interpolation {mode:?}"
-                ));
-            }
+            let mode = crate::binding_grid::Mode::of(binding)
+                .map_err(|err| format!("parameter {id} binding channel {channel:?} uses unsupported interpolation: {err}"))?;
             let grid = binding_grid(binding, &axes, is_vec2, &format!("parameter {id} binding"))?;
-            let amount = interpolate_grid(&grid, cell_x, cell_y);
+            let amount = mode.sample(
+                (grid.len(), grid[0].len()),
+                [cell_x.left, cell_y.map_or(0, |cell| cell.left)],
+                [cell_x.offset, cell_y.map_or(0.0, |cell| cell.offset)],
+                |x, y| grid[x][y],
+            );
             if !amount.is_finite() {
                 return Err(format!(
                     "parameter {id} binding evaluated to a non-finite value"
@@ -494,13 +492,7 @@ pub(crate) fn set_trs(model: &mut Value, request: &Value) -> Result<Value, Strin
                 bindings.push(created.take());
                 bindings.last_mut().expect("binding was just appended")
             };
-            if let Some(existing) = binding.get("interpolate_mode").and_then(Value::as_str) {
-                if !existing.eq_ignore_ascii_case("linear") {
-                    return Err(format!(
-                        "node {node_id} {channel} binding uses unsupported interpolation {existing:?}"
-                    ));
-                }
-            }
+            crate::binding_grid::Mode::of(binding)?;
             let mut grid = binding_grid(binding, &axes, is_vec2, "binding")?;
             let mut flags = binding_flags(binding, &axes, is_vec2, "binding")?;
             let (gx, gy) = if is_vec2 { (x, y) } else { (x, 0) };
@@ -1016,19 +1008,6 @@ fn binding_has_values(binding: &Value) -> Result<bool, String> {
         }
     }
     Ok(false)
-}
-
-fn interpolate_grid(grid: &[Vec<f64>], x: AxisCell, y: Option<AxisCell>) -> f64 {
-    let Some(y) = y else {
-        return lerp(grid[x.left][0], grid[x.left + 1][0], x.offset);
-    };
-    let lower = lerp(grid[x.left][y.left], grid[x.left][y.left + 1], y.offset);
-    let upper = lerp(
-        grid[x.left + 1][y.left],
-        grid[x.left + 1][y.left + 1],
-        y.offset,
-    );
-    lerp(lower, upper, x.offset)
 }
 
 fn write_binding_grid(
@@ -2383,10 +2362,35 @@ mod tests {
     }
 
     #[test]
-    fn pitch_channels_reject_nonlinear_interpolation_and_keep_deform_off_trs() {
+    fn scalar_modes_drive_both_axes_and_survive_key_edits() {
+        let mut model = pitch_model();
+        model["param"][0] = json!({
+            "uuid":9, "is_vec2":true, "min":[0,0], "max":[1,1], "defaults":[0,0],
+            "axis_points":[[0,1],[0,1]],
+            "bindings":[{"node":4,"param_name":"transform.t.z","interpolate_mode":"Nearest",
+                "values":[[0,20],[10,30]],"isSet":[[true,true],[true,true]]}]
+        });
+        let z = |model: &Value, x, y| {
+            let posed = evaluate(model, &BTreeMap::from([(9, [x, y])])).unwrap();
+            posed["nodes"]["children"][0]["transform"]["trans"][2].as_f64().unwrap() - 3.0
+        };
+        assert_eq!(z(&model, 0.499, 0.5), 20.0);
+        assert_eq!(z(&model, 0.5, 0.499), 10.0);
+        assert_eq!(z(&model, 0.5, 0.5), 30.0);
+        model["param"][0]["bindings"][0]["interpolate_mode"] = json!("Cubic");
+        assert_eq!(z(&model, 0.25, 0.75), 17.96875);
+        assert_eq!(z(&model, -1.0, 0.0), 0.0);
+        assert_eq!(z(&model, 1.0, 2.0), 30.0);
+        set_trs(&mut model, &json!({"parameter":9,"nodes":[4],"key":[1,1],"translation_z":60})).unwrap();
+        assert_eq!(z(&model, 1.0, 1.0), 60.0);
+        assert_eq!(model["param"][0]["bindings"][0]["interpolate_mode"], "Cubic");
+    }
+
+    #[test]
+    fn pitch_channels_reject_unknown_interpolation_and_keep_deform_off_trs() {
         let mut nonlinear = pitch_model();
         nonlinear["param"][0]["bindings"] = json!([{
-            "node": 4, "param_name": "transform.r.x", "interpolate_mode": "Nearest",
+            "node": 4, "param_name": "transform.r.x", "interpolate_mode": "Future",
             "values": [[0.2], [0.2], [0.2]], "isSet": [[true], [true], [true]]
         }]);
         let before = nonlinear.clone();

@@ -872,6 +872,11 @@ def verify_pitch_yaw_z(core, other, directory, original, tail):
     nonlinear = json.loads(json.dumps(bone))
     nonlinear['param'][0]['bindings'][0]['interpolate_mode'] = 'Nearest'
     other.request('new', model=nonlinear)
+    for x, z in [(0.49, 4), (0.5, 8)]:
+        pose = other.request('evaluate', values={'8': [x, 0]})
+        assert pose['nodes']['children'][0]['transform']['trans'][2] == z, pose
+    nonlinear['param'][0]['bindings'][0]['interpolate_mode'] = 'Future'
+    other.request('new', model=nonlinear)
     before_nonlinear = other.request('snapshot')
     other.request('evaluate', False)
     assert other.request('snapshot') == before_nonlinear

@@ -9352,6 +9352,14 @@ fn pitch_yaw_and_translation_z_match_linear_offsets_across_history_and_raster() 
     let mut nonlinear = reloaded.snapshot()["model"].clone();
     nonlinear["param"][0]["bindings"][0]["interpolate_mode"] = json!("Nearest");
     result(&request(&mut reloaded, json!({"op": "new", "model": nonlinear})));
+    let before_nearest = reloaded.snapshot();
+    for (value, z) in [(0.49, 4.0), (0.5, 8.0), (1.0, 8.0)] {
+        let pose = request(&mut reloaded, json!({"op": "evaluate", "values":{"9":[value, 0]}}));
+        assert_eq!(result(&pose)["nodes"]["children"][0]["transform"]["trans"][2], z);
+    }
+    assert_eq!(reloaded.snapshot(), before_nearest);
+    nonlinear["param"][0]["bindings"][0]["interpolate_mode"] = json!("Future");
+    result(&request(&mut reloaded, json!({"op": "new", "model": nonlinear})));
     let before_eval = reloaded.snapshot();
     let failed = request(&mut reloaded, json!({"op": "evaluate"}));
     assert_eq!(failed["succeeded"], false);
