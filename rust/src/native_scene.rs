@@ -3364,6 +3364,23 @@ mod tests {
     }
 
     #[test]
+    fn deformer_reparent_allows_a_descendant_middle_key_under_a_fixed_rotation() {
+        let mut model = static_rotation_reparent_model();
+        reparent_grid(&mut model["sources"][1], &["turn"], &[&[0], &[1]]);
+        model["sources"][1]["forms"][1]["data"]["angle"] = json!(240.0);
+        let mesh = &mut model["sources"][0];
+        reparent_grid(mesh, &["turn"], &[&[0], &[1], &[2]]);
+        mesh["grid"]["axes"][0]["keys"] = json!([-1.0,0.0,1.0]);
+        let moved = reexpress(&model, "old", "new-root", None).unwrap();
+        assert_eq!(moved["sources"][0], model["sources"][0]);
+        // NewRoot subtracts 90 degrees, so the child's stored angles gain 90.
+        let forms = &moved["sources"][1]["forms"];
+        for (i, expected) in [150.0,330.0].iter().enumerate() {
+            assert!((forms[i]["data"]["angle"].as_f64().unwrap() - expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn deformer_reparent_keeps_a_full_turn_between_rotation_keys_under_reflection() {
         let mut model = static_rotation_reparent_model();
         reparent_grid(&mut model["sources"][1], &["turn"], &[&[0], &[1]]);

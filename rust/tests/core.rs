@@ -5977,6 +5977,74 @@ fn native_deformer_reparent_keeps_a_keyed_warp_and_inherited_rotation_at_both_ke
 }
 
 #[test]
+fn native_deformer_reparent_refuses_to_collapse_a_descendants_extra_stored_key() {
+    let directory = temp_dir();
+    let source = directory.join("extra-key.cmo3");
+    let mut xml = nested_warp_xml(&native_morph_artmesh_xml("", ""), true)
+        .replacen("xs.ref='old-guid-def'", "xs.ref='warp-guid-def'", 1)
+        .replace("1 2 3 4 5 6", "0 0 1 0 0 1")
+        .replace("1 2 30 40 5 6", "0 0 0.9 0 0 1");
+    add_upper_deformer_form(&mut xml, "old-form", "angle='60'", "angle='240'");
+    add_upper_deformer_form(&mut xml, "warp-form", "1 2 11 2 1 12 16 12", "1 2 11 2 1 12 16 12");
+    // Give the mesh a private binding so its extra key does not change either ancestor.
+    let start = xml.find("<KeyformBindingSource xs.id='binding-alias'").unwrap();
+    let end = start + xml[start..].find("</KeyformBindingSource>").unwrap() + "</KeyformBindingSource>".len();
+    let deformer = xml.find("<CRotationDeformerSource xs.id='old'>").unwrap();
+    let binding = xml[start..end].replace("'binding", "'parent-binding");
+    let rest = xml[deformer..].replace("'binding-alias'", "'parent-binding-alias'");
+    xml.replace_range(deformer.., &format!("{binding}{rest}"));
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let keyed = request(&mut session, json!({"op":"live2d.keyform.add","sourceGuid":"mesh-guid",
+        "parameterGuid":"parameter-guid","key":0.0,"expectedRevision":initial["revision"]}));
+    assert_eq!(result(&keyed)["model"]["sources"][0]["grid"]["axes"][0]["keys"], json!([-1.0,0.0,1.0]));
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open","path":source})));
+    // The two end grids are a half turn apart. Averaging their canvas points
+    // would collapse the mesh to the pivot (10,20) at its stored middle key.
+    let expected = [[8.0,16.0],[-11.0,16.0],[8.0,-4.0]];
+    assert_native_points(&mut session, &expected);
+    let before = session.snapshot();
+    let refused = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"warp-guid",
+        "targetDeformerGuid":"new-root-guid","expectedRevision":before["revision"]}));
+    assert_eq!(refused["succeeded"], false, "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("descendant key"), "{refused}");
+    assert_eq!(session.snapshot(), before);
+    assert_native_points(&mut session, &expected);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_refuses_a_distorted_or_singular_descendant_tangent() {
+    let directory = temp_dir();
+    let source = directory.join("thin.cmo3");
+    for height in ["1e-11", "1e-13"] {
+        let xml = nested_warp_xml(&native_artmesh_xml(""), true)
+            .replacen("xs.ref='old-guid-def'", "xs.ref='new-child-guid-def'", 1)
+            .replace("xs.n='targetDeformerGuid' xs.ref='new-root-guid-def'", "xs.n='targetDeformerGuid' xs.ref='inner-guid-def'")
+            .replace("angle='90' originX='5' originY='-7'", "angle='0' originX='0.25' originY='0.75'")
+            .replace("angle='-90' originX='100'", "angle='-41' originX='10000'")
+            .replace("1 2 11 2 1 12 16 12", &format!("0 0 1 0 0 {height} 1 {height}"))
+            .replace("1 2 3 4 5 6", "1 2 3 4 5 3");
+        let original = authoring_bytes(&xml);
+        fs::write(&source, &original).unwrap();
+        let mut session = Session::new();
+        let before = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let expected = [[-6.0,28.5],[-22.0,44.5],[-14.0,60.5]];
+        assert_native_points(&mut session, &expected);
+        let refused = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"warp-guid",
+            "targetDeformerGuid":"new-root-guid","expectedRevision":before["revision"]}));
+        assert_eq!(refused["succeeded"], false, "{height}: {refused}");
+        assert_eq!(session.snapshot(), before);
+        assert_native_points(&mut session, &expected);
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
 fn native_deformer_reparent_keeps_glue_pairs_and_post_glue_vertices() {
     let directory = temp_dir();
     let source = directory.join("glue.cmo3");
