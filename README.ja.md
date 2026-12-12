@@ -28,9 +28,14 @@ CMO3/CAN3 ソースファイルの限定的な読み取りと編集です。
 対応状況は形式と操作ごとに異なります。ソースファイルを読み書きできても、
 他のエディタで正しく描画・再生できることは保証されません。
 
-CAN3 の Outline で Image または Guide トラックと読み取り可能なスカラーチャンネルを展開すると、
-キーの追加・削除、アンカー値・左右のハンドル・保存された補間種別の編集ができます。
-保存前に各編集を適用または破棄してください。存在しないチャンネルや固定値チャンネルは作成しません。
+INX クリップの **Timeline > Media tracks** で、モデルのパラメータや頂点の動きに合わせて、
+画像やガイドを動かしたり、WAV の音量にキーを打ったりできます。
+Soul2D で動きをプレビューし、書き出した動画で音声を確認できます。
+
+**CAN3 source / edit anchors** では、リンクした素材から Image・Guide・Sound のトラックを作成できます。
+対応する形式では Image に足りないチャンネルを追加でき、スカラーキー、ハンドル、補間方式、
+位置のキーを編集できます。音量キーを使えるのは Soul2D で作成したリンク付きプロジェクトのみです。
+読み込んだ既存の CAN3 の Sound トラックは固定音量を維持します。
 
 次の作業は未完成です。
 
@@ -38,7 +43,8 @@ CAN3 の Outline で Image または Guide トラックと読み取り可能な�
   （arm64 ホストで universal `x86_64 arm64` ビルドを実行。`x86_64` スライスは Rosetta での起動確認のみ。DMG は作成と
   マウントを確認済み）。Flatpak マニフェストと WiX プロジェクトは `.github/workflows/packaging.yml` でのみビルドされます。
   どちらのパッケージもユーザーのマシンにインストールしたことはなく、署名もしていません。[BUILD.md](BUILD.md) を参照してください。
-- Rust エディタの実操作による検証。macOS での作成・undo・保存・再読み込みの 1 フロー以外は未確認です。
+- エディタの実操作による検証の拡充。macOS での作成・undo・保存・再読み込みと、
+  Linux の仮想ディスプレイでの画像・音量キーの編集を確認しています。
 - Live2D Cubism と同等の編集、描画、アニメーション、物理演算、ポーズ。
 - 表示情報と物理設定以外の Live2D ランタイムデータの書き出し。`live2d.cdi3.export` は `.cdi3.json` を、
   `live2d.physics3.export` は `.physics3.json` を書き出しますが、`.model3.json`、`.pose3.json`、`.exp3.json`、
@@ -54,6 +60,7 @@ CAN3 の Outline で Image または Guide トラックと読み取り可能な�
 
 - [チュートリアル](user-doc/tutorial/ja/01-model-structuring.md)：モデルの構成と
   [パラメータの定義](user-doc/tutorial/ja/02-parameter-definition.md)。
+- [INX のアニメーションに画像・ガイド・音声を使う](user-doc/tutorial/ja/03-animation-media.md)。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
 - [ソースからのビルド](BUILD.md)と[エディタの翻訳](TRANSLATING.md)（英語）。
 - [開発者向けドキュメントの索引](doc/README.md)（英語）：[アーキテクチャ](doc/ARCHITECTURE.md)、

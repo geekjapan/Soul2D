@@ -29,9 +29,14 @@ operations, and bounded inspection and editing of CMO3/CAN3 source files.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 
-In the CAN3 Outline, expand an Image or Guide track and a readable scalar channel
-to add or delete keys, or edit an anchor value, either handle, or the stored segment
-type. Apply or discard each edit before saving. Missing or fixed channels are not created.
+In an INX clip, open **Timeline > Media tracks** to animate images and guides or
+set WAV volume keys alongside the model's parameter and vertex animation.
+Preview the motion in Soul2D and hear the mix in an exported video.
+
+In **CAN3 source / edit anchors**, place an Image, Guide or Sound track using a linked resource.
+You can add missing Image channels in supported layouts and edit scalar keys,
+handles, interpolation and position keys. Only linked projects created by Soul2D
+support volume keys. Imported CAN3 Sound tracks keep their fixed volume.
 
 The following work remains incomplete:
 
@@ -40,7 +45,8 @@ The following work remains incomplete:
   only smoke-started under Rosetta; the DMG was built and mounted). The Flatpak manifest and the WiX project
   are built only by `.github/workflows/packaging.yml`; neither package was installed on a user's machine, and
   nothing is signed. See [BUILD.md](BUILD.md).
-- Live click-through verification of the Rust editor beyond one create/undo/save/reopen flow on macOS.
+- Broader editor interaction testing. Checks include a create/undo/save/reopen flow on macOS
+  and image and sound key edits under a virtual Linux display.
 - Full Live2D Cubism authoring, rendering, animation, Physics, and Pose parity.
 - Live2D runtime data export beyond the display information and the physics settings: `live2d.cdi3.export` writes
   `.cdi3.json` and `live2d.physics3.export` writes `.physics3.json`, while `.model3.json`, `.pose3.json`, `.exp3.json`
@@ -57,6 +63,7 @@ Use copies of your models for experiments.
 
 - [Tutorials](user-doc/tutorial/en/01-model-structuring.md): structure a model and
   [define its parameters](user-doc/tutorial/en/02-parameter-definition.md).
+- [Animate images, guides and sound](user-doc/tutorial/en/03-animation-media.md) in an INX clip.
 - [Command Browser](user-doc/command-browser.md): run actions and tools inside the editor.
 - [Build from source](BUILD.md) and [translate the editor](TRANSLATING.md).
 - [Developer documentation index](doc/README.md): [architecture](doc/ARCHITECTURE.md),
