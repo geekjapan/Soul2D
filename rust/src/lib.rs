@@ -296,6 +296,7 @@ pub struct Session {
     file_path: Option<PathBuf>,
     file_baseline: Option<Vec<u8>>,
     clipboard: Vec<nodes::ClipboardEntry>,
+    clipboard_sections: Option<Arc<document::InxSections>>,
     animation_clipboard: Vec<animation::ClipboardEntry>,
     /// `cClipboardParameter` and `cClipboardBindings` of the parameter panel.
     parameter_clipboard: Option<Value>,
@@ -844,6 +845,7 @@ impl Session {
             file_path,
             file_baseline,
             clipboard: Vec::new(),
+            clipboard_sections: None,
             animation_clipboard: Vec::new(),
             parameter_clipboard: None,
             binding_clipboard: None,
@@ -5298,6 +5300,7 @@ impl Session {
         let copies = nodes::copy_nodes(&self.document.model, &ids)?;
         let clipboard = nodes::clipboard_summaries(&copies);
         self.clipboard = copies;
+        self.clipboard_sections = self.document.inx_sections();
         Ok(json!({ "count": self.clipboard.len(), "clipboard": clipboard }))
     }
 
@@ -5310,6 +5313,7 @@ impl Session {
         let marks = dirty::marks_for_structure(&self.document.model, &candidate);
         self.commit_marked(candidate, marks)?;
         self.clipboard = copies;
+        self.clipboard_sections = self.document.inx_sections();
         Ok(json!({ "deleted": deleted, "count": self.clipboard.len(), "clipboard": clipboard }))
     }
 
@@ -5328,11 +5332,14 @@ impl Session {
         if self.clipboard.is_empty() {
             return Err("Clipboard empty".into());
         }
+        let copied = self.clipboard_sections.as_ref().ok_or("missing copied texture table")?;
+        nodes::check_clipboard_textures(&self.clipboard, &copied.textures, self.document.textures())?;
         let (candidate, created) =
             nodes::paste_nodes(&self.document.model, &self.clipboard, parent, index)?;
         let marks = dirty::marks_for_structure(&self.document.model, &candidate);
         self.commit_marked(candidate, marks)?;
         self.clipboard.clear();
+        self.clipboard_sections = None;
         Ok(json!({ "created": created, "parent": parent }))
     }
 
@@ -7942,6 +7949,7 @@ fn atlas_inputs(
 fn guarded_model_edit(op: &str) -> bool {
     matches!(op,
         "merge.images" | "node.create" | "node.insert" | "node.move" | "node.delete" | "node.convert"
+        | "node.cut" | "node.paste" | "automesh.generate" | "mesh.edit" | "mesh.mirror" | "mesh.paste"
         | "node.rename" | "node.transform" | "node.property.set" | "node.mask.edit" | "node.visibility.set"
         | "node.lock.set" | "node.enabled.set" | "node.enabled.toggle" | "part.set_weld" | "part.clear_weld"
         | "deformer.create_rotation" | "deformer.define_grid" | "deformer.define_vertices" | "deformer.define_mesh"
@@ -8877,6 +8885,7 @@ fn validate_axis(axis: &Value, active: bool) -> Result<(), String> {
 }
 
 fn resource_ids(model: &Value, ids: &mut HashSet<u32>) {
+    form::reserve_node_ids(model, ids);
     fn nodes(node: &Value, ids: &mut HashSet<u32>) {
         if let Some(id) = node.get("uuid").and_then(Value::as_u64).and_then(valid_id) {
             ids.insert(id);

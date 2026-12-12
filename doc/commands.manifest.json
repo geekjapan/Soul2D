@@ -9211,6 +9211,11 @@
           "div_per_part": {
             "type": "number"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19103,6 +19108,11 @@
             "minItems": 1,
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19178,6 +19188,11 @@
           "axis": {
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "node": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19221,6 +19236,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19965,6 +19985,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -20303,6 +20328,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "maximum": 4294967294,
             "minimum": 1,

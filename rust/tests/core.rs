@@ -9697,6 +9697,116 @@ fn node_create_rename_transform_undo_redo_and_reload() {
 }
 
 #[test]
+fn node_mask_dependencies_are_checked_before_changing_the_tree_or_history() {
+    let part = |id| packet_part(id, 0.0, json!([0,0, 1,0, 0,1]), json!([0,1,2]), [0.0; 3]);
+    let mut first = part(2);
+    first["masked_by"] = json!([4]);
+    let model = packet_model(json!([first, packet_composite(3, 0.0, json!([])),
+        packet_composite(4, 0.0, json!([part(5)]))]));
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"new", "model":model})));
+    let refuse = |session: &mut Session, edit: Value| {
+        let before = session.snapshot();
+        let reply = request(session, edit);
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("mask"), "{reply}");
+        assert_eq!(session.snapshot(), before);
+    };
+    refuse(&mut session, json!({"op":"node.delete","nodes":[4]}));
+    refuse(&mut session, json!({"op":"node.cut","nodes":[4]}));
+    refuse(&mut session, json!({"op":"node.convert","nodes":[4],"className":"Node"}));
+    refuse(&mut session, json!({"op":"node.move","nodes":[2],"parent":4}));
+    refuse(&mut session, json!({"op":"node.mask.edit","id":5,"source":4,"action":"add"}));
+    result(&request(&mut session, json!({"op":"node.move","nodes":[2],"parent":3})));
+    // Two sibling Composite layers cannot depend on one another's contents.
+    refuse(&mut session, json!({"op":"node.mask.edit","id":5,"source":3,"action":"add"}));
+    result(&request(&mut session, json!({"op":"node.mask.edit","id":2,"source":4,
+        "action":"mode","mode":"DodgeMask"})));
+    refuse(&mut session, json!({"op":"node.delete","nodes":[4]}));
+    let linked = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"node.delete","nodes":[3,4]})));
+    let removed = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], linked);
+    result(&request(&mut session, json!({"op":"redo"})));
+    assert_eq!(session.snapshot()["model"], removed);
+}
+
+#[test]
+fn node_clipboard_keeps_masks_welds_and_only_matching_texture_slots() {
+    let dir = temp_dir();
+    let (red, blue) = (dir.join("red.png"), dir.join("blue.png"));
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&red).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255])).save(&blue).unwrap();
+    let mut session = Session::new();
+    let merge = json!({"op":"merge.images","paths":[red,blue]});
+    result(&request(&mut session, merge.clone()));
+    result(&request(&mut session, json!({"op":"node.mask.edit","id":2,"source":3,"action":"add"})));
+    result(&request(&mut session, json!({"op":"part.set_weld","part":2,"target":3,"indices":[0,-1,-1,-1]})));
+    result(&request(&mut session, json!({"op":"node.copy","nodes":[2,3]})));
+    for _ in 0..3 { result(&request(&mut session, json!({"op":"undo"}))); }
+    let paste = json!({"op":"node.paste","parent":1});
+    for paths in [json!([]), json!([blue,red])] {
+        if paths != json!([]) {
+            result(&request(&mut session, json!({"op":"merge.images","paths":paths})));
+        }
+        let before = session.snapshot();
+        let reply = request(&mut session, paste.clone());
+        assert_eq!(reply["succeeded"], false, "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("texture slot"));
+        assert_eq!(session.snapshot(), before);
+    }
+    result(&request(&mut session, json!({"op":"undo"})));
+    result(&request(&mut session, merge));
+    // Reuse the preview UUID and add an unrelated texture. Both references must
+    // point to the new copy after the final UUID allocation.
+    result(&request(&mut session, json!({"op":"merge.images","paths":[blue]})));
+    let before = session.snapshot()["model"].clone();
+    let pasted = request(&mut session, paste);
+    let copies = result(&pasted)["created"].as_array().unwrap();
+    let masked = copies.iter().find(|copy| copy["textures"][0] == 0).unwrap();
+    let source = copies.iter().find(|copy| copy["textures"][0] == 1).unwrap();
+    assert_ne!(source["uuid"], 3);
+    assert_eq!(masked["masks"][0]["source"], source["uuid"]);
+    assert_eq!(masked["weldedLinks"][0]["targetUUID"], source["uuid"]);
+    assert_eq!(source["weldedLinks"][0]["targetUUID"], masked["uuid"]);
+    let applied = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], before);
+    result(&request(&mut session, json!({"op":"redo"})));
+    assert_eq!(session.snapshot()["model"], applied);
+}
+
+#[test]
+fn node_form_targets_stay_reserved_across_delete_paste_and_image_import() {
+    let dir = temp_dir();
+    let png = dir.join("part.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).save(&png).unwrap();
+    let merge = json!({"op":"merge.images","paths":[png]});
+    let mut session = Session::new();
+    result(&request(&mut session, merge.clone()));
+    result(&request(&mut session, json!({"op":"animation.create","name":"Idle"})));
+    result(&request(&mut session, json!({"op":"animation.form.key","name":"Idle","node":2,
+        "frame":0,"mode":2,"delta":[6,-2]})));
+    let keyed = session.snapshot()["model"].clone();
+    result(&request(&mut session, json!({"op":"node.cut","nodes":[2]})));
+    result(&request(&mut session, json!({"op":"undo"})));
+    assert_eq!(session.snapshot()["model"], keyed);
+    result(&request(&mut session, json!({"op":"redo"})));
+    let paste = request(&mut session, json!({"op":"node.paste","parent":1}));
+    assert_ne!(result(&paste)["created"][0]["uuid"], 2);
+    let path = dir.join("broken.inx");
+    result(&request(&mut session, json!({"op":"save","path":path})));
+    let mut reopened = Session::new();
+    result(&request(&mut reopened, json!({"op":"open","path":path})));
+    assert_ne!(result(&request(&mut reopened, merge))["created"][0], 2);
+    let read = request(&mut reopened, json!({"op":"animation.form.read","name":"Idle","frame":0}));
+    assert_eq!(result(&read)["forms"][0]["broken"], "node 2 was not found");
+    result(&request(&mut reopened, json!({"op":"animation.form.delete","name":"Idle","node":2})));
+    assert_eq!(result(&request(&mut reopened, json!({"op":"node.create","className":"Node"})))["created"][0]["uuid"], 2);
+}
+
+#[test]
 fn node_clipboard_convert_history_and_reload_share_one_model_stack() {
     let mut session = Session::new();
     let parent = result(&request(

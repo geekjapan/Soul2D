@@ -1349,6 +1349,7 @@ pub fn apply_merge(
     let mut slots = textures.to_vec();
     let mut used = HashSet::new();
     collect_ids(&model, &mut used);
+    crate::form::reserve_node_ids(&model, &mut used);
     let mut next_id = plan.options.first_id;
     let (mut created, mut replaced) = (Vec::new(), Vec::new());
     for (layer, choice) in plan.layers.iter().zip(choices) {
@@ -1656,6 +1657,7 @@ pub fn add_image_parts(model: &Value, textures: &[Texture], parent: u32, images:
     let mut slots = textures.to_vec();
     let mut used = HashSet::new();
     collect_ids(&model, &mut used);
+    crate::form::reserve_node_ids(&model, &mut used);
     let mut created = Vec::new();
     let mut next_id = 1u32;
     for image in images {

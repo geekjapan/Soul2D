@@ -61,6 +61,14 @@ def create(client, directory):
     edit("merge_images", paths=[str(p) for p in pngs], parent=group)
     parts = workflow["part_ids"](snapshot(client)["model"])
     blue, red, mask = (parts[p.name] for p in pngs)
+    imported = snapshot(client)["model"]
+    edit("mesh_edit", id=red, edits=[{"op": "move", "indices": [0], "delta": [1, 0]}])
+    edit("automesh_generate", id=blue, algorithm="grid", x_segments=3, y_segments=3)
+    edit("node_cut", nodes=[mask])
+    edit("node_paste", parent=group)
+    for _ in range(4):
+        client.call("undo")
+    assert snapshot(client)["model"] == imported
     edit("node_rename", id=red, name="Ribbon")
     edit("node_rename", id=red, name="Ribbon", changed=False)
     edit("node_enabled_set", id=mask, enabled=False)

@@ -3702,7 +3702,7 @@ fn first_albedo_slot(node: &Value, id: u64, has_triangles: bool) -> Result<Optio
     }
 }
 
-fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>, String> {
+pub(crate) fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>, String> {
     if slot.is_null() || slot.as_u64() == Some(NO_TEXTURE) {
         return Ok(None);
     }

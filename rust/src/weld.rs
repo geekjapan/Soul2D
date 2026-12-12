@@ -38,6 +38,9 @@ pub fn set_weld(
         }
         seen[slot] = true;
     }
+    if !seen.contains(&true) {
+        return Err("a weld needs at least one linked vertex".into());
+    }
     let counter = counter_indices(indices, target_count);
     let mut candidate = model.clone();
     write_link(&mut candidate, part_id, target_id, indices, weight)?;
@@ -179,12 +182,13 @@ fn write_link(
         .entry("weldedLinks".to_string())
         .or_insert_with(|| json!([]));
     let links = links.as_array_mut().ok_or("weldedLinks must be an array")?;
-    links.retain(|link| link.get("targetUUID").and_then(Value::as_u64) != Some(u64::from(target)));
-    links.push(json!({
-        "targetUUID": target,
-        "indices": indices,
-        "weight": weight,
-    }));
+    // Preserve the link's position and any extension fields when editing a pair.
+    if let Some(link) = links.iter_mut().find(|link| link["targetUUID"].as_u64() == Some(u64::from(target))) {
+        link["indices"] = json!(indices);
+        link["weight"] = json!(weight);
+    } else {
+        links.push(json!({"targetUUID": target, "indices": indices, "weight": weight}));
+    }
     Ok(())
 }
 
@@ -359,6 +363,32 @@ mod tests {
         session.handle_request(&json!({"op": "undo"}));
         let restored = session.handle_request(&json!({"op": "node.get", "id": 5}));
         assert_eq!(restored["result"]["weldedLinks"][0]["weight"], 0.75);
+    }
+
+    #[test]
+    fn repeating_an_earlier_weld_preserves_link_order_and_empty_links_are_rejected() {
+        let mut source = model();
+        source["nodes"]["children"].as_array_mut().unwrap().push(part(6));
+        let mut session = crate::Session::new();
+        assert_eq!(session.handle_request(&json!({"op":"new", "model":source}))["succeeded"], true);
+        let link = |target: u32, indices: [i32; 3]| {
+            json!({"op":"part.set_weld", "part":4, "target":target, "indices":indices})
+        };
+        let first = link(5, [1, -1, -1]);
+        for request in [&first, &link(6, [-1, 2, -1])] {
+            let reply = session.handle_request(request);
+            assert_eq!(reply["succeeded"], true, "{reply}");
+        }
+        let held = session.snapshot();
+        assert_eq!(session.handle_request(&first)["succeeded"], true);
+        assert_eq!(session.snapshot(), held);
+        let empty = session.handle_request(&link(5, [-1; 3]));
+        assert_eq!(empty["succeeded"], false, "{empty}");
+        assert_eq!(session.snapshot(), held);
+        session.handle_request(&json!({"op":"undo"}));
+        let part = session.handle_request(&json!({"op":"node.get", "id":4}));
+        assert_eq!(part["result"]["weldedLinks"].as_array().unwrap().len(), 1);
+        assert_eq!(part["result"]["weldedLinks"][0]["targetUUID"], 5);
     }
 
     #[test]

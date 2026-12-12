@@ -1,6 +1,6 @@
 use crate::{finite_number, fresh_resource_id, valid_id, validate_model};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 type Matrix = [[f64; 3]; 3];
 
@@ -80,6 +80,28 @@ impl ClipboardEntry {
 
 pub fn clipboard_summaries(entries: &[ClipboardEntry]) -> Value {
     Value::Array(entries.iter().map(ClipboardEntry::summary).collect())
+}
+
+/// Undo or a texture compaction can drop a slot or assign it to unrelated artwork.
+/// Compare only referenced slots, once even when several Parts share the same texture.
+pub(crate) fn check_clipboard_textures(
+    entries: &[ClipboardEntry],
+    copied: &[crate::document::TextureBlob],
+    current: &[crate::document::TextureBlob],
+) -> Result<(), String> {
+    let mut checked = HashSet::new();
+    let mut pending: Vec<_> = entries.iter().map(|entry| &entry.node).collect();
+    while let Some(node) = pending.pop() {
+        pending.extend(node["children"].as_array().into_iter().flatten());
+        let id = node["uuid"].as_u64().ok_or("missing copied UUID")?;
+        for (i, value) in node["textures"].as_array().into_iter().flatten().enumerate() {
+            let Some(slot) = crate::render::texture_slot(value, id, i)? else { continue };
+            if checked.insert(slot) && (copied.get(slot).is_none() || copied.get(slot) != current.get(slot)) {
+                return Err(format!("copied texture slot {slot} is missing or has changed"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn list_nodes(model: &Value) -> Value {
@@ -511,6 +533,7 @@ pub fn move_nodes(
         offset += 1;
     }
     ensure_finite_tree(candidate.get("nodes").ok_or("model is missing nodes")?)?;
+    check_mask_dependencies(&candidate)?;
     validate_model(&candidate)?;
     Ok(candidate)
 }
@@ -540,6 +563,7 @@ pub fn delete_nodes(model: &Value, node_ids: &[u32]) -> Result<Value, String> {
     prune_parameter_bindings(&mut candidate, &removed);
     crate::bindings::drop_deleted_references(&mut candidate, &removed)?;
     crate::weld::prune_deleted_links(&mut candidate, &removed);
+    check_mask_dependencies(&candidate)?;
     if let Some(root) = candidate.get("nodes") {
         ensure_finite_tree(root)?;
     }
@@ -581,6 +605,7 @@ pub fn copy_nodes(model: &Value, node_ids: &[u32]) -> Result<Vec<ClipboardEntry>
         });
     }
     for entry in &mut copies {
+        remap_copied_masks(&mut entry.node, &uuid_map)?;
         crate::bindings::remap_copied_bindings(&mut entry.node, &uuid_map)?;
         crate::weld::remap_copied_links(&mut entry.node, &uuid_map);
     }
@@ -611,6 +636,7 @@ pub fn paste_nodes(
         pending.push((node, entry.world, entry.absolute_z));
     }
     for (node, _, _) in &mut pending {
+        remap_copied_masks(node, &uuid_map)?;
         crate::bindings::remap_copied_bindings(node, &uuid_map)?;
         crate::weld::remap_copied_links(node, &uuid_map);
     }
@@ -619,6 +645,7 @@ pub fn paste_nodes(
         insert_child_at(&mut candidate, parent_id, index, node.clone())?;
         created.insert(0, node);
     }
+    check_mask_dependencies(&candidate)?;
     validate_model(&candidate)?;
     Ok((candidate, created))
 }
@@ -705,6 +732,7 @@ pub fn convert_nodes(model: &Value, node_ids: &[u32], to_type: &str) -> Result<(
     if converted.is_empty() {
         return Err("No nodes converted".into());
     }
+    check_mask_dependencies(&candidate)?;
     validate_model(&candidate)?;
     Ok((candidate, converted))
 }
@@ -806,17 +834,30 @@ fn ensure_clipboard_tree(node: &Value) -> Result<(), String> {
     if !CLIPBOARD_TYPES.contains(&node_type) {
         return Err(format!("unsupported node class for Rust Core mode: {node_type}"));
     }
-    if node
-        .get("masks")
-        .and_then(Value::as_array)
-        .is_some_and(|masks| !masks.is_empty())
-    {
-        return Err("mask bindings are outside Rust Core mode".into());
-    }
     if let Some(children) = node.get("children").and_then(Value::as_array) {
         for child in children {
             ensure_clipboard_tree(child)?;
         }
+    }
+    Ok(())
+}
+
+/// Both the clipboard preview and the actual paste allocate a fresh set of UUIDs.
+/// Require every source in the selection so Undo cannot retarget a copied mask.
+fn remap_copied_masks(node: &mut Value, map: &HashMap<u32, u32>) -> Result<(), String> {
+    let remap = |source: &mut Value| -> Result<(), String> {
+        let id = source.as_u64().and_then(valid_id).ok_or("invalid copied mask source")?;
+        *source = json!(map.get(&id).ok_or_else(|| format!("copy mask source {id} with its masked node"))?);
+        Ok(())
+    };
+    for entry in node.get_mut("masks").and_then(Value::as_array_mut).into_iter().flatten() {
+        remap(entry.get_mut("source").ok_or("missing mask source")?)?;
+    }
+    for source in node.get_mut("masked_by").and_then(Value::as_array_mut).into_iter().flatten() {
+        remap(source)?;
+    }
+    for child in node.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+        remap_copied_masks(child, map)?;
     }
     Ok(())
 }
@@ -887,27 +928,7 @@ fn unique_top_level(model: &Value, ids: &[u32]) -> Vec<u32> {
 
 fn occupied_ids(model: &Value) -> HashSet<u32> {
     let mut ids = HashSet::new();
-    if let Some(root) = model.get("nodes") {
-        collect_node_ids(root, &mut ids);
-    }
-    fn parameters(list: &[Value], ids: &mut HashSet<u32>) {
-        for item in list {
-            if let Some(id) = item
-                .get("uuid")
-                .or_else(|| item.get("groupUUID"))
-                .and_then(Value::as_u64)
-                .and_then(valid_id)
-            {
-                ids.insert(id);
-            }
-            if let Some(children) = item.get("children").and_then(Value::as_array) {
-                parameters(children, ids);
-            }
-        }
-    }
-    if let Some(list) = model.get("param").and_then(Value::as_array) {
-        parameters(list, &mut ids);
-    }
+    crate::resource_ids(model, &mut ids);
     ids
 }
 
@@ -2076,6 +2097,61 @@ fn mask_entry(source: u32, dodge: bool) -> Value {
     json!({"source": source, "mode": if dodge { "DodgeMask" } else { "Mask" }})
 }
 
+/// A Composite mask rasterizes its children, including their masks. Its own outer
+/// masks are applied in the enclosing scope. A Part mask samples just its texture.
+fn check_mask_dependencies(model: &Value) -> Result<(), String> {
+    let mut drawables = HashSet::new();
+    let mut incoming = HashMap::<u32, usize>::new();
+    let mut edges = HashMap::<u32, Vec<u32>>::new();
+    let mut pending = vec![(&model["nodes"], None)];
+    let mut masks = Vec::new();
+    while let Some((node, parent)) = pending.pop() {
+        let id = node["uuid"].as_u64().and_then(valid_id).ok_or("invalid node UUID")?;
+        let kind = node["type"].as_str().unwrap_or("Node");
+        if MASK_SOURCE_TYPES.contains(&kind) {
+            drawables.insert(id);
+        }
+        if MASKED_TYPES.contains(&kind) {
+            for mask in mask_list(node)? {
+                let source = mask["source"].as_u64().and_then(valid_id).ok_or("invalid mask source")?;
+                masks.push((parent, id, source));
+            }
+        }
+        let scope = if matches!(kind, "Composite" | "DynamicComposite") {
+            incoming.insert(id, usize::from(parent.is_some()));
+            if let Some(outer) = parent {
+                edges.entry(outer).or_default().push(id);
+            }
+            Some(id)
+        } else {
+            parent
+        };
+        pending.extend(node["children"].as_array().into_iter().flatten().map(|child| (child, scope)));
+    }
+    for (parent, id, source) in masks {
+        if !drawables.contains(&source) {
+            return Err(format!("node {id} still needs drawable mask source {source}"));
+        }
+        if let (Some(outer), Some(count)) = (parent, incoming.get_mut(&source)) {
+            edges.entry(outer).or_default().push(source);
+            *count += 1;
+        }
+    }
+    // Topological sort avoids recursion through long chains of sibling masks.
+    let mut ready: Vec<_> = incoming.iter().filter_map(|(&id, &count)| (count == 0).then_some(id)).collect();
+    while let Some(id) = ready.pop() {
+        for next in edges.get(&id).into_iter().flatten() {
+            let count = incoming.get_mut(next).ok_or("missing Composite mask")?;
+            *count -= 1;
+            if *count == 0 { ready.push(*next); }
+        }
+    }
+    if incoming.values().any(|&count| count != 0) {
+        return Err("cyclic Composite mask dependency".into());
+    }
+    Ok(())
+}
+
 /// Edit the `masks` list the way `PartAddMaskAction` and its siblings do. A legacy `masked_by` list is
 /// converted first, because the engine serialises only `masks`.
 pub fn edit_masks(model: &Value, id: u32, edit: &MaskEdit) -> Result<(Value, Value), String> {
@@ -2123,6 +2199,9 @@ pub fn edit_masks(model: &Value, id: u32, edit: &MaskEdit) -> Result<(Value, Val
     object.remove("masked_by");
     object.remove("mask_mode");
     object.insert("masks".into(), Value::Array(masks.clone()));
+    if matches!(edit, MaskEdit::Add { .. }) {
+        check_mask_dependencies(&candidate)?;
+    }
     validate_model(&candidate)?;
     Ok((candidate, Value::Array(masks)))
 }

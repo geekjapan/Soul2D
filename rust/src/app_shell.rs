@@ -45,6 +45,11 @@ fn remap_node(node: &mut Value, map: &HashMap<u32, u32>) {
     for mask in node.get_mut("masks").and_then(Value::as_array_mut).into_iter().flatten() {
         remap_field(mask, "source", map);
     }
+    for id in node.get_mut("masked_by").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(new) = id.as_u64().and_then(valid_id).and_then(|old| map.get(&old)) {
+            *id = json!(new);
+        }
+    }
     if node.get("type").and_then(Value::as_str) == Some("SimplePhysics") {
         remap_field(node, "param", map);
     }
@@ -132,6 +137,7 @@ pub fn regenerate_node_ids(model: &Value) -> Result<(Value, usize), String> {
     if let Some(parameters) = model.get_mut("param").and_then(Value::as_array_mut) {
         remap_parameters(parameters, &map);
     }
+    remap_lanes(&mut model, &map);
     Ok((model, order.len()))
 }
 

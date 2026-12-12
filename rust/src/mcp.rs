@@ -7850,6 +7850,20 @@ mod tests {
     }
 
     #[test]
+    fn mesh_and_clipboard_edits_expose_and_check_optional_revisions() {
+        let available = tools();
+        let mut session = crate::Session::new();
+        let revision = session.snapshot()["revision"].as_u64().unwrap();
+        for name in ["node_cut", "node_paste", "automesh_generate", "mesh_edit", "mesh_mirror", "mesh_paste"] {
+            let tool = available.iter().find(|tool| tool["name"] == name).unwrap();
+            assert_eq!(tool["inputSchema"]["properties"]["expectedRevision"]["minimum"], 0, "{name}");
+            let request = tool_request(name, &json!({"expectedRevision":revision + 1})).unwrap();
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["message"], "model edit revision conflict", "{name}: {reply}");
+        }
+    }
+
+    #[test]
     fn native_vertex_tool_maps_exact_identity_and_revision() {
         let arguments = json!({"sourceGuid":"owner", "formGuid":"form", "coordinateType":"Canvas",
             "vertexIndex":0, "position":[1.25,-2.5], "expectedRevision":8});
