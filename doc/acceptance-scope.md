@@ -1,7 +1,7 @@
 # Acceptance scope
 
 This document defines compatibility obligations and their limits.
-It is not a completed acceptance report.
+The [standalone verification report](standalone-verification.md) links each tested workflow to its evidence.
 Soul2D remains incomplete and is published as source without binary distribution.
 
 ## Compatibility target
