@@ -121,6 +121,12 @@ This compares the two exports on one host. Vorbis itself is lossy.
 guides from delivered frames. Linked-project volume keys belong to Soul2D. Imported CAN3 sound
 tracks retain fixed volume.
 
+The [CAN3 track check](../tools/verify-can3-tracks.py) removes an effect stored separately
+when only one track owns it. It compares the saved XML byte for byte with the expected deletion.
+An extra reference or a shared ancestor blocks deletion and leaves the document, history and
+file unchanged. Linux CI also exercises [scenes](../tools/verify-can3-scenes.py),
+[parameter curves](../tools/verify-can3-curves.py) and [part curves](../tools/verify-can3-part-curves.py).
+
 ### 8. Import a model and its animation
 
 [The conversion report](format-conversion-map.md) describes source and runtime readers,
@@ -233,3 +239,6 @@ coverage and makes no claim of an individual agent test per row.
 302 completed requests, negative controls and the separate desktop runs. The production
 Command Browser and playback checks exercise shared state, draft and revision guards,
 approvals, Undo and clock readback. The editor retains human control over approvals.
+The [workspace check](../tools/verify-editor-workspaces.py) restores panel visibility and sizes
+after a restart. It waits for the camera to settle after panel changes and checks that a refused
+command leaves the full editor state and settings unchanged.

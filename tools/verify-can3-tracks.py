@@ -424,7 +424,8 @@ def verify(host, run, result):
     assert second_guid != new_guid
     assert find_track(model, scene_guid, new_guid)["duration"] == 90
     assert {k: v for k, v in model["scenes"][1].items() if k != "tracks"} == {
-        "guid": scene_guid, "name": "New scene", "fps": 30, "durationFrames": 120}
+        "guid": scene_guid, "name": "New scene", "fps": 30, "durationFrames": 120,
+        "imageTracks": [], "soundTracks": [], "guideTracks": []}
     saved = CURVES.save_and_reopen(host, "new-scene", run / "new-scene.can3", model, original)
     require_add(original_xml, CURVES.decode_entries(saved)[1],
                 {"CSceneSource": 1, TRACK: 2, ATTR: 1},
@@ -447,11 +448,12 @@ def verify(host, run, result):
     cancelled = CURVES.save_and_reopen(host, "cancel", run / "cancel.can3", model, original)
     assert cancelled == original
     result["checks"].append("add-populate-delete-cancellation-byte-identity-and-deletion-undo-redo")
-    verify_refusals(host, run, seed, original_xml)
+    verify_ownership(host, run, seed, original_xml)
+    result["checks"].append("delete-separate-effect-with-one-owner-and-preserve-unrelated-bytes")
     result["checks"].append("selector-schema-revision-and-owned-storage-refusals-atomic")
 
 
-def verify_refusals(host, run, seed, original_xml):
+def verify_ownership(host, run, seed, original_xml):
     reopen(host, "open-invalid", seed)
     add = {"sceneGuid": "scene-guid", "resourceGuid": "res-guid", "name": "Track"}
     delete = {"sceneGuid": "scene-guid", "trackGuid": "track-guid"}
@@ -486,8 +488,14 @@ def verify_refusals(host, run, seed, original_xml):
                                                b'<CGuid xs.n="guid" uuid="track-guid"/>'
                                                b'<s xs.n="future" xs.id="nested-track-data">keep</s>', 1),
          ("nested", "shared")),
-        ("opaque-backlink", original_xml.replace(b'<CMvAttrF xs.id="attr-opaque">',
-                                                 b'<CMvAttrF xs.id="attr-opaque">'
+        # A backlink on a listed attribute makes it more than an ID-only declaration.
+        # Check the missing sequence separately from a backlink in an unrelated track.
+        ("missing-attribute-sequence", original_xml.replace(
+            b'<CMvAttrF xs.id="attr-opaque">', b'<CMvAttrF xs.id="attr-opaque">'
+            b'<CMvTrack_Live2DModel_Source xs.n="track" xs.ref="track"/>', 1),
+         ("animation source lacks valueData",)),
+        ("opaque-backlink", original_xml.replace(b'<OpaqueTrack xs.id="opaque-track">',
+                                                 b'<OpaqueTrack xs.id="opaque-track">'
                                                  b'<CMvTrack_Live2DModel_Source xs.n="track" xs.ref="track"/>', 1),
          ("outside", "referenced")),
     ]
@@ -517,13 +525,27 @@ def verify_refusals(host, run, seed, original_xml):
     shared_effect = shared_effect.replace(b"</shared>",
                                            body.replace(b'xs.n="keyParamEffect"', b'xs.id="shared-effect"', 1)
                                            + b"</shared>")
-    variants.append(("shared-effect", shared_effect, ("shared", "inline", "keyParamEffect")))
+    # Separate storage still belongs to the track until a second reference is present.
+    separate = run / "separate-effect.can3"
+    packed = CURVES.caff_pack(shared_effect)
+    separate.write_bytes(packed)
+    _, before = reopen(host, "separate-effect-open", separate)
+    expected = copy.deepcopy(before)
+    assert expected["scenes"][0]["tracks"].pop(0)["guid"] == "track-guid"
+    _, model = KEYS.edit(host, "separate-effect-delete", "live2d_animation_track_delete", **delete)
+    assert model == expected
+    saved = CURVES.save_and_reopen(host, "separate-effect", run / "separate-effect-saved.can3", model, packed)
+    require_delete(original_xml, CURVES.decode_entries(saved)[1], "track-guid")
+    assert separate.read_bytes() == packed
+    variants.append(("shared-effect", shared_effect.replace(
+        b"</shared>", b'<Opaque xs.ref="shared-effect"/></shared>'), ("outside", "referenced")))
     inherited = patch(original_xml, [(effect.start, effect.end,
                                       b'<CMvTrack_Live2DModel_Source xs.n="super" xs.ref="track-super"/>')])
     inherited = inherited.replace(b"</shared>",
                                   b'<CMvTrack_Live2DModel_Source xs.id="track-super">' + body
                                   + b"</CMvTrack_Live2DModel_Source></shared>")
-    variants.append(("inherited-effect", inherited, ("super", "inherited", "inline", "keyParamEffect")))
+    variants.append(("inherited-effect", inherited,
+                     ("CMvTrack_Live2DModel_Source definition contains nested shared storage",)))
     for label, data, needles in variants:
         path = run / f"{label}.can3"
         path.write_bytes(CURVES.caff_pack(data))
@@ -556,7 +578,7 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="mcp-", dir=evidence))
     result = {"passed": False, "run": str(run), "checks": ["byte-offset-xml-oracle-negative-self-tests"],
-              "scope": "Synthetic native CAN3 model-track HTTP MCP; native GUI SKIP; vendor NOT_RUN; CI skipped"}
+              "scope": "Synthetic native CAN3 model-track HTTP MCP; native GUI SKIP; vendor NOT_RUN"}
     host = None
     paths = [args.core.resolve(), args.njc.resolve(), CURVES.FIXTURE, *sorted(proof_helpers()),
              *[ROOT / "rust" / "src" / name for name in ("lib.rs", "mcp.rs", "animation_source.rs")],

@@ -165,6 +165,20 @@ jobs:
           path: build/verification/can3-image-controls/mcp-*
           if-no-files-found: warn
           retention-days: 3
+      - name: Verify CAN3 curve, track and scene ownership over HTTP MCP
+        if: runner.os == 'Linux'
+        env:
+          INOCHI_CONFIG_PATH: ${{ runner.temp }}/can3-ownership-config
+        run: |
+          for check in curves part-curves tracks scenes; do
+            python -I "tools/verify-can3-$check.py" --core ./out/rust/debug/soul2d-core --njc ./out/rust/debug/njc
+          done
+      - name: Verify workspace and layout persistence over editor MCP
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-workspaces.py \
+              --editor ./out/rust/debug/soul2d-editor --core ./out/rust/debug/soul2d-core
       - name: Verify physics source edits and first-group creation over HTTP MCP
         if: runner.os == 'Linux'
         env:

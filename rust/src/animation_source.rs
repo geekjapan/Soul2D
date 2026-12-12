@@ -5461,7 +5461,7 @@ fn reject_nested_shared_storage(definition: Node<'_, '_>, budget: &mut Budget) -
         if node.id() != definition.id() && (node.attribute("xs.id").is_some()
             || (node.attribute("xs.n") == Some("super") && node.attribute("xs.ref").is_some()))
         {
-            return Err("animation part-opacity definition contains nested shared storage".into());
+            return Err(format!("animation {} definition contains nested shared storage", definition.tag_name().name()));
         }
     }
     Ok(())

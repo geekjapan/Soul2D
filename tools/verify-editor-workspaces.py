@@ -36,6 +36,21 @@ def drawn_layout(peer, settings, name, expected_sizes=None):
         time.sleep(0.05)
 
 
+def settled_state(peer):
+    # A panel toggle can animate the camera's viewSize after the command is acknowledged.
+    # Wait before issuing a refused command, then compare the complete state without exclusions.
+    deadline = time.monotonic() + 5
+    previous, since = HELPER.state(peer), time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+        current = HELPER.state(peer)
+        if current != previous:
+            previous, since = current, time.monotonic()
+        elif time.monotonic() - since >= 0.25:
+            return current
+    raise AssertionError('workspace did not settle')
+
+
 def main():
     parser = argparse.ArgumentParser(description='Verify production workspace and Reset Layout MCP, persistence and write errors; no UI automation.')
     parser.add_argument('--editor', type=Path, required=True)
@@ -119,7 +134,7 @@ def main():
                         (run / 'sized-layout-baseline.json').write_text(json.dumps(default, indent=2) + '\n')
                         (run / 'sized-layout-before.json').write_text(json.dumps(before, indent=2) + '\n')
                         (run / 'sized-layout-after.json').write_text(json.dumps(after, indent=2) + '\n')
-                        data, state = settings.read_bytes(), HELPER.state(peer)
+                        data, state = settings.read_bytes(), settled_state(peer)
                         for arguments in [{'extra': True}, [], None]:
                             response = peer.rpc('tools/call', {'name': 'editor_layout_reset', 'arguments': arguments})
                             assert response['isError'] is True
@@ -164,7 +179,7 @@ def main():
                         assert json.loads(settings.read_text())['Outline.visible'] is False
                         workspace(peer, 'save', 'Discard')
                         assert workspace(peer, 'delete', 'Discard')['workspaces'] == ['Modeling']
-                        before, data = HELPER.state(peer), settings.read_bytes()
+                        before, data = settled_state(peer), settings.read_bytes()
                         for tool, arguments in [(TOOLS[0], {'name': ''}), (TOOLS[0], {'name': 'a\nb'}),
                                                 (TOOLS[0], {'name': 'x', 'extra': True}),
                                                 (TOOLS[1], {'name': 'Unknown'}), (TOOLS[2], {'name': 'Unknown'})]:
