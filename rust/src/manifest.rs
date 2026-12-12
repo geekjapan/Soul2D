@@ -25,14 +25,14 @@ const READ_ONLY: &[&str] = &[
     "bounds", "render_packet", "live2d_runtime_inspect", "merge_psd_plan", "merge_kra_plan", "snapshot", "parameters", "nodes_list",
     "object_find", "parameter_get", "animation_record_status", "scene_overlap", "evaluate", "scene_evaluate", "scene_geometry", "texture_get", "history_summary", "depth_list",
     "extdata_get", "export_video_status", "rig_list_bones", "rig_pick_bone", "rig_overlay", "rig_gpu_offsets",
-    "cv_analyze", "split_plan", "split_components", "split_mask_inspect", "split_overlay", "automesh_preset_list", "physics_preset_list", "live2d_physics3_preset_list", "animation_bookmark_parameters",
+    "cv_analyze", "illustration_providers", "split_plan", "split_components", "split_mask_inspect", "split_overlay", "automesh_preset_list", "physics_preset_list", "live2d_physics3_preset_list", "animation_bookmark_parameters",
     "animation_controller_read", "animation_motionsync_status",
-    "animation_form_read",
+    "animation_form_read", "stroke_read",
     "animation_template_list",
     // Operations that take `&self` (checked over the dispatch arms on 2026-10-21): a compose preview and an influence read.
     "depth_draw_compose", "rig_preview_influence", "DepthBoneCommand_PreviewDepthBoneInfluence",
     "animation_sample", "animation_trajectory", "deformer_validate", "deformer_bezier_controls", "motion3_list", "motion3_read", "motion3_sample", "motion3_pose", "motion3_bindings",
-    "live2d_animation_list", "live2d_animation_read", "live2d_animation_bindings", "live2d_expression_list",
+    "live2d_animation_list", "live2d_animation_read", "live2d_animation_sample", "live2d_animation_bindings", "live2d_expression_list",
     "live2d_authoring_inspect", "live2d_authoring_read", "live2d_authoring_linear_weights",
     "live2d_authoring_primary_forms", "live2d_authoring_morph_forms", "CommandScopeCommand_GetCurrentCommandScope",
     "Motion3Command_List", "Motion3Command_Read", "Motion3Command_Sample", "Motion3Command_Pose",
@@ -46,7 +46,7 @@ const READ_ONLY: &[&str] = &[
     "animation_image_read", "model_statistics", "depth_draw_diagnostics", "depth_draw_manifest_get", "live2d_physics3_read",
     "image_process", "mesh_select", "depth_import_psd_plan", "export",
 ];
-const PROJECT_RESET: &[&str] = &["new", "open", "FileCommand_OpenFile", "editor_recovery_restore"];
+const PROJECT_RESET: &[&str] = &["new", "live2d_animation_create", "open", "FileCommand_OpenFile", "editor_recovery_restore"];
 const CLIPBOARD_WRITE: &[&str] = &["editor_address_dialog"];
 /// Tools that write a file. `editor_settings_set`, `editor_shortcut_set` and the `editor_workspace_*` tools write the
 /// settings file.
@@ -59,7 +59,8 @@ const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreensh
     "texture_export",
 ];
 const IMPORT: &[&str] = &[
-    "import_psd", "import_kra", "import_inp", "import_folder", "FileCommand_ImportINP", "FileCommand_ImportImageFolder", "merge_psd_apply", "merge_kra_apply", "merge_inp",
+    "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "FileCommand_ImportINP",
+    "FileCommand_ImportImageFolder", "merge_psd_apply", "merge_kra_apply", "merge_inp",
     "FileCommand_MergeINP", "Motion3Command_Import",
     "merge_images", "FileCommand_MergeImageFiles", "motion3_import", "split_apply", "rig_apply_mmd_pose", "rig_bake_mmd_motion",
     "rig_import_gltf", "mesh_import_gltf", "object_import_csv", "model_template_apply",
@@ -67,9 +68,12 @@ const IMPORT: &[&str] = &[
 
 /// D `ngManifestEffectSlug` value for the tools whose effect is known by name.
 pub fn effect_of(tool: &str) -> Option<&'static str> {
+    if let Some(effect) = crate::editor_controller::browser::effect(tool) { return Some(effect); }
+    if matches!(tool, "deformer_recognize" | "deformer_recognition_read") { return Some("-"); }
+    if matches!(tool, "split_propose" | "split_part_set") { return Some("session-state"); }
     if matches!(tool, "editor_coding_agent_prompt_set" | "editor_live2d_objects_discard"
         | "editor_live2d_forms_discard" | "editor_motion3_discard" | "editor_flip_pairing_cancel"
-        | "editor_flip_pairing_open" | "editor_flip_pairing_edit") { return Some("editor-state"); }
+        | "editor_flip_pairing_open" | "editor_flip_pairing_edit" | "editor_playback_control") { return Some("editor-state"); }
     if tool == "editor_flip_pairing_read" { return Some("-"); }
     if tool == "editor_flip_pairing_save" { return Some("document-edit"); }
     if matches!(tool, "editor_quit" | "editor_coding_agent_stop" | "editor_coding_agent_set" | "editor_coding_agent_start" | "editor_coding_agent_new_session" | "editor_coding_agent_send") { return Some("application-lifecycle"); }
@@ -84,7 +88,7 @@ pub fn effect_of(tool: &str) -> Option<&'static str> {
 /// takes `expectedRevision` (the host refuses the call when the document moved on, so the call edits it) or
 /// whose operation reaches a document-replacing sink, `editor-state` for the remaining editor tools, and
 /// `session-state` for a tool whose operation changes the session without reaching a sink.
-fn effect_from_schema(tool: &str, schema: &Value) -> Option<&'static str> {
+pub(crate) fn effect_from_schema(tool: &str, schema: &Value) -> Option<&'static str> {
     if schema["properties"].get("expectedRevision").is_some() || DOCUMENT_EDIT.contains(&tool) {
         Some("document-edit")
     } else if EDITOR_TOOLS.contains(&tool) {

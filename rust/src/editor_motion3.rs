@@ -500,7 +500,7 @@ impl Motion3Panel {
     pub(crate) fn discard_if_current(&mut self, target:&Motion3DiscardTarget, controller:&mut EditorController)
         -> Result<Motion3DiscardOutcome, InputRefusal>
     {
-        let snapshot = controller.snapshot().clone();
+        let snapshot = controller.shared_snapshot();
         self.check_discard_target(target, &snapshot)?;
         let old = (self.point_epoch, self.bindings_epoch, self.motion_epoch, self.chooser_epoch);
         self.error.clear();
@@ -586,6 +586,16 @@ impl Motion3Panel {
         let keep = (self.import_name.clone(), self.import_path.clone(), self.export_path.clone());
         *self = Self::default();
         (self.import_name, self.import_path, self.export_path) = keep;
+    }
+
+    /// Follow a successful preview switch. The caller checks pending drafts before starting playback.
+    pub fn follow_playback(&mut self, name: &str, snapshot: &Value) {
+        if self.selected != name && !self.has_draft() {
+            self.clear_selection();
+            self.selected = name.to_owned();
+            self.selection_epoch = Some(self.epochs.next());
+            self.sync(snapshot);
+        }
     }
 
     fn load_point(&mut self, motion: &Value, curve: usize, number: usize) -> Result<(), String> {
@@ -874,7 +884,7 @@ impl Motion3Panel {
 
     /// Draws the panel. `looping` is the editor's shared Loop flag for previews.
     pub fn show(&mut self, ui: &mut egui::Ui, controller: &mut EditorController, looping: &mut bool) -> Outcome {
-        let snapshot = controller.snapshot().clone();
+        let snapshot = controller.shared_snapshot();
         self.sync(&snapshot);
         let mut outcome = Outcome::default();
         let busy = snapshot["deformPending"].as_bool() == Some(true);

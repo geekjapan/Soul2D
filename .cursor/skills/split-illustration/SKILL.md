@@ -5,7 +5,7 @@ description: Split one flattened RGBA illustration (a bust-up or full-body chara
 
 # Split an illustration into parts
 
-Deterministic Rust does the pixels; you supply the prompts (points, boxes, thresholds). The design, every step and the
+Inspect the source and supply prompts (points, boxes, thresholds) or correct a local proposal. The design, every step and the
 plan format are in [doc/part-split.md](../../../doc/part-split.md). Read it once before the first split.
 
 ## Setup
@@ -19,6 +19,38 @@ plan format are in [doc/part-split.md](../../../doc/part-split.md). Read it once
 Call tools with `./out/rust/debug/njc --port 18088 tools call NAME --json 'JSON'`. Check JSON-RPC errors and `isError`;
 exit code zero alone proves nothing. A failed call changes nothing. `split_apply` needs an INP/INX document: call
 `new` first (or open a project). Native Live2D documents refuse every `split_*` tool.
+
+## Local proposals
+
+Read `illustration_providers {}`. Only use `local-v1` when enabled. The host can grant or revoke local
+processing in **Part split review**, or grant it with `--illustration-provider local-v1` before the MCP
+flag when starting a disposable host. Never grant consent for someone else. This local pixel and geometry
+provider has no network, fees or model downloads. Use the manual steps below if disabled. Send no artwork
+to other services. Keep PNGs and base64 out of transcripts and logs.
+
+1. Open and inspect as below. For a 3D source first use the supported front projection in
+   [Part split](../../../doc/part-split.md#front-view-from-3d) and open the resulting PNG in a separate document.
+2. Read `resource://soul2d/part-split/plan`. Pass its `documentRevision` as `expectedRevision` and its
+   `draftRevision` to every proposal. Use `split_propose` with those two fields plus
+   `{provider:"local-v1", layout:"bust", padding:2}` or layout `"full"`. This replaces the draft recipes.
+   Prefer a single upright transparent foreground. The two layouts start with seven and twenty names.
+3. Look at `split_overlay {}` and individual mask resources. A complete partition can still label a mouth as
+   skin. Inspect both eyes, the chin, hair, torso and every limb. To correct, keep all the returned `markers`,
+   edit their pixel coordinates and send the whole array instead of `layout` with **fresh** revisions.
+   Example element `{"name":"Head","points":[[110,80],[120,100]]}`. Each marker needs a distinct visible
+   pixel. The ceiling is 256 markers across 4,194,304 pixels. Use the preview after every correction.
+4. Leave `extendUnder` at zero unless edge extension is wanted. Values 1–32 copy opaque boundary pixels
+   into occluded areas under opaque upper parts. Check generated counts and magenta regions. Never describe
+   these as recovered drawing. Confirm no overlaps or gaps on the visible masks.
+5. Save the returned plan separately and wait for human review. The editor ACP endpoint always refuses
+   `split_apply` and `deformer_accept_recognition`. A person uses **Preview all parts** and **Apply reviewed split**.
+   For a reviewed direct MCP draft, use `split_apply` with `reviewed:true`, both current revisions, and
+   `automesh:{"algorithm":"grid"}`. For standalone plan replay send the saved `plan`, `reviewed:true`, the
+   destination's current `expectedRevision` and the same mesh options. Never replay over applied Parts.
+6. Follow the render and rig checks below. On a separate copy try `deformer_recognize` with
+   `{provider:"local-v1",layout:"full",useNames:false}` or the bust layout to inspect geometry alone.
+   Check the `basis`, `original`, `name` and `bone` of each candidate. For accepted roles, inspect
+   `resource://soul2d/illustration/roles` and the [deformer commands](../operate-soul2d/families/deformers.md).
 
 ## Loop
 
@@ -56,7 +88,7 @@ exit code zero alone proves nothing. A failed call changes nothing. `split_apply
 6. **Plan**: `split_plan {}`. Require `unclaimedPixels` 0 (every visible pixel belongs to a part) unless you left
    something out on purpose, and `multiplyClaimedPixels` 0 unless you made an under-layer deliberately. Keep the
    returned `plan`; it replays without you.
-7. **Apply**: `split_apply {}`, or `{automesh: true}` to mesh each new Part in the same undo step (`skipped` lists tiny
+7. **Apply a manual draft after review** with `split_apply {}`, or `{automesh: true}` to mesh each new Part in the same undo step (`skipped` lists tiny
    parts that keep their quad; `{automesh: {"algorithm": "grid"}}` meshes all). `{parent: ID}` puts the Parts under a
    node whose own translation is zero. One `undo` removes all of them.
 8. **Verify by render**: `render {width: W, height: H, bounds: [-W/2, -H/2, W - W/2, H - H/2]}` (integer halves) gives
@@ -74,7 +106,8 @@ exit code zero alone proves nothing. A failed call changes nothing. `split_apply
    Read the parameters and rig bindings back, preview a value with `value_set`, render, then reset the value to zero.
    Skeleton, source registration, fitting and standard parameters are separate undo steps after the split apply.
 
-To replay a saved plan with no agent: `split_apply {plan: <plan object>}` in any session with a document. The source
+Replay a manual plan with `split_apply {plan: <plan object>}` in an INX session. Use the revision and review
+fields above if `reviewRequired` is true. The source
 file named by the plan must still exist with the same size and the same pixels (the plan records a checksum).
 
 ## Taxonomy
@@ -106,8 +139,7 @@ Bust-up, back to front: `HairBack`, `HairBack.L`/`.R`, `Chest`, `Neck`, `UpperAr
 - **A Part is doubled after a second apply**: `split_apply` adds Parts every time and keeps the draft; `undo` first. A
   parent with a non-zero translation shifts the Parts.
 - **Draft gone after `new`/`open`/`import`**: those replace the document and drop the draft; reopen the image.
-- **Occlusion**: hidden areas stay transparent, with no inpainting. Big moves of a front Part reveal a hole; grow
-  the lower Part under it first (an under-layer).
+- **Occlusion**. Hidden areas stay transparent by default. Use the reviewed extension above or draw the missing art.
 - **A see-through seam where two feathered parts meet**: coverage c and 255-c composite to about 75% alpha at c=128.
   Do not feather both sides of a shared edge; grow the lower part under the upper one and feather only the upper.
 - **"split work limit reached"**: too many or too costly steps for this image. Drop redundant steps, use `box` to
@@ -136,9 +168,8 @@ The agent must advertise HTTP MCP support. **Split this image** fills an empty p
 the current source/plan resource references; inspect it and press **Send**. Preparing the prompt sends nothing.
 For this ACP path, pause after reviewing the proposed draft. Ask the person to use **Part split review** and
 **Apply reviewed split** instead of step 7 above: the editor refuses `split_apply` from its ACP endpoint.
-Other MCP mutations keep their existing access. Do not invoke external image providers; a provider interface
-and enforced per-provider consent have not been implemented. This entry has fixture-agent tests; real AI-agent
-and native GUI acceptance remain pending.
+Check provider availability before proposing. Use only a trusted ACP program because it can read project data.
+Decline external image processing and billable calls. Respect the same review boundary for inferred part roles.
 
 ## Evidence
 
@@ -146,5 +177,5 @@ For human review in the editor, expand **Part split review** in the INP/INX Outl
 
 Read `applied` from `snapshot.partSplit`, `split_plan`, or the plan resource before applying. It describes the current plan's surviving original Parts on this history branch. Renames preserve it; Undo and deletion can clear it. Save keeps the in-session record, but reopening resets it. The panel blocks repeated application of that plan; raw `split_apply` still appends. See [editor review](../../../doc/part-split.md#editor-review).
 
-Keep the tool transcript, the `plan`, the overlays and the render under `build/verification/<run>/`.
+Keep an image-free tool transcript and only authorized local evidence. Keep the plan private if it contains paths.
 [tools/verify-part-split.py](../../../tools/verify-part-split.py) does this end to end on a generated fixture.

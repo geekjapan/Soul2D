@@ -6,6 +6,7 @@ use soul2d_core::editor_controller::{EditorController, FormsInputAction};
 
 use crate::editor_input_epoch::{InputEpoch, InputEpochs, InputRefusal};
 use crate::editor_number_input::{new_input_view, NumberInput};
+use crate::editor_ui::tr;
 
 fn number_values<const N: usize>(input: &[NumberInput<f64>; N]) -> Result<[f64; N], String> {
     let mut values = [0.0; N];
@@ -62,6 +63,160 @@ pub fn editable_forms(source: &Value) -> Vec<&Value> {
 /// Part and Glue forms have no coordinate type, so the empty string stands for none.
 fn same_form(form: &Value, guid: &str, coordinate: &str) -> bool {
     form["guid"].as_str() == Some(guid) && form["coordinateType"].as_str().unwrap_or_default() == coordinate
+}
+
+fn bend_handles(ui: &mut egui::Ui, form: &Value, revision: u64, source: &str) -> Option<Value> {
+    let points = form["data"]["positions"].as_array()?;
+    let vertices = || points.chunks_exact(2).filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?]));
+    let mut min = vertices().next()?;
+    let mut max = min;
+    for v in vertices() {
+        for i in 0..2 {
+            min[i] = min[i].min(v[i]);
+            max[i] = max[i].max(v[i]);
+        }
+    }
+    let center = [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0];
+    let axis = usize::from(max[1] - min[1] > max[0] - min[0]);
+    let span = max[axis] - min[axis];
+    if span <= 0.0 || !span.is_finite() {
+        ui.label(tr("A bend needs a form with distinct vertices."));
+        return None;
+    }
+    ui.label(tr("Drag a handle to bend this form. Release to apply."));
+    let size = ui.available_width().clamp(96.0, 300.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let scale = 0.68 * f64::from(size) / span;
+    let screen = |v: [f64; 2]| rect.center() + egui::vec2(
+        ((v[0] - center[0]) * scale) as f32, ((v[1] - center[1]) * scale) as f32,
+    );
+    let mut path = [center; 3];
+    path[0][axis] -= 0.6 * span;
+    path[2][axis] += 0.6 * span;
+    let mut target = path;
+    let mut apply = false;
+    let color = ui.visuals().selection.stroke.color;
+    painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
+    let labels = [tr("Bend start"), tr("Bend center"), tr("Bend end")];
+    for (index, point) in target.iter_mut().enumerate() {
+        let key = (source, form["guid"].as_str(), form["coordinateType"].as_str(), revision, index);
+        let hit = egui::Rect::from_center_size(screen(*point), egui::Vec2::splat(20.0));
+        let response = ui.interact(hit, ui.id().with(key), egui::Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, ui.is_enabled(), &labels[index]));
+        let released = response.drag_stopped_by(egui::PointerButton::Primary);
+        if ui.is_enabled() && (released || response.dragged_by(egui::PointerButton::Primary)) {
+            let pointer = ui.input(|input| input.pointer.latest_pos())?;
+            let next = rect.clamp(pointer);
+            *point = [center[0] + f64::from(next.x - rect.center().x) / scale,
+                      center[1] + f64::from(next.y - rect.center().y) / scale];
+            apply = released;
+        }
+    }
+    // A bounded live preview. The command always evaluates every vertex of the form.
+    let mut dots: Vec<_> = vertices().step_by((points.len() / 2).div_ceil(2048).max(1)).collect();
+    if let Err(message) = soul2d_core::mesh_edit::path_deform(&mut dots, &[], &path, &target, 40) {
+        ui.colored_label(egui::Color32::LIGHT_RED, message);
+        return None;
+    }
+    for v in dots { painter.circle_filled(screen(v), 2.0, ui.visuals().text_color()); }
+    for pair in target.windows(2) {
+        painter.line_segment([screen(pair[0]), screen(pair[1])], (1.5, color));
+    }
+    for v in target { painter.circle_filled(screen(v), 5.0, color); }
+    apply.then(|| json!({"op":"live2d.form.path_deform","sourceGuid":source,"formGuid":form["guid"],
+        "coordinateType":form["coordinateType"],"path":path,"target":target,"expectedRevision":revision}))
+}
+
+#[derive(Clone, Default)]
+struct Reflection {
+    from: usize,
+    reference: Option<usize>,
+    vertical: bool,
+    center: usize,
+    guide: f64,
+    pivot: usize,
+}
+
+fn reflection_controls(
+    ui: &mut egui::Ui, owner: &Value, target: &Value, sources: &[&Value], revision: u64,
+) -> Option<Value> {
+    let cells = owner["grid"]["cells"].as_array()?;
+    let keys: Vec<_> = editable_forms(owner).into_iter()
+        .filter(|f| f["coordinateType"] == target["coordinateType"] && f["guid"] != target["guid"]
+            && cells.iter().any(|cell| cell["formGuid"] == f["guid"]))
+        .collect();
+    if keys.is_empty() { return None; }
+    let id = ui.id().with(("reflect", revision, owner["guid"].as_str(), target["guid"].as_str()));
+    let mut options: Reflection = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+    options.from = options.from.min(keys.len() - 1);
+    ui.label(format!("{} {}", tr("Replace the selected key"), form_label(target)));
+    egui::ComboBox::from_label(tr("Copy movement from"))
+        .selected_text(form_label(keys[options.from])).show_ui(ui, |ui| {
+            for (i, key) in keys.iter().enumerate() {
+                ui.selectable_value(&mut options.from, i, form_label(key));
+            }
+        });
+    let mut request = json!({"op":"live2d.form.reflect_motion","sourceGuid":owner["guid"],"formGuid":target["guid"],
+        "fromFormGuid":keys[options.from]["guid"],"coordinateType":target["coordinateType"],"expectedRevision":revision});
+    if owner["data"]["type"] == "ArtMesh" {
+        let whole = tr("Flip artwork with geometry");
+        if options.reference.is_some_and(|i| i >= keys.len() || i == options.from) {
+            options.reference = None;
+        }
+        if keys.len() > 1 {
+            egui::ComboBox::from_label(tr("Reference for movement"))
+                .selected_text(options.reference.map_or_else(|| whole.clone(), |i| form_label(keys[i])))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut options.reference, None, whole);
+                    for (i, key) in keys.iter().enumerate().filter(|(i, _)| *i != options.from) {
+                        ui.selectable_value(&mut options.reference, Some(i), form_label(key));
+                    }
+                });
+        } else {
+            ui.label(whole);
+        }
+        if let Some(i) = options.reference { request["referenceFormGuid"] = keys[i]["guid"].clone(); }
+    }
+    ui.horizontal(|ui| {
+        ui.radio_value(&mut options.vertical, false, tr("Mirror left and right"));
+        ui.radio_value(&mut options.vertical, true, tr("Mirror up and down"));
+    });
+    request["axis"] = json!(if options.vertical { "vertical" } else { "horizontal" });
+    let pivots: Vec<_> = sources.iter().copied()
+        .filter(|s| s["data"]["type"] == "Rotation" && s["targetDeformerGuid"] == owner["targetDeformerGuid"])
+        .flat_map(|s| editable_forms(s).into_iter().map(move |f| (s, f)))
+        .filter(|(_, f)| f["coordinateType"] == target["coordinateType"]).collect();
+    if pivots.is_empty() && options.center == 2 { options.center = 0; }
+    ui.radio_value(&mut options.center, 0, tr("Canvas or parent center"));
+    ui.radio_value(&mut options.center, 1, tr("Use a guide"));
+    if !pivots.is_empty() { ui.radio_value(&mut options.center, 2, tr("Use a Rotation origin")); }
+    match options.center {
+        1 => {
+            ui.horizontal(|ui| {
+                let caption = ui.label(tr("Guide coordinate"));
+                ui.add(egui::DragValue::new(&mut options.guide).speed(0.01)).labelled_by(caption.id);
+            });
+            request["center"] = json!("guide");
+            request["guide"] = json!(options.guide);
+        }
+        2 => {
+            options.pivot = options.pivot.min(pivots.len() - 1);
+            let label = |(s, f): (&Value, &Value)| format!("{} {}", source_name(s), form_label(f));
+            egui::ComboBox::from_label(tr("Rotation key")).selected_text(label(pivots[options.pivot])).show_ui(ui, |ui| {
+                for (i, &pivot) in pivots.iter().enumerate() {
+                    ui.selectable_value(&mut options.pivot, i, label(pivot));
+                }
+            });
+            request["center"] = json!("rotation");
+            request["rotationGuid"] = pivots[options.pivot].0["guid"].clone();
+            request["rotationFormGuid"] = pivots[options.pivot].1["guid"].clone();
+        }
+        _ => request["center"] = json!("space"),
+    }
+    ui.data_mut(|data| data.insert_temp(id, options));
+    ui.button(tr("Apply reflection")).clicked().then_some(request)
 }
 
 pub fn vertex_request(
@@ -1163,6 +1318,19 @@ impl FormEditor {
         let artpath = form["data"]["type"] == "ArtPath";
         let vertex_form = form["data"].get("positions").is_some();
         self.prepare_main(form, revision);
+        if let Some(owner) = selected.filter(|s| matches!(s["data"]["type"].as_str(), Some("ArtMesh" | "Warp" | "Rotation"))
+            && s["grid"]["cells"].as_array().is_some_and(|cells| cells.len() >= 2
+                && cells.iter().any(|cell| cell["formGuid"] == form["guid"]))) {
+            let request = ui.add_enabled_ui(!self.has_draft() && !self.conflict, |ui| {
+                ui.collapsing(tr("Reflect motion"), |ui| reflection_controls(ui, owner, form, &sources, revision))
+                    .body_returned.flatten()
+            }).inner;
+            if let Some(request) = request {
+                let changed = self.apply_request(controller, Ok(request));
+                if changed { self.stored.loaded = false; }
+                return changed;
+            }
+        }
         let mut changed = false;
         let mut pending_main = None;
         if vertex_form || artpath {
@@ -1243,6 +1411,16 @@ impl FormEditor {
                 self.main_epoch = Some(self.epochs.next());
                 self.error.clear();
                 self.status.clear();
+            }
+            if matches!(self.main.choice(), MainChoice::Vertex(_)) {
+                let enabled = !self.has_draft() && !self.conflict && pending_main.is_none();
+                let bend = ui.add_enabled_ui(enabled, |ui| {
+                    ui.collapsing(tr("Bend along path"), |ui| bend_handles(ui, form, revision, &self.source))
+                        .body_returned.flatten()
+                }).inner;
+                if let Some(request) = bend {
+                    return self.apply_request(controller, Ok(request));
+                }
             }
             if let MainChoice::ArtPathPoint(index) = self.main.choice() {
                 let count = form["data"]["points"].as_array().map_or(0, Vec::len);
@@ -1459,6 +1637,10 @@ impl FormEditor {
             Ok(None) => return false,
             Err(message) => Err(message),
         };
+        self.apply_request(controller, request)
+    }
+
+    fn apply_request(&mut self, controller: &mut EditorController, request: Result<Value, String>) -> bool {
         match send(controller, request) {
             Ok(()) => {
                 let snapshot = controller.snapshot().clone();
@@ -2559,6 +2741,55 @@ mod tests {
         fn revision(&self) -> u64 {
             self.controller.snapshot()["revision"].as_u64().unwrap()
         }
+    }
+
+    #[test]
+    fn reflect_motion_from_the_other_key_in_the_form_panel() {
+        let mut rig = Rig::new("reflect-key");
+        let path = temp_dir("reflect-key-pair").join("pair.cmo3");
+        std::fs::write(&path, crate::editor_test_support::keyed_cmo3_bytes()).unwrap();
+        assert_eq!(rig.controller.core_request(&json!({"op":"open","path":path}))["succeeded"], true);
+        rig.editor.reset();
+        rig.editor.select_source("mesh-guid");
+        let output = rig.draw();
+        let role = output.iter().find(|(_, node)| crate::editor_test_support::name_of(&output, node).as_deref()
+            == Some("Reflect motion")).unwrap().1.role();
+        rig.click(role, "Reflect motion");
+        let before = rig.form();
+        let revision = rig.revision();
+        assert!(has(&rig.draw(), Role::ComboBox, "Copy movement from"));
+        rig.click(Role::RadioButton, "Mirror up and down");
+        rig.click(Role::Button, "Apply reflection");
+        assert_eq!(rig.revision(), revision + 1, "{}", rig.editor.error);
+        assert_eq!(rig.form()["data"]["positions"], json!([1.0,98.0,30.0,60.0,5.0,94.0]));
+        assert_eq!(rig.controller.core_request(&json!({"op":"undo"}))["succeeded"], true);
+        assert_eq!(rig.form(), before);
+    }
+
+    #[test]
+    fn form_bend_drag_is_preview_only_until_release_and_undoes_in_one_step() {
+        let mut rig = Rig::new("forms-bend-drag");
+        let output = rig.draw();
+        let role = output.iter().find(|(_, node)| crate::editor_test_support::name_of(&output, node).as_deref()
+            == Some("Bend along path")).unwrap().1.role();
+        rig.click(role, "Bend along path");
+        let before = rig.form();
+        let rev = rig.revision();
+        let from = crate::editor_test_support::center(&rig.draw(), Role::SpinButton, "Bend center");
+        let to = from + egui::vec2(10.0, 20.0);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        rig.frame(vec![egui::Event::PointerMoved(from), press(from, true)]);
+        rig.frame(vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(rig.revision(), rev);
+        rig.frame(vec![press(to, false)]);
+        rig.draw();
+        assert_eq!(rig.revision(), rev + 1, "{}", rig.editor.error);
+        assert_ne!(rig.form()["data"]["positions"], before["data"]["positions"]);
+        assert!(!rig.editor.has_draft());
+        assert_eq!(rig.controller.core_request(&json!({"op":"undo"}))["succeeded"], true);
+        assert_eq!(rig.form(), before);
     }
 
     #[test]

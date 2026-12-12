@@ -1,9 +1,79 @@
 # Part split
 
-Status: first slice of issue #100 ("Split an illustration into parts automatically"). A headless agent that only
-speaks MCP turns one flattened RGBA illustration into several Parts. Deterministic Rust does the pixel work; the agent
-supplies the prompts (points, boxes, thresholds). Code: `rust/src/part_split.rs`; tests: `rust/tests/part_split.rs`;
-agent loop: `.cursor/skills/split-illustration/SKILL.md`; proof: `tools/verify-part-split.py`.
+Turn one flattened RGBA illustration into named INX Parts using manual recipes or reviewed offline proposals.
+The [walkthrough](../user-doc/tutorial/en/05-illustration.md) covers editor controls. The
+[split Skill](../.cursor/skills/split-illustration/SKILL.md) covers MCP and ACP. See the
+[per-part measurements](illustration-quality.md) for the front-view protocol, before and after values and limits.
+
+## Local provider and consent
+
+`illustration_providers` reports capabilities, host consent and limits. The only provider, `local-v1`, runs
+on the CPU inside the Session. No model weights, subprocesses, remote requests, keys or paid services are
+needed. The default is off. The host can opt in with **Allow local-v1 for this session** or start the core
+with `--illustration-provider local-v1` before `--mcp` or `--mcp-port PORT`. The editor checkbox revokes the
+grant too. It belongs to the host across document changes and expires on exit. No tool, prompt, document,
+settings file or `consent` argument can grant permission. An unknown provider fails before processing.
+Do not add a network fallback. Any future upload or paid request needs separate, informed permission.
+An ACP program is a separate process that can access images through MCP. Only enable a trusted program
+and keep binary data, base64 and authorization headers out of logs.
+
+1. Call `split_open`, inspect the source and read `resource://soul2d/part-split/plan`. Retain both
+   `documentRevision` and `draftRevision`. Only the former is called `expectedRevision` in requests.
+2. Use `split_propose` with `provider:"local-v1"`, both revisions and one of `layout:"bust"`,
+   `layout:"full"` or a complete `markers` array. A successful proposal replaces the draft. A stale
+   request or invalid point leaves it alone. A marker has a name and an array of distinct visible
+   pixel coordinates, for example `{"name":"Eye.L","points":[[42,64]]}`.
+3. Automatic placement assumes an upright, front-facing character and a separate transparent background.
+   It estimates head scale from the silhouette, finds facial features by local contrast and places
+   limb markers from the outer contour and leg gap. Four-connected shortest paths partition the image
+   by distance and color transitions. Transparent gaps carry a high cost and remain transparent. The
+   provider allows 4,194,304 pixels and 256 markers, subject to the shared Part, work and texture limits.
+4. Inspect the overlay and each mask. Move markers or add new ones, then resubmit the complete array
+   with the latest revisions. The editor can edit a complete uniform partition by selecting a Part and
+   clicking its preview. Mixed manual recipes retain their original steps. Always inspect again after changes.
+5. Default `extendUnder:0` leaves hidden regions empty. A radius from 1 to 32 copies the nearest opaque
+   edge color by breadth-first expansion under a fully opaque upper mask. No generated pixel can cover an
+   exposed or translucent source pixel. The visible masks and IoU exclude those copies. Magenta in the
+   review, `generatedPixels` counts and `soul2dGenerated.textureRuns` on each extended INX Part identify
+   them. Each run contains texture row, first column and length. The total is limited to 1,048,576 pixels.
+   This simple fill cannot infer hidden anatomy. Hand-paint large missing regions before a large motion.
+6. The artist reviews **Preview all parts** before **Apply reviewed split**. Direct MCP application of a
+   marker or extension draft requires `reviewed:true`, `expectedRevision` and `draftRevision`. Replaying
+   the exported plan in another INX project requires `reviewed:true` and its current `expectedRevision`.
+   Replay uses the recorded `regionV1` seed groups and zero-based labels without an enabled provider.
+   Use the same parent and mesh options. For pixel comparisons use `padding:2`, grid meshing,
+   integer source-sized bounds and a transparent background. Reviewed textures with translucent
+   samples use 16-bit premultiplied PNG to retain the original 8-bit color on straight-alpha export.
+   RGB under zero alpha is canonicalized to zero.
+
+## Front view from 3D
+
+Use a rendered PNG when one is available. For a supported glTF 2.0, GLB or VRM, create a
+`DepthRigRoot` and inspect `rig_import_gltf` and `mesh_import_gltf` dry runs in a separate INX project.
+Use the same file, root and `unitsPerSourceUnit`. The user decides any required `acknowledgeRights` and
+loss acceptance. Check `applied` on each operation and inspect `resource://soul2d/mesh/import-report`.
+Import uses embedded buffers and PNG base-color textures on triangles. Shading is approximate. Extra
+attributes and morphs may be lost. The [import notes](3d-mesh-import-prototype.md) describe restrictions.
+Choose neutral values and front-view bounds for `render`, save its PNG locally and open that PNG with
+`split_open` in a fresh INX project. The projection carries visible color and alpha only. Save the rigged
+source separately. `front_projection_can_be_reviewed_and_split_in_a_separate_document` exercises this path.
+
+## Reviewed part recognition
+
+`deformer_recognize` uses the same grant and a `bust` or `full` layout. By default it considers Parts.
+The optional `nodes` list accepts 1–256 distinct mesh IDs. Proposals use neutral world-space geometry
+and optional English/Japanese name hints. Set `useNames:false` to ignore existing names and identities.
+Each row gives the original name, mesh ID, basis, proposed identity, humanoid deformer role and bone.
+Left and right refer to the image. Missing or uncertain matches can be skipped.
+
+Review `assignments` as an array of `{node,name}` pairs. `deformer_accept_recognition` requires the
+provider, current `expectedRevision` and `reviewed:true`. Optional `rename` uses unique skeleton-friendly
+names. Optional `controls` creates `Face::Turn X` and/or `Hair::Sway` on the matching grids. A failed
+control, locked node or stale revision cancels the entire edit. The old name-driven
+`deformer_generate_humanoid` stays available without a grant. Read the accepted identities, grid and target
+IDs with `deformer_recognition_read` or `resource://soul2d/illustration/roles`, including after reopen.
+The generated INX tree, labels and keys share one history step. Skeleton fitting is a separate workflow
+described in the split Skill.
 
 ## Model
 
@@ -102,9 +172,8 @@ Masks are derived on every `split.part.set`, `split.plan` and `split.overlay`, s
 
 `split.open {path}` takes a `.psd` (matched on the extension, case-insensitively). The draft works on the flattened
 document, built the cheapest correct way the crate offers: the layers go through the PSD importer and the CPU
-renderer draws the result at the document size. One thing differs from `import.psd`: each layer's quad covers
-every texel. A layer import halves the size with integer division, as D does, so a layer of odd width or height is
-drawn one pixel short there; the split source keeps the last row and column
+renderer draws the result at the document size. Both `import.psd` and the split source keep the last row and
+column of odd-sized layers by using half-pixel centres and extents
 (`an_odd_sized_psd_keeps_its_last_row_and_column`).
 That is the compositing path of the editor itself, so groups, layer opacity, clipping, hidden layers and the blend
 modes the importer maps (Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight,
@@ -209,8 +278,10 @@ the root) in plan order; the renderer draws later siblings of equal `zsort` on t
   y down. It therefore sits where it was in the source when `parent` is at the origin (the root is); a parent with its
   own translation shifts the whole result.
 - A part that selects no visible pixel fails the whole apply and nothing is created.
-- `automesh: true` runs `automesh.generate` with the `contour` algorithm on each new Part inside the same commit; an
-  object is used as that request (`{"algorithm": "grid"}` meshes every part), and its `preset` may name a preset
+- `automesh: true` and **Mesh each new part** use a grid for a plan with region steps or edge extension.
+  This preserves the rectangular texture and the antialiasing at shared boundaries. Ordinary manual masks
+  keep the contour default. An explicit options object selects the requested algorithm
+  (`{"algorithm": "grid"}` meshes every part), and its `preset` may name a preset
   saved with `automesh.preset.save`. `contour` gives no mesh to very small or
   thin parts (a 6x6 eye): they keep their quad and are listed in `skipped`.
 - With `plan`, the source named by `plan.source.path` is loaded, its size and its CRC-32 (over the decoded RGBA
@@ -239,8 +310,7 @@ it and pass it to `split.apply` as `plan` to replay without an agent.
 ## Defaults decided for this slice
 
 - Inputs are PNG, TGA, JPEG and PSD files (flattened, see "PSD input").
-- Hidden areas (what a front layer covers) stay transparent; no inpainting, no colour bleed, no segmentation model,
-  no provider interface, no network. To avoid a hole when a front Part moves, grow the lower Part under it. The agent's points and boxes are the only model input.
+- Hidden regions stay transparent by default. Use reviewed edge extension or a hand-painted texture when needed.
 - `grow`/`shrink` binarise at coverage 128; `feather` is a clamped-edge box blur done with running sums, so its cost
   does not depend on the radius. `polygon` is an even-odd scanline fill, O(rows x vertices + pixels).
 - The overlay is full resolution; there is no zoom or crop.
@@ -335,8 +405,8 @@ Applying the plan and CPU rendering preserves alpha exactly. The largest premult
 `abs(R*A/255 - P) <= A/510`, allowing `1e-5` for floating-point ties. The worst pixel and both RGBA values are
 retained. This is a reconstruction check of the chosen input, not a semantic-quality acceptance.
 
-The receipt reports `BASELINE_MEASURED` and `qualityAcceptance: UNSET`. Human bust/full-body quality targets,
-semantic segmentation, hidden-content reconstruction and real provider/agent workflows remain unfinished.
+That historical receipt reports `BASELINE_MEASURED` and `qualityAcceptance: UNSET`. The
+[named front-view protocol](illustration-quality.md) separately tests segmentation and role assignment.
 
 ### Fixed operator comparison
 
@@ -461,20 +531,16 @@ It starts no process, sends no prompt and changes no document. Inspect the text,
 The agent can propose and revise the draft through the editor's existing authenticated MCP endpoint.
 Its `split_apply` calls are refused, including replay plans and notifications. A person must inspect the current
 draft in **Part split review** and press **Apply reviewed split**. Other MCP clients retain their existing apply path.
-This gate covers `split.apply` only; other mutating MCP operations retain the Coding agent panel's existing access.
+The ACP endpoint also refuses `deformer_accept_recognition`. Review and apply identities in **Part recognition**.
 
 The entry, ACP wire and apply gate are tested with a fixture agent and headless egui input.
 A native-window check also verified Send, draft creation, apply refusal, human review/apply, viewport rendering,
-and Undo/Redo with a deterministic local fixture agent. Real AI segmentation, provider calls and character-quality
-acceptance remain pending. The configured ACP program remains
-an arbitrary process with the panel's existing MCP access; this is not a per-provider image-consent interface.
-The prepared prompt prohibits provider calls. Segmentation/inpainting provider integration and enforced consent
-for those calls remain unfinished.
+and Undo/Redo with a deterministic local fixture agent. See the named protocol for separate quality evidence.
 
 ## Not built yet
 
-Provider interface and per-provider consent for segmentation or
-inpainting, persistent per-pixel component labels, per-part z-order beyond sibling order.
+Generative reconstruction, online processing, persistent per-pixel component labels and separate z-order
+in the split plan beyond sibling order.
 
 Built since: `texture_set` (op `texture.set`) replaces the pixels of an existing texture slot from a file or
 base64 PNG as one undo step, see `doc/mcp_api.md` (Texture Tools).

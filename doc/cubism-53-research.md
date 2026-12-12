@@ -1,17 +1,17 @@
 # Cubism 5.3 Pro reference research
 
 Status: **REFERENCE RESEARCH; FULL VENDOR ACCEPTANCE INCOMPLETE**.
-Initial retrieval was on 2026-10-10. Successor documentation was rechecked on 2026-10-27.
-The full target remains Cubism 5.3 Pro, all features. This note is an initial
-source inventory, not proof that Soul2D implements those features or that the
-inventory is exhaustive.
+Initial retrieval was on 2026-10-10. Successor documentation was rechecked on 2026-12-12.
+Cubism 5.3 Pro supplies the reference inventory. The [acceptance scope](acceptance-scope.md)
+defines the project's partial compatibility goal. This research records source
+material and gaps in the evidence.
 
 ## Reference releases selected
 
-The official 5.3 update history and release list both record Cubism Editor
-5.3.04 as a stable release dated 2026-09-03. It is the newest stable 5.3 release
-listed in the captured pages. Select **Cubism Editor 5.3.04 Pro** as the
-reference release. Beta and 5.4 alpha announcements do not change this target.
+On 2026-10-10 the official 5.3 update history and release list both showed
+Cubism Editor 5.3.04, dated 2026-09-03, as the newest stable 5.3 release.
+**Cubism Editor 5.3.04 Pro** remains the reference for comparisons. The
+[December review](#release-check-on-2026-12-12) records the subsequent 5.3.05 release.
 This initial source selection did not pin executable metadata, SHA-256, licensed
 edition or platform. A later macOS 5.3.04 trial session establishes only the
 bounded physics observations recorded in [Issue #16](https://github.com/geekjapan/Soul2D/issues/16),
@@ -146,6 +146,20 @@ the link does not establish a separately revised alpha2 API inventory.
 The reference distinguishes related native tools from missing transaction,
 permission, creation, and editing behavior. All successor vendor workflows,
 source-schema acceptance, and matching runtime behavior remain untested.
+
+### Release check on 2026-12-12
+
+The [release list](https://docs.live2d.com/cubism-editor-manual/new-feature-introduction-title/)
+now lists 5.3.05 on 2026-11-17. The [5.3 history](https://docs.live2d.com/cubism-editor-manual/updates-history5-3/)
+lists macOS Golden Gate support for that release. Neither page lists a stable
+5.4 release. The [5.4 notice](https://www.live2d.com/information/cubism-5_4-alpha/)
+still gives 2026-10-18 as the end of alpha use. Keep the 5.3.04 reference and
+the separate [successor rows](cubism-feature-ledger.md#successor-feature-backlog).
+
+Run `python3 tools/capture-live2d-docs.py` to capture both release pages, the
+alpha notice and the interpolation manuals. Compare the dated receipt with
+the text files in the same directory. A newer Editor release alone supplies
+no evidence about the XML version, supported runtime or saved-file behavior.
 
 ## Primary sources
 

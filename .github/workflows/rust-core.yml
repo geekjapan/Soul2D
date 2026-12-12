@@ -77,6 +77,7 @@ jobs:
           python -I tools/verify-editor-texture-cache.py --self-test
           python -I tools/verify-editor-native-preview.py --self-test
           python -I tools/verify-editor-forms.py --self-test
+          python -I tools/verify-local-operator.py
       - name: Verify IME lifecycle failure and recovery model
         if: runner.os != 'Windows'
         run: python3 tools/macos-ime-async/verify_lifecycle_local.py
@@ -88,6 +89,8 @@ jobs:
         run: ./tools/build-rust-core.sh --locked --all-targets --features gui
       - name: Run Rust tests including GUI and doc tests
         run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --no-fail-fast
+      - name: Verify linked animation conversion and every reopened key
+        run: python -I tools/measure-linked-conversion.py --core ./out/rust/debug/soul2d-core${{ matrix.exe }} --keys 1500
       - name: Verify the reusable four-color CMO3 fixture
         run: |
           cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --example four-color-cmo3
@@ -104,24 +107,43 @@ jobs:
           retention-days: 3
       - name: Verify real video encoding, audio timing and decoding
         if: runner.os == 'Linux'
-        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export real_ffmpeg -- --ignored
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio real_ffmpeg -- --ignored
+      - name: Verify editable media, linked scenes and decoded audio and video over MCP
+        if: runner.os == 'Linux'
+        run: python -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc --check-video
       - name: Check the command manifest and editor dispatch
         run: |
           ./tools/verify-command-manifest.sh
           git diff --exit-code -- doc/commands.manifest.json
       - name: Verify core FFI, CLI and MCP behavior
         run: python tools/verify-rust-core.py
+      - name: Build a self-contained puppet and replay it without the layered source
+        env:
+          INOCHI_CONFIG_PATH: ${{ runner.temp }}/model-workflow-config
+        run: |
+          python -I tools/verify-model-workflow.py \
+            --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
+            --njc ./out/rust/debug/njc${{ matrix.exe }}
+          python -I tools/verify-model-objects.py \
+            --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
+            --njc ./out/rust/debug/njc${{ matrix.exe }}
+      - name: Verify INX stroke geometry, shading, clipping and independent reopen
+        run: python -I tools/verify-strokes.py --core out/rust/debug/soul2d-core${{ matrix.exe }} --njc out/rust/debug/njc${{ matrix.exe }}
       - name: Verify MCP stdio initialization
         run: python tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core${{ matrix.exe }} --mcp
       - name: Verify scripted HTTP MCP editing and persistence
         env:
           INOCHI_CONFIG_PATH: ${{ runner.temp }}/scripted-mcp-config
         run: |
-          python -I tools/verify-acp-agent.py \
-            --core ./out/rust/debug/soul2d-core${{ matrix.exe }} \
-            --njc ./out/rust/debug/njc${{ matrix.exe }} \
-            --families nodes-inspector,history,session \
-            --no-agent --out "$RUNNER_TEMP/scripted-mcp"
+          checks=(python -I tools/verify-acp-agent.py
+            --core ./out/rust/debug/soul2d-core${{ matrix.exe }}
+            --njc ./out/rust/debug/njc${{ matrix.exe }}
+            --no-agent --out "$RUNNER_TEMP/scripted-mcp")
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a -s "-screen 0 1920x1200x24" "${checks[@]}" --editor ./out/rust/debug/soul2d-editor
+          else
+            "${checks[@]}" --families nodes-inspector,history,session
+          fi
       - name: Upload scripted HTTP MCP evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -143,6 +165,20 @@ jobs:
           path: build/verification/can3-image-controls/mcp-*
           if-no-files-found: warn
           retention-days: 3
+      - name: Verify CAN3 curve, track and scene ownership over HTTP MCP
+        if: runner.os == 'Linux'
+        env:
+          INOCHI_CONFIG_PATH: ${{ runner.temp }}/can3-ownership-config
+        run: |
+          for check in curves part-curves tracks scenes; do
+            python -I "tools/verify-can3-$check.py" --core ./out/rust/debug/soul2d-core --njc ./out/rust/debug/njc
+          done
+      - name: Verify workspace and layout persistence over editor MCP
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-workspaces.py \
+              --editor ./out/rust/debug/soul2d-editor --core ./out/rust/debug/soul2d-core
       - name: Verify physics source edits and first-group creation over HTTP MCP
         if: runner.os == 'Linux'
         env:
@@ -206,6 +242,24 @@ jobs:
         with:
           name: editor-forms
           path: ${{ runner.temp }}/editor-forms
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Compare visible INX objects and animated strokes in a production X11 window
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-inx.py --editor ./out/rust/debug/soul2d-editor \
+            --output "$RUNNER_TEMP/editor-inx"
+      - name: Upload INX viewport checks
+        if: ${{ always() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: editor-inx
+          path: |
+            ${{ runner.temp }}/editor-inx/result.json
+            ${{ runner.temp }}/editor-inx/*/*.png
+            ${{ runner.temp }}/editor-inx/*/*.log
+            ${{ runner.temp }}/editor-inx/*/wire.jsonl
           if-no-files-found: warn
           retention-days: 3
       - name: Launch the editor on X11 and Wayland

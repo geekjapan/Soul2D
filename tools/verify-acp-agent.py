@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a real ACP agent (the claude CLI through tools/acp-claude.py) against a headless soul2d-core and check the
+"""Run a real ACP agent (a local operator or the claude CLI) against a headless soul2d-core and check the
 result from the outside (#99 section 5, #83).
 
 Each family (one per map in .cursor/skills/operate-soul2d/families) has one workflow: an edit, its reversal (`undo`,
@@ -31,6 +31,9 @@ usage: python3 -I tools/verify-acp-agent.py --core <soul2d-core> --njc <njc> [--
        [--families nodes-inspector,history,...] [--model claude-haiku-5-5] [--no-agent] [--out <dir>]
 
 --no-agent runs the negative control and the scripted MCP client only (no agent, no subscription use).
+--local-operator /private/dir/turn.sock connects an existing Unix agent through tools/acp-local-operator.py.
+This option waits for real requests. It sends no data to an external model. The editor-state run starts the
+editor's ACP client through its public lifecycle tools. Its observations use stdio rather than accessibility.
 A run that cannot be made (a locked screen, a control the accessibility tree does not offer) is NOT_RUN, which is
 not a pass: the exit status is 0 only when every run passed.
 """
@@ -54,6 +57,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BRIDGE = ROOT / "tools/acp-claude.py"
+LOCAL_BRIDGE = ROOT / "tools/acp-local-operator.py"
 
 STEPS = (
     "You operate a soul2d document through the soul2d MCP tools only. Do these steps in order, one tool call each, "
@@ -318,6 +322,11 @@ def history_done(client):
     current = next(entry["label"] for entry in state["history"]["states"] if entry["current"])
     return (node_item(client, "Agent renamed") is not None and current == "node.rename" and state["canUndo"]
             and not state["canRedo"])
+
+
+def reopened_history(client):
+    state = snapshot(client)
+    return node_item(client, "Agent renamed") is not None and not state["canUndo"] and not state["canRedo"]
 
 
 def nodes_script(client, workdir):
@@ -724,7 +733,7 @@ FAMILIES = {
         "must_call": "redo",
         "check": history_done,
         # The undo stack is session state: a reopened file starts a fresh history.
-        "reopen": False,
+        "reopen_check": reopened_history,
     },
     "import-merge": {
         "setup": import_layers,
@@ -919,9 +928,11 @@ EDITOR_FAMILY = {
 
 
 class Core:
-    def __init__(self, binary, njc):
+    def __init__(self, binary, njc, *, local_illustration=False):
         self.njc = njc
-        self.process = subprocess.Popen([binary, "--mcp-port", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        options = ["--illustration-provider", "local-v1"] if local_illustration else []
+        self.process = subprocess.Popen([binary, *options, "--mcp-port", "0"], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.PIPE, text=True)
         self.url = None
         self.token = None
         deadline = time.time() + 30
@@ -966,9 +977,10 @@ class Core:
 
 
 class Agent:
-    def __init__(self, cwd, mcp_url, token, model):
+    def __init__(self, cwd, mcp_url, token, model, operator=None):
         env = dict(os.environ, ACP_CLAUDE_MODEL=model)
-        self.process = subprocess.Popen([sys.executable, "-I", str(BRIDGE)], cwd=cwd, env=env, stdin=subprocess.PIPE,
+        command = [str(LOCAL_BRIDGE), "--serve", str(operator)] if operator else [str(BRIDGE)]
+        self.process = subprocess.Popen([sys.executable, "-I", *command], cwd=cwd, env=env, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.next_id = 1
         self.updates = []
@@ -1010,7 +1022,7 @@ class Agent:
         return self.wait_response(id)["result"]
 
     def stop(self):
-        """End the bridge (closing its input ends the claude process it runs), killing it if it does not exit, so an
+        """End the bridge by closing its input, killing it if it does not exit, so an
         agent whose turn failed cannot go on calling tools on the shared host."""
         try:
             self.process.stdin.close()
@@ -1054,13 +1066,17 @@ class EditorMcp:
 
 
 @contextlib.contextmanager
-def stdio_editor(binary, run):
+def stdio_editor(binary, run, settings=None):
     """A soul2d-editor with its settings, autosave and recovery data in `run`, driven only over its stdio MCP."""
     gui = gui_harness()
     run.mkdir(parents=True)
     with (run / "mcp-wire.jsonl").open("w") as wire, (run / "editor-stderr.log").open("w") as stderr:
+        env = gui.harness.editor_env(run)
+        if settings:
+            path = run / "config/settings.json"
+            path.write_text(json.dumps(json.loads(path.read_text()) | settings))
         process = subprocess.Popen([binary, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
-                                   text=True, cwd=run, env=gui.harness.editor_env(run))
+                                   text=True, cwd=run, env=env)
         try:
             mcp = gui.Mcp(process, wire)
             mcp.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -1221,9 +1237,10 @@ def outcome(core, spec, workdir, before):
         checks["revision moved"] = core.call("history_summary")["revision"] > before
         saved = workdir / save
         checks["saved file exists"] = saved.exists()
-        if saved.exists() and spec.get("reopen", True):
+        if saved.exists():
             core.call("open", {"path": str(saved)})
-            checks["reopened file holds the final state"], errors["reopened"] = holds(spec, core)
+            persisted = dict(spec, check=spec.get("reopen_check", spec["check"]))
+            checks["reopened file holds the final state"], errors["reopened"] = holds(persisted, core)
     if "artifact" in spec:
         checks["the exported artifact holds the final state"] = bool(spec["artifact"](workdir))
     if "render_prep" in spec:
@@ -1239,9 +1256,8 @@ def negative_control(core, spec, workdir):
     save = spec.get("save", "agent.inx")
     if save is not None:
         core.call("save", {"path": str(workdir / save)})
-        if spec.get("reopen", True):
-            core.call("open", {"path": str(workdir / save)})
-    held, error = holds(spec, core)
+        core.call("open", {"path": str(workdir / save)})
+    held, error = holds(dict(spec, check=spec.get("reopen_check", spec["check"])), core)
     return {"checks": {"the check fails without the workflow": not held}, "errors": {"control": error} if error else {}}
 
 
@@ -1267,12 +1283,12 @@ def finish_text(spec, workdir):
     return (SAVE_AND_RENDER if save is not None else RENDER).format(dir=workdir, save=save)
 
 
-def agent_run(core, spec, workdir, model):
+def agent_run(core, spec, workdir, model, operator=None):
     """The workflow as a real ACP agent makes it, told the steps in one prompt."""
     before = prepare(core, spec, workdir)
     steps = spec["steps"]
     steps = steps(workdir) if callable(steps) else steps
-    agent = Agent(str(workdir), core.url, core.token, model)
+    agent = Agent(str(workdir), core.url, core.token, model, operator)
     started = time.time()
     try:
         result = agent.prompt(STEPS.format(steps=steps.replace("{dir}", str(workdir)), finish=finish_text(spec, workdir)))
@@ -1280,6 +1296,9 @@ def agent_run(core, spec, workdir, model):
     finally:
         agent.stop()
     record = agent_record(agent.updates, result.get("stopReason"), duration, model, spec)
+    if operator:
+        record["transport"] = "local operator over ACP"
+        record["checks"]["agent ended the turn"] = result.get("stopReason") == "end_turn"
     shared, errors = outcome(core, spec, workdir, before)
     record["checks"].update(shared)
     record["errors"] = errors
@@ -1294,16 +1313,61 @@ def guarded(run, *args):
         return {"checks": {"the run completed": False}, "errors": {"raised": f"{type(error).__name__}: {error}"[:500]}}
 
 
-def run_family(name, spec, core, model, out_dir, with_agent):
+def run_family(name, spec, core, model, out_dir, with_agent, operator=None):
     root = Path(tempfile.mkdtemp(prefix=f"acp-{name}-"))
     record = {"family": name, "dir": str(root), "control": guarded(negative_control, core, spec, root / "control"),
               "client": guarded(client_run, core, spec, root / "client")}
     if with_agent:
-        record["agent"] = guarded(agent_run, core, spec, root / "agent", model)
+        record["agent"] = guarded(agent_run, core, spec, root / "agent", model, operator)
     return write_record(record, out_dir)
 
 
-def run_editor_family(binary, model, out_dir, with_agent):
+def wait_editor(client, predicate, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        state = client.read("resource://soul2d/editor/state")
+        if predicate(state):
+            return state
+        time.sleep(0.1)
+    raise RuntimeError(f"coding agent did not reach the requested state: {state['codingAgent']}")
+
+
+def start_editor_turn(client, prompt):
+    client.call("editor_coding_agent_set", {"enabled": True})
+    wait_editor(client, lambda s: s["codingAgent"]["enabled"])
+    client.call("editor_coding_agent_start")
+    state = wait_editor(client, lambda s: s["codingAgent"]["ready"])
+    previous = state["codingAgentDraft"]["identity"]
+    client.call("editor_coding_agent_prompt_set", {"text": prompt, "expectedDraftIdentity": previous})
+    state = wait_editor(client, lambda s: s["codingAgentDraft"]["identity"] != previous)
+    client.call("editor_coding_agent_send", {"expectedDraftIdentity": state["codingAgentDraft"]["identity"]})
+    wait_editor(client, lambda s: s["codingAgent"]["turn_active"])
+
+
+def local_editor_run(binary, spec, root, model, operator):
+    workdir, log = root / "agent", root / "events.jsonl"
+    command = shlex.join([sys.executable, "-I", str(LOCAL_BRIDGE), "--serve", str(operator), "--events", str(log)])
+    settings = {"ACP.Command": command, "ACP.Workdir": str(workdir)}
+    with stdio_editor(binary, root / "local", settings) as client:
+        before = prepare(client, spec, workdir)
+        prompt = STEPS.format(steps=spec["steps"], finish=finish_text(spec, workdir))
+        started = time.time()
+        start_editor_turn(client, prompt)
+        entries = wait_for_stop(log, 1800)
+        stop = next(entry["stopReason"] for entry in entries if "stopReason" in entry)
+        record = agent_record([e["update"] for e in entries if "update" in e], stop, time.time()-started, model, spec)
+        record["transport"] = "local operator over editor ACP"
+        state = wait_editor(client, lambda s: not s["codingAgent"]["turn_active"])
+        record["checks"]["agent ended the turn"] = stop == "end_turn" and state["codingAgent"]["ready"]
+        shared, errors = outcome(client, spec, workdir, before)
+        record["checks"].update(shared)
+        record["errors"] = errors
+        client.call("editor_coding_agent_stop")
+        wait_editor(client, lambda s: not s["codingAgent"]["has_client"] or s["codingAgent"]["closed"])
+        return record
+
+
+def run_editor_family(binary, model, out_dir, with_agent, operator=None):
     """editor-state: the control and the scripted client over one editor's stdio MCP, the agent in another's panel."""
     root = Path(tempfile.mkdtemp(prefix="acp-editor-state-"))
     record = {"family": "editor-state", "dir": str(root)}
@@ -1315,7 +1379,9 @@ def run_editor_family(binary, model, out_dir, with_agent):
         failed = {"checks": {"the run completed": False}, "errors": {"raised": f"{type(error).__name__}: {error}"[:500]}}
         record.setdefault("control", failed)
         record.setdefault("client", failed)
-    if with_agent:
+    if operator:
+        record["agent"] = guarded(local_editor_run, binary, EDITOR_FAMILY, root, model, operator)
+    elif with_agent:
         record["agent"] = guarded(panel_agent_run, binary, EDITOR_FAMILY, root, model)
     return write_record(record, out_dir)
 
@@ -1338,9 +1404,16 @@ def main():
     parser.add_argument("--editor", help="a soul2d-editor binary: adds the editor-state family")
     parser.add_argument("--families", help="comma-separated families (default: all, editor-state only with --editor)")
     parser.add_argument("--model", default="claude-haiku-5-5")
-    parser.add_argument("--no-agent", action="store_true", help="run the negative control and the scripted client only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-agent", action="store_true", help="run the negative control and the scripted client only")
+    mode.add_argument("--local-operator", type=Path, metavar="SOCKET", help="attach an existing local agent over ACP")
     parser.add_argument("--out", default=str(ROOT / "build/verification/acp-agent"))
     args = parser.parse_args()
+    if args.local_operator:
+        if not args.local_operator.is_absolute() or os.name != "posix" or args.local_operator.exists():
+            parser.error("--local-operator needs an unused absolute Unix socket path in a private directory")
+        if args.model == parser.get_default("model"):
+            args.model = "local operator (unspecified)"
     known = list(FAMILIES) + (["editor-state"] if args.editor else [])
     names = args.families.split(",") if args.families else known
     unknown = [name for name in names if name not in known]
@@ -1352,9 +1425,10 @@ def main():
         for name in names:
             if name == "editor-state":
                 record = run_editor_family(str(Path(args.editor).resolve()), args.model, Path(args.out),
-                                           not args.no_agent)
+                                           not args.no_agent, args.local_operator)
             else:
-                record = run_family(name, FAMILIES[name], core, args.model, Path(args.out), not args.no_agent)
+                record = run_family(name, FAMILIES[name], core, args.model, Path(args.out), not args.no_agent,
+                                    args.local_operator)
             runs = {key: record[key] for key in ("control", "client", "agent") if key in record}
             verdicts = {key: verdict(run) for key, run in runs.items()}
             overall = "PASS" if set(verdicts.values()) == {"ok"} else "FAIL" if "FAIL" in verdicts.values() else "NOT_RUN"

@@ -306,7 +306,7 @@ fn blend_modes_and_opacity() {
 }
 
 #[test]
-fn part_quads_use_integer_half_extents() {
+fn part_quads_cover_the_full_texture_including_odd_extents() {
     let imported = import_nested(&options(10));
     let root = &imported.model["nodes"];
     let outer = child(root, "Outer");
@@ -317,12 +317,30 @@ fn part_quads_use_integer_half_extents() {
     assert_eq!(bottom["uvs"], uvs);
     assert_eq!(bottom["indices"], json!([0, 1, 2, 2, 1, 3]));
     assert_eq!(bottom["origin"], json!([0.0, 0.0]));
-    // 3x3 layer: 3 / 2 == 1, so the quad is 2x2 although the texture is 3x3.
     let mid = &child(outer, "Mid")["mesh"];
-    assert_eq!(mid["verts"], json!([-1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0]));
+    assert_eq!(mid["verts"], json!([-1.5, -1.5, -1.5, 1.5, 1.5, -1.5, 1.5, 1.5]));
     assert_eq!(mid["uvs"], uvs);
     let top = &child(root, "Top")["mesh"];
     assert_eq!(top["verts"], json!([-1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0]));
+    let legacy = import_nested(&ImportOptions { exact_quads: false, ..options(10) });
+    assert_eq!(child(child(&legacy.model["nodes"], "Outer"), "Mid")["mesh"]["verts"], top["verts"]);
+}
+
+#[test]
+fn a_one_pixel_wide_layer_survives_inx_storage_and_hits_only_the_authored_pixels() {
+    let layers = [solid("Lash", [2, 3, 5, 4], BLUE), solid("Shine", [7, 7, 8, 8], RED)];
+    let imported = import_psd(&psd(8, 8, &layers), &options(1), &Limits::default()).unwrap();
+    let rendered = render_model("single-pixel", &imported.model, &imported.textures, 8, json!({}));
+    for y in 0..8 {
+        for x in 0..8 {
+            let expected = match (x, y) {
+                (3, 2..=4) => BLUE,
+                (7, 7) => RED,
+                _ => NONE,
+            };
+            assert_eq!(at(&rendered, x, y), expected, "pixel ({x}, {y})");
+        }
+    }
 }
 
 #[test]
@@ -335,7 +353,7 @@ fn positions_follow_layer_centres_and_centralized_groups() {
     // and its children are re-expressed relative to it.
     let rows = [
         (child(root, "Bottom"), [-3.0, -3.0, 0.0]),
-        (outer, [-0.5, -1.0, 0.0]),
+        (outer, [0.0, -0.5, 0.0]),
         (child(outer, "Mid"), [-2.5, 1.0, 0.0]),
         (inner, [2.5, -1.0, 0.0]),
         (child(inner, DEEP), [0.0, 0.0, 0.0]),
@@ -385,8 +403,8 @@ fn flattening_drops_groups_but_keeps_order_paths_and_ids() {
     assert_eq!(child(root, DEEP)["enabled"], true);
     assert_eq!(child(root, "Mid")["enabled"], false);
     assert_eq!(child(root, DEEP)["psdLayerPath"], format!("/Outer/Inner/{DEEP}"));
-    assert_eq!(child(root, DEEP)["transform"]["trans"], json!([2.0, -2.0, 0.0]));
-    assert_eq!(child(root, "Mid")["transform"]["trans"], json!([-3.0, 0.0, 0.0]));
+    assert_eq!(child(root, DEEP)["transform"]["trans"], json!([2.5, -1.5, 0.0]));
+    assert_eq!(child(root, "Mid")["transform"]["trans"], json!([-2.5, 0.5, 0.0]));
     assert_eq!(imported.textures.len(), 4);
 }
 
@@ -402,7 +420,7 @@ fn group_node_type_is_configurable_and_checked() {
     let request = json!({"keepStructure": false, "layerGroupNodeType": "Node"});
     assert_eq!(
         ImportOptions::from_request(&request, 5).unwrap(),
-        ImportOptions { keep_structure: false, group_node_type: "Node".into(), first_id: 5, exact_quads: false }
+        ImportOptions { keep_structure: false, group_node_type: "Node".into(), first_id: 5, exact_quads: true }
     );
     assert_eq!(ImportOptions::from_request(&json!({"layerGroupNodeType": ""}), 1).unwrap(), ImportOptions::default());
     assert!(ImportOptions::from_request(&json!({"keepStructure": "yes"}), 1).is_err());
@@ -651,7 +669,7 @@ fn default_merge_replaces_matched_parts_and_adds_new_layers() {
     assert_eq!(mid["textures"], json!([1]));
     assert_eq!(mid["psdLayerPath"], "/Mid");
     assert_eq!(mid["name"], "Mid");
-    // D keeps the old quad and position: the 2x3 texture is stretched over the old 2x2 mesh.
+    // A replacement stretches the 2x3 texture over the existing 3x3 mesh.
     assert_eq!(mid["mesh"], old_mid["mesh"]);
     assert_eq!(mid["transform"], old_mid["transform"]);
     let deep = child(child(outer, "Inner"), DEEP);
@@ -662,8 +680,8 @@ fn default_merge_replaces_matched_parts_and_adds_new_layers() {
     assert_eq!(fresh["type"], "Part");
     assert_eq!(fresh["textures"], json!([4]));
     assert_eq!(fresh["psdLayerPath"], "/Fresh");
-    assert_eq!(fresh["mesh"]["verts"], json!([-2.0, -1.0, -2.0, 1.0, 2.0, -1.0, 2.0, 1.0]));
-    assert_eq!(fresh["transform"]["trans"], json!([-4.0, -4.0, 0.0]));
+    assert_eq!(fresh["mesh"]["verts"], json!([-2.5, -1.5, -2.5, 1.5, 2.5, -1.5, 2.5, 1.5]));
+    assert_eq!(fresh["transform"]["trans"], json!([-3.5, -3.5, 0.0]));
     assert_eq!((fresh["zsort"].clone(), fresh["enabled"].clone(), fresh["blend_mode"].clone()), (json!(0.0), json!(true), json!("Normal")));
     assert_eq!(fresh["opacity"], 1.0);
     // The input is not modified.
@@ -684,14 +702,13 @@ fn per_layer_choices_add_ignore_and_remap() {
     let top = child(root, "Fresh");
     assert_eq!(top["uuid"], 11);
     assert_eq!(top["psdLayerPath"], "/Fresh");
-    // retranslate: the layer's canvas position (-4, -4) in the root's space
-    assert_eq!(top["transform"]["trans"], json!([-4.0, -4.0, 0.0]));
+    assert_eq!(top["transform"]["trans"], json!([-3.5, -3.5, 0.0]));
     assert_eq!(top["mesh"], child(&imported.model["nodes"], "Top")["mesh"]);
 
     let added = &root["children"][3];
     assert_eq!((added["uuid"].clone(), added["name"].clone(), added["psdLayerPath"].clone()), (json!(17), json!("Mid"), json!("/Mid")));
-    assert_eq!(added["mesh"]["verts"], json!([-1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0]));
-    assert_eq!(added["transform"]["trans"], json!([3.0, -2.0, 0.0]));
+    assert_eq!(added["mesh"]["verts"], json!([-1.0, -1.5, -1.0, 1.5, 1.0, -1.5, 1.0, 1.5]));
+    assert_eq!(added["transform"]["trans"], json!([3.0, -1.5, 0.0]));
 
     // The ignored Deep layer leaves its Part and texture alone; Top's old texture is dropped.
     let deep = child(child(child(root, "Outer"), "Inner"), DEEP);
@@ -713,11 +730,11 @@ fn rename_and_retranslate_use_the_parent_space() {
     let mut imported = import_nested(&options(10));
     let plan = plan_for(&imported, &merge_options(true, true));
     let choices = [Choice::Ignore, Choice::Replace(14), Choice::Ignore];
-    // Deep is a child of Inner at canvas (2, -2). The layer wants canvas (3, 0).
+    // Deep is a child of Inner at canvas (2.5, -1.5). The layer wants canvas (3, 0).
     let merged = apply_merge(&imported.model, &imported.textures, &plan, &choices).unwrap();
     let inner = child(child(&merged.model["nodes"], "Outer"), "Inner");
     let deep = child(inner, DEEP);
-    assert_eq!(deep["transform"]["trans"], json!([1.0, 2.0, 0.0]));
+    assert_eq!(deep["transform"]["trans"], json!([0.5, 1.5, 0.0]));
 
     // Scale the parent: local = inverse(parent) * world.
     let inner_mut = &mut imported.model["nodes"]["children"][1]["children"][1];
@@ -725,7 +742,7 @@ fn rename_and_retranslate_use_the_parent_space() {
     inner_mut["transform"]["scale"] = json!([2.0, 2.0]);
     let merged = apply_merge(&imported.model, &imported.textures, &plan, &choices).unwrap();
     let deep = child(child(child(&merged.model["nodes"], "Outer"), "Inner"), DEEP);
-    assert_eq!(deep["transform"]["trans"], json!([0.5, 1.0, 0.0]));
+    assert_eq!(deep["transform"]["trans"], json!([0.25, 0.75, 0.0]));
 
     // lockToRoot parts take the canvas position directly.
     imported.model["nodes"]["children"][1]["children"][1]["children"][0]["lockToRoot"] = json!(true);

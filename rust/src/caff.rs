@@ -37,6 +37,29 @@ pub struct CaffDocument {
 }
 
 impl CaffDocument {
+    pub(crate) fn from_xml(xml: &[u8]) -> Result<Self, String> {
+        if xml.len() > MAX_XML_SIZE {
+            return Err("main.xml exceeds the 64 MiB limit".into());
+        }
+        let payload = xml_payload(xml)?;
+        let mut bytes = vec![0u8; HEADER_LEN];
+        bytes[..4].copy_from_slice(b"CAFF");
+        bytes[4..8].copy_from_slice(&CAFF_VERSION.to_be_bytes());
+        bytes[54..58].copy_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(b"\x08main.xml\x00");
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        let offset = bytes.len();
+        bytes.extend_from_slice(&0u32.to_be_bytes());
+        bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&[0, 0x21]);
+        bytes.extend_from_slice(&[0; 8]);
+        let start = bytes.len() as u32;
+        bytes[offset..offset + 4].copy_from_slice(&start.to_be_bytes());
+        bytes.extend_from_slice(&payload);
+        bytes.extend_from_slice(b"bc");
+        Self::parse(&bytes)
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_CAFF_SIZE {
             return Err("CAFF file exceeds the 256 MiB limit".into());
@@ -395,6 +418,20 @@ fn inflate_bounded(compressed: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+fn xml_payload(xml: &[u8]) -> Result<Vec<u8>, String> {
+    let mut prefix = Vec::new();
+    prefix.extend_from_slice(&ZIP_LOCAL_HEADER.to_le_bytes());
+    prefix.extend_from_slice(&20u16.to_le_bytes());
+    prefix.extend_from_slice(&ZIP_FLAGS.to_le_bytes());
+    prefix.extend_from_slice(&ZIP_METHOD_DEFLATE.to_le_bytes());
+    prefix.extend_from_slice(&[0; 4]);
+    prefix.extend_from_slice(&[0; 12]);
+    prefix.extend_from_slice(&(8u16).to_le_bytes());
+    prefix.extend_from_slice(&0u16.to_le_bytes());
+    prefix.extend_from_slice(b"contents");
+    encode_main_xml(&prefix, xml)
+}
+
 fn encode_main_xml(prefix: &[u8], xml: &[u8]) -> Result<Vec<u8>, String> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
     encoder
@@ -518,17 +555,18 @@ mod tests {
     }
 
     fn test_zip(xml: &[u8]) -> Vec<u8> {
-        let mut prefix = Vec::new();
-        prefix.extend_from_slice(&ZIP_LOCAL_HEADER.to_le_bytes());
-        prefix.extend_from_slice(&20u16.to_le_bytes());
-        prefix.extend_from_slice(&ZIP_FLAGS.to_le_bytes());
-        prefix.extend_from_slice(&ZIP_METHOD_DEFLATE.to_le_bytes());
-        prefix.extend_from_slice(&[0; 4]);
-        prefix.extend_from_slice(&[0; 12]);
-        prefix.extend_from_slice(&(8u16).to_le_bytes());
-        prefix.extend_from_slice(&0u16.to_le_bytes());
-        prefix.extend_from_slice(b"contents");
-        encode_main_xml(&prefix, xml).unwrap()
+        xml_payload(xml).unwrap()
+    }
+
+    #[test]
+    fn new_document_reopens_and_accepts_xml_replacement() {
+        let created = CaffDocument::from_xml(b"<root/>").unwrap();
+        let reopened = CaffDocument::parse(&created.encode()).unwrap();
+        assert_eq!(reopened.main_xml(), b"<root/>");
+        assert_eq!(reopened.entries().len(), 1);
+        let xml = "<root><scene>音声</scene></root>".as_bytes();
+        let changed = reopened.replace_main_xml(xml).unwrap();
+        assert_eq!(CaffDocument::parse(&changed).unwrap().main_xml(), xml);
     }
 
     fn sample_caff(xml: &[u8]) -> BuiltCaff {

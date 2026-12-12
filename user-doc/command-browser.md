@@ -31,4 +31,13 @@ you complete the dialog. **New** follows the existing unsaved-changes setting an
 An unknown result does not mean the command had no effect. Inspect the document before retrying. A long result
 may be shortened. Starting a background export confirms that the job started; use its status to check completion.
 
-The MCP visibility operation and its state read are documented in the [MCP API](../doc/mcp_api.md).
+## Use the Browser with an agent
+
+An agent can open the Browser with `editor_command_browser_set`. Search, Arguments and Result may contain
+private data. A connected ACP agent needs your approval for each page it reads, each change and each command.
+Review the proposed action before choosing **Allow once**. Closing the Browser discards all its inputs.
+
+The agent can prepare a command from the selected row. For an MCP tool, it must send the prepared call
+separately. Check that call's response for the result. An editor action can open a dialog requiring your
+decision. If you change the draft, document or target while a command is pending, review it again before
+retrying. See the [MCP API](../doc/mcp_api.md) for the fields and completion states.

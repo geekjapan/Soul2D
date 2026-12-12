@@ -12,4 +12,5 @@ echo "commands.manifest.json: export stable and valid JSON"
 python3 tools/verify-operating-skill.py
 python3 tools/verify-editor-dispatch.py
 python3 tools/gen-gui-entries.py --check
+python3 -I tools/verify-operation-inventory.py
 python3 tools/gen-edit-ops.py --check

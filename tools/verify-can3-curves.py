@@ -14,7 +14,18 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "rust" / "tests" / "fixtures" / "can3-curve-editor.xml"
 
 EXPECTED_SCHEMAS = {
-    "live2d_animation_curve_add": {"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"modelPath":{"type":"string"},"parameterId":{"type":"string"},"partId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","modelPath","expectedRevision"],"oneOf":[{"required":["parameterId"]},{"required":["partId"]}],"additionalProperties":False},
+    "live2d_animation_curve_add": {
+        "type": "object",
+        "properties": {
+            "sceneGuid": {"type": "string"}, "trackGuid": {"type": "string"}, "modelPath": {"type": "string"},
+            "parameterId": {"type": "string"}, "partId": {"type": "string"},
+            "expectedAttachmentId": {"type": "integer", "minimum": 1},
+            "expectedRevision": {"type": "integer", "minimum": 0},
+        },
+        "required": ["sceneGuid", "trackGuid", "modelPath", "expectedRevision"],
+        "oneOf": [{"required": ["parameterId"]}, {"required": ["partId"]}],
+        "additionalProperties": False,
+    },
     "live2d_animation_curve_delete": {"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"curveId":{"type":"string"},"partOpacityMapKey":{"type":"string","minLength":1},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","curveId","expectedRevision"],"additionalProperties":False},
 }
 
@@ -161,7 +172,7 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="mcp-", dir=evidence))
     result = {"passed": False,
-              "scope": "Synthetic CAN3 parameter-curve HTTP MCP; native GUI SKIP; vendor acceptance NOT_RUN; local only",
+              "scope": "Synthetic CAN3 parameter-curve HTTP MCP; native GUI SKIP; vendor acceptance NOT_RUN",
               "run": str(run), "checks": []}
     host = None
     try:
@@ -531,6 +542,8 @@ def main():
                 "curveId": "live2dParam_ParamMissing"}, "was not found")
         refuse(host, "unknownkey", "live2d_animation_curve_add",
                dict(base, parameterId="ParamNew", bogus=1), "unknown argument")
+        refuse(host, "attachment-with-source", "live2d_animation_curve_add",
+               dict(base, parameterId="ParamNew", expectedAttachmentId=1), "requires an attached runtime model")
         refuse(host, "nullparam", "live2d_animation_curve_add",
                dict(base, parameterId=None), "parameterId")
         refuse(host, "nullcurve", "live2d_animation_curve_delete",

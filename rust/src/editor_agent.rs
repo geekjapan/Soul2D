@@ -402,6 +402,11 @@ pub(crate) enum ApprovalTarget {
     PanelDiscard(PanelDiscardTarget),
     Settings(Option<PathBuf>),
     Output(PathBuf),
+    AnimatedInx {
+        output: PathBuf,
+        animation: Option<PathBuf>,
+        attachment: Option<(String, String, u64)>,
+    },
     Outputs(Vec<PathBuf>),
     ExternalProcess(soul2d_core::export::VideoConsent),
     Collection(soul2d_core::export::CollectionPlan),
@@ -454,6 +459,9 @@ impl AcpInvocation {
 
 impl HostApproval {
     pub(crate) fn covers(call: &Value) -> bool {
+        if let Some(op) = call["op"].as_str().filter(|op| op.starts_with("editor.command.browser.")) {
+            return soul2d_core::editor_controller::browser::effect(&op.replace('.', "_")).is_some();
+        }
         if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
             | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) { return true; }
         matches!(call["op"].as_str(), Some("editor.quit" | "editor.coding_agent.stop" | "editor.coding_agent.set" | "editor.coding_agent.new_session" | "editor.coding_agent.prompt.set" | "editor.live2d.objects.discard" | "editor.panel.set" | "editor.settings.set" | "editor.shortcut.set" |
@@ -463,7 +471,7 @@ impl HostApproval {
                 "physics.preset.delete" | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" |
                 "animation.template.save" | "animation.template.delete"))
             || (matches!(call["op"].as_str(), Some("render" | "animation.onion" | "live2d.cdi3.export" |
-                "live2d.physics3.export" | "live2d.userdata3.export")) && call["path"].as_str().is_some())
+                "live2d.physics3.export" | "live2d.userdata3.export" | "live2d.convert.inx")) && call["path"].as_str().is_some())
             || soul2d_core::editor_controller::replaces_document(call) || call["op"] == "editor.recovery.restore"
     }
 
@@ -601,16 +609,23 @@ impl HostApproval {
                 return Err("The destination or document changed; request the operation again".into());
             }
         }
-        if call["op"] == "save" && document.as_ref().is_some_and(|document| document.draft_dirty) {
+        if matches!(call["op"].as_str(), Some("save" | "live2d.convert.inx"))
+            && document.as_ref().is_some_and(|document| document.draft_dirty) {
             return Err(soul2d_core::editor_controller::FILE_OP_BLOCKED_MESSAGE.into());
         }
         if matches!(target, ApprovalTarget::Settings(None)) { return Ok(()) }
         let tool = call["op"].as_str().unwrap_or_default().replace('.', "_");
-        let effect = soul2d_core::manifest::effect_of(&tool).filter(|effect| matches!(*effect, "file-write" | "project-reset" | "import" | "application-lifecycle")
+        let effect = soul2d_core::manifest::effect_of(&tool).filter(|effect| {
+            if let ApprovalTarget::PanelDiscard(PanelDiscardTarget { input: PanelDiscardInput::Browser(input), .. }) = &target {
+                return input.operation.effect() == *effect
+                    && soul2d_core::editor_controller::browser::effect(&tool) == Some(*effect);
+            }
+            matches!(*effect, "file-write" | "project-reset" | "import" | "application-lifecycle")
             || (*effect == "editor-state" && matches!(target, ApprovalTarget::CodingAgentDraft(_) | ApprovalTarget::ObjectDiscard(_) | ApprovalTarget::PanelDiscard(_)))
             || matches!(&target, ApprovalTarget::PanelDiscard(target) if matches!(&target.input,
                 PanelDiscardInput::FlipOperation(input) if matches!((&input.operation,*effect),
-                    (FlipOperation::Read {..},"-") | (FlipOperation::Save,"document-edit")))))
+                    (FlipOperation::Read {..},"-") | (FlipOperation::Save,"document-edit"))))
+        })
             .ok_or("The operation effect is missing from the command manifest")?;
         if let Some(request) = &self.request {
             if matches!(request.decision, ApprovalDecision::AllowedOnce) {
@@ -704,7 +719,7 @@ impl HostApproval {
                     ui.label("Native edits or opt-in changes invalidate this request. Prompt expiry is owner-observed; permissions/disconnection visible at the final check invalidate consent. The reader stays open.");
                 },
                 ApprovalTarget::ObjectDiscard(review) => {
-                    ui.label("Target: all retained Live2D Object inputs, including Name, ID, Parent Part, Rotation destination and parameter range");
+                    ui.label("Target: all retained Live2D Object inputs, including Name, ID, Parent Part, Deformer destination and parameter range");
                     ui.label(format!("Document: {}   Revision: {}", review.document.path.as_ref().map(|path|path.display().to_string())
                         .unwrap_or_else(|| "Unsaved".into()), review.document.revision));
                     ui.label("Allow this original request once, even when inputs are clean. After local reply delivery and final input, document and invocation checks, Reload rebuilds the same object or the first available object, or clears the buffer when none remain.");
@@ -715,6 +730,7 @@ impl HostApproval {
                     ui.label(format!("Document: {}   Revision: {}", target.document.path.as_ref().map(|path|path.display().to_string())
                         .unwrap_or_else(|| "Unsaved".into()), target.document.revision));
                     ui.label(match &target.input {
+                        PanelDiscardInput::Browser(input) => input.review(),
                         PanelDiscardInput::Forms(input) => match input.action() {
                             soul2d_core::editor_controller::FormsInputAction::DiscardMain => "Discard the retained main form inputs only.",
                             soul2d_core::editor_controller::FormsInputAction::ReloadForm => "Reload the current form, replacing its retained main, form and source settings inputs.",
@@ -739,11 +755,11 @@ impl HostApproval {
                                 "Normalize a cloned proposal and store FlipConfig in this Session. If the proposal is empty, Save removes the stored key, including after a malformed read. Changed bytes add one undo entry; identical bytes do not. This does not save the source file.",
                         },
                     });
-                    if matches!(&target.input, PanelDiscardInput::FlipOperation(_)) {
+                    if matches!(&target.input, PanelDiscardInput::FlipOperation(_) | PanelDiscardInput::Browser(_)) {
                         ui.label("Caller-proposed arguments only (JSON string escapes preserve literal text):");
                         let mut proposed = request.call.clone();
                         for key in ["op", "expectedRevision", "expectedViewIdentity"] {
-                            proposed.as_object_mut().expect("validated Flip call").remove(key);
+                            proposed.as_object_mut().expect("validated editor call").remove(key);
                         }
                         let quoted = serde_json::to_string(&proposed).unwrap_or_default();
                         let mut shown = quoted.as_str();
@@ -752,7 +768,12 @@ impl HostApproval {
                                 .desired_width(400.0).interactive(false));
                         });
                         ui.label("Allow this original call once, even for empty, identical, disabled or invalid private targets. Each Read page needs its own approval and returns its snapshot on this continuation; snapshot_ready means produced locally, not received by the peer.");
-                        ui.label("Mutations follow exact successful local reply delivery and final view, document, invocation and Close/Quit checks. Save releases only the confirmed current owner; refusal or unknown outcome keeps inputs. No automatic retry, dialog answers, other-panel discard or permission changes.");
+                        if let PanelDiscardInput::Browser(input) = &target.input {
+                            if let Some(path) = input.destination() { ui.label(format!("Save to {path}")); }
+                            ui.label("Changes require successful local reply delivery and final checks of the same view, project and active request. A prepared tool needs its own direct call and permissions.");
+                        } else {
+                            ui.label("Mutations follow exact successful local reply delivery and final view, document, invocation and Close/Quit checks. Save releases only the confirmed current owner; refusal or unknown outcome keeps inputs. No automatic retry, dialog answers, other-panel discard or permission changes.");
+                        }
                     } else {
                         ui.label(if matches!(&target.input, PanelDiscardInput::Flip(_)) {
                             "Allow this original request once. Execution follows local reply delivery and final input, document and invocation checks. Only this captured owner is cancelled. No automatic retry."
@@ -766,6 +787,19 @@ impl HostApproval {
                 ApprovalTarget::Output(path) => {
                     let kind = if path.is_dir() { "Output folder" } else { "Output file" };
                     ui.label(format!("{kind}: {}", path.display()));
+                },
+                ApprovalTarget::AnimatedInx { output, animation, attachment } => {
+                    ui.label(crate::editor_ui::tr("Create an editable INX copy"));
+                    ui.label(output.display().to_string());
+                    if let Some(path) = animation {
+                        ui.label(crate::editor_ui::tr("Animation input"));
+                        ui.label(path.display().to_string());
+                    }
+                    if let Some((path, guid, id)) = attachment {
+                        ui.label(crate::editor_ui::tr("Attached model"));
+                        ui.label(path);
+                        ui.label(format!("{guid} (#{id})"));
+                    }
                 },
                 ApprovalTarget::Outputs(paths) => {
                     ui.label(format!("Output files: {}", paths.len()));
@@ -823,7 +857,12 @@ impl HostApproval {
                     if plan.replaced { ui.label("An existing entry will be replaced."); }
                 },
                 ApprovalTarget::NewDocument => { ui.label("Target: New document (replaces the current document)"); },
-                ApprovalTarget::SourceFile(path) => { ui.label(format!("Input file: {}", path.display())); },
+                ApprovalTarget::SourceFile(path) => {
+                    ui.label(format!("Input file: {}", path.display()));
+                    if request.call["op"] == "import.model3" {
+                        ui.label("Also reads the referenced .moc3 and PNG files within this folder and its subfolders.");
+                    }
+                },
                 ApprovalTarget::SourceDirectory(path) => { ui.label(format!("Input folder: {}", path.display())); },
                 ApprovalTarget::Recovery(path) => {
                     ui.label(format!("Recovery snapshot: {}", request.call["id"].as_str().unwrap_or_default()));
@@ -1122,24 +1161,29 @@ pub(crate) enum PanelDiscardInput {
     Motion3(crate::editor_motion3::Motion3DiscardTarget),
     Flip(crate::editor_windows::FlipCancelTarget),
     FlipOperation(crate::editor_windows::FlipOperationTarget),
+    Browser(crate::editor_windows::BrowserTarget),
 }
 
 impl PanelDiscardInput {
     pub(crate) fn action(&self) -> &'static str {
         match self { Self::Forms(input) => input.action().name(), Self::Motion3(input) => input.action().name(),
+            Self::Browser(input) => input.operation.action(),
             Self::Flip(_) => "cancel", Self::FlipOperation(input) => input.operation.name() }
     }
     fn review_label(&self) -> &str {
         match self { Self::Forms(input) => input.review_label(), Self::Motion3(input) => input.review_label(),
+            Self::Browser(_) => "the captured Command Browser view",
             Self::Flip(_) => "the captured retained Flip Pairing window", Self::FlipOperation(_) => "the captured Flip Pairing view" }
     }
     pub(crate) fn result_key(&self) -> &'static str {
         match self { Self::Forms(_) => "live2dFormDiscard", Self::Motion3(_) => "motion3Discard",
+            Self::Browser(_) => "commandBrowserOperation",
             Self::Flip(_) => "flipPairingCancel", Self::FlipOperation(_) => "flipPairingOperation" }
     }
     pub(crate) fn lane_name(&self) -> &'static str {
         match self {
             Self::Forms(_) => "forms", Self::Flip(_) | Self::FlipOperation(_) => "flip",
+            Self::Browser(_) => "browser",
             Self::Motion3(input) => match input.action() {
                 soul2d_core::editor_controller::Motion3InputAction::DiscardPoint
                 | soul2d_core::editor_controller::Motion3InputAction::ReloadPoint => "point",
@@ -1154,6 +1198,7 @@ impl PanelDiscardInput {
             Self::Forms(_) => 0,
             Self::Flip(_) => 4,
             Self::FlipOperation(_) => 5,
+            Self::Browser(_) => 6,
             Self::Motion3(input) => match input.action() {
                 soul2d_core::editor_controller::Motion3InputAction::DiscardPoint
                 | soul2d_core::editor_controller::Motion3InputAction::ReloadPoint => 1,
@@ -1979,7 +2024,9 @@ impl<W: Write> AgentPanel<W> {
                  Inspect resource://soul2d/part-split/source and the overlays, propose masks, and review coverage.\n\
                  Leave the result as a draft: do not call split_apply. Ask the person to inspect Part split review\n\
                  and press Apply reviewed split. This replaces the Skill's raw apply step for ACP.\n\
-                 Do not invoke external segmentation or inpainting providers.\n\
+                 Check illustration_providers. Only use local-v1 if already enabled. Read current revisions before each proposal.\n\
+                 Do not invoke external segmentation or inpainting providers. Never log image bytes.\n\
+                 Leave role acceptance to the person in Part recognition.\n\
                  Follow this Skill for the taxonomy, mask operations and failure cases:\n\n{}",
                 include_str!("../../.cursor/skills/split-illustration/SKILL.md")
             ));
@@ -4075,9 +4122,10 @@ mod tests {
 
     #[test]
     fn parked_document_file_calls_expire_without_executing() {
-        for (tool, event) in ["save", "render", "new", "open", "import.psd", "import.kra", "import.inp", "import.folder", "editor.recovery.restore",
+        for (tool, event) in ["save", "render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
-            "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export", "texture.export"]
+            "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export",
+            "live2d.convert.inx", "texture.export"]
             .into_iter().flat_map(|tool|
             ["cancel", "done", "disconnect", "stop", "timeout", "edit", "draft", "replace"]
                 .into_iter().map(move |event| (tool, event))) {
@@ -4086,10 +4134,13 @@ mod tests {
             let mut document = ApprovalDocument { revision: 1, draft_dirty: false, path: None };
             let path = std::env::temp_dir().join("soul2d-host-approval-test-output");
             let (call, target) = match tool {
+                "live2d.convert.inx" => (json!({"op":tool,"path":path}), ApprovalTarget::AnimatedInx {
+                    output: path, animation: None, attachment: Some(("model.model3.json".into(), "asset".into(), 1)),
+                }),
                 "export.collect" | "depth.draw.export_png" => (json!({"op":tool,"dir":path}), ApprovalTarget::Output(path.clone())),
                 "texture.export" => (json!({"op":tool,"directory":path}), ApprovalTarget::Output(path.clone())),
                 "export.frames" => (json!({"op":tool,"path":path}), ApprovalTarget::Outputs(vec![soul2d_core::normalize_target_path(&path).unwrap()])),
-                "new" => (json!({"op":tool}), ApprovalTarget::NewDocument),
+                "new" | "live2d.animation.create" => (json!({"op":tool}), ApprovalTarget::NewDocument),
                 "editor.recovery.restore" => (json!({"op":tool,"id":"rust-recovery-test.inx"}), ApprovalTarget::Recovery(path)),
                 "import.folder" => (json!({"op":tool,"path":std::env::temp_dir()}), ApprovalTarget::SourceDirectory(std::env::temp_dir())),
                 "save" | "render" | "export.inp" | "export.image" | "export.video.start" | "export.gltf" | "export.gif" | "view.screenshot" |

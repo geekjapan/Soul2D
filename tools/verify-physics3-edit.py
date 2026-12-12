@@ -238,6 +238,57 @@ def verify(host, source):
     cleared = host.call("cleared-first-snapshot", "snapshot", {})
     assert ET.fromstring(cleared["model"]["physicsSource"]).find("./null[@xs.n='selectedCubismPhysics']") is not None
     verify_detach(host, source)
+    verify_new_storage_and_axes(host, source, created_group)
+
+
+def verify_new_storage_and_axes(host, source, group):
+    original = source.read_bytes()
+    entries, xml = CAFF.decode(original)
+
+    def open_variant(label, text):
+        updated = [(*entry[:-1], SOURCE.zip_main_xml(entry[-1], text))
+                   if entry[0][0] == "main.xml" else entry for entry in entries]
+        path = host.run / f"{label}.cmo3"
+        path.write_bytes(SOURCE.encode_caff(original, updated))
+        return host.call(f"open-{label}", "open", {"path": str(path)})
+
+    start = xml.index(b"<CPhysicsSettingsSourceSet ")
+    stop = xml.index(b"</CPhysicsSettingsSourceSet>") + len(b"</CPhysicsSettingsSourceSet>")
+    before = open_variant("bare", xml[:start] + xml[stop:])
+    assert view(host, "bare-view")["present"] is False
+    edit(host, "initialize-bare", initialize=True, insert=0, value=group)
+    after = view(host, "initialized")
+    assert after["groups"][0]["name"] == group["name"]
+    host.call("undo-initialization", "undo", {})
+    assert host.call("undone-initialization", "snapshot", {})["model"] == before["model"]
+    host.call("redo-initialization", "redo", {})
+    assert view(host, "redone-initialization") == after
+    saved = host.run / "initialized.cmo3"
+    host.call("save-initialization", "save", {"path": str(saved)})
+    host.call("reopen-initialization", "open", {"path": str(saved)})
+    assert view(host, "reopened-initialization") == after
+    start = xml.index(b"<CPhysicsOutput>")
+    stop = xml.index(b"</CPhysicsOutput>")
+    for axis in ("X", "Y"):
+        output = xml[start:stop].replace(b"SRC_TO_G_ANGLE", f"SRC_TO_{axis}".encode())
+        output += b"<GVector2 xs.n='translationScale'><f xs.n='x'>8.5000</f><f xs.n='y'>2</f></GVector2>"
+        open_variant(f"output-{axis}", xml[:start] + output + xml[stop:])
+        row = view(host, f"output-{axis}")["groups"][0]["outputs"][0]
+        assert row["type"] == axis and row["translationScaleXEditable"] and row["translationScaleYEditable"]
+        target = dict(group=0, list="outputs", index=0)
+        for component, value, expected in [("Y", -7.125001, 8.5), ("X", 1.234567, 1.235)]:
+            label = f"output-{axis}-scale-{component}"
+            edit(host, f"edit-{label}", field=f"translationScale{component}", value=value, **target)
+            row = view(host, label)["groups"][0]["outputs"][0]
+            assert row[f"translationScale{component}"] == value
+            exported = host.call(f"export-{label}", "live2d_physics3_export", {})
+            out = exported["PhysicsSettings"][0]["Output"][0]
+            assert out["Type"] == "Angle" and out["Scale"] == expected
+        saved = host.run / f"changed-{axis}.cmo3"
+        host.call(f"save-{axis}", "save", {"path": str(saved)})
+        host.call(f"reopen-{axis}", "open", {"path": str(saved)})
+        assert view(host, f"reopened-{axis}")["groups"][0]["outputs"][0] == row
+    assert source.read_bytes() == original
 
 
 def verify_detach(host, source):

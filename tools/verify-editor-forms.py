@@ -382,10 +382,14 @@ class OwnedXTest:
         self.record(dict(kind='button', button=button, down=down, returned=returned))
         return returned
 
-    def click(self, x, y, button=1):
+    def click(self, x, y, button=1, settle=None):
         self.move(x, y)
+        if settle:
+            settle()
         try:
             assert self.button(button, True)
+            if settle:
+                settle()
         finally:
             assert self.button(button, False)
         time.sleep(.15)
@@ -467,10 +471,12 @@ class OwnedXTest:
         time.sleep(.2)
         return child.value
 
-    def type_path(self, shift, characters):
+    def type_path(self, shift, characters, settle):
         for char in characters:
             key_chord(self.key, (shift, char.keycode) if char.shift else (char.keycode,))
-            time.sleep(.01)
+            # XSync only acknowledges the X server. Let the editor process the keystroke
+            # before the next one, including the last character before focus moves away.
+            settle()
 
     def close(self):
         errors = []
@@ -586,8 +592,10 @@ def verify(editor, example, out):
                 (run / f'{name}-document.json').write_text(json.dumps(actual, indent=2) + '\n')
                 if actual == expected:
                     break
-                assert actual['revision'] <= expected['revision'], f'{name}: unexpected document revision'
-                assert time.monotonic() < deadline, f'{name}: document/history readback mismatch'
+                if actual['revision'] > expected['revision'] or time.monotonic() >= deadline:
+                    screenshot(name + '-mismatch')
+                    assert actual['revision'] <= expected['revision'], f'{name}: unexpected document revision'
+                    raise AssertionError(f'{name}: document/history readback mismatch')
                 time.sleep(.1)
             state = peer.state()
             (run / f'{name}-state.json').write_text(json.dumps(state, indent=2) + '\n')
@@ -624,7 +632,9 @@ def verify(editor, example, out):
             rgb, _ = screenshot(name + '-before')
             assert hashlib.sha256(crop(rgb, 1600, (543, 27, 591, 43))).hexdigest() == \
                 'e078a374991bdde6de49ca605854949d75c89a069cd4db93eaa62e62d98ab04d', 'production toolbar changed'
-            driver.click(x, 35)
+            # Separate movement, press and release with replies from the actual editor. XSync alone
+            # only confirms delivery to the X server. Never repeat an Undo, Redo or Save on timeout.
+            driver.click(x, 35, settle=lambda: assert_document(peer.document(), expected))
 
         empty, _ = screenshot('empty-root')
         with editor_process(editor, fixture.donor, run, 'first', result) as peer:
@@ -680,9 +690,16 @@ def verify(editor, example, out):
                     break
                 assert time.monotonic() < deadline, 'Ctrl+A did not visibly select the owned Path text'
                 time.sleep(.1)
-            driver.type_path(shift, characters)
-            driver.require_focus(peer.proc, window)
-            driver.click(19, 35)
+
+            def settle_path():
+                assert_document(peer.document(), redone)
+                driver.require_focus(peer.proc, window)
+
+            driver.type_path(shift, characters, settle_path)
+            focused_path, image = screenshot('path-focused-after')
+            assert not has_path_selection(focused_path), 'destination text was not entered'
+            result['pathEntry'] = dict(characters=len(characters), focusedImage=image)
+            driver.click(19, 35, settle=settle_path)
             after_path, after_image = screenshot('path-unfocused-after')
             assert not has_path_selection(after_path), 'destination selection is still highlighted; refusing Save As'
             result['pathTextChange'] = dict(path_text_change(before_path, after_path),
@@ -890,6 +907,33 @@ def self_test():
                 assert server.focus_calls == ([20] if case == 'focus-ignored' else [])
                 assert server.freed == (0 if case in ['root-child', 'missing-child', 'moved-pointer', 'exited'] else 1)
         input_owner.journal.close()
+
+    def settle():
+        events.append('reply')
+        assert events.count('reply') < stop
+
+    for stop in (1, 2, 3):
+        events = []
+        driver = object.__new__(OwnedXTest)
+        driver.move = lambda x, y: events.append((x, y))
+        driver.button = lambda button, down: events.append((button, down)) is None
+        with patch('time.sleep', lambda _: None):
+            if stop < 3:
+                refuses(lambda: driver.click(568, 35, settle=settle))
+            else:
+                driver.click(568, 35, settle=settle)
+        assert events == [(568, 35), 'reply'] + ([] if stop == 1 else [(1, True), 'reply', (1, False)])
+    for stop in (1, 2, 3):
+        events = []
+        driver = object.__new__(OwnedXTest)
+        driver.key = lambda code, down: events.append((code, down)) is None
+        characters = [KeyStroke(38, True), KeyStroke(12, False)]
+        if stop < 3:
+            refuses(lambda: driver.type_path(50, characters, settle))
+        else:
+            driver.type_path(50, characters, settle)
+        assert events == [(50, True), (38, True), (38, False), (50, False), 'reply'] + (
+            [] if stop == 1 else [(12, True), (12, False), 'reply'])
     sent = []
 
     def failed_send(code, down):
@@ -958,7 +1002,7 @@ def self_test():
         result = json.loads(results[0].read_text())
         assert result['status'] == 'FAIL' and result['formsEditing'] == result['inputInjection'] == 'NOT_RUN'
         assert 'hosted Linux CI only' in result['error'] and result['inputCleanup']['connectionClosed']
-    print('PASS: Forms oracle, anchors, owned native focus, text no-op guard, key releases, read-only policy and setup failure self-checks')
+    print('PASS: Forms oracle, anchors, focus, path entry, key releases, read-only policy and setup failure self-checks')
 
 
 def main():

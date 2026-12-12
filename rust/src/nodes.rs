@@ -447,40 +447,37 @@ pub fn move_nodes(
     }
 
     let mut candidate = model.clone();
-    // A rig node keeps its 3D local rotation and scale. D NodeMoveAction
-    // rewrites only translation, and that translation includes Z. The planar
-    // matrix rejects X/Y rotation and stores Z as zero, so it is used only
-    // for nodes that are not DepthBone or DepthRigRoot.
-    let moves_rig = moving.iter().any(|id| find_node(model, *id).is_some_and(is_rig_node));
-    let moves_planar = moving
-        .iter()
-        .any(|id| find_node(model, *id).is_some_and(|node| !is_rig_node(node)));
-    let new_parent_world = if moves_planar {
-        Some(world_matrix(&candidate, parent_id)?)
-    } else {
-        None
-    };
-    let new_parent_rig_world = if moves_rig {
-        Some(crate::bone_deform::world_matrix(&candidate, parent_id)?)
-    } else {
-        None
-    };
     let new_parent_z = accumulated_zsort_inclusive(&candidate, parent_id)?;
     let mut extracted = Vec::new();
     for id in &moving {
         let node_ref = find_node(&candidate, *id).ok_or_else(|| format!("node {id} was not found"))?;
-        let parent_id = find_parent_id(&candidate, *id)?.ok_or_else(|| format!("node {id} has no parent"))?;
-        let old_parent_z = accumulated_zsort_inclusive(&candidate, parent_id)?;
-        let node_z = node_zsort(node_ref)?;
-        let absolute_z = old_parent_z + node_z;
-        let world = if is_rig_node(node_ref) {
+        let old_parent = find_parent_id(&candidate, *id)?.ok_or_else(|| format!("node {id} has no parent"))?;
+        let reparent = old_parent != parent_id;
+        let relative_z = if reparent {
+            let absolute = accumulated_zsort_inclusive(&candidate, old_parent)? + node_zsort(node_ref)?;
+            let relative = absolute - new_parent_z;
+            if !relative.is_finite() || (new_parent_z + relative - absolute).abs() > 1e-9 {
+                return Err("node move loses zsort precision".into());
+            }
+            Some(relative)
+        } else {
+            None
+        };
+        let world = if !reparent || node_ref["lockToRoot"] == true {
+            MovedWorld::Keep
+        } else if is_rig_node(node_ref) {
             MovedWorld::Rig(crate::bone_deform::world_matrix(&candidate, *id)?)
         } else {
-            MovedWorld::Planar(world_matrix(&candidate, *id)?)
+            MovedWorld::Planar(world_pose(&candidate, *id)?)
         };
         let node = remove_node(&mut candidate, *id)?.ok_or_else(|| format!("node {id} was not found"))?;
-        extracted.push((node, world, absolute_z));
+        extracted.push((node, world, relative_z));
     }
+
+    let moves_planar = extracted.iter().any(|(_, world, _)| matches!(world, MovedWorld::Planar(_)));
+    let moves_rig = extracted.iter().any(|(_, world, _)| matches!(world, MovedWorld::Rig(_)));
+    let new_parent_world = moves_planar.then(|| world_pose(&candidate, parent_id)).transpose()?;
+    let new_parent_rig_world = moves_rig.then(|| crate::bone_deform::world_matrix(&candidate, parent_id)).transpose()?;
 
     let insert_at = index.unwrap_or_else(|| {
         find_node(&candidate, parent_id)
@@ -490,27 +487,26 @@ pub fn move_nodes(
             .unwrap_or(0)
     });
     let mut offset = insert_at;
-    for (mut node, world, absolute_z) in extracted {
-        if !node
-            .get("lockToRoot")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            match world {
-                MovedWorld::Planar(world) => {
-                    let parent_world = new_parent_world.ok_or("parent world matrix is missing")?;
-                    set_local_transform_from_world(&mut node, parent_world, world)?;
-                }
-                MovedWorld::Rig(world) => {
-                    let parent_world = new_parent_rig_world.ok_or("parent world matrix is missing")?;
-                    set_rig_translation_from_world(&mut node, parent_world, world)?;
+    for (mut node, world, relative_z) in extracted {
+        match world {
+            MovedWorld::Keep => {}
+            MovedWorld::Planar(world) => {
+                let parent = new_parent_world.ok_or("parent world pose is missing")?;
+                write_local_pose(&mut node, parent, world)?;
+                let actual = compose_pose(parent, local_pose(&node)?)?;
+                if !matrices_close(world.matrix, actual.matrix) || (world.z - actual.z).abs() > 1e-9 {
+                    return Err("node move loses world transform precision".into());
                 }
             }
+            MovedWorld::Rig(world) => {
+                // Rig nodes keep their local 3D rotation and scale.
+                let parent_world = new_parent_rig_world.ok_or("parent world matrix is missing")?;
+                set_rig_translation_from_world(&mut node, parent_world, world)?;
+            }
         }
-        let new_relative_z = absolute_z - new_parent_z;
-        node.as_object_mut()
-            .ok_or("node must be an object")?
-            .insert("zsort".into(), json!(new_relative_z));
+        if let Some(zsort) = relative_z {
+            node.as_object_mut().ok_or("node must be an object")?.insert("zsort".into(), json!(zsort));
+        }
         insert_child_at(&mut candidate, parent_id, offset, node)?;
         offset += 1;
     }
@@ -1510,65 +1506,50 @@ fn node_zsort(node: &Value) -> Result<f64, String> {
 }
 
 fn accumulated_zsort_inclusive(model: &Value, id: u32) -> Result<f64, String> {
-    let root = model.get("nodes").ok_or("model is missing nodes")?;
     let mut total = 0.0;
-    fn walk(node: &Value, target: u32, total: &mut f64) -> Result<bool, String> {
-        let id = node
-            .get("uuid")
-            .and_then(Value::as_u64)
-            .and_then(valid_id)
-            .ok_or_else(|| "node is missing uuid".to_string())?;
-        *total += node_zsort(node)?;
-        if id == target {
-            return Ok(true);
-        }
-        if let Some(children) = node.get("children").and_then(Value::as_array) {
-            for child in children {
-                if walk(child, target, total)? {
-                    return Ok(true);
-                }
-            }
-        }
-        *total -= node_zsort(node)?;
-        Ok(false)
+    for node in node_path(model, id)? {
+        total += node_zsort(node)?;
     }
-    if walk(root, id, &mut total)? {
-        Ok(total)
-    } else {
-        Err(format!("node {id} was not found"))
-    }
+    Ok(total)
 }
 
 fn world_matrix(model: &Value, id: u32) -> Result<Matrix, String> {
-    let root = model.get("nodes").ok_or("model is missing nodes")?;
-    let mut found = None;
-    fn walk(node: &Value, target: u32, chain: Matrix, found: &mut Option<Matrix>) -> Result<(), String> {
-        let node_id = node
-            .get("uuid")
-            .and_then(Value::as_u64)
-            .ok_or_else(|| "node.uuid must be an unsigned integer".to_string())?;
-        let local = node_local_matrix(node, node_id)?;
-        let chain = multiply(chain, local);
-        if node_id == u64::from(target) {
-            *found = Some(chain);
-            return Ok(());
+    Ok(world_pose(model, id)?.matrix)
+}
+
+fn node_path(model: &Value, id: u32) -> Result<Vec<&Value>, String> {
+    fn path<'a>(node: &'a Value, target: u32, chain: &mut Vec<&'a Value>) -> bool {
+        chain.push(node);
+        if node["uuid"] == target
+            || node["children"].as_array().is_some_and(|children| children.iter().any(|c| path(c, target, chain)))
+        {
+            return true;
         }
-        if let Some(children) = node.get("children").and_then(Value::as_array) {
-            for child in children {
-                walk(child, target, chain, found)?;
-                if found.is_some() {
-                    return Ok(());
-                }
-            }
-        }
-        Ok(())
+        chain.pop();
+        false
     }
-    walk(root, id, identity(), &mut found)?;
-    found.ok_or_else(|| format!("node {id} was not found"))
+    let root = model.get("nodes").ok_or("model is missing nodes")?;
+    let mut chain = Vec::new();
+    if !path(root, id, &mut chain) {
+        return Err(format!("node {id} was not found"));
+    }
+    Ok(chain)
+}
+
+fn world_pose(model: &Value, id: u32) -> Result<Pose, String> {
+    let chain = node_path(model, id)?;
+    // A root-locked ancestor starts its own chain under the puppet root.
+    let start = chain.iter().rposition(|node| node["lockToRoot"] == true).unwrap_or(1).max(1);
+    let mut pose = local_pose(chain[0])?;
+    for node in &chain[start..] {
+        pose = compose_pose(pose, local_pose(node)?)?;
+    }
+    Ok(pose)
 }
 
 enum MovedWorld {
-    Planar(Matrix),
+    Keep,
+    Planar(Pose),
     Rig(crate::bone_deform::Mat4),
 }
 
@@ -1643,11 +1624,18 @@ fn node_local_matrix(node: &Value, id: u64) -> Result<Matrix, String> {
 
 fn decompose_matrix(matrix: Matrix) -> Result<([f64; 3], [f64; 3], [f64; 2]), String> {
     let translation = [matrix[0][2], matrix[1][2], 0.0];
-    let scale_x = (matrix[0][0].powi(2) + matrix[1][0].powi(2)).sqrt();
-    let scale_y = (matrix[0][1].powi(2) + matrix[1][1].powi(2)).sqrt();
-    if scale_x <= f64::EPSILON || scale_y <= f64::EPSILON {
+    let scale_x = matrix[0][0].hypot(matrix[1][0]);
+    let scale_y = matrix[0][1].hypot(matrix[1][1]);
+    if !scale_x.is_finite() || !scale_y.is_finite() || scale_x <= f64::EPSILON || scale_y <= f64::EPSILON {
         return Err("node transform is degenerate".into());
     }
+    let x = [matrix[0][0] / scale_x, matrix[1][0] / scale_x];
+    let y = [matrix[0][1] / scale_y, matrix[1][1] / scale_y];
+    if (x[0] * y[0] + x[1] * y[1]).abs() > 1e-10 {
+        return Err("node transform would require shear".into());
+    }
+    // The angle follows the first axis. A negative determinant reflects the other axis.
+    let scale_y = scale_y.copysign(x[0] * y[1] - x[1] * y[0]);
     let rotation_z = matrix[1][0].atan2(matrix[0][0]);
     Ok((translation, [0.0, 0.0, rotation_z], [scale_x, scale_y]))
 }
@@ -1898,6 +1886,20 @@ const COMPOSITE_BLEND_MODES: &[&str] = &[
 /// The Cubism 5.3 alpha compositions (ALP01-ALP05). INX has no such setting: absent or Over keeps the INX formula of
 /// `blend_mode`, and any other one draws the Cubism colour formula of the same name with that composition.
 const ALPHA_BLENDS: &[&str] = &["Over", "Atop", "Out", "Conjoint", "Disjoint"];
+const SOURCE_COLORS: &[&str] = &[
+    "NORMAL", "ADD", "ADD_R2", "ADD_GLOW", "DARKEN", "MULTIPLY", "MULTIPLY_R2", "COLOR_BURN", "LINEAR_BURN",
+    "LIGHTEN", "SCREEN", "COLOR_DODGE", "OVERLAY", "SOFTLIGHT", "HARDLIGHT", "LINEAR_LIGHT", "HSL_HUE", "HSL_COLOR",
+];
+const SOURCE_ALPHAS: &[&str] = &["OVER", "ATOP", "OUT", "CONJOINT", "DISJOINT"];
+
+/// An imported node may have since been switched to ordinary INX blending.
+pub fn uses_source_composition(node: &Value) -> bool {
+    let (Some(color), Some(alpha)) = (node["nativeColorBlend"].as_str(), node["nativeAlphaBlend"].as_str()) else {
+        return false;
+    };
+    node.get("alphaBlend").is_none()
+        && crate::native_scene::native_blend_mode(color, alpha).is_ok_and(|mode| node["blend_mode"] == mode)
+}
 
 const fn spec(
     name: &'static str,
@@ -1922,6 +1924,8 @@ static PROPERTIES: &[PropertySpec] = &[
     spec("blend_mode", PART_TYPES, &["blend_mode"], PropertyKind::Choice(BLEND_MODES), false),
     spec("blend_mode", COMPOSITE_TYPES, &["blend_mode"], PropertyKind::Choice(COMPOSITE_BLEND_MODES), false),
     spec("alphaBlend", BLENDED_TYPES, &["alphaBlend"], PropertyKind::Choice(ALPHA_BLENDS), false),
+    spec("nativeColorBlend", BLENDED_TYPES, &["nativeColorBlend"], PropertyKind::Choice(SOURCE_COLORS), false),
+    spec("nativeAlphaBlend", BLENDED_TYPES, &["nativeAlphaBlend"], PropertyKind::Choice(SOURCE_ALPHAS), false),
     spec("opacity", BLENDED_TYPES, &["opacity"], UNIT, false),
     spec("mask_threshold", BLENDED_TYPES, &["mask_threshold"], UNIT, false),
     spec("auto_resized", &["DynamicComposite"], &["auto_resized"], PropertyKind::Bool, false),
@@ -2011,6 +2015,17 @@ pub fn set_property(
         .find(|candidate| candidate.name == property)
         .ok_or_else(|| format!("node {id} ({node_type}) has no editable property {property}"))?;
     let stored = spec.kind.parse(property, value)?;
+    if matches!(property, "nativeColorBlend" | "nativeAlphaBlend") && uses_source_composition(node) && node[property] == stored {
+        return Ok((model.clone(), spec));
+    }
+    if property == "alphaBlend" && node["blend_mode"] == "Cubism53" {
+        return Err("use nativeAlphaBlend for the imported color composition".into());
+    }
+    if matches!(property, "nativeColorBlend" | "nativeAlphaBlend")
+        && !(node["nativeColorBlend"].is_string() && node["nativeAlphaBlend"].is_string())
+    {
+        return Err("source composition needs an imported Part or Composite with both blend tokens".into());
+    }
     let mut candidate = model.clone();
     let node = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
     let (key, parents) = spec.path.split_last().ok_or("property has no key")?;
@@ -2022,8 +2037,18 @@ pub fn set_property(
         .as_object_mut()
         .ok_or_else(|| format!("node {id} {property} parent must be an object"))?
         .insert((*key).to_owned(), stored);
-    if matches!(property, "blend_mode" | "alphaBlend") {
-        let node = find_node(&candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
+    if matches!(property, "blend_mode" | "alphaBlend" | "nativeColorBlend" | "nativeAlphaBlend") {
+        let node = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
+        if matches!(property, "nativeColorBlend" | "nativeAlphaBlend") {
+            let color = node["nativeColorBlend"].as_str().ok_or("missing native color blend")?;
+            let alpha = node["nativeAlphaBlend"].as_str().ok_or("missing native alpha blend")?;
+            if matches!(color, "ADD" | "MULTIPLY") && alpha != "OVER" {
+                return Err("legacy ADD and MULTIPLY ignore alpha composition. Choose ADD_R2 or MULTIPLY_R2 first".into());
+            }
+            let mode = crate::native_scene::native_blend_mode(color, alpha)?;
+            node["blend_mode"] = json!(mode);
+            node.as_object_mut().ok_or("missing material")?.remove("alphaBlend");
+        }
         crate::render::check_blend(node, id.into(), node_type)?;
     }
     validate_model(&candidate)?;
@@ -3252,10 +3277,27 @@ mod tests {
         })));
         ok(&call(&mut session, &json!({"op":"node.transform","id":grid_id,"translation":[0.0,0.0,5.0]})));
         let bindings = ok(&call(&mut session, &json!({"op":"node.get","id":rig_id})))["bindings"].clone();
-        let raised = ok(&call(&mut session, &json!({"op":"snapshot"})))["model"]["param"].clone();
+        let before = session.snapshot();
         ok(&call(&mut session, &json!({"op":"node.move","nodes":[rig_id, grid_id],"parent":1})));
+        assert_eq!(session.snapshot(), before, "a same-parent no-op must keep depth and preview deformation");
+
+        // The grid keeps its world depth. The rig inherits the new parent's scale,
+        // so the grid's bone deformation must be regenerated on this move.
+        let group = ok(&call(&mut session, &json!({"op":"node.create","className":"Node","name":"Group"})));
+        let parent = group["created"][0]["uuid"].as_u64().unwrap();
+        ok(&call(&mut session, &json!({
+            "op":"node.transform","id":parent,"translation":[0.0,0.0,5.0],"scale":[2.0,2.0]
+        })));
+        let raised = session.snapshot()["model"]["param"].clone();
+        ok(&call(&mut session, &json!({"op":"node.move","nodes":[rig_id, grid_id],"parent":parent})));
         let deform = ok(&call(&mut session, &json!({"op":"snapshot"})))["model"]["param"].clone();
         assert_ne!(deform, raised);
+        assert_eq!(deform[0]["bindings"][0], raised[0]["bindings"][0]);
+        let offset = deform[0]["bindings"][1]["values"][0][0][0].as_array().unwrap();
+        assert_eq!(offset.len(), 2);
+        // The quarter turn uses platform trigonometry. Windows can round the X offset one ULP lower.
+        assert!((offset[0].as_f64().unwrap() + 10.0).abs() <= 10.0 * f64::EPSILON, "{offset:?}");
+        assert_eq!(offset[1], 0.0);
         assert_eq!(ok(&call(&mut session, &json!({"op":"node.get","id":rig_id})))["bindings"], bindings);
         assert_eq!(
             ok(&call(&mut session, &json!({"op":"node.get","id":grid_id})))["transform"]["trans"][2],
@@ -3263,7 +3305,8 @@ mod tests {
         );
         ok(&call(&mut session, &json!({"op":"undo"})));
         let held = ok(&call(&mut session, &json!({"op":"snapshot"})))["model"]["param"].clone();
-        ok(&call(&mut session, &json!({"op":"node.move","nodes":[rig_id],"parent":1})));
+        assert_eq!(held, raised);
+        ok(&call(&mut session, &json!({"op":"node.move","nodes":[rig_id],"parent":parent})));
         assert_eq!(ok(&call(&mut session, &json!({"op":"snapshot"})))["model"]["param"], held);
     }
 }

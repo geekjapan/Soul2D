@@ -65,8 +65,11 @@ it (those that answer a full snapshot do: `undo`, `redo`, `new`, `open`, `animat
 - A tool whose live input schema requires `expectedRevision` is revision-guarded. Supply the current document `revision`.
   This includes `history_goto`, CAN3 key, handle, curve-type, parameter-curve, track and scene edits, CMO3 form, name and user-data edits, and `live2d_physics3_edit`.
   A missing or stale revision fails without changing the document. Read `revision` immediately before the call and re-read before retrying.
-- Every other tool is unconditional: the last write wins and a stale UUID or index fails only if it no longer exists. If something else (the editor, another client) may be editing, read
-  `revision` before and after your sequence; a jump larger than your own edits means the state moved, so re-read before the next Act.
+- When the live schema offers an optional `expectedRevision`, send the revision of the snapshot that supplied the target.
+  This protects INX image merges, node, weld, deformer, parameter and key edits in a shared session.
+  A conflict leaves the document unchanged. Read the new snapshot and check the target again before retrying.
+  Omitting this field keeps the original unguarded behavior.
+- For edits without that argument, read `revision` before and after a sequence. If it rises by more than the number of edits, read the model again.
 - DepthDraw and the split draft have their own counters (`snapshot.depthDraw.revision`, `snapshot.partSplit.revision`; `split_open` answers the draft's). They are not the document `revision`.
 
 ## Undo and redo
@@ -77,6 +80,11 @@ Details and verified behaviour: [families/history.md](families/history.md).
 
 ## Family maps
 
+[Standalone automation](../../../doc/standalone-automation.md) lists the independent MCP and live ACP
+checks per family. Use `tools/verify-acp-agent.py --no-agent` for scripted checks or
+`--local-operator` to connect an existing local agent to isolated test projects. Check the
+scope in each row before relying on a particular tool or format.
+
 Each map has the Explore/Read/Act/Confirm sequence for its family, a table of tools with minimum arguments taken from the manifest, and gotchas. "Run" means the sequence was executed against
 `soul2d-core --mcp-port` on a scratch document under `build/verification/operate-skill/` (generated PNGs and hand-written files only), or by `tools/verify-acp-agent.py` on synthetic fixtures in a temporary directory, and the map corrected to match; "manifest only" means it was written
 from the manifest and source descriptions and not executed. A "Not run" line inside a map lists the tools of a run map that were not exercised.
@@ -84,28 +92,28 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | Map | Covers | Tool rows | Status |
 | --- | --- | --- | --- |
 | [nodes-inspector](families/nodes-inspector.md) | `node_*`, `NodeCommand_*`, `Node_*`, `Inspector_Apply_*` for nodes | 82 | run |
-| [mesh-deform](families/mesh-deform.md) | mesh edit and select, keypoint deform edit, welds | 10 | run |
+| [mesh-deform](families/mesh-deform.md) | mesh edit and select, keypoint deform edit, welds, INX brush strokes | 13 | run |
 | [automesh](families/automesh.md) | `automesh_generate`, `automesh_preset_*`, `cv_analyze` | 5 | run |
-| [deformers](families/deformers.md) | Grid, Path, MeshGroup shape and properties | 28 | run |
+| [deformers](families/deformers.md) | Grid, Path, MeshGroup, recognition and generation | 31 | run |
 | [parameters-bindings](families/parameters-bindings.md) | parameters, groups, links, bindings, keypoints, `value_set`, default form lock | 48 | run |
 | [animation](families/animation.md) | INX animations and keys | 74 | run |
 | [depth-map-draw](families/depth-map-draw.md) | depth values, depth operations, DepthDraw layers, PSD depth import | 40 | run (PSD import and several DepthDraw tools not) |
 | [depth-bones-rig](families/depth-bones-rig.md) | DepthRigRoot, bones, sources, posing, MMD, glTF rig and mesh import | 47 | run for create, skeleton, bones, sources, influence rule, drag; rest manifest only |
 | [physics](families/physics.md) | SimplePhysics (INX) | 18 | run for `physics_set`, `physics_step`, `physics_reset`; two `Inspector_Apply_SimplePhysics*` names run, the rest inferred |
-| [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, model templates | 18 | run for images and INP; PSD and Krita manifest only |
-| [split](families/split.md) | `split_*` (pointer to the split-illustration skill) | 10 | run |
+| [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, runtime models, model templates | 19 | run for images and INP; see the map for other formats |
+| [split](families/split.md) | `illustration_providers` and `split_*` (pointer to the split-illustration skill) | 12 | run |
 | [atlas-export](families/atlas-export.md) | atlas planning, INP/image/frame/GIF/video/glTF export, codec probe, command preview, collect | 19 | run except video; shared reads have focused tests |
 | [textures](families/textures.md) | `texture_get`, `texture_set`, `texture_export`, `texture_replace`, texture clean-up, `image_process` | 9 | run except premultiply, `texture_set`, `texture_export` and `texture_replace` |
 | [history](families/history.md) | undo, redo, goto, limit, clear | 8 | run |
 | [session](families/session.md) | `new`, `open`, `save`, `snapshot`, metadata, extension data, retained Flip Session Save, repair | 17 | run except repair and fake layer names; retained Flip checks use owned App/HTTP/stdio/ACP fixtures |
 | [render-scene](families/render-scene.md) | `render`, `bounds`, `evaluate`, `scene_*`, `model_statistics`, screenshots, `view_*`, `sketch_snapshot` | 18 | run |
 | [motion3](families/motion3.md) | Motion3 import, bind, sample, seek, edit, fades, pose switches, export (`motion3_*`, `Motion3Command_*`) | 26 | run on INX; CMO3 paths manifest only |
-| [live2d-authoring](families/live2d-authoring.md) | CMO3 source reads, form vertex, opacity, draw order, colour, rotation, blend, ArtPath point and brush edits, reparenting, copying, deletion, renaming, ID changes, parameter creation and ranges, keyform keys, user data, display information, physics and user data export, INX conversion, runtime model reads | 46 | run for `live2d_parameter_edit`, `live2d_physics3_read` and `live2d_physics3_edit` (tools/verify-acp-agent.py); rest manifest only |
-| [live2d-animation](families/live2d-animation.md) | CAN3 read, attach, preview, key insertion/deletion, Image/Guide point edits and insertion/deletion, handle, curve type, Sound fixed volume, parameter curve, resource, track and scene edit | 31 | key, parameter-curve and track MCP proofs; fixed-volume backend/controller/accessible egui/HTTP tests; `live2d_animation_key_add` run by tools/verify-acp-agent.py; other entries narrower tests |
+| [live2d-authoring](families/live2d-authoring.md) | CMO3 source reads, form vertex, opacity, draw order, colour, rotation, blend, ArtPath point and brush edits, reparenting, copying, deletion, renaming, ID changes, parameter creation and ranges, keyform keys, user data, display information, physics and user data export, motion reflection, INX conversion, runtime model reads | 48 | run for `live2d_parameter_edit`, `live2d_physics3_read` and `live2d_physics3_edit` (tools/verify-acp-agent.py); rest manifest only |
+| [live2d-animation](families/live2d-animation.md) | CAN3 read, attach, preview, key insertion/deletion, Image/Guide point edits and insertion/deletion, handle, curve type, Sound volume, linked media sampling, channel, parameter curve, resource, track and scene edits | 37 | key, parameter-curve and track MCP proofs; fixed-volume backend/controller/accessible egui/HTTP tests; `live2d_animation_key_add` run by tools/verify-acp-agent.py; other entries narrower tests |
 | [live2d-expression](families/live2d-expression.md) | expressions and `live2d_parameter_set` | 6 | run (tools/verify-acp-agent.py) except `fades: true` and `Live2DCommand_ParameterSet` |
 | [live2d-physics](families/live2d-physics.md) | Physics3 runtime | 5 | run (tools/verify-acp-agent.py) |
 | [live2d-pose](families/live2d-pose.md) | Pose3 runtime | 3 | run (tools/verify-acp-agent.py) |
-| [editor-state](families/editor-state.md) | editor window state: selection, armed parameter, tool, camera and per-view sync, Parameters filter/bookmark/clip selection, native parameter name-or-ID filter, selection overlays, background, Part menu sorting, About, Welcome and Command Browser visibility, Texture Viewer visibility/Slot/Zoom/loading, address dialog and clipboard queue, grid, guides, physics preview, Solo, animation overlays, Lightweight playback, Timeline zoom, panels, layout reset, workspaces, crash recovery and Keep for later, settings, shortcuts, nonsecret coding-agent lifecycle observations, current-turn Cancel, retained-run Stop, opt-in, unsent draft, Start, New session, external Send and conditional external Quit, explicit Object/Forms/Motion3 input discard and retained Flip Pairing opening, explicit contents, editing and Cancel (`editor_*`) | 48 | See the family map for verification scope; individual panel checks use `tools/verify-editor-panel-state.py` |
+| [editor-state](families/editor-state.md) | editor window state: selection, armed parameter, tool, camera and per-view sync, Parameters filter/bookmark/clip selection, native parameter name-or-ID filter, selection overlays, background, Part menu sorting, About, Welcome and Command Browser visibility, explicit contents, editing and native actions, Texture Viewer visibility/Slot/Zoom/loading, address dialog and clipboard queue, grid, guides, physics preview, Solo, animation overlays, real-time and Lightweight playback, Timeline zoom, panels, layout reset, workspaces, crash recovery and Keep for later, settings, shortcuts, nonsecret coding-agent lifecycle observations, current-turn Cancel, retained-run Stop, opt-in, unsent draft, Start, New session, external Send and conditional external Quit, explicit Object/Forms/Motion3 input discard and retained Flip Pairing opening, explicit contents, editing and Cancel (`editor_*`) | 56 | See the family map for verification scope; individual panel checks use `tools/verify-editor-panel-state.py` |
 
 Choices of grouping. The requested list had no home for file and session tools, rendering, or the `split_*` tools, so `session`, `render-scene` and `split` are extra maps. "Mesh and deform" is one map;
 "textures" and "history" are separate. `editor-state` is its own map because its tools act on the editor window, its recovery snapshots and its settings file, and need `soul2d-editor`. The Live2D families are the five requested maps plus Motion3, which serves INX and CMO3 with one tool set, so it has its own map. `live2d_parameter_set`

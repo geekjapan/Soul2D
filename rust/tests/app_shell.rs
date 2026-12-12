@@ -274,6 +274,9 @@ fn merge_images_adds_parts_in_one_undo_step() {
     assert_eq!(children[0]["name"], "x.png");
     assert_eq!(children[1]["name"], "y.PNG");
     assert_eq!(children[0]["mesh"]["verts"], json!([-1.0, -2.0, -1.0, 2.0, 1.0, -2.0, 1.0, 2.0]));
+    assert_eq!(children[0]["vertices"], json!([[-1.0,-2.0],[-1.0,2.0],[1.0,-2.0],[1.0,2.0]]));
+    assert_eq!(children[0]["indices"], children[0]["mesh"]["indices"]);
+    assert_eq!(children[0]["uvs"].as_array().unwrap().len(), 4);
     assert_eq!(children[1]["textures"], json!([1]));
     assert_eq!(texture_pixels(&mut session, 0)[..4], [255, 0, 0, 255]);
 
@@ -821,6 +824,7 @@ fn editor_tools_are_listed_and_refused_without_a_window() {
         ("editor_solo_set", json!({"show": true})),
         ("editor_onion_set", json!({"onion": true})),
         ("editor_playback_set", json!({"lightweight": true})),
+        ("editor_playback_control", json!({"action":"pause","expectedRevision":1})),
         ("editor_timeline_zoom_set", json!({"zoom":2.5})),
         ("editor_timeline_zoom_set", json!({"zoom":null,"extra":true})),
         ("editor_panel_set", json!({"panel":"outline","visible":false})),
@@ -927,6 +931,36 @@ fn history_count(session: &mut Session) -> u64 {
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[test]
+fn preview_follows_same_slot_texture_edits_history_and_document_replacement() {
+    let dir = temp_dir("preview-texture-history");
+    let scene = model(vec![part(2, "Face", 0, json!([]))], vec![], json!({}));
+    let red = [164, 0, 0, 255];
+    let green = [0, 195, 0, 255];
+    let blue = [0, 0, 133, 255];
+    let first = write_inp(&dir, "red.inp", &scene, &[png(2, 2, &[red; 4])]);
+    let second = write_inp(&dir, "blue.inp", &scene, &[png(2, 2, &[blue; 4])]);
+    let mut session = Session::new();
+    let check = |session: &mut Session, expected: [u8; 4]| {
+        let bounds = [-1.0, -1.0, 1.0, 1.0];
+        for solo in [None, None, Some(json!([2]))] {
+            assert_eq!(render(session, 2, 2, bounds, solo), expected.repeat(4));
+        }
+    };
+    ok(&mut session, json!({"op":"open","path":first}));
+    check(&mut session, red);
+    ok(&mut session, json!({"op":"texture.set","slot":0,"png_base64":b64(&png(2, 2, &[green; 4]))}));
+    check(&mut session, green);
+    fail(&mut session, json!({"op":"texture.set","slot":0,"png_base64":"AAAA"}));
+    check(&mut session, green);
+    ok(&mut session, json!({"op":"undo"}));
+    check(&mut session, red);
+    ok(&mut session, json!({"op":"redo"}));
+    check(&mut session, green);
+    ok(&mut session, json!({"op":"open","path":second}));
+    check(&mut session, blue);
 }
 
 #[test]

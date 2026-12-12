@@ -26,12 +26,26 @@ replaced each D module and the gaps that remain.
 
 Current work includes INP/INX editing, scene previews, parameter and deformer
 operations, and bounded inspection and editing of CMO3/CAN3 source files.
+Use an INX project to build, rig, pose, animate and save an editable model
+in Soul2D. You do not need to install Cubism Editor or its SDK.
+[Model compatibility](doc/acceptance-scope.md) concerns how the model looks
+and moves. Cubism project file interchange is outside that goal.
+The [standalone modeling tutorial](user-doc/tutorial/en/03-standalone-model.md)
+starts with a layered PSD, individual PNGs or an existing Live2D runtime
+model (`.model3.json`, `.moc3` and textures). For a single flat image,
+[review the proposed Parts](user-doc/tutorial/en/05-illustration.md) before
+rigging. Save the INX and reopen it to keep editing.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 
-In the CAN3 Outline, expand an Image or Guide track and a readable scalar channel
-to add or delete keys, or edit an anchor value, either handle, or the stored segment
-type. Apply or discard each edit before saving. Missing or fixed channels are not created.
+In an INX clip, open **Timeline > Media tracks** to animate images and guides or
+set WAV volume keys alongside the model's parameter and vertex animation.
+Preview the motion in Soul2D and hear the mix in an exported video.
+
+In **CAN3 source / edit anchors**, place an Image, Guide or Sound track using a linked resource.
+You can add missing Image channels in supported layouts and edit scalar keys,
+handles, interpolation and position keys. Only linked projects created by Soul2D
+support volume keys. Imported CAN3 Sound tracks keep their fixed volume.
 
 The following work remains incomplete:
 
@@ -40,8 +54,8 @@ The following work remains incomplete:
   only smoke-started under Rosetta; the DMG was built and mounted). The Flatpak manifest and the WiX project
   are built only by `.github/workflows/packaging.yml`; neither package was installed on a user's machine, and
   nothing is signed. See [BUILD.md](BUILD.md).
-- Live click-through verification of the Rust editor beyond one create/undo/save/reopen flow on macOS.
-- Full Live2D Cubism authoring, rendering, animation, Physics, and Pose parity.
+- Broader editor interaction testing. Checks include a create/undo/save/reopen flow on macOS
+  and image and sound key edits under a virtual Linux display.
 - Live2D runtime data export beyond the display information and the physics settings: `live2d.cdi3.export` writes
   `.cdi3.json` and `live2d.physics3.export` writes `.physics3.json`, while `.model3.json`, `.pose3.json`, `.exp3.json`
   and `.moc3` are not written.
@@ -57,7 +71,12 @@ Use copies of your models for experiments.
 
 - [Tutorials](user-doc/tutorial/en/01-model-structuring.md): structure a model and
   [define its parameters](user-doc/tutorial/en/02-parameter-definition.md).
+- [Animate images, guides and sound](user-doc/tutorial/en/03-animation-media.md) in an INX clip.
+- [Draw, trace, animate and clip brush strokes](user-doc/tutorial/en/04-brush-strokes.md) in an INX model.
+- [Split an illustration, review part roles and add face and hair controls offline](user-doc/tutorial/en/05-illustration.md).
 - [Command Browser](user-doc/command-browser.md): run actions and tools inside the editor.
+- [CMO3 and CAN3 capacity](doc/authoring-capacity.md) lists tested editing workflows and file limits.
+  If a render exceeds the 640 MiB working-memory limit, try smaller output dimensions.
 - [Build from source](BUILD.md) and [translate the editor](TRANSLATING.md).
 - [Developer documentation index](doc/README.md): [architecture](doc/ARCHITECTURE.md),
   [MCP API](doc/mcp_api.md), and [format conversion map](doc/format-conversion-map.md).
@@ -96,13 +115,13 @@ A graphical desktop and OpenGL are required for the GUI.
 
 CI runs on pull requests targeting `main`, pushes to `main`, and manual dispatches.
 
-- [Rust development build](.github/workflows/rust-core.yml) compiles the core, CLI, GUI, and test targets on
-  Linux and launches the editor on headless X11 and Wayland.
+- [Rust CI](.github/workflows/rust-core.yml) builds and tests the core, CLI and GUI on Linux, Windows
+  and macOS. Linux also runs the editor on headless X11 and Wayland and checks media exports with FFmpeg.
 - [Packaging](.github/workflows/packaging.yml) builds the Flatpak bundle and the Windows MSI and smoke-tests
   them, when the files they are assembled from change.
 
-CI does not execute the test suite, sign anything, or publish releases.
-A passing build does not establish runtime behavior or format compatibility.
+CI leaves signing and publication to the release process. Check the fixtures and limits in the
+[acceptance notes](doc/acceptance-scope.md) when assessing support for your files.
 
 ## Contribute and report issues
 

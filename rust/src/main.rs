@@ -3,10 +3,12 @@ use std::io::{self, BufRead, Write};
 use soul2d_core::{mcp_http, Session};
 use std::net::TcpListener;
 
-const USAGE: &str = "usage: soul2d-core [--mcp]
-       soul2d-core --mcp-port <port> [--mcp-host <host>] [--no-auth] [--project <path> | <path>]
+const USAGE: &str = "usage: soul2d-core [--illustration-provider local-v1] [--mcp]
+       soul2d-core [--illustration-provider local-v1] --mcp-port <port> [--mcp-host <host>] [--no-auth] [--project <path> | <path>]
        soul2d-core --export-command-manifest <path> [--check]
 
+  --illustration-provider local-v1
+                      allow the built-in offline illustration provider for this process only
   --mcp-port <port>   serve MCP over HTTP (POST /mcp) on this port; 0 picks a free port
   --mcp-host <host>   bind address, default 127.0.0.1; a non-loopback host requires SOUL2D_MCP_BEARER
   --no-auth           serve a loopback host without a bearer token
@@ -21,14 +23,19 @@ mcp-<port>.token in the config directory, where njc finds it.
 fn main() {
     soul2d_core::crashdump::install("soul2d-crashdump");
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
+    let (local, args) = match args.as_slice() {
+        [flag, provider, rest @ ..] if flag == "--illustration-provider" && provider == "local-v1" => (true, rest),
+        [flag, ..] if flag == "--illustration-provider" => fail("expected provider local-v1", 2),
+        rest => (false, rest),
+    };
+    match args {
         [flag, path] if flag == "--export-command-manifest" => run_manifest(path, false),
         [flag, path, check] if flag == "--export-command-manifest" && check == "--check" => run_manifest(path, true),
         [check, flag, path] if check == "--check" && flag == "--export-command-manifest" => run_manifest(path, true),
-        [] => run_jsonl(),
-        [flag] if flag == "--mcp" => run_mcp(),
+        [] => run_jsonl(local),
+        [flag] if flag == "--mcp" => run_mcp(local),
         [flag] if flag == "--help" || flag == "-h" => print!("{USAGE}"),
-        _ => run_http(&args),
+        _ => run_http(args, local),
     }
 }
 
@@ -50,8 +57,9 @@ fn fail(message: &str, code: i32) -> ! {
 
 /// A session that reads the user automesh presets where the editor keeps its settings. The directory is
 /// created by the first preset that is saved, not here.
-fn new_session() -> Session {
+fn new_session(local: bool) -> Session {
     let mut session = Session::new();
+    session.set_local_illustration_provider(local);
     if let Ok(dir) = soul2d_core::settings::config_dir() {
         session.set_config_dir(dir);
     }
@@ -59,7 +67,7 @@ fn new_session() -> Session {
 }
 
 /// Headless MCP host: serve one shared session over HTTP until the process is killed.
-fn run_http(args: &[String]) {
+fn run_http(args: &[String], local: bool) {
     let mut host = "127.0.0.1".to_string();
     let mut port = None;
     let mut project: Option<String> = None;
@@ -85,7 +93,7 @@ fn run_http(args: &[String]) {
     if bearer.is_none() && !mcp_http::is_loopback_host(&host) {
         fail("refusing to serve a non-loopback address without SOUL2D_MCP_BEARER", 2);
     }
-    let mut session = new_session();
+    let mut session = new_session(local);
     if let Some(path) = project.as_deref().map(str::trim).filter(|path| !path.is_empty()) {
         let opened = session.handle_request(&json!({ "op": "open", "path": path }));
         if opened["succeeded"] != true {
@@ -115,10 +123,10 @@ fn run_http(args: &[String]) {
     mcp_http::serve(&listener, &mut session, bearer.as_deref());
 }
 
-fn run_jsonl() {
+fn run_jsonl(local: bool) {
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let mut session = new_session();
+    let mut session = new_session(local);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -142,10 +150,10 @@ fn run_jsonl() {
     }
 }
 
-fn run_mcp() {
+fn run_mcp(local: bool) {
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let mut session = new_session();
+    let mut session = new_session(local);
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {

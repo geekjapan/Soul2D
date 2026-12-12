@@ -2,11 +2,12 @@
 //! returns, rendered as editable rows. Every commit is one `live2d.physics3.edit` request guarded by
 //! `expectedRevision`, so a document changed elsewhere is refused instead of overwritten. A DragValue keeps a
 //! draft in `drag` until it is let go, as the timeline's value fields do, so a drag stays one undo step.
-//! The first group can be created only in an existing editable empty settings list.
+//! The first group can also initialize an absent or empty inline settings slot.
 //! Each group also has a Presets section for the per-user presets of its inputs or pendulum vertices: Save and
 //! Delete write the settings directory (not the document, so no `expectedRevision` and no undo step); Apply is a
 //! guarded `live2d.physics3.edit` with `preset`.
 
+use crate::editor_ui::tr;
 use eframe::egui;
 use serde_json::{json, Value};
 use soul2d_core::editor_controller::EditorController;
@@ -154,9 +155,9 @@ impl PhysicsGroups {
             }
             return false;
         };
-        if view["present"].as_bool() != Some(true) {
-            ui.label("No physics settings in this CMO3");
-            return false;
+        let absent = view["present"] == false;
+        if absent {
+            ui.label(tr("No physics settings in this CMO3"));
         }
         let parameters: Vec<(String, String)> = controller.snapshot()["model"]["parameters"]
             .as_array()
@@ -170,22 +171,28 @@ impl PhysicsGroups {
             })
             .collect();
         let mut pending = None;
-        if ui.button("Make physics settings independent")
+        if !absent && ui.button(tr("Make physics settings independent"))
             .on_hover_text("Copy the complete physics settings. Preserve original shared definitions. One undo step; already independent settings stay unchanged.")
             .clicked()
         {
             pending = Some(json!({"op":"live2d.physics3.edit", "detach":true}));
         }
-        self.set_row(ui, &view, &mut pending);
-        if view["groups"].as_array().is_some_and(Vec::is_empty)
-            && ui.add_enabled(view["editable"] == true, egui::Button::new("Create first group")).clicked()
+        if !absent {
+            self.set_row(ui, &view, &mut pending);
+        }
+        if (absent || view["groups"].as_array().is_some_and(Vec::is_empty))
+            && ui.add_enabled(absent || view["editable"] == true, egui::Button::new(tr("Create first group"))).clicked()
             && pending.is_none()
         {
-            pending = Some(json!({"op":"live2d.physics3.edit", "insert":0, "value":{
+            let mut first = json!({"op":"live2d.physics3.edit", "insert":0, "value":{
                 "name":"Physics", "normalization":{
                     "position":{"min":-10.0,"default":0.0,"max":10.0},
                     "angle":{"min":-30.0,"default":0.0,"max":30.0}},
-                "inputs":[], "outputs":[], "vertices":[]}}));
+                "inputs":[], "outputs":[], "vertices":[]}});
+            if absent {
+                first["initialize"] = json!(true);
+            }
+            pending = Some(first);
         }
         for (g, group) in view["groups"].as_array().into_iter().flatten().enumerate() {
             self.group_ui(ui, g, group, &view, &parameters, &mut pending);
@@ -521,9 +528,27 @@ impl PhysicsGroups {
                 .response
                 .labelled_by(label.id);
         } else {
-            ui.label("type Angle");
+            let kind = item["type"].as_str().unwrap_or("unknown");
+            ui.label(format!("type {kind}"));
+            if matches!(kind, "X" | "Y") {
+                ui.label(tr("Physics3 export uses X scale as Angle. Y scale stays in the source."));
+                for (field, label) in [
+                    ("translationScaleX", tr("Translation scale X")),
+                    ("translationScaleY", tr("Translation scale Y")),
+                ] {
+                    let Some(stored) = item[field].as_f64() else { continue };
+                    let editable = item[format!("{field}Editable")] == true;
+                    let key = format!("{g}.outputs.{i}.{field}");
+                    drag_field(ui, &mut self.drag, pending, editable, key, &label, stored,
+                        -1e6..=1e6, false, |value| json!({"op":"live2d.physics3.edit",
+                            "group":g, "list":"outputs", "index":i, "field":field, "value":value}));
+                }
+            }
         }
         for (field, range) in [("weight", 0.0..=100.0), ("scale", -1e6..=1e6)] {
+            if list == "outputs" && field == "scale" && item["type"] != "Angle" {
+                continue;
+            }
             let stored = item[field].as_f64().unwrap_or(0.0);
             let key = format!("{g}.{list}.{i}.{field}");
             drag_field(ui, &mut self.drag, pending, enabled, key, field, stored, range, false,
@@ -813,6 +838,11 @@ mod tests {
         let output = rig.draw();
         assert!(texts(&output).iter().any(|text| text == "No physics settings in this CMO3"),
             "{:?}", texts(&output));
+        let before = rig.controller.snapshot()["model"].clone();
+        rig.click(Role::Button, "Create first group");
+        assert_eq!(rig.view()["groups"][0]["name"], "Physics");
+        rig.controller.core_request(&json!({"op":"undo"}));
+        assert_eq!(rig.controller.snapshot()["model"], before);
     }
 
     #[test]

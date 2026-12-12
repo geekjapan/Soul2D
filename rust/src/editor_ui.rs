@@ -1,3 +1,10 @@
+mod animated_inx;
+mod can3_linked;
+mod media_tracks;
+mod recognition;
+mod strokes;
+
+use can3_linked::Can3Media;
 use base64::Engine;
 use eframe::egui;
 use serde_json::{json, Value};
@@ -46,7 +53,7 @@ impl From<DraftView<'_>> for OwnedDraft {
 enum Can3ScalarAction {
     Select(Can3KeyTarget, Can3ScalarKind),
     New(Can3KeyDraft),
-    Delete(Value),
+    Command(Value),
 }
 
 #[derive(PartialEq)]
@@ -90,7 +97,7 @@ struct TrackDeleteConfirmation {
 #[derive(Clone, Copy)]
 enum TrackDeleteDetails {
     Model { curve_counts: [usize; 4] },
-    Image,
+    Linked { field: &'static str, kind: &'static str },
 }
 
 enum Can3DeleteConfirmation {
@@ -108,6 +115,7 @@ struct Can3CurveDraft {
     expected_revision: u64,
     resource_guid: String,
     model_path: String,
+    runtime_attachment: Option<u64>,
     kind: Can3CurveKind,
     target_id: String,
 }
@@ -121,6 +129,13 @@ struct Can3KeyDraft {
     frame: i32,
     value: f64,
     curve_type: &'static str,
+    point: Option<Can3PointDraft>,
+}
+
+struct Can3PointDraft {
+    y: f64,
+    corner: bool,
+    editing: bool,
 }
 
 impl Can3CurveDraft {
@@ -261,7 +276,7 @@ fn agent_briefing(controller: &EditorController) -> String {
 fn pending_action_kind(action: &PendingAction) -> &'static str {
     match action {
         PendingAction::Request(request) => match request["op"].as_str() {
-            Some("new") => "new",
+            Some("new" | "live2d.animation.create") => "new",
             Some("open") => "open",
             Some(op) if op.starts_with("import") => "import",
             _ => "replace",
@@ -385,6 +400,7 @@ impl RemoteObjectDiscard {
 }
 
 enum PanelDiscardOutcome {
+    Browser(&'static str),
     Forms(crate::editor_live2d_forms::FormsDiscardOutcome),
     Motion3(crate::editor_motion3::Motion3DiscardOutcome),
     FlipCancelled,
@@ -423,6 +439,7 @@ impl PanelDiscardOutcome {
         let state = match self {
             Self::Forms(outcome) => return outcome.value(),
             Self::Motion3(outcome) => return outcome.value(),
+            Self::Browser(state) => state,
             Self::FlipCancelled => "cancelled",
             Self::FlipApplied => "applied", Self::FlipOpened => "opened", Self::FlipSnapshotReady => "snapshot_ready",
             Self::FlipSaved => "saved", Self::FlipSaveRefused => "save_refused", Self::FlipSaveUnknown => "save_unknown",
@@ -941,6 +958,16 @@ fn browser_document(controller: &EditorController) -> crate::editor_agent::Objec
     }
 }
 
+fn browser_keys(snapshot: &Value, name: &str, seek: f64) -> [Option<crate::editor_windows::BrowserTimeline>; 2] {
+    [KEY_ALL, UNKEY_ALL].map(|op| {
+        let (playhead, from_preview) = timeline_playhead(snapshot, name, seek);
+        let view = timeline_view(snapshot, name)?;
+        let request = timeline_all_keys_request(&view, name, playhead, op)?;
+        Some(crate::editor_windows::BrowserTimeline { name:name.to_owned(), fallback:(!from_preview).then_some(seek),
+            playhead, from_preview, request })
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BrowserActionResult { Succeeded, PromptOpened, TargetFailed, TargetResultUnknown }
 
@@ -974,7 +1001,7 @@ struct EditorView<'a> {
     #[cfg(test)]
     browser_transitions_for_test: &'a mut Vec<crate::editor_agent::ObjectDiscardDocument>,
     object_discard: &'a mut RemoteObjectDiscard,
-    panel_discards: &'a mut [RemotePanelDiscard; 6],
+    panel_discards: &'a mut [RemotePanelDiscard; 7],
     remote_quit: &'a mut RemoteQuit,
     agent_cancel: &'a mut RemoteAgentCancel,
     agent_cancel_target: Option<crate::editor_agent::CancelTarget>,
@@ -994,6 +1021,7 @@ struct EditorView<'a> {
     timeline_weight_draft: &'a mut Option<(String, f64)>,
     form_time_draft: &'a mut Option<f64>,
     sequence_panel: &'a mut crate::editor_sequence::SequencePanel,
+    media_tracks: &'a mut media_tracks::Panel,
     marker_at: &'a mut Option<(String, i64)>,
     marker_text: &'a mut String,
     marker_to: &'a mut i64,
@@ -1029,18 +1057,25 @@ struct EditorView<'a> {
     can3_track_draft: &'a mut Option<Can3TrackDraft>,
     can3_curve_draft: &'a mut Option<Can3CurveDraft>,
     can3_key_draft: &'a mut Option<Can3KeyDraft>,
+    can3_media: &'a mut Can3Media,
     can3_curve_track_guid: &'a mut String,
     can3_part_choices: &'a mut Can3PartChoices,
     native_resource_guid: &'a mut String,
     native_asset_path: &'a mut String,
+    animated_inx: &'a mut animated_inx::Panel,
     expression_name: &'a mut String,
     motion3: &'a mut crate::editor_motion3::Motion3Panel,
     part_split_review: &'a mut crate::editor_part_split::PartSplitReview,
+    strokes: &'a mut strokes::Panel,
+    recognition: &'a mut recognition::Panel,
     forms: &'a mut crate::editor_live2d_forms::FormEditor,
     objects: &'a mut crate::editor_live2d_objects::ObjectEditor,
     physics_groups: &'a mut crate::editor_physics_groups::PhysicsGroups,
     lightweight: &'a mut LightweightPlayback,
     snap_to_framerate: &'a mut bool,
+    looping: &'a mut bool,
+    last_tick: &'a mut Option<Instant>,
+    frame_carry: &'a mut f64,
     timeline_zoom: &'a mut f32,
     /// The Timeline panel's selected keyframe, read by the state resource.
     timeline_selection: &'a mut Option<TimelineSelection>,
@@ -1080,6 +1115,7 @@ macro_rules! editor_view {
             timeline_weight_draft: &mut $app.timeline_weight_draft,
             form_time_draft: &mut $app.form_time_draft,
             sequence_panel: &mut $app.sequence_panel,
+            media_tracks: &mut $app.media_tracks,
             marker_at: &mut $app.timeline_marker_at,
             marker_text: &mut $app.timeline_marker_text,
             marker_to: &mut $app.timeline_marker_to,
@@ -1109,18 +1145,25 @@ macro_rules! editor_view {
             can3_track_draft: &mut $app.can3_track_draft,
             can3_curve_draft: &mut $app.can3_curve_draft,
             can3_key_draft: &mut $app.can3_key_draft,
+            can3_media: &mut $app.can3_media,
             can3_curve_track_guid: &mut $app.can3_curve_track_guid,
             can3_part_choices: &mut $app.can3_part_choices,
             native_resource_guid: &mut $app.native_resource_guid,
             native_asset_path: &mut $app.native_asset_path,
+            animated_inx: &mut $app.animated_inx,
             expression_name: &mut $app.expression_name,
             motion3: &mut $app.motion3,
             part_split_review: &mut $app.part_split_review,
+            strokes: &mut $app.strokes,
+            recognition: &mut $app.recognition,
             forms: &mut $app.forms,
             objects: &mut $app.objects,
             physics_groups: &mut $app.physics_groups,
             lightweight: &mut $app.lightweight,
             snap_to_framerate: &mut $app.snap_to_framerate,
+            looping: &mut $app.looping,
+            last_tick: &mut $app.last_tick,
+            frame_carry: &mut $app.frame_carry,
             timeline_zoom: &mut $app.timeline_zoom,
             timeline_selection: &mut $app.timeline_selection,
             form_read: &mut $app.form_read,
@@ -1172,6 +1215,14 @@ impl EditorView<'_> {
     /// One MCP message: the controller answers it and asks this view for the `editor.*` requests.
     fn mcp(&mut self, controller: &mut EditorController, message: &Value, mut origin: McpOrigin<'_>) -> RpcReply {
         let before_path = controller.project_path().map(Path::to_owned);
+        let before_model = controller.snapshot()["nativePlayback"]["modelPath"].clone();
+        // The preview can decode several large textures. Observing it through snapshots or resources
+        // must not trigger another render. Actual commands, including ACP edits, share this invalidation.
+        if message["method"] == "tools/call"
+            && message["params"]["name"].as_str().and_then(soul2d_core::manifest::effect_of) != Some("-")
+        {
+            *self.preview_dirty = true;
+        }
         let mut browser_scope = BrowserDispatchScope::default();
         let reply_capable = matches!(origin, McpOrigin::Client);
         let control_reply_capable = matches!(origin, McpOrigin::Client | McpOrigin::Agent(_));
@@ -1189,6 +1240,15 @@ impl EditorView<'_> {
             let expected = ||args["expectedInputIdentity"].as_str().filter(|text|!text.is_empty())
                 .ok_or("expectedInputIdentity must be a nonempty string");
             let input = match message["params"]["name"].as_str() {
+                Some(tool) if soul2d_core::editor_controller::browser::effect(tool).is_some() => {
+                    let request = soul2d_core::editor_controller::browser::Request::parse(tool, args)?;
+                    if controller.snapshot()["revision"].as_u64() != Some(request.revision) {
+                        return Err("Browser operation refused: stale_document".into());
+                    }
+                    let keys = browser_keys(controller.snapshot(), self.animation_name, *self.seek_frame);
+                    PanelDiscardInput::Browser(self.windows.capture_browser_target(request, controller, &keys)
+                        .map_err(|reason|format!("Browser operation refused: {}", reason.state()))?)
+                }
                 Some("editor_live2d_forms_discard") => PanelDiscardInput::Forms(self.forms.capture_discard_target(
                     FormsInputAction::parse(args["action"].as_str().ok_or("action must be a string")?)
                         .ok_or("Unknown Forms input action")?, expected()?, controller.snapshot())
@@ -1346,7 +1406,9 @@ impl EditorView<'_> {
         let read_only = matches!(message["method"].as_str(), Some("tools/list" | "resources/list" | "resources/templates/list" | "resources/read" | "ping" | "initialize"))
             || (message["method"] == "tools/call" && message["params"]["name"].as_str()
                 .is_some_and(|name| soul2d_core::manifest::effect_of(name) == Some("-")));
-        let is_panel_discard = matches!(message["params"]["name"].as_str(),
+        let browser_operation = message["params"]["name"].as_str()
+            .is_some_and(|name| soul2d_core::editor_controller::browser::effect(name).is_some());
+        let is_panel_discard = browser_operation || matches!(message["params"]["name"].as_str(),
             Some("editor_live2d_forms_discard" | "editor_motion3_discard" | "editor_flip_pairing_cancel"
                 | "editor_flip_pairing_open" | "editor_flip_pairing_read" | "editor_flip_pairing_edit" | "editor_flip_pairing_save"));
         if !is_quit && !read_only && !is_panel_discard { self.remote_quit.cancel("new_operation"); }
@@ -1398,7 +1460,10 @@ impl EditorView<'_> {
         let response = controller.mcp_request_with_prepared(message, matches!(&origin, McpOrigin::Agent(_)), &mut |call, prepared| {
             attachment_request |= matches!(call["op"].as_str(), Some("live2d.model.attach" | "live2d.animation.attach"));
             if let McpOrigin::Agent(approval) = &mut origin {
-                if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
+                if call["op"] == "editor.command.browser.set" && call["open"] == false {
+                    return Err("Use editor_command_browser_edit with action close and the current Browser identity.".into());
+                }
+                if browser_operation || matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
                     | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) {
                     let target = panel_discard_target.clone()?;
                     approval.reserve_input_discard(&target, panel_discard_continuing)?;
@@ -1448,6 +1513,9 @@ impl EditorView<'_> {
                 if call["op"] == "split.apply" {
                     return Err("Split application needs human review. Use Apply reviewed split in Part split review.".to_owned());
                 }
+                if call["op"] == "deformer.accept_recognition" {
+                    return Err("Recognition needs human review. Use Apply reviewed roles in Part recognition.".into());
+                }
                 if call["op"] == "editor.settings.set" {
                     crate::editor_windows::validate_setting(&settings_locales,
                         call["key"].as_str().unwrap_or_default(), &call["value"])?;
@@ -1474,8 +1542,8 @@ impl EditorView<'_> {
                         if let Some(refusal) = &replacement_refusal { return Err(refusal.clone()) }
                     }
                     Ok(match call["op"].as_str() {
-                        Some("new") => ApprovalTarget::NewDocument,
-                        Some("open" | "import.psd" | "import.kra" | "import.inp" | "import.folder") => {
+                        Some("new" | "live2d.animation.create") => ApprovalTarget::NewDocument,
+                        Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
                             if call["op"] == "import.folder" {
@@ -1527,6 +1595,35 @@ impl EditorView<'_> {
                         }
                         Some("save") => ApprovalTarget::Output(soul2d_core::normalize_target_path(
                             Path::new(call["path"].as_str().ok_or("File writes need an output path")?))?),
+                        Some("live2d.convert.inx") => {
+                            let raw = call["path"].as_str().ok_or("INX export needs an output path")?;
+                            let output = soul2d_core::normalized_export_target(raw, Path::new(raw),
+                                approval_document.as_ref().and_then(|doc| doc.path.as_deref()), "live2d.convert.inx")?;
+                            let snapshot = approval_snapshot.as_ref().ok_or("Missing document snapshot")?;
+                            let (animation, attachment) = match snapshot["documentFormat"].as_str() {
+                                Some("live2d.can3") => {
+                                    if call.get("animation").is_some() {
+                                        return Err("The active CAN3 already supplies the animation".into());
+                                    }
+                                    let link = &snapshot["nativePlayback"];
+                                    let path = link["modelPath"].as_str().ok_or("Attach a model to this CAN3 first")?;
+                                    let guid = link["resourceGuid"].as_str().ok_or("Missing resource GUID")?;
+                                    let id = link["attachmentId"].as_u64().ok_or("Missing attachment ID")?;
+                                    (None, Some((path.to_owned(), guid.to_owned(), id)))
+                                }
+                                Some("live2d.cmo3") => {
+                                    let animation = if let Some(file) = call.get("animation") {
+                                        let input = std::fs::canonicalize(file.as_str().ok_or("Expected a CAN3 path")?)
+                                            .map_err(|error| format!("Could not resolve CAN3 input: {error}"))?;
+                                        if !input.is_file() { return Err("The CAN3 must be a regular file".into()); }
+                                        Some(input)
+                                    } else { None };
+                                    (animation, None)
+                                }
+                                _ => return Err("Open a CMO3 or CAN3 to export a Live2D model".into()),
+                            };
+                            ApprovalTarget::AnimatedInx { output, animation, attachment }
+                        }
                         Some(op @ ("render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
                             "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" |
                             "live2d.cdi3.export" |
@@ -1597,7 +1694,7 @@ impl EditorView<'_> {
                 send_receipt = Some((sender, admitted.clone()));
                 return Ok(admitted);
             }
-            if matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
+            if browser_operation || matches!(call["op"].as_str(), Some("editor.live2d.forms.discard" | "editor.motion3.discard" | "editor.flip_pairing.cancel"
                 | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) {
                 let target = panel_discard_target.clone()?;
                 let lane = target.input.lane();
@@ -1610,6 +1707,23 @@ impl EditorView<'_> {
                 let action = target.input.action();
                 let key = target.input.result_key();
                 let lane_name = target.input.lane_name();
+                if let crate::editor_agent::PanelDiscardInput::Browser(input) = &target.input {
+                    if let soul2d_core::editor_controller::browser::Operation::Read {section, offset, ..} = &input.operation {
+                        if browser_document(controller) != target.document || *self.closing
+                            || self.ctx.input(|input|input.viewport().close_requested()) {
+                            return Err("Browser read refused: stale_document".into());
+                        }
+                        let page = self.windows.browser_page(input,target.document.revision);
+                        let outcome = PanelDiscardOutcome::Browser(if page.is_ok() {"snapshot_ready"} else {"refused"});
+                        self.panel_discards[lane] = RemotePanelDiscard::Finished {attempt,action,outcome};
+                        let page = page?;
+                        return Ok(json!({"commandBrowserContent":{
+                            "asOf":{"revision":target.document.revision,"viewIdentity":input.identity},
+                            "section":section,"encoding":"base64-json-utf8","offset":offset,"nextOffset":page.next_offset,
+                            "done":page.done,"base64":base64::engine::general_purpose::STANDARD.encode(page.bytes)},
+                            "commandBrowserOperation":self.panel_discards[lane].state()}));
+                    }
+                }
                 if let crate::editor_agent::PanelDiscardInput::FlipOperation(input) = &target.input {
                     if let soul2d_core::editor_controller::FlipOperation::Read {offset, max_bytes} = input.operation {
                         if *self.closing || self.ctx.input(|input|input.viewport().close_requested()) {
@@ -1823,6 +1937,10 @@ impl EditorView<'_> {
         }
         if attachment_request && response.as_ref().is_none_or(|reply| reply["result"]["isError"] == false) {
             *self.can3_part_choices = Can3PartChoices::default();
+            *self.animated_inx = animated_inx::Panel::default();
+        }
+        if controller.snapshot()["nativePlayback"]["modelPath"] != before_model {
+            *self.preview_bounds = None;
         }
         if controller.take_document_replaced() {
             // What the menu entries do after a replacement: nothing may still describe the old document (the
@@ -2001,8 +2119,9 @@ impl EditorView<'_> {
     fn other_retained_document_edits(&self, snapshot: &Value) -> bool {
         self.animation_draft.has_draft() || self.timeline_value_draft.is_some()
             || self.timeline_tension_draft.is_some() || self.timeline_weight_draft.is_some() || self.form_time_draft.is_some()
-            || self.sequence_panel.has_draft() || self.parameters.has_draft()
-            || self.objects.has_draft() || self.physics_groups.has_draft()
+            || self.sequence_panel.has_draft() || self.media_tracks.has_draft() || self.parameters.has_draft()
+            || self.objects.has_draft() || self.physics_groups.has_draft() || self.strokes.has_draft()
+            || self.recognition.has_draft()
             || self.tools.merge.planned.is_some() || !self.tools.merge.rows.is_empty()
             || self.viewport.editing() || self.parameters.values.editing_trs()
             || self.marker_at.as_ref().is_some_and(|(name, frame)| {
@@ -2031,6 +2150,58 @@ impl EditorView<'_> {
             || self.psd_depth_open || snapshot["deformPending"] == true {
             Some(DRAFT_BLOCKS_MESSAGE.to_owned())
         } else { None }
+    }
+
+    fn playback_control(&mut self, controller: &mut EditorController, call: &Value) -> Result<(), String> {
+        if controller.snapshot()["revision"] != call["expectedRevision"] {
+            return Err("playback refused: document revision changed".into());
+        }
+        if call["action"] == "pause" {
+            controller.pause();
+            *self.last_tick = None;
+            return Ok(());
+        }
+        self.refuse_under_a_dialog()?;
+        if call["action"] == "play" {
+            if controller.playing() {
+                return Err("pause the current preview before starting another".into());
+            }
+            self.refuse_over_unapplied_edits()?;
+            if controller.panel_drafts || controller.draft_dirty() || self.motion3.has_draft()
+                || self.retained_document_edits(controller.snapshot())
+            {
+                return Err(DRAFT_BLOCKS_MESSAGE.into());
+            }
+            let response = if let Some(name) = call["animation"].as_str() {
+                controller.play_inx(name, *self.snap_to_framerate)
+            } else if let Some(guid) = call["sceneGuid"].as_str() {
+                controller.play_native(guid)
+            } else {
+                controller.play_motion3(call["motion3"].as_str().ok_or("missing playback target")?)
+            };
+            if response["succeeded"] != true {
+                return Err(response["message"].as_str().unwrap_or("preview failed").to_owned());
+            }
+            if let Some(name) = call["animation"].as_str() {
+                if *self.animation_name != name {
+                    *self.animation_name = name.to_owned();
+                    self.parameters.bookmark = None;
+                }
+                *self.seek_frame = controller.snapshot()["animation"]["frame"].as_f64().unwrap_or(0.0);
+            } else if let Some(guid) = call["sceneGuid"].as_str() {
+                *self.native_scene_guid = guid.to_owned();
+                *self.seek_frame = controller.snapshot()["nativePlayback"]["active"]["frame"].as_f64().unwrap_or(0.0);
+            } else if let Some(name) = call["motion3"].as_str() {
+                self.motion3.follow_playback(name, controller.snapshot());
+            }
+            *self.frame_carry = 0.0;
+            *self.last_tick = Some(Instant::now());
+            *self.preview_dirty = true;
+        }
+        if let Some(enabled) = call["loop"].as_bool() {
+            *self.looping = enabled;
+        }
+        Ok(())
     }
 
     /// Runs one `editor.*` request (arguments already checked for shape by `mcp.rs`) and answers with the
@@ -2223,6 +2394,7 @@ impl EditorView<'_> {
                 self.lightweight.on = call["lightweight"].as_bool().unwrap_or(self.lightweight.on);
                 *self.snap_to_framerate = call["snapToFramerate"].as_bool().unwrap_or(*self.snap_to_framerate);
             }
+            "editor.playback.control" => self.playback_control(controller, call)?,
             "editor.timeline.zoom.set" => {
                 timeline_zoom_set(self.timeline_zoom, call["zoom"].as_f64().unwrap() as f32);
             }
@@ -2399,6 +2571,7 @@ impl EditorView<'_> {
         *self.controller_places = (Value::Null, Value::Null);
         *self.form_places = (Value::Null, Vec::new());
         *self.sequence_panel = Default::default();
+        *self.media_tracks = Default::default();
         *self.marker_at = None;
         self.marker_text.clear();
         *self.marker_to = 0;
@@ -2411,12 +2584,16 @@ impl EditorView<'_> {
         *self.can3_track_draft = None;
         *self.can3_curve_draft = None;
         *self.can3_key_draft = None;
+        *self.can3_media = Can3Media::default();
         self.can3_curve_track_guid.clear();
         *self.can3_part_choices = Can3PartChoices::default();
         self.native_resource_guid.clear();
         self.native_asset_path.clear();
+        *self.animated_inx = animated_inx::Panel::default();
         self.motion3.reset();
         self.part_split_review.reset();
+        *self.strokes = strokes::Panel::default();
+        *self.recognition = recognition::Panel::default();
         self.forms.reset();
         self.objects.reset();
         self.physics_groups.reset();
@@ -2707,6 +2884,9 @@ impl EditorView<'_> {
         state["flipPairingCancel"] = self.panel_discards[4].state();
         state["flipPairingView"] = json!({"identity":self.windows.flip_view_identity()});
         state["flipPairingOperation"] = self.panel_discards[5].state();
+        state["commandBrowserView"] = self.windows.browser_view_state();
+        state["commandBrowserOperation"] = self.panel_discards[6].state();
+        state["transport"] = controller.playback_state(*self.looping);
         state
     }
 }
@@ -2742,7 +2922,7 @@ pub struct EditorApp {
     agent_start: RemoteAgentLaunch,
     agent_new_session: RemoteAgentLaunch,
     object_discard: RemoteObjectDiscard,
-    panel_discards: [RemotePanelDiscard; 6],
+    panel_discards: [RemotePanelDiscard; 7],
     agent_draft: RemoteAgentDraft,
     agent_send: RemoteAgentSend,
     #[cfg(test)]
@@ -2768,6 +2948,8 @@ pub struct EditorApp {
     mcp_error: Option<String>,
     motion3: crate::editor_motion3::Motion3Panel,
     part_split_review: crate::editor_part_split::PartSplitReview,
+    strokes: strokes::Panel,
+    recognition: recognition::Panel,
     forms: crate::editor_live2d_forms::FormEditor,
     objects: crate::editor_live2d_objects::ObjectEditor,
     physics_groups: crate::editor_physics_groups::PhysicsGroups,
@@ -2799,6 +2981,7 @@ pub struct EditorApp {
     last_tick: Option<Instant>,
     preview_bounds: Option<(u64, Value)>,
     native_asset_path: String,
+    animated_inx: animated_inx::Panel,
     pose_path: String,
     native_resource_guid: String,
     native_scene_guid: String,
@@ -2807,6 +2990,7 @@ pub struct EditorApp {
     can3_track_draft: Option<Can3TrackDraft>,
     can3_curve_draft: Option<Can3CurveDraft>,
     can3_key_draft: Option<Can3KeyDraft>,
+    can3_media: Can3Media,
     can3_curve_track_guid: String,
     can3_part_choices: Can3PartChoices,
     expression_path: String,
@@ -2845,6 +3029,7 @@ pub struct EditorApp {
     /// The form frame typed for the playhead's frame in the Form edits menu, written when the field is let go.
     form_time_draft: Option<f64>,
     sequence_panel: crate::editor_sequence::SequencePanel,
+    media_tracks: media_tracks::Panel,
     motion_sync_panel: crate::editor_motion_sync::MotionSyncPanel,
     /// The drawn vertices of the node whose form is edited, and the revision, parameter values, clip, frame and node
     /// they were read for.
@@ -2909,6 +3094,8 @@ impl EditorApp {
             mcp_error: None,
             motion3: crate::editor_motion3::Motion3Panel::new(),
             part_split_review: crate::editor_part_split::PartSplitReview::default(),
+            strokes: strokes::Panel::default(),
+            recognition: recognition::Panel::default(),
             forms: crate::editor_live2d_forms::FormEditor::new(),
             objects: crate::editor_live2d_objects::ObjectEditor::new(),
             physics_groups: crate::editor_physics_groups::PhysicsGroups::default(),
@@ -2934,6 +3121,7 @@ impl EditorApp {
             last_tick: None,
             preview_bounds: None,
             native_asset_path: String::new(),
+            animated_inx: animated_inx::Panel::default(),
             pose_path: String::new(),
             native_resource_guid: String::new(),
             native_scene_guid: String::new(),
@@ -2942,6 +3130,7 @@ impl EditorApp {
             can3_track_draft: None,
             can3_curve_draft: None,
             can3_key_draft: None,
+            can3_media: Can3Media::default(),
             can3_curve_track_guid: String::new(),
             can3_part_choices: Can3PartChoices::default(),
             expression_path: String::new(),
@@ -2971,6 +3160,7 @@ impl EditorApp {
             form_read: Value::Null,
             form_time_draft: None,
             sequence_panel: crate::editor_sequence::SequencePanel::default(),
+            media_tracks: media_tracks::Panel::default(),
             motion_sync_panel: crate::editor_motion_sync::MotionSyncPanel::default(),
             form_places: (Value::Null, Vec::new()),
             parameters: ParameterPanelState::default(),
@@ -3009,6 +3199,9 @@ impl EditorApp {
     }
 
     fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
+        if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
+        if self.strokes.has_draft() {return Some("Apply or discard the stroke draft before saving.");}
+        if self.recognition.has_draft() {return Some("Apply or discard the proposed part roles before saving.");}
         if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
         if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
         if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
@@ -3036,7 +3229,7 @@ impl EditorApp {
         if replaces {
             self.controller.allow_replace_unsaved(self.discarding);
         }
-        if request["op"] == "save" {
+        if request["op"] == "save" || (request["op"] == "live2d.convert.inx" && request.get("path").is_some()) {
             if let Some(reason) = self.native_save_refusal(request["path"].as_str().unwrap_or_default()) {
                 self.notice = reason.into();
                 return BrowserActionResult::TargetFailed;
@@ -3051,10 +3244,27 @@ impl EditorApp {
             if matches!(request["op"].as_str(), Some("live2d.model.attach" | "live2d.animation.attach")) {
                 self.preview_bounds = None;
                 self.can3_part_choices = Can3PartChoices::default();
+                self.animated_inx = animated_inx::Panel::default();
+            }
+            if request["op"] == "live2d.convert.inx" {
+                self.animated_inx.report = response["result"].clone();
+                if request.get("path").is_some() {
+                    self.notice = tr("INX copy written").into();
+                }
             }
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
                 self.file_path = self.controller.project_path().map(|path| path.display().to_string()).unwrap_or_default();
+                if request["op"] == "import.model3" {
+                    let report = &response["result"]["imported"]["runtime"];
+                    self.notice = format!("{} {}  •  {} {}  •  {}",
+                        tr("Parameters"), report["parameters"], tr("Warnings"),
+                        report["warnings"].as_array().map_or(0, Vec::len),
+                        tr("Save the editable model as a new INX project."));
+                    if let Some(warning) = report["warnings"][0].as_str() {
+                        self.notice.push_str(&format!(" {warning}"));
+                    }
+                }
                 if request["untitled"] == true {
                     self.adopt_recovery(request["path"].as_str().unwrap_or_default());
                 }
@@ -3062,7 +3272,7 @@ impl EditorApp {
                 let document = browser_document(&self.controller);
                 editor_view!(self, &egui::Context::default(), execution.as_deref_mut()).observe_browser_document(&document);
             }
-        } else if replaces {
+        } else if replaces || request["op"] == "live2d.convert.inx" {
             self.notice = response["message"].as_str().unwrap_or("request failed").to_owned();
         }
         self.viewport.reconcile_views(self.controller.snapshot());
@@ -3155,17 +3365,12 @@ impl EditorApp {
             match message {
                 HostMessage::Rpc { request, reply } => {
                     let revision = self.controller.snapshot()["revision"].clone();
-                    let model_path = self.controller.snapshot()["nativePlayback"]["modelPath"].clone();
                     self.sync_panel_drafts();
                     let response = editor_view!(self, ctx).mcp(&mut self.controller, &request, McpOrigin::Client);
                     if self.controller.snapshot()["revision"] != revision {
                         self.notice.clear();
                     }
-                    if self.controller.snapshot()["nativePlayback"]["modelPath"] != model_path {
-                        self.preview_bounds = None;
-                    }
                     let _ = reply.try_send(response);
-                    self.preview_dirty = true;
                 }
                 HostMessage::StdinClosed => { disconnected = true; eof = true; }
                 HostMessage::Failed => {
@@ -3380,6 +3585,7 @@ impl EditorApp {
                 crate::editor_agent::PanelDiscardInput::Motion3(input) => self.motion3.check_discard_target(input, self.controller.snapshot()),
                 crate::editor_agent::PanelDiscardInput::Flip(input) => self.windows.check_flip_cancel_target(input),
                 crate::editor_agent::PanelDiscardInput::FlipOperation(input) => self.windows.check_flip_view(&input.view),
+                crate::editor_agent::PanelDiscardInput::Browser(input) => self.windows.check_browser_target(input),
             };
             let mut failure = if self.controller.snapshot()["revision"].as_u64() != Some(target.document.revision)
                 || self.controller.project_path() != target.document.path.as_deref() { Some(PanelDiscardOutcome::StaleDocument) }
@@ -3414,6 +3620,7 @@ impl EditorApp {
                     crate::editor_agent::PanelDiscardInput::Flip(input) => self.windows.cancel_flip_if_current(input)
                         .map(|()|PanelDiscardOutcome::FlipCancelled),
                     crate::editor_agent::PanelDiscardInput::FlipOperation(input) => Ok(self.execute_flip_operation(ctx, &target, input)),
+                    crate::editor_agent::PanelDiscardInput::Browser(input) => self.execute_remote_browser(ctx, &target, input),
                 };
                 self.sync_panel_drafts();
                 result.unwrap_or_else(PanelDiscardOutcome::Input)
@@ -3421,6 +3628,28 @@ impl EditorApp {
             self.agent.invalidate_panel_discard(&target, false);
             self.panel_discards[lane] = RemotePanelDiscard::Finished { attempt, action:target.input.action(), outcome };
         }
+    }
+
+    fn execute_remote_browser(&mut self, ctx:&egui::Context, target:&crate::editor_agent::PanelDiscardTarget,
+        input:&crate::editor_windows::BrowserTarget) -> Result<PanelDiscardOutcome,crate::editor_input_epoch::InputRefusal> {
+        if self.browser_pending.is_some() || self.close_sent || self.remote_quit.active()
+            || editor_view!(self,ctx).dialog_waits() || self.windows.other_quit_pending(&self.tools.store) {
+            return Ok(PanelDiscardOutcome::Browser("unavailable"));
+        }
+        if browser_document(&self.controller) != target.document || !self.agent.panel_discard_status(target,true) {
+            return Ok(PanelDiscardOutcome::ConsentInvalid);
+        }
+        let Some(request)=self.windows.browser_command(ctx,input,&target.document)? else {
+            return Ok(PanelDiscardOutcome::Browser("applied"));
+        };
+        let result = self.apply_browser_request(ctx,request,crate::editor_windows::CloseObservation::default());
+        Ok(PanelDiscardOutcome::Browser(match result {
+            Some(BrowserActionResult::Succeeded) => "applied",
+            Some(BrowserActionResult::PromptOpened) => "prompt_opened",
+            Some(BrowserActionResult::TargetFailed) => "target_failed",
+            Some(BrowserActionResult::TargetResultUnknown) => "result_unknown",
+            None => "stale_target",
+        }))
     }
 
     fn execute_flip_operation(&mut self, ctx: &egui::Context, target: &crate::editor_agent::PanelDiscardTarget,
@@ -3708,9 +3937,9 @@ impl EditorApp {
         let still = !self.controller.playing() && !self.viewport.physics;
         let snapshot = self.controller.snapshot();
         let previewed = snapshot["animation"]["name"].as_str().zip(snapshot["animation"]["frame"].as_f64());
-        let sequence_preview = previewed.filter(|(name, _)| {
+        let image_preview = previewed.filter(|(name, _)| {
             self.solo_rendered.is_none() && snapshot["model"]["animations"][*name]["images"]
-                .as_array().into_iter().flatten().any(|track| track["sequence"].is_object())
+                .as_array().is_some_and(|tracks| !tracks.is_empty())
         }).map(|(name, frame)| (name.to_owned(), frame));
         let onion = previewed.filter(|_| self.viewport.onion && still && self.solo_rendered.is_none()).map(|(name, frame)| {
             json!({"op":"animation.onion", "name":name, "frame":frame, "width":width, "height":height, "bounds":bounds})
@@ -3718,7 +3947,7 @@ impl EditorApp {
         let mut response = onion.map_or(Value::Null, |onion| self.controller.core_request(&onion));
         self.onion_drawn = response["succeeded"].as_bool() == Some(true);
         if !self.onion_drawn {
-            if let Some((name, at)) = sequence_preview {
+            if let Some((name, at)) = image_preview {
                 let frame = soul2d_core::export::CameraFrame { name: name.clone(), width, height, bounds };
                 let rendered = self.controller.with_session(|session| {
                     soul2d_core::export::render_clip_frame(session, &frame, &name, at, true)
@@ -4185,7 +4414,7 @@ impl EditorApp {
     fn inx_preview_controls(&mut self, ui: &mut egui::Ui) {
         ui.heading("INX runtime preview");
         ui.label("Preview values and playback are not saved edits.");
-        let snapshot = self.controller.snapshot().clone();
+        let snapshot = self.controller.shared_snapshot();
         let mut ambient = [0, 1, 2].map(|channel| {
             snapshot["scene"]["ambientLight"][channel].as_f64().unwrap_or(1.0) as f32
         });
@@ -4204,14 +4433,7 @@ impl EditorApp {
         let mut parameters = Vec::new();
         collect(&snapshot["model"]["param"], &mut parameters);
         self.lightweight.checkbox(ui);
-        match self.lightweight.frozen(self.controller.playing()) {
-            Some(values) => {
-                let mut shown = snapshot.clone();
-                shown["values"] = values.clone();
-                self.parameters_section(ui, &shown);
-            }
-            None => self.parameters_section(ui, &snapshot),
-        }
+        self.parameters_section(ui, &snapshot);
         ui.separator();
         let names: Vec<String> = snapshot["model"]["animations"]
             .as_object()
@@ -4229,7 +4451,7 @@ impl EditorApp {
             ui.label("Animation name");
             ui.text_edit_singleline(&mut self.new_animation_name);
             let name = self.new_animation_name.clone();
-            if ui.button("Create animation").clicked() {
+            if ui.button(tr("Create animation")).clicked() {
                 self.command(json!({"op":"animation.create", "name":name}));
                 self.animation_name = name.clone();
             }
@@ -4239,6 +4461,9 @@ impl EditorApp {
                 self.animation_name = name;
             }
         });
+        if self.media_tracks.has_draft() && ui.button(tr("Reset media fields")).clicked() {
+            self.media_tracks.reset();
+        }
         if names.is_empty() {
             ui.label("No authored INX animations.");
             return;
@@ -4309,17 +4534,7 @@ impl EditorApp {
                 .add_enabled(!self.controller.playing(), egui::Button::new("Play"))
                 .clicked()
             {
-                if self.snap_to_framerate {
-                    // Whole steps from a fractional frame would never land on a frame.
-                    let active = &self.controller.snapshot()["animation"];
-                    let frame = active["frame"].as_f64().filter(|frame| {
-                        active["name"].as_str() == Some(self.animation_name.as_str()) && frame.fract() != 0.0
-                    });
-                    if let Some(frame) = frame {
-                        self.command(timeline_seek_request(&self.animation_name, frame.floor()));
-                    }
-                }
-                let response = self.controller.play(&self.animation_name);
+                let response = self.controller.play_inx(&self.animation_name, self.snap_to_framerate);
                 if response["succeeded"].as_bool() == Some(true) {
                     self.frame_carry = 0.0;
                     self.last_tick = Some(Instant::now());
@@ -4430,7 +4645,7 @@ impl EditorApp {
         let snapshot = self.controller.snapshot();
         let revision = snapshot["revision"].as_u64().unwrap_or_default();
         let model = json!({
-            "resources":snapshot["model"]["resources"],
+            "resources":can3_linked::resources(&snapshot["model"]),
             "scenes":snapshot["model"]["scenes"].as_array().into_iter().flatten()
                 .map(|scene| json!({"guid":scene["guid"], "name":scene["name"]})).collect::<Vec<_>>(),
         });
@@ -4442,7 +4657,7 @@ impl EditorApp {
         let editing = !self.closing && self.unsaved.is_none() && self.tools.prompt.is_none()
             && self.can3_delete.is_none();
         ui.add_enabled_ui(editing, |ui| {
-            ui.strong("New CAN3 model track");
+            ui.strong("New CAN3 track");
             let selected = scenes.into_iter().flatten().find(|scene| scene["guid"] == self.native_scene_guid);
             let label = ui.label("New track scene");
             let previous_scene = self.native_scene_guid.clone();
@@ -4496,7 +4711,7 @@ impl EditorApp {
             let has_resource = model["resources"].as_array().into_iter().flatten()
                 .any(|resource| resource["guid"] == draft.resource_guid);
             if stale { ui.label("CAN3 or scene selection changed; discard and review the track form again."); }
-            if !has_resource { ui.label("Choose an existing linked model resource. This form does not create resources."); }
+            if !has_resource { ui.label("Choose an existing linked model resource, image, guide or sound. Use Link files to add one."); }
             let mut request = None;
             let mut discard = false;
             ui.horizontal(|ui| {
@@ -4517,6 +4732,9 @@ impl EditorApp {
 
     fn can3_curve_form(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let snapshot = self.controller.snapshot();
+        let runtime_parts = snapshot["nativePlayback"].get("runtimeParts").cloned();
+        let runtime_attachment = runtime_parts.as_ref().and_then(|_| snapshot["nativePlayback"]["attachmentId"].as_u64());
+        let supports_curves = runtime_parts.is_none() || snapshot["model"]["soul2dAnimationVersion"] == 1;
         let revision = snapshot["revision"].as_u64().unwrap_or_default();
         let model_path = snapshot["nativePlayback"]["modelPath"].as_str().unwrap_or_default().to_owned();
         let resource_guid = snapshot["nativePlayback"]["resourceGuid"].as_str().unwrap_or_default().to_owned();
@@ -4559,7 +4777,7 @@ impl EditorApp {
                     .map(|track| Can3CurveDraft { scene_guid:self.native_scene_guid.clone(),
                         track_guid:self.can3_curve_track_guid.clone(), expected_revision:revision,
                         resource_guid:track["resourceGuid"].as_str().unwrap_or_default().to_owned(), model_path:model_path.clone(),
-                        kind:Can3CurveKind::Parameter, target_id:String::new() });
+                        runtime_attachment, kind:Can3CurveKind::Parameter, target_id:String::new() });
             }
             let Some(draft) = self.can3_curve_draft.as_mut() else {
                 ui.label("Add a CAN3 track before adding a curve.");
@@ -4569,9 +4787,11 @@ impl EditorApp {
             ui.label(format!("Target: scene {}, track {}, resource {}", draft.scene_guid, draft.track_guid, draft.resource_guid));
             let stale = draft.expected_revision != revision || draft.scene_guid != self.native_scene_guid
                 || draft.track_guid != self.can3_curve_track_guid || draft.model_path != model_path
+                || draft.runtime_attachment != runtime_attachment
                 || !tracks.iter().any(|track| track["guid"] == draft.track_guid && track["resourceGuid"] == draft.resource_guid);
             let bound = !model_path.is_empty() && !resource_guid.is_empty() && draft.resource_guid == resource_guid;
-            if !bound { ui.label("Explicitly attach a CMO3 to this track's linked resource before adding curves."); }
+            if !bound { ui.label(tr("Attach a model to this track's resource before adding curves.")); }
+            if !supports_curves { ui.label(tr("Create a Soul2D animation project to add curves to a runtime model.")); }
             if stale { ui.label("CAN3, selection or attachment changed; discard and review the curve form again."); }
             let old_kind = draft.kind;
             let label = ui.label("New curve kind");
@@ -4585,7 +4805,7 @@ impl EditorApp {
             if draft.kind == Can3CurveKind::PartOpacity {
                 load_parts = ui.add_enabled(bound && !stale, egui::Button::new("Refresh Part choices")).clicked();
                 if self.can3_part_choices.source.as_ref() != Some(&source) {
-                    ui.label("Read Part IDs from the explicitly attached CMO3 with Refresh Part choices.");
+                    ui.label(tr("Use Refresh Part choices to read the attached model's Part IDs."));
                 }
                 ui.label("New PartOpacity curves require a nonempty Part ID without ':'.");
             }
@@ -4602,11 +4822,12 @@ impl EditorApp {
                 }).response.labelled_by(label.id);
             if choices.is_empty() { ui.label("No target choices are available for this curve kind."); }
             ui.horizontal(|ui| {
-                if ui.add_enabled(enabled && !stale && bound && choices.iter().any(|(id,_)| id == &draft.target_id),
+                if ui.add_enabled(enabled && supports_curves && !stale && bound && choices.iter().any(|(id,_)| id == &draft.target_id),
                     egui::Button::new("Add CAN3 curve")).clicked()
                 {
                     let mut add = json!({"op":"live2d.animation.curve.add", "sceneGuid":draft.scene_guid,
                         "trackGuid":draft.track_guid, "modelPath":draft.model_path,"expectedRevision":draft.expected_revision});
+                    if let Some(id) = draft.runtime_attachment { add["expectedAttachmentId"] = json!(id); }
                     add[match draft.kind { Can3CurveKind::Parameter => "parameterId", Can3CurveKind::PartOpacity => "partId" }] = json!(draft.target_id);
                     request = Some(add);
                 }
@@ -4615,11 +4836,14 @@ impl EditorApp {
         });
         if load_parts {
             self.can3_part_choices = Can3PartChoices::default();
-            let result = self.controller.core_request(&json!({"op":"live2d.authoring.read", "path":model_path}));
-            if result["succeeded"] == true {
+            let parts = runtime_parts.or_else(|| {
+                let mut result = self.controller.core_request(&json!({"op":"live2d.authoring.read", "path":model_path}));
+                (result["succeeded"] == true).then(|| result["result"]["sources"].take())
+            });
+            if let Some(parts) = parts {
                 self.can3_part_choices.source = Some(source);
-                self.can3_part_choices.parts = result["result"]["sources"].as_array().into_iter().flatten()
-                    .filter(|part| part["data"]["type"] == "Part"
+                self.can3_part_choices.parts = parts.as_array().into_iter().flatten()
+                    .filter(|part| (runtime_attachment.is_some() || part["data"]["type"] == "Part")
                         && part["id"].as_str().is_some_and(|id| !id.is_empty() && !id.contains(':')))
                     .filter_map(|part| Some((part["id"].as_str()?.to_owned(),
                         format!("{} ({})", part["id"].as_str()?, part["guid"].as_str()?))))
@@ -4642,29 +4866,50 @@ impl EditorApp {
                 ui.label(format!("Scene {}, track {}, curve {}", draft.scene_guid, draft.track_guid, draft.curve_id));
                 if let Some(key) = &draft.map_key { ui.label(format!("Map key: {key}")); }
                 if stale { ui.label("CAN3 changed; discard and review the key form again."); }
+                let editing = draft.point.as_ref().is_some_and(|point| point.editing);
                 let label = ui.label("New key frame");
-                ui.add(egui::DragValue::new(&mut draft.frame).range(i32::MIN..=i32::MAX)).labelled_by(label.id);
-                let label = ui.label("New key value");
+                ui.add_enabled(!editing, egui::DragValue::new(&mut draft.frame).range(i32::MIN..=i32::MAX))
+                    .labelled_by(label.id);
+                let label = ui.label(if draft.point.is_some() { "Point X" } else { "New key value" });
                 ui.add(egui::DragValue::new(&mut draft.value).speed(0.01)).labelled_by(label.id);
-                let label = ui.label("New key type");
-                egui::ComboBox::from_id_salt("can3-key-type").selected_text(draft.curve_type).show_ui(ui, |ui| {
-                    for kind in ["LINEAR", "SMOOTH", "BEZIER", "STEP"] {
-                        ui.selectable_value(&mut draft.curve_type, kind, kind);
-                    }
-                }).response.labelled_by(label.id);
+                let mut valid = draft.value.is_finite();
+                if let Some(point) = &mut draft.point {
+                    let label = ui.label("Point Y");
+                    ui.add(egui::DragValue::new(&mut point.y).speed(0.01)).labelled_by(label.id);
+                    valid &= point.y.is_finite();
+                    if !editing { ui.checkbox(&mut point.corner, "Corner"); }
+                } else {
+                    let label = ui.label("New key type");
+                    egui::ComboBox::from_id_salt("can3-key-type").selected_text(draft.curve_type).show_ui(ui, |ui| {
+                        for kind in ["LINEAR", "SMOOTH", "BEZIER", "STEP"] {
+                            ui.selectable_value(&mut draft.curve_type, kind, kind);
+                        }
+                    }).response.labelled_by(label.id);
+                }
                 ui.horizontal(|ui| {
-                    add = ui.add_enabled(enabled && !stale && draft.value.is_finite(), egui::Button::new("Add CAN3 key")).clicked();
+                    let button = if editing { "Apply point" } else { "Add CAN3 key" };
+                    add = ui.add_enabled(enabled && !stale && valid, egui::Button::new(button)).clicked();
                     discard = ui.button("Discard new key").clicked();
                 });
             });
         });
         if add {
-            let mut request = json!({"op":"live2d.animation.key.add", "sceneGuid":draft.scene_guid,
-                "trackGuid":draft.track_guid, "curveId":draft.curve_id, "anchorFrame":draft.frame,
-                "value":draft.value, "type":draft.curve_type, "expectedRevision":draft.expected_revision});
-            if let Some(key) = &draft.map_key { request["partOpacityMapKey"] = json!(key); }
-            self.command(request);
-            if self.controller.snapshot()["revision"].as_u64() != Some(revision) { self.can3_key_draft = None; }
+            let mut request = json!({"sceneGuid":draft.scene_guid, "trackGuid":draft.track_guid,
+                "curveId":draft.curve_id, "anchorFrame":draft.frame, "expectedRevision":draft.expected_revision});
+            if let Some(point) = &draft.point {
+                request["op"] = json!(if point.editing { "live2d.animation.point.set" } else { "live2d.animation.point.add" });
+                request["x"] = json!(draft.value);
+                request["y"] = json!(point.y);
+                if !point.editing { request["corner"] = json!(point.corner); }
+            } else {
+                request["op"] = json!("live2d.animation.key.add");
+                request["value"] = json!(draft.value);
+                request["type"] = json!(draft.curve_type);
+                if let Some(key) = &draft.map_key { request["partOpacityMapKey"] = json!(key); }
+            }
+            if matches!(self.command_in(request, None), BrowserActionResult::Succeeded) {
+                self.can3_key_draft = None;
+            }
         } else if discard { self.can3_key_draft = None; }
     }
 
@@ -4679,7 +4924,7 @@ impl EditorApp {
             action = Some(Can3ScalarAction::New(Can3KeyDraft {
                 scene_guid: scene.to_owned(), track_guid: track.to_owned(), curve_id: id.to_owned(),
                 map_key: map_key.map(str::to_owned), expected_revision: revision,
-                frame: 0, value: 0.0, curve_type: "LINEAR",
+                frame: 0, value: 0.0, curve_type: "LINEAR", point: None,
             }));
         }
         for (index, point) in curve["points"].as_array().into_iter().flatten().enumerate() {
@@ -4696,7 +4941,7 @@ impl EditorApp {
                         let mut request = json!({"op":"live2d.animation.key.delete", "sceneGuid":scene,
                             "trackGuid":track, "curveId":id, "anchorFrame":frame, "expectedRevision":revision});
                         if let Some(key) = map_key { request["partOpacityMapKey"] = json!(key); }
-                        action = Some(Can3ScalarAction::Delete(request));
+                        action = Some(Can3ScalarAction::Command(request));
                     }
                 });
                 for side in [Can3HandleSide::Previous, Can3HandleSide::Next] {
@@ -4722,7 +4967,7 @@ impl EditorApp {
 
     fn can3_tree(&mut self, ui: &mut egui::Ui) {
         let mut scalar_action = None;
-        let mut sound_volume = None;
+        let mut linked_action = None;
         let mut delete = None;
         let mut delete_track = None;
         let mut delete_curve = None;
@@ -4757,6 +5002,7 @@ impl EditorApp {
             });
         });
         self.can3_track_form(ui, can_edit);
+        self.can3_linked_controls(ui, can_edit);
         self.can3_curve_form(ui, can_edit);
         let revision = self.controller.snapshot()["revision"].as_u64().unwrap_or_default();
         let model = &self.controller.snapshot()["model"];
@@ -4780,50 +5026,10 @@ impl EditorApp {
                             });
                         }
                         ui.label(format!("FPS {}, duration {} frames", scene["fps"], scene["durationFrames"]));
-                        for (family, track) in ["imageTracks", "guideTracks"].into_iter()
-                            .flat_map(|field| scene[field].as_array().into_iter().flatten().map(move |track| (field, track)))
-                        {
-                            let track_guid = track["guid"].as_str().unwrap_or_default();
-                            let name = track["name"].as_str().unwrap_or(track_guid);
-                            let kind = if family == "imageTracks" { "Image" } else { "Guide" };
-                            egui::CollapsingHeader::new(format!("{kind}: {name}"))
-                                .id_salt((&scene_guid, family, track_guid)).show(ui, |ui| {
-                                    ui.label(format!("Track GUID: {track_guid}"));
-                                    ui.label(format!("{kind} resource GUID: {}", track["resourceGuid"].as_str().unwrap_or_default()));
-                                    if family == "imageTracks" && ui.add_enabled(can_edit, egui::Button::new(format!("Delete image track \"{name}\"..."))).clicked() {
-                                        delete_track = Some(TrackDeleteConfirmation {
-                                            scene_guid:scene_guid.clone(), track_guid:track_guid.to_owned(), track_name:name.to_owned(),
-                                            resource_guid:track["resourceGuid"].as_str().unwrap_or_default().to_owned(),
-                                            details:TrackDeleteDetails::Image, expected_revision:revision,
-                                        });
-                                    }
-                                    for curve in track["visualCurves"].as_array().into_iter().flatten() {
-                                        let id = curve["id"].as_str().unwrap_or_default();
-                                        egui::CollapsingHeader::new(id).id_salt((&scene_guid, track_guid, id)).show(ui, |ui| {
-                                            if let Some(action) = Self::can3_scalar_keys(ui, &scene_guid, track_guid, curve,
-                                                revision, can_edit, self.can3_key_draft.is_none()) { scalar_action = Some(action); }
-                                        });
-                                    }
-                                });
-                        }
-                        for track in scene["soundTracks"].as_array().into_iter().flatten() {
-                            let track_guid = track["guid"].as_str().unwrap_or_default();
-                            let name = track["name"].as_str().unwrap_or(track_guid);
-                            egui::CollapsingHeader::new(format!("Sound: {name}"))
-                                .id_salt((&scene_guid, "soundTracks", track_guid)).show(ui, |ui| {
-                                    ui.label(format!("Track GUID: {track_guid}"));
-                                    ui.label(format!("Sound resource GUID: {}", track["resourceGuid"].as_str().unwrap_or_default()));
-                                    ui.label(format!("Start {}, offset {}, duration {}",
-                                        track["start"], track["internalOffset"], track["duration"]));
-                                    if let Some(value) = track["fixedVolumeDb"].as_f64() {
-                                        ui.label(format!("Fixed volume: {value} dB"));
-                                        if ui.add_enabled(can_edit, egui::Button::new("Edit fixed volume...")).clicked() {
-                                            sound_volume = Some((scene_guid.clone(), track_guid.to_owned()));
-                                        }
-                                    } else {
-                                        ui.label("Fixed volume unavailable");
-                                    }
-                                });
+                        if let Some(action) = can3_linked::track_controls(
+                            ui, scene, revision, can_edit, self.can3_key_draft.is_none(), model["soul2dAnimationVersion"] == 1,
+                        ) {
+                            linked_action = Some(action);
                         }
                         for track in scene["tracks"].as_array().into_iter().flatten() {
                             let track_guid =
@@ -4880,11 +5086,17 @@ impl EditorApp {
         } else {
             ui.label("CAN3 model lacks scenes.");
         }
-        if let Some((scene, track)) = sound_volume {
-            match self.controller.select_can3_sound_volume(&scene, &track) {
-                Ok(()) => self.notice.clear(),
-                Err(message) => self.notice = message,
+        match linked_action {
+            Some(can3_linked::Action::Volume(scene, track)) => {
+                match self.controller.select_can3_sound_volume(&scene, &track) {
+                    Ok(()) => self.notice.clear(),
+                    Err(message) => self.notice = message,
+                }
             }
+            Some(can3_linked::Action::DeleteTrack(target)) => delete_track = Some(target),
+            Some(can3_linked::Action::DeleteChannel(target)) => delete_curve = Some(target),
+            Some(can3_linked::Action::Key(action)) => scalar_action = Some(action),
+            None => {}
         }
         match scalar_action {
             Some(Can3ScalarAction::Select(target, Can3ScalarKind::Anchor)) => {
@@ -4898,7 +5110,7 @@ impl EditorApp {
                 }
             }
             Some(Can3ScalarAction::New(draft)) => self.can3_key_draft = Some(draft),
-            Some(Can3ScalarAction::Delete(request)) => self.command(request),
+            Some(Can3ScalarAction::Command(request)) => self.command(request),
             None => {},
         }
         if let Some(confirmation) = delete {
@@ -4972,7 +5184,9 @@ impl EditorApp {
             || snapshot["revision"].as_u64() != Some(pending.expected_revision);
         let track = snapshot["model"]["scenes"].as_array()
             .and_then(|scenes| scenes.iter().find(|scene| scene["guid"] == pending.scene_guid))
-            .and_then(|scene| scene[match pending.details { TrackDeleteDetails::Model { .. } => "tracks", TrackDeleteDetails::Image => "imageTracks" }].as_array())
+            .and_then(|scene| scene[match pending.details {
+                TrackDeleteDetails::Model { .. } => "tracks", TrackDeleteDetails::Linked { field, .. } => field,
+            }].as_array())
             .and_then(|tracks| tracks.iter().find(|track| track["guid"] == pending.track_guid));
         let (mut open, mut cancel, mut confirm) = (true, false, false);
         egui::Window::new("Delete CAN3 track?").id(egui::Id::new("can3_track_delete"))
@@ -4988,9 +5202,10 @@ impl EditorApp {
                         ui.label(format!("Parameter: {}, PartOpacity: {}, legacy: {}, underscore: {}.",
                             curve_counts[0], curve_counts[1], curve_counts[2], curve_counts[3]));
                     }
-                    TrackDeleteDetails::Image => {
-                        ui.label(format!("Image resource GUID: {}", pending.resource_guid));
-                        ui.label("Deletes this image track and its stored contents. The linked image resource is retained. Undo is available.");
+                    TrackDeleteDetails::Linked { kind, .. } => {
+                        ui.label(format!("{kind} resource GUID: {}", pending.resource_guid));
+                        let kind = kind.to_lowercase();
+                        ui.label(format!("Deletes this {kind} track and its stored contents. The linked {kind} resource is retained. Undo is available."));
                     }
                 }
                 if stale || track.is_none() { ui.label("CAN3 changed; cancel and review the track again before deleting."); }
@@ -5015,9 +5230,14 @@ impl EditorApp {
         let snapshot = self.controller.snapshot();
         let stale = snapshot["documentFormat"] != "live2d.can3"
             || snapshot["revision"].as_u64() != Some(pending.expected_revision);
+        let field = match pending.family {
+            "visualCurves" | "pointChannels" => "imageTracks",
+            "soundCurves" => "soundTracks",
+            _ => "tracks",
+        };
         let curve = snapshot["model"]["scenes"].as_array()
             .and_then(|scenes| scenes.iter().find(|scene| scene["guid"] == pending.scene_guid))
-            .and_then(|scene| scene["tracks"].as_array())
+            .and_then(|scene| scene[field].as_array())
             .and_then(|tracks| tracks.iter().find(|track| track["guid"] == pending.track_guid))
             .and_then(|track| track[pending.family].as_array())
             .and_then(|curves| curves.iter().find(|curve| curve["id"] == pending.curve_id
@@ -5040,7 +5260,8 @@ impl EditorApp {
                 });
             });
         let request = confirm.then(|| {
-            let mut request = json!({"op":"live2d.animation.curve.delete", "sceneGuid":pending.scene_guid,
+            let op = if field == "tracks" { "live2d.animation.curve.delete" } else { "live2d.animation.channel.delete" };
+            let mut request = json!({"op":op, "sceneGuid":pending.scene_guid,
                 "trackGuid":pending.track_guid, "curveId":pending.curve_id, "expectedRevision":pending.expected_revision});
             if let Some(key) = &pending.map_key { request["partOpacityMapKey"] = json!(key); }
             request
@@ -5054,7 +5275,7 @@ impl EditorApp {
 
     fn native_preview_controls(&mut self, ui: &mut egui::Ui, is_animation: bool) {
         ui.heading("Live2D native preview");
-        ui.label("Linked files, playback and expressions are session-only; Save writes the source document.");
+        ui.label("Preview attachments, playback and expressions last for this session. Save writes the source document.");
         let preview = self.controller.snapshot()["nativePlayback"].clone();
         let values = self.lightweight.frozen(self.controller.playing())
             .unwrap_or(&self.controller.snapshot()["values"]).clone();
@@ -5088,6 +5309,11 @@ impl EditorApp {
         ui.separator();
         let scenes = preview["scenes"].as_array().cloned().unwrap_or_default();
         let attached = preview["resourceGuid"].is_string();
+        if is_animation && attached {
+            if let Some(request) = self.animated_inx.draw(ui, self.controller.snapshot()) {
+                self.command(request);
+            }
+        }
         ui.collapsing("Pose3", |ui| {
             ui.label("Pose file path (.pose3.json)");
             ui.text_edit_singleline(&mut self.pose_path);
@@ -5225,7 +5451,7 @@ impl EditorApp {
             ui.label("The CAN3 contains no scenes to play.");
         }
         if !attached {
-            ui.label(if is_animation { "Attach a model to enable timeline playback." }
+            ui.label(if is_animation { "Attach a model for model playback. Linked preview works without a model." }
                 else { "Attach a CAN3 animation to enable timeline playback." });
         }
         ui.separator();
@@ -6269,6 +6495,7 @@ struct AnimationContext {
 
 struct ParamDrawContext<'a> {
     snapshot: &'a Value,
+    values: &'a Value,
     view: &'a ParameterView,
     /// Every group, unfiltered, for the "Move to group" menu.
     groups: Vec<(u32, String)>,
@@ -6291,7 +6518,11 @@ fn group_choices(list: &Value) -> Vec<(u32, String)> {
 }
 
 fn value_pair(snapshot: &Value, id: u32) -> [f64; 2] {
-    pair_of(&snapshot["values"][id.to_string()]).unwrap_or([0.0, 0.0])
+    parameter_value(&snapshot["values"], id)
+}
+
+fn parameter_value(values: &Value, id: u32) -> [f64; 2] {
+    pair_of(&values[id.to_string()]).unwrap_or([0.0, 0.0])
 }
 
 fn draw_parameter(
@@ -6305,7 +6536,7 @@ fn draw_parameter(
 ) {
     let list = &cx.snapshot["model"]["param"];
     let Some(parameter) = find_plain(list, row.id) else { return };
-    let value = value_pair(cx.snapshot, row.id);
+    let value = parameter_value(cx.values, row.id);
     ui.push_id((row.id, armed_view), |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(&row.name).strong());
@@ -6660,7 +6891,7 @@ fn draw_armed_bindings(
 ) {
     let list = &cx.snapshot["model"]["param"];
     let Some(parameter) = find_plain(list, row.id) else { return };
-    let Some((key, _)) = closest_keypoint(parameter, value_pair(cx.snapshot, row.id)) else { return };
+    let Some((key, _)) = closest_keypoint(parameter, parameter_value(cx.values, row.id)) else { return };
     let rows = binding_rows(parameter, key, &cx.snapshot["model"]["nodes"], list);
     state
         .selected_bindings
@@ -7219,8 +7450,11 @@ impl EditorApp {
             }
         };
         let mut out = ParamUiOutput::default();
+        let frozen = self.lightweight.frozen(self.controller.playing()).cloned();
+        let values = frozen.as_ref().unwrap_or(&snapshot["values"]);
         let cx = ParamDrawContext {
             snapshot,
+            values,
             view: &view,
             groups: group_choices(list),
             animation: &animation,
@@ -7240,7 +7474,7 @@ impl EditorApp {
                 self.parameters.armed = None;
             } else if let Some(parameter) = find_plain(list, id) {
                 self.parameters.armed = Some(id);
-                if let Some(request) = arm_request(parameter, value_pair(snapshot, id)) {
+                if let Some(request) = arm_request(parameter, parameter_value(values, id)) {
                     self.command(request);
                 }
             }
@@ -7250,8 +7484,8 @@ impl EditorApp {
         }
         for action in out.actions {
             // Each action sees the list the previous one produced.
-            let list = self.controller.snapshot()["model"]["param"].clone();
-            match parameter_request(&action, &list) {
+            let list = &self.controller.snapshot()["model"]["param"];
+            match parameter_request(&action, list) {
                 Ok(request) => {
                     if self.command_ok(request) {
                         self.after_parameter_action(&action);
@@ -7800,6 +8034,7 @@ mod parameter_panel_tests {
     ) -> ParamDrawContext<'a> {
         ParamDrawContext {
             snapshot,
+            values: &snapshot["values"],
             view,
             groups: group_choices(&snapshot["model"]["param"]),
             animation,
@@ -8320,7 +8555,6 @@ impl EditorApp {
             Request::Mcp(target, call) => {
                 self.sync_panel_drafts();
                 let response = editor_view!(self, ctx).mcp(&mut self.controller, &call, McpOrigin::Internal).into_message();
-                self.preview_dirty = true;
                 self.windows.deliver(target, response);
             }
             Request::FlipRead(request) => { self.open_flip_pairs(ctx, request, FlipStorageAuthority::Native); }
@@ -8349,12 +8583,7 @@ impl EditorApp {
     }
 
     fn browser_key_captures(&self) -> [Option<crate::editor_windows::BrowserTimeline>; 2] {
-        [KEY_ALL, UNKEY_ALL].map(|op| {
-            let (request, playhead) = self.all_keys_request(op)?;
-            let (_, from_preview) = timeline_playhead(self.controller.snapshot(), &self.animation_name, self.seek_frame);
-            Some(crate::editor_windows::BrowserTimeline {name:self.animation_name.clone(),fallback:(!from_preview).then_some(self.seek_frame),
-                playhead,from_preview,request})
-        })
+        browser_keys(self.controller.snapshot(), &self.animation_name, self.seek_frame)
     }
 
     fn apply_browser_request(&mut self, ctx: &egui::Context, request: crate::editor_windows::NativeBrowserRequest,
@@ -8656,8 +8885,8 @@ impl eframe::App for EditorApp {
         for request in window_frame.requests {
             self.apply_window_request_observed(ctx, request, frame_close);
         }
-        let depth_snapshot = self.controller.snapshot().clone();
-        for request in self.psd_depth.show(ctx, &depth_snapshot) {
+        let depth_requests = self.psd_depth.show(ctx, self.controller.snapshot());
+        for request in depth_requests {
             let response = self.controller.core_request(&request);
             self.preview_dirty = true;
             self.psd_depth.deliver(&request, &response);
@@ -8707,7 +8936,7 @@ impl eframe::App for EditorApp {
                     Some(timestep) => whole_frames(&mut self.frame_carry, elapsed, timestep),
                     None => Some(elapsed),
                 };
-                if let Some(response) = dt.and_then(|dt| self.controller.tick(dt, self.looping)) {
+                if let Some(response) = dt.and_then(|dt| self.controller.tick_viewport(dt, self.looping)) {
                     self.preview_dirty |= response["succeeded"].as_bool() == Some(true);
                 }
             }
@@ -8769,6 +8998,14 @@ impl eframe::App for EditorApp {
                 {
                     self.command(json!({"op":"redo"}));
                 }
+                ui.separator();
+                if ui.add_enabled(self.controller.snapshot()["modified"] != true, egui::Button::new(tr("Create linked animation")))
+                    .on_hover_text(tr("Start a separate linked animation. Use Create animation to add a clip to this INX model."))
+                    .clicked()
+                {
+                    self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
+                        "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
+                }
             });
         });
 
@@ -8827,15 +9064,25 @@ impl eframe::App for EditorApp {
                                 None => {}
                             }
                             ui.separator();
-                            let inspected = self.controller.snapshot().clone();
                             let selected = self.controller.selected_node();
-                            for request in crate::editor_inspector::inspector_section(ui, &inspected, selected) {
+                            let requests = crate::editor_inspector::inspector_section(ui, self.controller.snapshot(), selected);
+                            for request in requests {
                                 self.command(request);
                             }
                             ui.separator();
                             self.inx_preview_controls(ui);
                             ui.separator();
                             self.motion3_panel(ui);
+                            ui.collapsing(tr("Part recognition"), |ui| {
+                                if self.recognition.show(ui, &mut self.controller) {
+                                    self.preview_dirty = true;
+                                }
+                            });
+                            ui.collapsing(tr("Brush strokes"), |ui| {
+                                if self.strokes.show(ui, &mut self.controller) {
+                                    self.preview_dirty = true;
+                                }
+                            });
                             egui::CollapsingHeader::new("Part split review")
                                 .default_open(false)
                                 .show(ui, |ui| {
@@ -8895,6 +9142,13 @@ impl eframe::App for EditorApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.draft_editor(ui, owned_draft, draft_dirty, draft_stale);
             ui.separator();
+            let snapshot = self.controller.snapshot();
+            if snapshot["documentFormat"] == "live2d.can3" && !snapshot["nativePlayback"]["resourceGuid"].is_string() {
+                ui.heading(tr("Linked preview"));
+                let height = (ui.available_height() * 0.6).max(168.0);
+                egui::ScrollArea::vertical().show(ui, |ui| self.linked_preview(ui, height));
+                return;
+            }
             match format.as_str() {
                 "inx" | "live2d.cmo3" | "live2d.can3" => {
                     let inx = format == "inx";
@@ -9144,6 +9398,7 @@ impl eframe::App for EditorApp {
         frame_close.merge(self.finish_close_requests(ctx, host_effect, confirmation_pending));
         frame_close.merge(self.finish_remote_quit(ctx));
         self.finish_object_discard(ctx);
+        if frame_close.issued { self.panel_discards[6].close(&mut self.agent); }
         self.finish_panel_discards(ctx);
         if frame_close.issued {
             if let Some(request) = self.browser_pending.take() { self.windows.reject_browser(&request,"Window close issued"); }
@@ -11087,6 +11342,7 @@ impl EditorApp {
         let (mut form_edit, mut form_mode) = (self.form_edit, self.form_mode);
         let mut form_time_draft = self.form_time_draft.take();
         let mut sequence_panel = std::mem::take(&mut self.sequence_panel);
+        let mut media_tracks = std::mem::take(&mut self.media_tracks);
         let mut motion_sync_panel = std::mem::take(&mut self.motion_sync_panel);
         let form_read = self.form_read.clone();
         let mut reload_forms = false;
@@ -11101,6 +11357,17 @@ impl EditorApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(format!("Timeline: {name}"));
                     ui.label(timeline_clock_text(playhead, view.length, view.timestep));
+                    let config = egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    egui::containers::menu::MenuButton::new(tr("Media tracks")).config(config).ui(ui, |ui| {
+                        if let Some(frame) = timeline_key_frame(playhead, view.length) {
+                            egui::ScrollArea::vertical().max_height(540.0).show(ui, |ui| {
+                                media_tracks.show(ui, snapshot, &name, frame, &mut requests);
+                            });
+                        } else {
+                            ui.label(tr("Pause and step to a whole frame to edit media tracks."));
+                        }
+                    });
                     ui.menu_button("Image sequences and timing", |ui| {
                         if let Some(frame) = timeline_key_frame(playhead, view.length) {
                             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
@@ -11756,6 +12023,7 @@ impl EditorApp {
         }
         self.timeline_templates = templates;
         self.sequence_panel = sequence_panel;
+        self.media_tracks = media_tracks;
         let mut baked = false;
         while let Some(request) = motion_sync_panel.take_request() {
             self.remote_quit.cancel("speech_analysis_operation");
@@ -11835,6 +12103,9 @@ impl EditorApp {
         let mut result = BrowserActionResult::Succeeded;
         for request in requests {
             result = self.command_in(request.clone(), execution.as_deref_mut());
+            if matches!(result, BrowserActionResult::Succeeded) {
+                self.media_tracks.applied(request);
+            }
         }
         // Edits drop the session preview; seek again so the preview and playhead stay on the frame. The seek's "ok"
         // would hide a refused last edit on the status line, so the refusal is put back.
@@ -13952,6 +14223,8 @@ impl EditorApp {
     fn sync_panel_drafts(&mut self) {
         self.controller.panel_drafts =
             self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
+                || self.media_tracks.has_draft() || self.strokes.has_draft()
+                || self.recognition.has_draft()
                 || self.parameters.values.has_draft() || self.can3_creation_dirty();
     }
 
@@ -13960,14 +14233,11 @@ impl EditorApp {
         let Some(server) = &self.mcp_server else { return };
         let controller = &mut self.controller;
         let mut view = editor_view!(self, ctx);
-        let served = server.serve_pending(
+        server.serve_pending(
             mcp_listener::MAX_CONNECTIONS_PER_FRAME,
             mcp_listener::CONNECTION_BUDGET,
             &mut |message| view.mcp(controller, message, McpOrigin::Client),
         );
-        if served > 0 {
-            self.preview_dirty = true;
-        }
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 
@@ -16179,6 +16449,42 @@ mod shell_flow_tests {
         let output = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         assert!(texts(&output).iter().any(|t| t == "Left: 16 px at [0,0,2,8]"), "{:?}", texts(&output));
         assert!(!texts(&output).iter().any(|t| t == "Left: 32 px at [0,0,4,8]"));
+    }
+
+    #[test]
+    fn recognition_requires_local_review_and_stale_roles_cannot_be_applied() {
+        let (mut app, dir) = app("recognition-review");
+        let path = dir.join("Head.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([110, 160, 240, 255])).save(&path).unwrap();
+        app.command(json!({"op":"merge.images","paths":[path]}));
+        app.controller.with_session(|s| s.set_local_illustration_provider(true));
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 3000.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        harness.click(Role::Button, "Part recognition", |ctx| app.update(ctx, &mut frame));
+        harness.click(Role::Button, "Propose part roles", |ctx| app.update(ctx, &mut frame));
+        let before = app.controller.snapshot().clone();
+        assert!(app.recognition.has_draft());
+        assert!(app.native_save_refusal("head.inx").is_some());
+        let apply = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"deformer_accept_recognition","arguments":{"reviewed":true,
+                "assignments":[{"node":2,"name":"Head"}],"provider":"local-v1","expectedRevision":before["revision"]}}});
+        let response = editor_view!(app, &harness.ctx)
+            .mcp(&mut app.controller, &apply, McpOrigin::Agent(&mut crate::editor_agent::HostApproval::default()))
+            .into_message().unwrap();
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains("Apply reviewed roles"), "{response}");
+        assert_eq!(app.controller.snapshot(), &before);
+        app.command(json!({"op":"parameter.create","name":"Changed","dimensions":1}));
+        let output = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(texts(&output).iter().any(|t| t.contains("Discard the proposed roles")), "{:?}", texts(&output));
+        harness.click(Role::Button, "Discard proposed roles", |ctx| app.update(ctx, &mut frame));
+        assert!(!app.recognition.has_draft());
+        harness.click(Role::Button, "Propose part roles", |ctx| app.update(ctx, &mut frame));
+        let revision = app.controller.snapshot()["revision"].as_u64().unwrap();
+        harness.click(Role::Button, "Apply reviewed roles", |ctx| app.update(ctx, &mut frame));
+        assert!(!app.recognition.has_draft());
+        assert_eq!(app.controller.snapshot()["revision"], revision + 1);
     }
 
     #[test]
@@ -18550,6 +18856,30 @@ mod shell_flow_tests {
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(Path::new(&records[0].autosave).exists());
         assert_eq!(records[0].mainsave, main.display().to_string());
+    }
+
+    #[test]
+    fn mcp_preview_reads_keep_the_presented_frame_until_a_write() {
+        let (mut app, _) = app("preview-read");
+        let ctx = egui::Context::default();
+        app.preview_dirty = false;
+        for (method, params) in [
+            ("resources/read", json!({"uri":"resource://soul2d/editor/state"})),
+            ("tools/call", json!({"name":"snapshot","arguments":{}})),
+            ("tools/call", json!({"name":"nodes_list","arguments":{}})),
+        ] {
+            let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+            let reply = editor_view!(app, &ctx).mcp(&mut app.controller, &request, McpOrigin::Client)
+                .into_message().unwrap();
+            assert!(reply.get("error").is_none() && reply["result"]["isError"] != true, "{reply}");
+            assert!(!app.preview_dirty);
+        }
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"node_create","arguments":{"className":"Node","name":"Stroke parent"}}});
+        let reply = editor_view!(app, &ctx).mcp(&mut app.controller, &request, McpOrigin::Client)
+            .into_message().unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(app.preview_dirty);
     }
 
     #[test]
@@ -26037,6 +26367,11 @@ mod editor_state_tests {
             "editor_recovery_restore" => json!({"id":SNAPSHOT_NEW}),
             "import_psd" => json!({"path":super::tools_tests::base_psd(dir)}),
             "import_kra" => json!({"path":super::tools_tests::base_kra(dir)}),
+            "import_model3" => {
+                let path = dir.join("incoming.model3.json");
+                std::fs::write(&path, b"{}").unwrap();
+                json!({"path":path})
+            }
             "import_folder" | "FileCommand_ImportImageFolder" => {
                 let folder = dir.join("incoming-images");std::fs::create_dir_all(&folder).unwrap();
                 image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(folder.join("part.png")).unwrap();
@@ -26125,7 +26460,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             for event in ["draft", "modified", "dialog", "closing"] {
                 let mut app = app_with_two_snapshots(&format!("acp-preflight-{tool}-{event}"));
                 let message = replacement_message(&app, tool);
@@ -26228,7 +26563,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["open", "import_psd", "import_kra", "import_inp", "editor_recovery_restore"] {
+        for tool in ["open", "import_psd", "import_kra", "import_model3", "import_inp", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-invalid-{tool}"));
             let message = replacement_message(&app, tool);
             let path = if tool == "editor_recovery_restore" { recovery_dir_of(&app).join(SNAPSHOT_NEW) }
@@ -26254,7 +26589,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-denied-{tool}"));
             let message = replacement_message(&app, tool);
             let before = document(&app);
@@ -27242,6 +27577,88 @@ mod editor_state_tests {
     }
 
     #[test]
+    fn animated_inx_gui_reports_before_writing_and_leaves_the_can3_open() {
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        let name = "gui-animated-inx";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        let source = can3_curve_attach(&mut app, name);
+        let output = source.with_file_name("new.inx");
+        let before = app.controller.snapshot().clone();
+        app.animated_inx.path = output.display().to_string();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1200.0, 1800.0);
+        let mut click = |app: &mut EditorApp, role, label: &str| {
+            harness.click(role, label, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.native_preview_controls(ui, true));
+            });
+        };
+        click(&mut app, Role::Button, "Animated INX copy");
+        click(&mut app, Role::RadioButton, "Add quarter steps");
+        click(&mut app, Role::Button, "Check conversion");
+        let mut report = app.animated_inx.report.clone();
+        assert_eq!(report["animations"]["lanes"], 1, "{} {report}", app.notice);
+        assert_eq!(report["animations"]["direction"], "CMO3+CAN3 -> INX");
+        assert!(!output.exists());
+        click(&mut app, Role::Button, "Export animated INX");
+        report["path"] = json!(output);
+        assert_eq!(app.animated_inx.report, report);
+        let bytes = std::fs::read(&output).unwrap();
+        click(&mut app, Role::Button, "Export animated INX");
+        assert_ne!(app.notice, "INX copy written");
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        assert_eq!(app.controller.snapshot(), &before);
+        app.command(json!({"op":"open","path":output}));
+        assert_eq!(app.controller.snapshot()["model"]["animations"]["Scene"]["length"], 120);
+        assert!(app.animated_inx.path.is_empty());
+        assert!(app.animated_inx.report.is_null());
+    }
+
+    #[test]
+    fn animated_inx_acp_authorizes_one_output_and_rechecks_replaced_attachments() {
+        use crate::editor_agent::HostApproval;
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        let name = "acp-animated-inx";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        let source = can3_curve_attach(&mut app, name);
+        let output = source.with_file_name("approved.inx");
+        let settings = app.tools.store_path.clone();
+        let mut harness = Harness::new();
+        let mut message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"live2d_convert_inx","arguments":{}}});
+        let mut approval = HostApproval::default();
+        approval.set_active(true);
+        let dry = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(dry["result"]["isError"], false, "{dry}");
+        message["params"]["arguments"]["path"] = json!(output);
+        let initial = app.controller.snapshot().clone();
+        for replace in [true, false] {
+            let mut approval = HostApproval::default();
+            approval.set_active(true);
+            let review = agent_rpc(&mut app, &mut approval, &message).unwrap();
+            assert_eq!(review["result"]["isError"], true, "{review}");
+            assert!(!output.exists());
+            harness.click(Role::Button, "Allow once", |ctx| approval.show(ctx, settings.as_deref()));
+            if replace {
+                app.command(json!({"op":"live2d.model.attach","path":source,"resourceGuid":"res-guid"}));
+                let current = app.controller.snapshot();
+                assert_eq!(current["revision"], initial["revision"]);
+                assert_ne!(current["nativePlayback"]["attachmentId"], initial["nativePlayback"]["attachmentId"]);
+            }
+            let reply = agent_rpc(&mut app, &mut approval, &message).unwrap();
+            assert_eq!(reply["result"]["isError"], replace, "{reply}");
+            assert_eq!(output.exists(), !replace);
+            if !replace {
+                message["params"]["arguments"]["path"] = json!(source.with_file_name("other.inx"));
+                assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], true);
+                assert!(!source.with_file_name("other.inx").exists());
+            }
+        }
+        assert_eq!(app.controller.snapshot()["model"], initial["model"]);
+    }
+
+    #[test]
     fn acp_csv_export_waits_for_host_approval_before_writing() {
         let mut app = app("acp-csv-output-approval");
         let path = app.tools.store_path.as_ref().unwrap().with_file_name("objects.csv");
@@ -28123,6 +28540,108 @@ mod editor_state_tests {
     }
 
     #[test]
+    fn can3_linked_gui_creates_a_project_links_an_image_and_edits_pair_keys() {
+        use crate::editor_test_support::{has, Harness};
+        use egui::accesskit::Role;
+        let name = "linked-image-gui";
+        let mut app = app(name);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 1200.0);
+        harness.click(Role::Button, "Create linked animation", |ctx| app.update(ctx, &mut frame));
+        assert_eq!(app.controller.snapshot()["documentFormat"], "live2d.can3");
+        let out = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(has(&out, Role::Button, "Play preview"));
+        assert_eq!(app.controller.status(), "ok");
+        let png = temp_dir(name).join("sample.png");
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([66, 98, 194, 255])).save(&png).unwrap();
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 4000.0);
+        let click = |app: &mut EditorApp, harness: &mut Harness, label: &str| {
+            harness.click(Role::Button, label, |ctx| draw_can3_scalar_gui(app, ctx))
+        };
+        click(&mut app, &mut harness, "Link files");
+        harness.text("Resource path", png.to_str().unwrap(), |ctx| draw_can3_scalar_gui(&mut app, ctx));
+        click(&mut app, &mut harness, "Link Image");
+        assert_eq!(app.controller.snapshot()["model"]["imageResources"][0]["name"], "sample.png");
+        click(&mut app, &mut harness, "Add CAN3 track");
+        let baseline = app.controller.snapshot()["model"].clone();
+        assert_eq!(baseline["scenes"][0]["imageTracks"][0]["name"], "Track");
+        click(&mut app, &mut harness, "Scene");
+        click(&mut app, &mut harness, "Image: Track");
+        click(&mut app, &mut harness, "xy");
+        click(&mut app, &mut harness, "New point \"xy\"...");
+        for (label, value) in [("New key frame", 3.0), ("Point X", 5.25), ("Point Y", -2.0)] {
+            set_can3_scalar_number(&mut app, &mut harness, label, value);
+        }
+        assert!(app.native_save_refusal("draft.can3").is_some());
+        click(&mut app, &mut harness, "Add CAN3 key");
+        let point = |app: &EditorApp| app.controller.snapshot()["model"]["scenes"][0]
+            ["imageTracks"][0]["pointChannels"][0]["points"][0].clone();
+        assert_eq!(point(&app), json!({"frame":3,"x":5.25,"y":-2.0,"corner":true}));
+        click(&mut app, &mut harness, "Edit point 3 in \"xy\"");
+        set_can3_scalar_number(&mut app, &mut harness, "Point X", 12.5);
+        click(&mut app, &mut harness, "Apply point");
+        assert_eq!(point(&app)["x"], 12.5);
+        harness.click(Role::Button, "Use file for Track", |ctx| app.update(ctx, &mut frame));
+        let out = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        assert!(has(&out, Role::Button, "Play preview"));
+        assert!(has(&out, Role::Button, "Clear preview images"));
+        click(&mut app, &mut harness, "Delete point 3 in \"xy\"");
+        assert_eq!(app.controller.snapshot()["model"], baseline);
+        app.command(json!({"op":"undo"}));
+        assert_eq!(point(&app)["x"], 12.5);
+        let saved = temp_dir(name).join("edited.can3");
+        app.command(json!({"op":"save","path":saved}));
+        app.command(json!({"op":"open","path":saved}));
+        assert_eq!(point(&app)["x"], 12.5);
+    }
+
+    #[test]
+    fn can3_linked_gui_adds_and_deletes_image_channels_and_sound_automation() {
+        mod fixture { include!("../tests/common/visual_scalar.rs"); }
+        use crate::editor_test_support::Harness;
+        use egui::accesskit::Role;
+        for sound in [true, false] {
+            let (xml, label, guid, channel, field, family) = if sound {
+                (include_str!("../tests/fixtures/can3-sound-volume.xml").replacen("<root ", r#"<root soul2dAnimationVersion="1" "#, 1),
+                    "Sound: Sound 0", "sound-guid-0", "volume", "soundTracks", "soundCurves")
+            } else {
+                (fixture::xml(false, "opacity", "attrOpacity"),
+                    "Image: Background", "image-track-guid", "rotate", "imageTracks", "visualCurves")
+            };
+            let mut app = can3_app_with_xml(&format!("add-channel-{sound}"), &xml);
+            let baseline = app.controller.snapshot()["model"].clone();
+            let scene = &baseline["scenes"][0];
+            let mut harness = Harness::new();
+            harness.screen = egui::vec2(1600.0, 4000.0);
+            let click = |app: &mut EditorApp, harness: &mut Harness, label: &str| {
+                harness.click(Role::Button, label, |ctx| draw_can3_scene_gui(app, ctx))
+            };
+            click(&mut app, &mut harness, scene["name"].as_str().unwrap());
+            click(&mut app, &mut harness, label);
+            if !sound { click(&mut app, &mut harness, "Add image channel"); }
+            click(&mut app, &mut harness, &format!("Add {channel} channel"));
+            for (frame, value) in [(0, -15.0), (12, -3.0)] {
+                begin_can3_key(&mut app, &mut harness, "scene-guid", guid, channel, None);
+                set_can3_key_fields(&mut app, &mut harness, frame, value, "BEZIER");
+                click(&mut app, &mut harness, "Add CAN3 key");
+            }
+            let edited = app.controller.snapshot()["model"].clone();
+            let channels = edited["scenes"][0][field][0][family].as_array().unwrap();
+            let curve = channels.iter().find(|curve| curve["id"] == channel).unwrap();
+            assert_eq!(curve["curveTypes"], json!(["BEZIER", "BEZIER"]));
+            click(&mut app, &mut harness, &format!("Delete channel \"{channel}\"..."));
+            click(&mut app, &mut harness, "Confirm curve deletion");
+            assert_eq!(app.controller.snapshot()["model"], baseline);
+            app.command(json!({"op":"undo"}));
+            assert_eq!(app.controller.snapshot()["model"], edited);
+            app.command(json!({"op":"redo"}));
+            assert_eq!(app.controller.snapshot()["model"], baseline);
+        }
+    }
+
+    #[test]
     fn can3_sound_fixed_volume_gui_edits_through_accessible_widgets_and_reopens() {
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
@@ -28648,11 +29167,14 @@ mod editor_state_tests {
         use egui::accesskit::Role;
         let row=app.controller.snapshot()["model"]["scenes"].as_array().unwrap().iter().find(|row|row["guid"]==scene).unwrap();
         let scene_name=row["name"].as_str().unwrap().to_owned();
-        let (family, track_row) = ["tracks", "imageTracks", "guideTracks"].into_iter()
+        let (family, track_row) = ["tracks", "imageTracks", "guideTracks", "soundTracks"].into_iter()
             .flat_map(|field| row[field].as_array().into_iter().flatten().map(move |row| (field, row)))
             .find(|(_, row)| row["guid"] == track).unwrap();
         let name = track_row["name"].as_str().unwrap();
-        let track_name = match family { "imageTracks" => format!("Image: {name}"), "guideTracks" => format!("Guide: {name}"), _ => name.to_owned() };
+        let track_name = match family {
+            "imageTracks" => format!("Image: {name}"), "guideTracks" => format!("Guide: {name}"),
+            "soundTracks" => format!("Sound: {name}"), _ => name.to_owned(),
+        };
         let curve_label=map_key.map(|key|format!("{curve_id} [{key}]")).unwrap_or_else(||curve_id.to_owned());
         let mut output=harness.frame(Vec::new(),|ctx|draw_can3_scene_gui(app,ctx));
         if !has(&output,Role::Button,&track_name) {output=harness.click(Role::Button,&scene_name,|ctx|draw_can3_scene_gui(app,ctx));}
@@ -30368,8 +30890,22 @@ mod editor_state_tests {
         (harness,request)
     }
 
+    mod remote_browser {
+        use super::*;
+        include!("editor_ui/browser_tests.rs");
+    }
+
     #[test]
     fn command_browser_all_fourteen_finite_actions_capture_then_activate_through_app() {
+        exercise_browser_actions(false);
+    }
+
+    #[test]
+    fn command_browser_all_fourteen_actions_through_remote_prepared_requests() {
+        exercise_browser_actions(true);
+    }
+
+    fn exercise_browser_actions(remote:bool) {
         use crate::editor_test_support::{has, texts};
         use egui::accesskit::Role;
         let ids = ["FileCommand.NewFile","FileCommand.ShowOpenFileDialog","FileCommand.ShowSaveFileDialog",
@@ -30379,7 +30915,7 @@ mod editor_state_tests {
         let actual: std::collections::BTreeSet<_> = crate::editor_windows::action_entries().into_iter().map(|entry|entry.id).collect();
         assert_eq!(actual,ids.iter().map(|id|id.to_string()).collect());
         for id in ids {
-            let mut app = app(&format!("browser-finite-{id}"));
+            let mut app = app(&format!("browser-finite-{remote}-{id}"));
             let saved = app.controller.project_path().unwrap().to_owned();
             let wrong = saved.with_file_name("wrong-toolbar-save.inp");
             app.file_path = wrong.display().to_string();
@@ -30401,12 +30937,22 @@ mod editor_state_tests {
                 }
                 _ => {}
             }
-            let (mut harness,request) = queue_native_browser_action(&mut app,id);
+            let (mut harness,request) = if remote {
+                remote_browser::open_select(&mut app,id);
+                (crate::editor_test_support::Harness::new(),None)
+            } else {
+                let (harness,request) = queue_native_browser_action(&mut app,id);
+                (harness,Some(request))
+            };
             let before = app.controller.snapshot().clone();
             let settings = std::fs::read(app.tools.store_path.as_ref().unwrap()).ok();
-            let result = app.apply_browser_request(&harness.ctx,request,Default::default());
             let prompt = matches!(id,"FileCommand.ShowOpenFileDialog" | "FileCommand.ShowSaveFileAsDialog");
-            assert_eq!(result,Some(if prompt {BrowserActionResult::PromptOpened} else {BrowserActionResult::Succeeded}),"{id}");
+            if let Some(request) = request {
+                let result = app.apply_browser_request(&harness.ctx,request,Default::default());
+                assert_eq!(result,Some(if prompt {BrowserActionResult::PromptOpened} else {BrowserActionResult::Succeeded}),"{id}");
+            } else {
+                remote_browser::run_selected(&mut app,id,if prompt {"prompt_opened"} else {"applied"});
+            }
             let keeps_open = matches!(id,"EditCommand.ShowCommandBrowserWindow" | "PaletteCommand.ListCommand");
             assert_eq!(app.windows.command_browser_open(),keeps_open,"{id}");
             assert!(app.browser_pending.is_none(),"consumed work retained by App: {id}");
@@ -30883,7 +31429,12 @@ mod editor_state_tests {
         let mut approval = HostApproval::default();
         let mut message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"editor_command_browser_set","arguments":{"open":false}}});
-        assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], false);
+        let retained = state(&mut app);
+        let refused = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("editor_command_browser_edit"));
+        assert_eq!(state(&mut app), retained);
+        call(&mut app, "editor_command_browser_set", json!({"open":false}));
         assert_eq!(state(&mut app)["windows"]["commandBrowser"], false);
         approval.set_active(true);
         let protected = json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
@@ -31571,6 +32122,109 @@ mod editor_state_tests {
         assert!(((diamonds[0].x - previous[0].x) - 82.0 * 16.0 * 0.25).abs() < 0.01,
             "zoom must retain existing loop scroll rather than reset or reanchor it");
         assert_eq!(app.controller.snapshot(), &loop_before);
+    }
+
+    #[test]
+    fn playback_control_checks_the_target_revision_and_clock_before_changing_the_editor() {
+        let mut app = app("playback-control");
+        app.command(json!({"op":"animation.create","name":"Idle"}));
+        app.command(json!({"op":"animation.seek","name":"Idle","frame":2.75}));
+        let rev = app.controller.snapshot()["revision"].as_u64().unwrap();
+        let before = document(&app);
+        let tool = "editor_playback_control";
+        let paused = json!({"playing":false,"target":null,"loop":false});
+        for args in [
+            json!({"action":"play","animation":"Idle"}),
+            json!({"action":"play","animation":"Idle","loop":true,"expectedRevision":rev + 1}),
+            json!({"action":"play","animation":"Missing","loop":true,"expectedRevision":rev}),
+            json!({"action":"play","sceneGuid":"bad","animation":"Idle","expectedRevision":rev}),
+            json!({"action":"play","motion3":" ","expectedRevision":rev}),
+            json!({"action":"pause","loop":true,"expectedRevision":rev}),
+            json!({"action":"loop","loop":0,"expectedRevision":rev}),
+            json!({"action":"loop","expectedRevision":rev}),
+            json!({"action":"other","expectedRevision":rev}),
+        ] {
+            refused(&mut app, tool, args);
+            assert_eq!(state(&mut app)["transport"], paused);
+            assert_eq!(app.controller.snapshot()["animation"]["frame"], 2.75);
+            assert_eq!(document(&app), before);
+        }
+        call(&mut app, "editor_playback_set", json!({"snapToFramerate":true}));
+        let play = json!({"action":"play","animation":"Idle","expectedRevision":rev,"loop":true});
+        let live = call(&mut app, tool, play.clone());
+        assert_eq!(live["transport"], json!({"playing":true,"target":{"animation":"Idle"},"loop":true}));
+        assert_eq!(live["transport"], state(&mut app)["transport"]);
+        assert_eq!(app.controller.snapshot()["animation"]["frame"], 2.0);
+        assert_eq!(app.animation_name, "Idle");
+        assert!(app.last_tick.is_some());
+        assert!(app.controller.tick(0.1, true).unwrap()["succeeded"] == true);
+        let advanced = app.controller.snapshot()["animation"]["frame"].clone();
+        assert!(advanced.as_f64().unwrap() > 2.0);
+        refused(&mut app, tool, play);
+        refused(&mut app, tool, json!({"action":"pause","expectedRevision":rev+1}));
+        assert_eq!(state(&mut app)["transport"], live["transport"]);
+        call(&mut app, tool, json!({"action":"loop","loop":false,"expectedRevision":rev}));
+        for _ in 0..2 {
+            let stopped = call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+            assert_eq!(stopped["transport"], paused);
+            assert!(app.controller.tick(0.1, true).is_none());
+            assert_eq!(app.controller.snapshot()["animation"]["frame"], advanced);
+        }
+        assert_eq!(document(&app), before);
+    }
+
+    #[test]
+    fn playback_control_starts_the_attached_can3_scene_and_resumes_the_paused_frame() {
+        let name = "playback-control-scene";
+        let mut app = can3_app_with_xml(name, include_str!("../tests/fixtures/can3-key-editor.xml"));
+        can3_curve_attach(&mut app, name);
+        let rev = app.controller.snapshot()["revision"].clone();
+        let tool = "editor_playback_control";
+        let play = json!({"action":"play","sceneGuid":"scene-guid","expectedRevision":rev});
+        let before = document(&app);
+        refused(&mut app, tool, json!({"action":"play","sceneGuid":"missing","loop":true,"expectedRevision":rev}));
+        assert!(!app.looping && !app.controller.playing());
+        let live = call(&mut app, tool, play.clone());
+        assert_eq!(live["transport"]["target"], json!({"sceneGuid":"scene-guid"}));
+        assert_eq!(app.native_scene_guid, "scene-guid");
+        assert!(app.controller.tick(5.0 / 60.0, false).unwrap()["succeeded"] == true);
+        call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+        assert_eq!(app.controller.snapshot()["nativePlayback"]["active"]["frame"], 5.0);
+        call(&mut app, tool, play);
+        assert_eq!(app.controller.snapshot()["nativePlayback"]["active"]["frame"], 5.0);
+        assert!(app.controller.tick(2.0, false).unwrap()["succeeded"] == true);
+        assert_eq!(state(&mut app)["transport"]["playing"], false);
+        assert_eq!(document(&app)[0], before[0]);
+        assert_eq!(app.controller.snapshot()["revision"], rev);
+    }
+
+    #[test]
+    fn playback_control_starts_motion3_without_replacing_unapplied_input() {
+        let name = "playback-control-motion";
+        let mut app = app(name);
+        let dir = temp_dir(name);
+        std::fs::write(dir.join("fixture.cmo3"), crate::editor_test_support::cmo3_bytes()).unwrap();
+        let motion = json!({"Version":3,"Meta":{"Duration":1,"Fps":30,"Loop":true,
+            "CurveCount":1,"TotalSegmentCount":1,"TotalPointCount":2},
+            "Curves":[{"Target":"Parameter","Id":"ParamTest","Segments":[0,-1,0,1,1]}]});
+        std::fs::write(dir.join("clip.motion3.json"), motion.to_string()).unwrap();
+        app.command(json!({"op":"open","path":dir.join("fixture.cmo3")}));
+        app.command(json!({"op":"motion3.import","name":"clip","path":dir.join("clip.motion3.json")}));
+        let rev = app.controller.snapshot()["revision"].clone();
+        let tool = "editor_playback_control";
+        let args = json!({"action":"play","motion3":"clip","expectedRevision":rev});
+        app.unsaved = Some(unsaved_dialog());
+        refused(&mut app, tool, args.clone());
+        assert!(!app.controller.playing() && app.unsaved.is_some());
+        app.unsaved = None;
+        let live = call(&mut app, tool, args);
+        assert_eq!(live["transport"]["target"], json!({"motion3":"clip"}));
+        assert_eq!(app.motion3.selected(), "clip");
+        assert!(app.controller.tick(0.1, false).unwrap()["succeeded"] == true);
+        assert!(app.controller.snapshot()["motion3"]["time"].as_f64().unwrap() > 0.0);
+        call(&mut app, tool, json!({"action":"pause","expectedRevision":rev}));
+        assert!(!app.controller.playing());
+        assert_eq!(app.controller.snapshot()["revision"], rev);
     }
 
     #[test]

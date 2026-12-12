@@ -13,6 +13,8 @@ pub(crate) struct AttachedAnimation {
 pub(crate) struct AttachedModel {
     pub(crate) scene: crate::native_scene::NativeScene,
     pub(crate) warnings: Vec<String>,
+    /// Extra file references of a runtime package. None for a CMO3 attachment.
+    pub(crate) runtime_references: Option<Vec<String>>,
     pub(crate) path: String,
     pub(crate) resource_guid: String,
 }
@@ -311,6 +313,31 @@ pub(crate) fn select_resource(
         .ok_or("animation model resource GUID is missing".into())
 }
 
+type CurveKey<'a> = (f64, f64, &'a Value, CurveKind);
+type CurveKeys<'a> = Vec<CurveKey<'a>>;
+type Channel = (usize, usize, &'static str, usize);
+
+/// Reuse verified bindings and ordered keys while sampling the same immutable animation.
+/// Array positions distinguish different channels even when their labels or attribute IDs coincide.
+pub(crate) struct Sampler<'a> {
+    animation: &'a Value,
+    resource: &'a str,
+    legacy: PartBindings,
+    underscore: PartBindings,
+    keys: HashMap<Channel, CurveKeys<'a>>,
+}
+
+impl<'a> Sampler<'a> {
+    pub(crate) fn new(animation: &'a Value, model: &Value, resource: &'a str) -> Result<Self, String> {
+        let report = crate::animation_source::bindings(animation, model, resource)?;
+        Ok(Self {
+            animation, resource, keys: HashMap::new(),
+            legacy: part_bindings(&report, "legacyPartBindings", "curveId")?,
+            underscore: part_bindings(&report, "underscorePartBindings", "mapKey")?,
+        })
+    }
+}
+
 pub(crate) fn sample(
     animation: &Value,
     model: &Value,
@@ -319,18 +346,23 @@ pub(crate) fn sample(
     frame: f64,
     base: &BTreeMap<String, f64>,
 ) -> Result<TimelinePreview, String> {
-    if !frame.is_finite() {
-        return Err("frame must be finite".into());
-    }
-    let binding_report = crate::animation_source::bindings(animation, model, resource_guid)?;
-    let legacy_part_bindings = part_bindings(&binding_report, "legacyPartBindings", "curveId")?;
-    let underscore_part_bindings = part_bindings(&binding_report, "underscorePartBindings", "mapKey")?;
-    let mut scenes = animation["scenes"]
+    let mut sampler = Sampler::new(animation, model, resource_guid)?;
+    sample_bound(&mut sampler, scene_guid, frame, base)
+}
+
+pub(crate) fn sample_bound(
+    sampler: &mut Sampler<'_>,
+    scene_guid: &str,
+    frame: f64,
+    base: &BTreeMap<String, f64>,
+) -> Result<TimelinePreview, String> {
+    if !frame.is_finite() { return Err("frame must be finite".into()); }
+    let mut scenes = sampler.animation["scenes"]
         .as_array()
         .ok_or("animation scenes are missing")?
-        .iter()
-        .filter(|scene| scene["guid"].as_str() == Some(scene_guid));
-    let scene = scenes.next().ok_or("animation scene was not found")?;
+        .iter().enumerate()
+        .filter(|(_, scene)| scene["guid"].as_str() == Some(scene_guid));
+    let (scene_index, scene) = scenes.next().ok_or("animation scene was not found")?;
     if scenes.next().is_some() {
         return Err("animation scene GUID is ambiguous".into());
     }
@@ -350,9 +382,9 @@ pub(crate) fn sample(
         .as_array()
         .ok_or("animation tracks are missing")?;
     let mut selected = Vec::new();
-    for track in tracks
-        .iter()
-        .filter(|track| track["resourceGuid"].as_str() == Some(resource_guid))
+    for (index, track) in tracks
+        .iter().enumerate()
+        .filter(|(_, track)| track["resourceGuid"].as_str() == Some(sampler.resource))
     {
         let start = integer_field(track, "start")?;
         let duration = integer_field(track, "duration")?;
@@ -363,7 +395,7 @@ pub(crate) fn sample(
             .checked_add(duration)
             .ok_or("animation track interval overflows")?;
         if frame >= start as f64 && frame < end as f64 {
-            selected.push(track);
+            selected.push((index, track));
         }
     }
     reject_overlapping_parameter_writers(&selected)?;
@@ -371,14 +403,15 @@ pub(crate) fn sample(
     let mut pose_signals = BTreeMap::new();
     let mut part_opacities = BTreeMap::new();
     let mut part_writers = HashMap::new();
-    for (track_index, track) in selected.into_iter().enumerate() {
+    for (track_index, track) in selected {
         let start = integer_field(track, "start")?;
         let offset = integer_field(track, "internalOffset")?;
         let local_frame = frame - start as f64 + offset as f64;
         let track_guid = track["guid"].as_str().ok_or("animation track lacks a GUID")?;
-        for curve in track["parameterCurves"]
+        for (index, curve) in track["parameterCurves"]
             .as_array()
             .ok_or("animation curves are missing")?
+            .iter().enumerate()
         {
             let id = curve["parameterId"]
                 .as_str()
@@ -392,7 +425,8 @@ pub(crate) fn sample(
             if points.len() != types.len() {
                 return Err("animation point and curve-type counts differ".into());
             }
-            if let Some(value) = sample_curve(points, types, local_frame)? {
+            let channel = (scene_index, track_index, "parameterCurves", index);
+            if let Some(value) = sample_cached(&mut sampler.keys, channel, points, types, local_frame)? {
                 if !values.contains_key(id) {
                     return Err(format!("animation parameter {id:?} is unavailable"));
                 }
@@ -401,11 +435,12 @@ pub(crate) fn sample(
         }
         for (field, bindings, identity) in [
             ("partOpacityCurves", None, "id"),
-            ("legacyPartOpacityCurves", Some(&legacy_part_bindings), "id"),
-            ("underscorePartOpacityCurves", Some(&underscore_part_bindings), "mapKey"),
+            ("legacyPartOpacityCurves", Some(&sampler.legacy), "id"),
+            ("underscorePartOpacityCurves", Some(&sampler.underscore), "mapKey"),
         ] {
             let Some(curves) = track.get(field) else { continue };
-            for curve in curves.as_array().ok_or("animation PartOpacity curves must be an array")? {
+            let curves = curves.as_array().ok_or("animation PartOpacity curves must be an array")?;
+            for (index, curve) in curves.iter().enumerate() {
                 let (part_id, part_guid) = if let Some(bindings) = bindings {
                     let id = curve[identity].as_str().ok_or("animation PartOpacity curve identity is missing")?;
                     let key = (scene_guid.to_owned(), track_guid.to_owned(), id.to_owned());
@@ -418,7 +453,8 @@ pub(crate) fn sample(
                 let points = curve["points"].as_array().ok_or("animation PartOpacity points are missing")?;
                 let types = curve["curveTypes"].as_array().ok_or("animation PartOpacity curve types are missing")?;
                 if points.len() != types.len() { return Err("animation PartOpacity point and type counts differ".into()); }
-                if let Some(value) = sample_curve(points, types, local_frame)? {
+                let channel = (scene_index, track_index, field, index);
+                if let Some(value) = sample_cached(&mut sampler.keys, channel, points, types, local_frame)? {
                     if let Some(previous) = part_writers.insert(part_id.to_owned(), track_index) {
                         return Err(if previous == track_index {
                             "multiple active animation curves write the same Part"
@@ -488,26 +524,21 @@ fn part_bindings(report: &Value, field: &str, identity: &str) -> Result<PartBind
     Ok(bindings)
 }
 
-fn reject_overlapping_parameter_writers(tracks: &[&Value]) -> Result<(), String> {
-    let mut writers = Vec::with_capacity(tracks.len());
-    for track in tracks {
+fn reject_overlapping_parameter_writers(tracks: &[(usize, &Value)]) -> Result<(), String> {
+    let mut writers = HashSet::new();
+    for (_, track) in tracks {
         let curves = track["parameterCurves"]
             .as_array()
             .ok_or("animation curves are missing")?;
         let ids = curves
             .iter()
-            .filter_map(|curve| curve["parameterId"].as_str().map(|id| format!("parameter:{id}")))
+            .filter_map(|curve| curve["parameterId"].as_str())
             .collect::<HashSet<_>>();
         if ids.len() != curves.len() {
             return Err("multiple active animation curves write the same parameter".into());
         }
-        writers.push(ids);
-    }
-    for (index, left) in writers.iter().enumerate() {
-        for right in writers.iter().skip(index + 1) {
-            if left.iter().any(|id| right.contains(id)) {
-                return Err("overlapping animation tracks write the same channel".into());
-            }
+        if ids.into_iter().any(|id| !writers.insert(id)) {
+            return Err("overlapping animation tracks write the same channel".into());
         }
     }
     Ok(())
@@ -520,10 +551,95 @@ enum CurveKind {
     Step,
 }
 
-fn sample_curve(points: &[Value], types: &[Value], frame: f64) -> Result<Option<f64>, String> {
-    if points.is_empty() {
-        return Ok(None);
+pub fn sample_linked(animation: &Value, scene_guid: &str, frame: f64) -> Result<Value, String> {
+    if !frame.is_finite() { return Err("frame must be finite".into()); }
+    let scene = animation["scenes"].as_array().into_iter().flatten()
+        .find(|scene| scene["guid"] == scene_guid).ok_or("animation scene was not found")?;
+    let duration = integer_field(scene, "durationFrames")?;
+    let fps = finite_field(scene, "fps")?;
+    if duration < 0 || fps <= 0.0 { return Err("invalid linked scene timing".into()); }
+    let frame = frame.clamp(0.0, (duration - 1).max(0) as f64);
+    let mut tracks = Vec::new();
+    for (field, family) in [("imageTracks", "Image"), ("guideTracks", "Guide"), ("soundTracks", "Sound")] {
+        for track in scene[field].as_array().into_iter().flatten() {
+            let start = integer_field(track, "start")?;
+            let length = integer_field(track, "duration")?;
+            if length < 0 { return Err("animation track duration must be nonnegative".into()); }
+            let end = start.checked_add(length).ok_or("animation track interval overflows")?;
+            let local = frame - start as f64 + integer_field(track, "internalOffset")? as f64;
+            let active = duration > 0 && frame >= start as f64 && frame < end as f64;
+            let mut values = json!({});
+            if active {
+                if let Some(volume) = track.get("fixedVolumeDb") {
+                    values["volume"] = volume.clone();
+                }
+                for field in ["visualCurves", "soundCurves"] {
+                    for curve in track[field].as_array().into_iter().flatten() {
+                        let id = curve["id"].as_str().ok_or("linked scalar ID is missing")?;
+                        let points = curve["points"].as_array().ok_or("linked scalar points are missing")?;
+                        let types = curve["curveTypes"].as_array().ok_or("linked scalar types are missing")?;
+                        if points.len() != types.len() { return Err(format!("incomplete linked scalar {id}")); }
+                        if let Some(value) = sample_curve(points, types, local)? {
+                            if !value.is_finite() { return Err(format!("nonfinite value for {id}")); }
+                            values[id] = json!(value);
+                        }
+                    }
+                }
+                for channel in track["pointChannels"].as_array().into_iter().flatten() {
+                    let id = channel["id"].as_str().ok_or("linked point ID is missing")?;
+                    let points = channel["points"].as_array().ok_or("linked points are missing")?;
+                    if let Some(position) = sample_position(points, local)? {
+                        values[id] = json!(position);
+                    }
+                }
+            }
+            tracks.push(json!({"family":family,"trackGuid":track["guid"],"resourceGuid":track["resourceGuid"],
+                "name":track["name"],"active":active,"localFrame":local,"values":values}));
+        }
     }
+    Ok(json!({"sceneGuid":scene_guid, "frame":frame, "fps":fps, "durationFrames":duration, "tracks":tracks}))
+}
+
+fn sample_position(points: &[Value], frame: f64) -> Result<Option<[f64; 2]>, String> {
+    if points.is_empty() { return Ok(None); }
+    let mut previous: Option<(f64, [f64; 2])> = None;
+    let mut sample = None;
+    for point in points {
+        let at = finite_field(point, "frame")?;
+        let position = [finite_field(point, "x")?, finite_field(point, "y")?];
+        if previous.is_some_and(|(time, _)| time >= at) {
+            return Err("visual point frames must be strictly increasing".into());
+        }
+        if sample.is_none() && frame <= at {
+            sample = Some(match previous {
+                None => position,
+                Some((time, start)) => {
+                    let ratio = (frame - time) / (at - time);
+                    std::array::from_fn(|axis| start[axis] + (position[axis] - start[axis]) * ratio)
+                }
+            });
+        }
+        previous = Some((at, position));
+    }
+    Ok(sample.or_else(|| previous.map(|(_, value)| value)))
+}
+
+fn sample_curve(points: &[Value], types: &[Value], frame: f64) -> Result<Option<f64>, String> {
+    sample_keys(&ordered_keys(points, types)?, frame)
+}
+
+fn sample_cached<'a>(
+    cache: &mut HashMap<Channel, CurveKeys<'a>>, channel: Channel, points: &'a [Value], types: &[Value], frame: f64,
+) -> Result<Option<f64>, String> {
+    use std::collections::hash_map::Entry;
+    let keys = match cache.entry(channel) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(ordered_keys(points, types)?),
+    };
+    sample_keys(keys, frame)
+}
+
+fn ordered_keys<'a>(points: &'a [Value], types: &[Value]) -> Result<CurveKeys<'a>, String> {
     let mut keys = points
         .iter()
         .zip(types)
@@ -542,20 +658,21 @@ fn sample_curve(points: &[Value], types: &[Value], frame: f64) -> Result<Option<
     if keys.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
         return Err("animation key frames must be unique and increasing".into());
     }
-    if let Some((_, value, _, _)) = keys.iter().find(|key| key.0 == frame) {
-        return Ok(Some(*value));
-    }
+    Ok(keys)
+}
+
+fn sample_keys(keys: &[CurveKey<'_>], frame: f64) -> Result<Option<f64>, String> {
+    if !frame.is_finite() { return Err("animation frame must be finite".into()); }
+    if keys.is_empty() { return Ok(None); }
     if frame <= keys[0].0 {
         return Ok(Some(keys[0].1));
     }
     if frame >= keys[keys.len() - 1].0 {
         return Ok(Some(keys[keys.len() - 1].1));
     }
-    let index = keys
-        .windows(2)
-        .position(|pair| pair[0].0 <= frame && frame <= pair[1].0)
-        .ok_or("animation frame has no curve interval")?;
+    let index = keys.partition_point(|key| key.0 <= frame) - 1;
     let (x0, y0, left, kind) = keys[index];
+    if frame == x0 { return Ok(Some(y0)); }
     let (x3, y3, right, _) = keys[index + 1];
     match kind {
         CurveKind::Step => Ok(Some(y0)),
@@ -897,6 +1014,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bound_samples_keep_scene_and_track_keys_distinct_across_gaps_and_reverse_seeks() {
+        let mut input = animation("LINEAR");
+        let mut later = input["scenes"][0]["tracks"][0].clone();
+        later["guid"] = json!("later");
+        later["start"] = json!(16);
+        later["internalOffset"] = json!(0);
+        later["parameterCurves"][0]["points"][0]["anchor"]["value"] = json!(0.8);
+        input["scenes"][0]["tracks"].as_array_mut().unwrap().push(later);
+        let mut other = animation("STEP")["scenes"][0].clone();
+        other["guid"] = json!("other");
+        other["tracks"][0]["parameterCurves"][0]["points"][0]["anchor"]["value"] = json!(0.4);
+        input["scenes"].as_array_mut().unwrap().push(other);
+        let mut bound = Sampler::new(&input, &model(), "rg").unwrap();
+        let base = BTreeMap::from([("Param".into(), 0.25)]);
+        for (scene, frame, expected) in [("sg", 16.0, 0.8), ("sg", 15.0, 0.25), ("sg", 8.0, 0.1),
+            ("other", 8.0, 0.4), ("sg", 17.0, 0.82), ("other", 9.0, 0.4), ("sg", 6.0, 0.0)]
+        {
+            let pose = sample_bound(&mut bound, scene, frame, &base).unwrap();
+            assert!((pose.values["Param"] - expected).abs() < 1e-12, "{scene} frame {frame}");
+        }
+        assert_eq!(bound.keys.len(), 3);
     }
 
     #[test]

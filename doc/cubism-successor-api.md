@@ -124,9 +124,11 @@ Native parameter edits require finite values, a valid minimum/default/maximum
 order, and existing keys inside the proposed range. Native object edits also
 refuse unsupported shared storage, references, generated forms, or source kinds.
 
-`live2d_reparent_deformer` supports a static ArtMesh moving to an existing static
-Rotation chain with coordinate checks. It refuses Warp, keyed, Glue-bound,
-reflected, and other unsupported cases. It is not general deformer reparenting.
+`live2d_reparent_deformer` moves an ArtMesh, Warp or Rotation to another
+Warp, Rotation or the canvas. It checks coordinates at compatible linear
+keys and supports reflected chains, valid Glue bindings and separate shapes
+under static affine parents. See the [operation limits](live2d-authoring.md)
+for refused cases and the scope of the coordinate checks.
 `live2d_form_set_opacities` can commit one validated batch as one Undo step.
 Separate successful calls still do not form one multi-call transaction.
 

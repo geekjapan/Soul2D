@@ -1,4 +1,5 @@
 use crate::authoring_graph::Graph;
+use crate::authoring_hierarchy::{target_coordinate, ROOT_DEFORMER_GUID};
 use crate::authoring_scene;
 use crate::authoring_values::{self as values, Budget};
 use crate::caff::CaffDocument;
@@ -6,6 +7,9 @@ use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use serde_json::{Number, Value};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+
+mod reflection;
+pub(crate) use reflection::reflect_motion;
 
 const MAX_SCALARS: usize = 5_000_000;
 
@@ -24,7 +28,7 @@ struct FormChange {
 
 struct TargetChange {
     source_guid: String,
-    from: String,
+    from: Option<String>,
     to: String,
 }
 
@@ -71,24 +75,12 @@ struct XmlIndex<'doc> {
 }
 
 pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String> {
-    if model.get("format").and_then(Value::as_str) != Some("live2d.authoring.source.v1") {
-        return Err("authoring edit requires a source.v1 model".into());
-    }
-    let object = request
-        .as_object()
-        .ok_or("authoring vertex edit request must be an object")?;
-    let source_guid = required_nonempty_string(object.get("sourceGuid"), "sourceGuid")?;
-    let form_guid = required_nonempty_string(object.get("formGuid"), "formGuid")?;
-    let coordinate_type = Some(required_nonempty_string(
-        object.get("coordinateType"),
-        "coordinateType",
-    )?);
-    let vertex_index = object
+    let vertex_index = request
         .get("vertexIndex")
         .and_then(Value::as_u64)
         .and_then(|index| usize::try_from(index).ok())
         .ok_or("vertexIndex must be a non-negative integer")?;
-    let position = object
+    let position = request
         .get("position")
         .and_then(Value::as_array)
         .filter(|position| position.len() == 2)
@@ -101,16 +93,47 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
         return Err("authoring vertex position exceeds native float range".into());
     }
 
+    let (owner, form, positions) = form_vertices(model, request)?;
+    if vertex_index >= positions.len() / 2 {
+        return Err("vertexIndex is outside the primary form".into());
+    }
+    let mut result = model.clone();
+    let target = &mut result["sources"][owner]["forms"][form]["data"]["positions"];
+    target[vertex_index * 2] = json_number(position[0])?;
+    target[vertex_index * 2 + 1] = json_number(position[1])?;
+    Ok(result)
+}
+
+pub(crate) fn path_deform(model: &Value, request: &Value) -> Result<Value, String> {
+    let (owner, form, positions) = form_vertices(model, request)?;
+    let mut vertices: Vec<[f64; 2]> = positions.chunks_exact(2).map(|xy| [xy[0], xy[1]]).collect();
+    crate::mesh_edit::bend_form(&mut vertices, request)?;
+    let mut result = model.clone();
+    let target = &mut result["sources"][owner]["forms"][form]["data"]["positions"];
+    for (index, coordinate) in vertices.into_iter().flatten().enumerate() {
+        if !(coordinate as f32).is_finite() {
+            return Err("authoring vertex position exceeds native float range".into());
+        }
+        if coordinate != positions[index] {
+            target[index] = json_number(coordinate)?;
+        }
+    }
+    Ok(result)
+}
+
+fn form_vertices(model: &Value, request: &Value) -> Result<(usize, usize, Vec<f64>), String> {
+    if model["format"] != "live2d.authoring.source.v1" {
+        return Err("authoring edit requires a source.v1 model".into());
+    }
+    let source_guid = required_nonempty_string(request.get("sourceGuid"), "sourceGuid")?;
+    let form_guid = required_nonempty_string(request.get("formGuid"), "formGuid")?;
+    let coordinate_type = Some(required_nonempty_string(request.get("coordinateType"), "coordinateType")?);
     let sources = model
         .get("sources")
         .and_then(Value::as_array)
         .ok_or("authoring source model lacks sources")?;
-    let mut owners = sources
-        .iter()
-        .filter(|source| source.get("guid").and_then(Value::as_str) == Some(source_guid));
-    let owner = owners
-        .next()
-        .ok_or("authoring edit source GUID was not found")?;
+    let mut owners = sources.iter().enumerate().filter(|(_, source)| source["guid"] == source_guid);
+    let (owner_index, owner) = owners.next().ok_or("authoring edit source GUID was not found")?;
     if owners.next().is_some() {
         return Err("authoring edit source GUID is ambiguous".into());
     }
@@ -121,7 +144,7 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
     if !matches!(source_type, "ArtMesh" | "Warp") {
         return Err("authoring vertex edit supports only ArtMesh and Warp sources".into());
     }
-    ensure_form_editable(owner, form_guid)?;
+    editable_form(owner, form_guid, EditKind::Geometry)?;
     let expected_positions = source_position_count(owner_data, source_type)?;
     let forms = owner
         .get("forms")
@@ -149,16 +172,7 @@ pub(crate) fn set_vertex(model: &Value, request: &Value) -> Result<Value, String
     if positions.len() != expected_positions {
         return Err("authoring primary form vertex count differs from its source".into());
     }
-    if vertex_index >= positions.len() / 2 {
-        return Err("vertexIndex is outside the primary form".into());
-    }
-
-    let mut result = model.clone();
-    let target = &mut result["sources"][owner_index(sources, source_guid)?]["forms"][form_index]
-        ["data"]["positions"];
-    target[vertex_index * 2] = json_number(position[0])?;
-    target[vertex_index * 2 + 1] = json_number(position[1])?;
-    Ok(result)
+    Ok((owner_index, form_index, positions))
 }
 
 pub(crate) fn set_opacity(model: &Value, request: &Value) -> Result<Value, String> {
@@ -196,7 +210,7 @@ pub(crate) fn set_opacity(model: &Value, request: &Value) -> Result<Value, Strin
     if !matches!(source_type, "ArtMesh" | "ArtPath") {
         return Err("authoring opacity edit supports only ArtMesh or ArtPath sources".into());
     }
-    ensure_form_editable(owner, form_guid)?;
+    editable_form(owner, form_guid, EditKind::Geometry)?;
     ensure_shape_opacity(owner, form_guid, opacity)?;
     let forms = owner
         .get("forms")
@@ -269,7 +283,7 @@ pub(crate) fn paste_form(model: &Value, request: &Value) -> Result<Value, String
     if !matches!(source_type, "ArtMesh" | "Warp") {
         return Err("authoring paste supports only ArtMesh and Warp sources".into());
     }
-    ensure_form_editable(owner, target_guid)?;
+    editable_form(owner, target_guid, EditKind::Geometry)?;
     let expected = source_position_count(&owner["data"], source_type)?;
     let forms = owner.get("forms").and_then(Value::as_array).ok_or("authoring edit source lacks primary forms")?;
     let select = |guid: &str| -> Result<(usize, Vec<f64>), String> {
@@ -592,7 +606,7 @@ pub(crate) fn rewrite_with_copies(
 
 fn rewrite_expanded(container: &CaffDocument, initial: &Value, model: &Value) -> Result<Vec<u8>, String> {
     let synced = crate::authoring_grid::sync(container, initial, model)?;
-    let synced_initial = synced.as_ref().map(authoring_scene::read).transpose()?;
+    let synced_initial = synced.as_ref().map(|value| authoring_scene::read_edited(value, initial)).transpose()?;
     let (container, initial) = match (&synced, &synced_initial) {
         (Some(synced), Some(read)) => (synced, read),
         _ => (container, initial),
@@ -630,15 +644,12 @@ pub(crate) fn rewrite(
     let xml = container.main_xml();
     let text = std::str::from_utf8(&xml)
         .map_err(|error| format!("authoring XML is not UTF-8: {error}"))?;
-    // The physics source is verbatim XML in the model: a change splices the stored string in place. Creation and
-    // removal of the set element are refused; `authoring_physics::edit` never produces them either.
+    // Re-check the original slot before replacing it or inserting the first inline physics set.
     let spliced;
     if physics_field(model) != physics_field(initial) {
-        let initial_xml =
-            physics_field(initial).ok_or("authoring physics source cannot be added where none exists")?;
         let candidate_xml =
             physics_field(model).ok_or("authoring physics source cannot be removed")?;
-        spliced = crate::authoring_physics::splice_source(text, initial_xml, candidate_xml)?;
+        spliced = crate::authoring_physics::splice_source(text, physics_field(initial), candidate_xml)?;
     } else {
         spliced = text.to_owned();
     }
@@ -654,10 +665,10 @@ pub(crate) fn rewrite(
     }
     let (deletions, rest) = crate::authoring_delete::changes(initial, &rest)?;
     let (names, named_model) = name_changes(initial, &rest);
-    let (fields, fields_model) = crate::authoring_fields::changes(initial, &named_model)?;
+    let (targets, targeted_model) = target_changes(initial, &named_model)?;
+    let (fields, fields_model) = crate::authoring_fields::changes(initial, &targeted_model)?;
     let (moves, moved_model) = crate::authoring_reparent::changes(initial, &fields_model)?;
-    let (targets, targeted_model) = target_changes(initial, &moved_model)?;
-    let (brushes, brushed_model) = brush_changes(initial, &targeted_model)?;
+    let (brushes, brushed_model) = brush_changes(initial, &moved_model)?;
     let (clips, forms_model) = crate::authoring_clips::changes(initial, &brushed_model)?;
     let changes = form_changes(initial, &forms_model)?;
     let structure = Structure { fields: &fields, moves: &moves, targets: &targets, brushes: &brushes,
@@ -665,7 +676,7 @@ pub(crate) fn rewrite(
     let rewritten_xml = patch_primary_fields(text, &changes, &names, &structure)?;
     let rewritten = container.replace_main_xml(rewritten_xml.as_bytes())?;
     let reopened = CaffDocument::parse(&rewritten)?;
-    if authoring_scene::read(&reopened)? != *model {
+    if authoring_scene::read_edited(&reopened, initial)? != *model {
         return Err("rewritten CAFF scene does not match the requested authoring model".into());
     }
     Ok(rewritten)
@@ -677,19 +688,34 @@ fn target_changes(initial: &Value, model: &Value) -> Result<(Vec<TargetChange>, 
     let (Some(old), Some(new)) = (initial["sources"].as_array(), model["sources"].as_array()) else {
         return Ok((changes, normalized));
     };
-    let rotations = new.iter().filter(|s| s["data"]["type"] == "Rotation")
+    let deformers = new.iter().filter(|s| matches!(s["data"]["type"].as_str(), Some("Rotation" | "Warp")))
         .filter_map(|s| s["guid"].as_str()).collect::<HashSet<_>>();
     for (index, (old, new)) in old.iter().zip(new).enumerate() {
         if old["guid"] != new["guid"] || old["targetDeformerGuid"] == new["targetDeformerGuid"] {
             continue;
         }
-        let from = required_nonempty_string(old.get("targetDeformerGuid"), "old targetDeformerGuid")?;
+        let from = old["targetDeformerGuid"].as_str();
         let to = required_nonempty_string(new.get("targetDeformerGuid"), "targetDeformerGuid")?;
-        if old["data"]["type"] != "ArtMesh" || new["data"]["type"] != "ArtMesh" || !rotations.contains(to) {
-            return Err("authoring target edits require an ArtMesh and a Rotation destination".into());
+        if !matches!(old["data"]["type"].as_str(), Some("ArtMesh" | "Warp" | "Rotation"))
+            || new["data"]["type"] != old["data"]["type"] || (to != ROOT_DEFORMER_GUID && !deformers.contains(to))
+        {
+            return Err("authoring target edit has an unsupported source or destination".into());
+        }
+        let before = target_coordinate(from.unwrap_or(ROOT_DEFORMER_GUID));
+        let after = target_coordinate(to);
+        let forms = old["forms"].as_array().ok_or("authoring target source has no forms")?;
+        let moved = new["forms"].as_array().filter(|list| list.len() == forms.len())
+            .ok_or("authoring target edit changed the form list")?;
+        for (i, (old_form, new_form)) in forms.iter().zip(moved).enumerate() {
+            if old_form["guid"] != new_form["guid"] || old_form["coordinateType"] != before
+                || new_form["coordinateType"] != after
+            {
+                return Err("authoring target edit has inconsistent form coordinates".into());
+            }
+            normalized["sources"][index]["forms"][i]["coordinateType"] = old_form["coordinateType"].clone();
         }
         changes.push(TargetChange { source_guid: required_nonempty_string(old.get("guid"), "source GUID")?.to_owned(),
-            from: from.to_owned(), to: to.to_owned() });
+            from: from.map(str::to_owned), to: to.to_owned() });
         normalized["sources"][index]["targetDeformerGuid"] = old["targetDeformerGuid"].clone();
     }
     Ok((changes, normalized))
@@ -757,13 +783,16 @@ fn optional_string<'a>(value: &'a Value, name: &str) -> Result<Option<&'a str>, 
     }
 }
 
-/// Whether the writer may change this form of `owner`.
-///
-/// A source with blend shapes stores every shape as a whole form and evaluates it as the difference to the base
-/// form. Changing a shape's own form changes that one shape. Changing a base form would change every shape of
-/// the source with it, and what Cubism Editor does to the shapes in that case was not observed, so a base form
-/// stays refused. Generated extended interpolation forms are caches of the primary ones and are not rebuilt here.
+enum EditKind {
+    Geometry,
+    Settings,
+}
+
 pub(crate) fn ensure_form_editable(owner: &Value, form_guid: &str) -> Result<(), String> {
+    editable_form(owner, form_guid, EditKind::Settings)
+}
+
+fn editable_form(owner: &Value, form_guid: &str, kind: EditKind) -> Result<(), String> {
     if owner
         .get("extendedInterpolations")
         .and_then(Value::as_array)
@@ -792,20 +821,22 @@ pub(crate) fn ensure_form_editable(owner: &Value, form_guid: &str) -> Result<(),
     let on_grid = owner["grid"]["cells"]
         .as_array()
         .is_some_and(|cells| cells.iter().any(|cell| cell["formGuid"].as_str() == Some(form_guid)));
-    if !is_target || on_grid {
-        return Err("authoring source has primary morph metadata: only a morph target form of it can be edited".into());
+    if is_target && !on_grid {
+        return Ok(());
     }
-    Ok(())
+    if matches!(kind, EditKind::Geometry) && !is_target && on_grid && !targets.is_empty()
+        && matches!(owner["data"]["type"].as_str(), Some("ArtMesh" | "Warp"))
+    {
+        return Ok(());
+    }
+    Err("authoring source has primary morph metadata incompatible with this form edit".into())
 }
 
-/// The evaluator refuses a blend shape whose opacity leaves 0..=1, and it evaluates every shape of a document
-/// for each render. A plain form keeps the authored value unclamped; a shape must stay in range.
 pub(crate) fn ensure_shape_opacity(owner: &Value, form_guid: &str, opacity: f64) -> Result<(), String> {
-    let is_shape = owner["morphTargets"]["targets"]
-        .as_array()
-        .is_some_and(|targets| targets.iter().any(|target| target["formGuid"].as_str() == Some(form_guid)));
-    if is_shape && !(0.0..=1.0).contains(&opacity) {
-        return Err("authoring morph target form opacity must be in 0..=1".into());
+    if !(0.0..=1.0).contains(&opacity) &&
+        owner["morphTargets"]["targets"].as_array().is_some_and(|targets| !targets.is_empty())
+    {
+        return Err(format!("authoring morph form {form_guid} opacity must be in 0..=1"));
     }
     Ok(())
 }
@@ -849,7 +880,7 @@ fn finite_positions(value: Option<&Value>, name: &str) -> Result<Vec<f64>, Strin
     positions.iter().map(finite_json_number).collect()
 }
 
-fn source_position_count(data: &Value, source_type: &str) -> Result<usize, String> {
+pub(crate) fn source_position_count(data: &Value, source_type: &str) -> Result<usize, String> {
     match source_type {
         "ArtMesh" => Ok(finite_positions(data.get("positions"), "source positions")?.len()),
         "Warp" => {
@@ -973,7 +1004,7 @@ fn form_changes(initial: &Value, model: &Value) -> Result<Vec<FormChange>, Strin
                 ensure_shape_opacity(old_source, form_guid, value)?;
             }
             if changed_positions.is_some() || changed_opacity.is_some() {
-                ensure_form_editable(old_source, form_guid)?;
+                editable_form(old_source, form_guid, EditKind::Geometry)?;
                 changes.push(FormChange {
                     key: FormKey {
                         source_guid: source_guid.to_owned(),
@@ -1056,24 +1087,7 @@ fn patch_primary_fields(
             } else {
                 "Warp"
             };
-            let form_list = direct_field(source, "keyforms")
-                .ok_or("authoring primary forms must use direct source keyforms storage")?;
-            if form_list.attribute("xs.ref").is_some() {
-                return Err("authoring primary forms use shared keyforms storage".into());
-            }
-            let form_list = graph.resolve(form_list)?;
-            if !form_list.has_tag_name("carray_list") {
-                return Err("authoring primary forms must use a carray_list".into());
-            }
-            reject_inbound_refs(&xml_index, form_list)?;
-            if form_list
-                .children()
-                .filter(|child| child.is_element())
-                .any(|row| row.attribute("xs.ref").is_some())
-            {
-                return Err("authoring primary form list contains a shared row".into());
-            }
-            for form in values::list(&graph, form_list, &mut budget)? {
+            for form in private_forms(&graph, &xml_index, source, &mut budget)? {
                 let Some(form_guid) = graph.guid(form)? else {
                     return Err("authoring editable form lacks GUID".into());
                 };
@@ -1139,8 +1153,28 @@ fn patch_primary_fields(
     }
     if !structure.targets.is_empty() || !structure.brushes.is_empty() {
         let sources = crate::authoring_reparent::source_nodes(&graph, model)?;
+        if !structure.targets.is_empty() {
+            // A Warp move can also write scale on Rotation descendants whose own target stays put.
+            let mut checked = HashSet::new();
+            for guid in structure.fields.iter().filter_map(|field| field.rotation_source()) {
+                if checked.insert(guid) {
+                    let source = *sources.get(guid).ok_or("authoring rotation source was not found")?;
+                    for form in private_forms(&graph, &xml_index, source, &mut budget)? {
+                        reject_inbound_refs(&xml_index, form)?;
+                    }
+                }
+            }
+        }
         for change in structure.targets {
-            patches.push(target_patch(text, &graph, &xml_index, &sources, change)?);
+            let source = *sources.get(change.source_guid.as_str()).ok_or("authoring target source was not found")?;
+            patches.push(target_patch(text, &graph, &xml_index, &sources, source, change)?);
+            let before = target_coordinate(change.from.as_deref().unwrap_or(ROOT_DEFORMER_GUID));
+            let after = target_coordinate(&change.to);
+            if before != after {
+                for form in private_forms(&graph, &xml_index, source, &mut budget)? {
+                    patches.push(coordinate_patch(text, &graph, &xml_index, form, before, after)?);
+                }
+            }
         }
         if !structure.brushes.is_empty() {
             let brushes = brush_nodes(&graph, model)?;
@@ -1167,6 +1201,52 @@ fn patch_primary_fields(
     Ok(rewritten)
 }
 
+fn private_forms<'doc, 'input>(
+    graph: &Graph<'doc, 'input>,
+    index: &XmlIndex<'_>,
+    source: Node<'doc, 'input>,
+    budget: &mut Budget,
+) -> Result<Vec<Node<'doc, 'input>>, String> {
+    let form_list = direct_field(source, "keyforms")
+        .ok_or("authoring primary forms must use direct source keyforms storage")?;
+    if form_list.attribute("xs.ref").is_some() {
+        return Err("authoring primary forms use shared keyforms storage".into());
+    }
+    let form_list = graph.resolve(form_list)?;
+    if !form_list.has_tag_name("carray_list") {
+        return Err("authoring primary forms must use a carray_list".into());
+    }
+    reject_inbound_refs(index, form_list)?;
+    if form_list
+        .children()
+        .filter(|child| child.is_element())
+        .any(|row| row.attribute("xs.ref").is_some())
+    {
+        return Err("authoring primary form list contains a shared row".into());
+    }
+    values::list(graph, form_list, budget)
+}
+
+fn coordinate_patch<'doc, 'input>(
+    text: &str,
+    graph: &Graph<'doc, 'input>,
+    index: &XmlIndex<'_>,
+    form: Node<'doc, 'input>,
+    from: &str,
+    to: &str,
+) -> Result<XmlPatch, String> {
+    let coord = inline_form_field(graph, index, form, "coordType")?.filter(|node| node.has_tag_name("CoordType"))
+        .ok_or("authoring target edit requires an inline CoordType")?;
+    let name = inline_form_field(graph, index, coord, "coordName")?.filter(|node| node.has_tag_name("s"))
+        .ok_or("authoring target edit requires an inline coordName")?;
+    let value = name.first_child().filter(|node| node.is_text() && node.next_sibling().is_none())
+        .ok_or("authoring coordName must be a single text token")?;
+    if text.get(value.range()) != Some(from) {
+        return Err("authoring coordName differs from the stored target".into());
+    }
+    Ok(XmlPatch { range: value.range(), value: to.to_owned() })
+}
+
 fn inline_form_field<'doc, 'input>(
     graph: &Graph<'doc, 'input>,
     index: &XmlIndex<'_>,
@@ -1176,12 +1256,12 @@ fn inline_form_field<'doc, 'input>(
     reject_inbound_refs(index, form)?;
     let Some(field) = private_field_slot(index, form, name)? else { return Ok(None) };
     if field.attribute("xs.ref").is_some() {
-        return Err("authoring opacity field uses xs.ref storage".into());
+        return Err(format!("authoring {name} field uses xs.ref storage"));
     }
     reject_inbound_refs(index, field)?;
-    let resolved = graph.field(form, name)?.ok_or("authoring primary form lacks an explicit opacity field")?;
+    let resolved = graph.field(form, name)?.ok_or_else(|| format!("authoring primary form lacks an explicit {name} field"))?;
     if resolved.id() != field.id() {
-        return Err("authoring opacity field does not resolve inline".into());
+        return Err(format!("authoring {name} field does not resolve inline"));
     }
     Ok(Some(resolved))
 }
@@ -1238,25 +1318,49 @@ fn target_patch<'doc, 'input>(
     graph: &Graph<'doc, 'input>,
     index: &XmlIndex<'_>,
     sources: &HashMap<&str, Node<'doc, 'input>>,
+    source: Node<'doc, 'input>,
     change: &TargetChange,
 ) -> Result<XmlPatch, String> {
-    let source = *sources.get(change.source_guid.as_str()).ok_or("authoring target source was not found")?;
-    let slot = private_field_slot(index, source, "targetDeformerGuid")?
-        .ok_or("authoring source has no targetDeformerGuid storage")?;
-    if !matches!(slot.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid") || slot.attribute("xs.id").is_some()
+    let escape = |value: &str| value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('\'', "&apos;").replace('"', "&quot;");
+    let slot = private_field_slot(index, source, "targetDeformerGuid")?;
+    let Some(from) = change.from.as_deref() else {
+        let range = match slot {
+            None => {
+                let forms = direct_field(source, "keyforms").ok_or("authoring source needs inline keyforms")?;
+                forms.range().start..forms.range().start
+            }
+            Some(null) if null.has_tag_name("null") && null.attributes().len() == 1
+                && null.children().next().is_none() => null.range(),
+            _ => return Err("authoring canvas target is not a private empty slot".into()),
+        };
+        let value = format!("<CDeformerGuid xs.n='targetDeformerGuid' uuid='{}'/>", escape(&change.to));
+        return Ok(XmlPatch { range, value });
+    };
+    let slot = slot.ok_or("authoring source has no targetDeformerGuid storage")?;
+    if !matches!(slot.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid" | "CWarpDeformerGuid" | "CWarpGuid")
+        || slot.attribute("xs.id").is_some()
         || slot.children().any(|child| child.is_element())
     {
         return Err("authoring target link is not a private CDeformerGuid slot".into());
     }
-    if graph.resolve(slot)?.attribute("uuid") != Some(change.from.as_str()) {
+    if graph.resolve(slot)?.attribute("uuid") != Some(from) {
         return Err("authoring old target link differs from its source model".into());
     }
     let (attribute, value) = match (slot.attribute("uuid"), slot.attribute("xs.ref")) {
         (Some(_), None) => ("uuid", change.to.as_str()),
+        (None, Some(old)) if change.to == ROOT_DEFORMER_GUID => {
+            // The root is a sentinel, so it has no source definition to reference.
+            let attribute = slot.attribute_node("xs.ref").ok_or("authoring target reference is missing")?;
+            if text.get(attribute.range_value()) != Some(old) {
+                return Err("the CMO3 xs.ref is stored escaped".into());
+            }
+            return Ok(XmlPatch { range: attribute.range(), value: format!("uuid='{ROOT_DEFORMER_GUID}'") });
+        }
         (None, Some(_)) => {
             let destination = *sources.get(change.to.as_str()).ok_or("authoring destination was not found")?;
             let guid = graph.field(destination, "guid")?.ok_or("authoring destination has no GUID field")?;
-            if !matches!(guid.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid")
+            if !matches!(guid.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid" | "CWarpDeformerGuid" | "CWarpGuid")
                 || guid.attribute("uuid") != Some(change.to.as_str())
             {
                 return Err("authoring destination has unsupported GUID storage".into());
@@ -1265,9 +1369,7 @@ fn target_patch<'doc, 'input>(
         }
         _ => return Err("authoring target link has ambiguous UUID/reference storage".into()),
     };
-    let value = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        .replace('\'', "&apos;").replace('"', "&quot;");
-    crate::authoring_reparent::attribute_patch(text, slot, attribute, value)
+    crate::authoring_reparent::attribute_patch(text, slot, attribute, escape(value))
 }
 
 fn brush_patch<'d, 'i>(
@@ -1810,6 +1912,7 @@ pub(crate) mod tests {
             .replace(
                 "<CParameterSourceSet xs.n='parameterSourceSet'><carray_list xs.n='_sources' count='0'/>",
                 "<CParameterSourceSet xs.n='parameterSourceSet'><carray_list xs.n='_sources' count='1'><CParameterSource>\
+                 <CParameterType xs.n='paramType' v='MORPH_TARGET'/>\
                  <CParameterGuid xs.n='guid' uuid='parameter-guid'/><CParameterId xs.n='id' idstr='ParamMorph'/>\
                  <f xs.n='minValue'>0</f><f xs.n='maxValue'>1</f><f xs.n='defaultValue'>0</f></CParameterSource></carray_list>",
             )
@@ -1900,7 +2003,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_blend_shape_form_is_rewritten_and_its_base_form_is_refused() {
+    fn a_blend_shape_and_its_base_are_rewritten_independently() {
         let original_xml = morph_artmesh_xml();
         let container = test_container(&original_xml);
         let initial = authoring_scene::read(&container).unwrap();
@@ -1925,13 +2028,13 @@ pub(crate) mod tests {
             "only the two tokens of the shape form change"
         );
 
-        // The base form carries every shape of the source, so it stays refused, in the edit and in the writer.
         let base = json!({"sourceGuid":"mesh-guid","formGuid":"form-guid","coordinateType":"Canvas",
             "vertexIndex":1,"position":[30.0,40.0]});
-        assert!(set_vertex(&initial, &base).unwrap_err().contains("only a morph target form"));
-        let mut forced = initial.clone();
-        forced["sources"][0]["forms"][0]["data"]["positions"][2] = json!(30.0);
-        assert!(rewrite(&container, &initial, &forced).unwrap_err().contains("only a morph target form"));
+        let moved = set_vertex(&initial, &base).unwrap();
+        let bytes = rewrite(&container, &initial, &moved).unwrap();
+        let reopened = CaffDocument::parse(&bytes).unwrap();
+        assert_eq!(String::from_utf8(reopened.main_xml()).unwrap(),
+            original_xml.replace("1 2 3 4 5 6", "1 2 30 40 5 6"));
 
         // A shape opacity outside 0..=1 would stop every evaluation of the document.
         for opacity in [1.5, -0.25] {

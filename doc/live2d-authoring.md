@@ -42,6 +42,71 @@ step: default-pose geometry must resolve keyform interpolation, coordinate space
 deformer transforms, texture resource transforms, and masks. Copying the first
 keyform or raw positions is insufficient for equivalent animation.
 
+## Animation editing without Cubism
+
+For model work start with INX and [the animation tutorial](../user-doc/tutorial/en/03-animation-media.md).
+A clip combines parameter lanes, vertex offsets through `animation.form.key`, media tracks and sound.
+Use `animation.create`, the timeline and `animation.sample` without attaching a CMO3. The clip remains
+editable after saving and reopening the INX. It keeps paths to external images and WAV files.
+
+- `animation.image.add` takes an optional `guide` flag. `animation.image.set` accepts
+  `motionKey: {id, frame, value, interpolation?, tension?}`. A first key creates that channel.
+  Null value deletes a key. `deleteMotionChannel` removes a named channel. Existing group locks and track
+  locks apply. Image and guide keys use the clip's scalar interpolation modes. Exact keys return their
+  values. x/y place the image in world coordinates. Uniform scale is followed by independent scaleX/scaleY,
+  horizontal shear and rotation in degrees. anchorX/anchorY move the pivot in pixels from the image center.
+  Opacity multiplies group opacity. Regular preview and video use the same transforms. Export skips guides.
+- `animation.audio.add` and `animation.audio.set` accept fixed `volumeDb` and
+  `volumeKey: {frame, value, type?}`. The local frame counts from the track start. LINEAR interpolates dB,
+  STEP holds the earlier key. The ends hold the nearest key. Remove a key with `deleteVolumeKey`.
+  With no keys, the track uses its fixed level or 0 dB. The supported range is -48 through +6 dB,
+  with at most 128 keys per track. Moving the start also moves the keys. Out-of-clip keys are refused.
+  The FFmpeg path applies gain per audio sample before delaying and mixing tracks. A WAV plays once.
+  The editor displays scheduled gain and does not play audio.
+- `animation.sample` reports `images[].values` before group placement and `audio[].volumeDb` at a
+  fractional frame. No linked files are opened by this read. Media add, set and delete accept an optional
+  `expectedRevision`. Use it to guard indexed changes. A successful change is one undo step.
+
+Run the standalone HTTP check with the debug binaries. It creates a Part from a PNG, keys the model vertices
+and media, checks the drawn geometry, and reopens both an INX and a separate linked project. Add
+`--check-video` when local FFmpeg supports FFV1 and Vorbis. It checks the rendered model and image positions,
+guide exclusion and decoded audio levels. Each run writes its inputs, outputs and command log under
+`out/verification/animation-media/`.
+
+```sh
+python3 -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc
+```
+
+### Linked animation projects
+
+`live2d.animation.create {name, fps, durationFrames, expectedRevision}` starts a separate project with one scene
+in a clean session. Soul2D writes a version marker and uses its own linked project layout under `.can3`.
+This workflow is independent of Cubism Editor. Saving and reopening in Soul2D is the supported round trip.
+It does not establish vendor acceptance or field-for-field compatibility.
+
+Link explicit files with `live2d.animation.resource.add` (CMO3 or runtime `.model3.json`), `image_resource.add` (static PNG or JPEG),
+`guide_resource.add` (static PNG or JPEG) or `sound_resource.add` (local RIFF/WAVE). The resource GUID
+selects the family for `live2d.animation.track.add`. Fresh Image, Guide and Sound tracks need no donor track.
+A visual track starts with empty scalar and point channels. Sound starts with a 0 dB fixed volume.
+An existing document can place its listed Model, Image, Guide and Sound resources. Imported projects retain
+their original format restrictions for linking files. Soul2D-specific storage is never added to an imported
+project without the version marker.
+
+`live2d.animation.channel.add` and `channel.delete` edit missing or present Image scalar, `xy` and `anchor`
+channels where the effect's attribute registry and private sequence ownership are explicit. Ambiguous or
+shared layouts are refused. Sound channel `volume` is available only in projects created by Soul2D.
+Its scalar keys and handles use absolute dB in the same range as the fixed level. Deleting or emptying the
+channel restores that fixed value. Existing CAN3 form structures stay subject to their documented restrictions.
+Use INX Form edits to author new vertex animation.
+
+`live2d.animation.sample {sceneGuid, frame}` is a read-only, file-free linked-track sampler. A track is active
+from its start to the exclusive end. Its local frame is scene frame minus start plus internal offset.
+Soul2D linearly samples point pairs and evaluates scalar LINEAR, STEP, SMOOTH and BEZIER segments using
+the stored handles for both cubic modes. **Linked preview** occupies the main panel without a model and
+appears in the outline when a model is attached. Choose up to eight local preview images explicitly.
+The panel animates transformed images or colored placeholders and displays sound
+levels. It does not open linked paths on its own. Model attachment and parameter playback are separate.
+
 ## CAN3 parameter-key source reads
 
 `live2d.animation.read` requires a CAN3 file `path`; stdio MCP exposes
@@ -65,7 +130,7 @@ Each scene also has `imageTracks` with `guid`, `name`,
 model-only `tracks` array and does not affect model playback or curve selectors.
 The existing track-delete operation accepts both Model and Image tracks. Image deletion removes
 the owned track, VisualDefault effect and attributes, and its source/group members;
-it retains the linked image resource. Image metadata edits, blank creation and playback
+it retains the linked image resource. Track renaming and timing edits
 are unsupported. Omitting this list from a rewritten projection does not request
 deletion. Shared or externally referenced owned storage is refused before history
 changes; referenced attribute-map keys remain unsupported.
@@ -81,7 +146,7 @@ track with one SoundDefault effect and one fixed volume attribute. The track,
 its GUID, effect and volume definition are removed with the source/group members.
 Linked audio resources and shared identity objects stay, even after their final
 track is deleted. Additional effects, shared mutable storage, inconsistent
-memberships and outside references are refused. Sound creation, key editing,
+memberships and outside references are refused. Imported Sound automation,
 reordering and audio playback are unsupported.
 
 `live2d.animation.sound_volume.set {sceneGuid, trackGuid, value, expectedRevision}`
@@ -125,7 +190,7 @@ IDs match. Deletion removes fifteen owned definitions and the source/group membe
 retaining the linked guide-directory resource and shared metadata. Empty effect maps
 need explicit zero counts and string keys. Unknown effects, shared mutable storage,
 outside references and other layouts are refused. Guide directories are never opened.
-Guide creation and playback remain unsupported. Scene deletion includes
+Guide tracks can be added to a listed Guide resource. Scene deletion includes
 supported Guide tracks and preserves linked directory resources and shared identities.
 
 Model-track deletion also supports local FormEdit data whose keyform objects and
@@ -179,7 +244,7 @@ and `anchorFrame`, with `expectedRevision`. Coordinates round to finite f32;
 equivalent f32 values preserve the original token and do not add history.
 Both stored coordinate copies change together. Frames, corner flags, base points,
 point order/count, other channels and unrelated data stay unchanged. Shared or
-inconsistent storage is refused. Point interpolation remains unsupported.
+inconsistent storage is refused. Linked preview uses linear point interpolation.
 `live2d.animation.point.delete` removes one existing point using the same scene, track,
 channel, frame and revision selectors, without coordinate arguments. It preserves the
 channel even when empty, the base point, retained point order and unrelated bytes.
@@ -206,7 +271,7 @@ the complete supported Guide ownership layout, including both effects and distin
 
 `imageResources` separately lists linked image GUIDs in their stored order. `name`
 and `sourceFile` appear only when stored; missing and empty values remain distinct.
-Paths are returned literally and are not opened. These resource records are read-only.
+Reading the resource returns literal paths without opening them. Use the explicit Image relink operation to change a path.
 
 `live2d.animation.track.duplicate {sceneGuid, trackGuid, name, expectedRevision}`
 copies an existing Image, supported Guide or supported Sound track into the same scene and parent group. It returns
@@ -249,7 +314,7 @@ stored, and an edit of a stored one is refused. A donor curve that stores no `ba
 a curve added to a stored track gets the minimal template, and inside an added track or scene the save
 is refused. Part curves show none.
 
-This response omits non-parameter channels, other non-model tracks, sequence caches
+Beyond the listed model and linked track families, this response omits sequence caches
 other than a stored `baseValue`, and auxiliary attributes. It does not load linked models, evaluate/play curves,
 edit keys, convert animation to INX, or establish Cubism Editor compatibility.
 Those remain part of the native animation phase.
@@ -287,7 +352,7 @@ The GUI has a dedicated source inspector for resources, scenes, model tracks,
 parameter channels, anchors and controls. It does not enter the INX node,
 binding, animation or physics editors, the CMO3 form editor, or the Motion3 panel.
 Separate Image rows offer revision-bound deletion confirmation and identify the
-linked image resource that will remain. Model-track creation and curve controls
+linked image resource that will remain. Parameter and PartOpacity curve controls
 continue to use only model tracks.
 Each anchor's Edit value button loads a double-precision draft. Apply uses its
 captured revision; a concurrent document change requires discarding and selecting
@@ -303,11 +368,12 @@ read tool remains available for inspecting another file without replacing the
 active document. Embedded MCP exposes `Live2DCommand_AnimationKeySet`; Rust stdio
 MCP exposes `live2d_animation_key_set` with the same fields. `live2d_animation_scene_set` and
 `live2d_animation_scene_add` rename, retime and add scenes (see `doc/rust-migration.md`, ANI05).
-`live2d_animation_resource_add` links a CMO3 as a new linked-model resource (ANI01, #210); save copies the
-file's own resource entry with the file name and absolute path, so a CAN3 without one refuses it, and
+`live2d_animation_resource_add` links a CMO3 as a new linked-model resource (ANI01, #210). Import edits copy the
+file's own resource entry with a fresh identity and absolute path. New Soul2D projects can create the first link
+and also accept runtime packages. A runtime link validates the referenced model and textures before committing.
 `live2d_animation_track_add` then places the model in a scene.
 `live2d_animation_image_resource_add {imagePath, expectedRevision}` adds a linked Image resource
-using an existing owned Image resource as its donor. It validates a bounded static PNG or JPEG,
+using an owned resource template in imported files. It validates a bounded static PNG or JPEG,
 stores its canonical path and basename, and returns `resourceGuid`. It neither embeds the image
 nor creates a track. Ambiguous memberships, unknown donor references and non-null custom names
 are refused. Model and Image additions can coexist before saving. Each addition is one undo step;
@@ -335,8 +401,8 @@ The existing segment check runs when the prior affected segment was valid. Endpo
 the final stored type are editable without an interval. Same-frame canonical recreation and new
 keys can receive later handle/type edits before saving. New float scalar writes that overflow finite
 32-bit storage are refused; existing raw scalar units and decimal tokens otherwise retain their current
-handling. Sound key controls remain unsupported. Dedicated Image/Guide handle/type editor controls and
-Cubism playback equivalence remain unverified.
+handling. Sound keys require a Soul2D volume channel. The editor provides Image and Guide controls.
+Cubism playback equivalence remains unverified.
 `python3 -I tools/verify-can3-image-controls.py --core ./out/rust/debug/soul2d-core --njc ./out/rust/debug/njc`
 checks an owned Image fixture over HTTP MCP on Linux/macOS. It verifies key insertion, handle/type edits,
 no-op, stale/Part-selector/float-overflow refusals, Undo/Redo and save/reopen, preserving source and non-main
@@ -366,7 +432,10 @@ Inline inherited identity and cache fields are supported; additional owners, ali
 are refused. The editor's source tree offers the same anchor-value draft for all three PartOpacity arrays,
 with the exact map key retained in underscore drafts and displayed beside the selected attribute ID.
 `live2d_animation_curve_add` accepts exactly one of `parameterId` and `partId`, plus `modelPath` naming
-the CMO3 source. A new Part curve uses its Part GUID, typed `CPartId` identity and range `[0,1]`.
+the CMO3 source. In a Soul2D animation project, the exact path of an attached `.model3.json` also works
+when the track uses the attached resource. Pass the snapshot's `nativePlayback.attachmentId` as
+`expectedAttachmentId` to guard against reattachment and use `nativePlayback.runtimeParts` for Part IDs.
+Runtime targets come from the loaded model. A new Part curve uses its Part GUID, typed `CPartId` identity and range `[0,1]`.
 Re-adding an original Part curve preserves its stored identity representation, range and opaque fields;
 the CMO3 Part GUID must still match. An absent or inline null parts-visible effect is created as owned storage.
 A new parameter curve stores the parameter's default as `baseValue`; a re-added original keeps what it stored.
@@ -425,8 +494,9 @@ active-source resource readback and save/reopen through embedded HTTP MCP.
 `live2d.animation.bindings` is a read-only Session query; stdio MCP exposes
 `live2d_animation_bindings` and the editor's embedded MCP and command browser
 expose `Live2DCommand_AnimationBindings`. It requires a nonempty `modelPath` to
-an explicit CMO3 file and a nonempty `resourceGuid` selecting one linked-model
-resource. An optional `path` reads an explicit CAN3 file; omitting it reads the
+an explicit CMO3 or `.model3.json` file and a nonempty `resourceGuid` selecting one linked-model
+resource. Runtime GUIDs are reconstructed from the CAN3 channels for the selected resource.
+An optional `path` reads an explicit CAN3 file. Omitting it reads the
 active CAN3 document's canonical projection, so a path-less query fails while
 INX or CMO3 is active. An explicitly present empty, null, or non-string `path`
 also fails. Stored `sourceFile` paths, basenames, and names are never searched
@@ -467,6 +537,8 @@ Runtime `.model3.json` attachment checks each PNG's dimensions and the aggregate
 decoding textures. Repeated slots count separately. The compressed-data and RGBA allowances are independent,
 and refusal preserves the previous Session attachment. See [runtime attachment limits](moc3-layout.md#attachment-refusal-checks)
 for the exact limits and the distinction from peak process memory.
+The [paired source and desktop checks](moc3-layout.md#paired-source-and-desktop-measurements)
+record geometry and image differences separately and exercise playback without a CMO3.
 
 The Rust core now provides a session-only link between the active native
 document and its companion file. These operations are also advertised over
@@ -695,6 +767,32 @@ makes them worse). These experiments did not identify the cause of the remaining
 difference. Core arithmetic and the preview's rotation-chain calculation remain
 hypotheses. The reported residuals stay below 0.09 px.
 
+### Soul2D preview regression cases
+
+The local tests below fix Soul2D's behavior where the captured Core poses
+leave more than one interpretation. They use constructed geometry with
+known coordinates. They do not extend the Core measurements.
+
+| Case | Expected observation |
+| --- | --- |
+| Reflected Rotation | Reflect each selected axis about the local origin before scaling and rotating. Translate last. Test all four axis combinations. |
+| Quad warp | Use the triangular outer ring outside the bilinear grid and the corner affine map beyond that ring. The ring diagonal distinguishes the two interpolators. |
+| Shared Glue vertex | Apply each source in reverse authoring order to the updated positions. The tests swap the sources and use intensities 0.5 and 1.5. An intensity above one can move past the other endpoint. Reject a non-finite result. |
+| Draw order | Truncate fractional orders before comparing. Resolve ties by palette order. The tests exchange the palette positions and cross an integer boundary. |
+| Keys | Hold the ordinary endpoints. Wrap repeating values before finding the nearest key. Include the neutral position in morph snapping. Exact authoring queries keep their original precision. |
+
+Run these checks from the repository root.
+
+```sh
+cargo test --offline --locked --manifest-path rust/Cargo.toml --target-dir out/rust --lib -- \
+    native_scene::tests authoring_scene::tests moc3::tests
+```
+
+For separate runtime playback, INX readback and pixel comparisons, see
+[linked poses](format-conversion-map.md#linked-grids-for-combined-poses).
+
+### Limits of the Core captures
+
 What that comparison does not cover:
 
 - No compared model reflects a rotation deformer. The preview warns when it
@@ -823,9 +921,10 @@ parameter value lies outside an axis's keyed span, and takes a value closer than
 0.001 to a key as that key (`clampToKeys` on the morph query); the weight and
 form queries still reject samples outside the span and do not snap. Cubism Core
 6.0.1 snaps this way: 0.0009 from a key gives the keyform and 0.0011 does not,
-with keys 1 apart and with keys 30 apart. The preview snaps keyform axes of
-non-repeating parameters only: Core was not measured on a repeating parameter,
-on a morph-target key or with keys closer than 0.002. Whether Cubism holds or extrapolates
+with keys 1 apart and with keys 30 apart. Soul2D selects the nearest key strictly within
+0.001, breaking exact ties toward the smaller key. Repeating axes measure
+distance across the wrap. A morph includes the neutral key at zero. These
+last three cases and keys closer than 0.002 were not measured with Core. Whether Cubism holds or extrapolates
 outside the keyed span was not checked against the editor. A texture whose
 `minFilter` names a mipmap mode (`LINEAR_MIPMAP_LINEAR` in every sample CMO3) is
 minified through a box-filtered mip chain with linear mixing between levels; a
@@ -1092,7 +1191,7 @@ the supported primary targets and constraints. These records remain
 intact in the original CAFF/XML and are required for equivalent animation.
 
 The published-formula prerequisite for ellipse/SNS evaluation remains open after
-a primary-source review on 2026-11-07. The official
+primary-source reviews on 2026-11-07 and 2026-12-12. The official
 [extended-interpolation manual](https://docs.live2d.com/en/cubism-editor-manual/extended-interpolation/)
 describes generated intermediate keyforms and linear runtime interpolation;
 the [interpolation-type manual](https://docs.live2d.com/en/cubism-editor-manual/extended-type/)
@@ -1107,6 +1206,25 @@ exactly `0.03`. That boundary needs clarification before it becomes an acceptanc
 rule. Metadata preservation and already-generated linear forms do not establish
 ellipse/SNS generation or evaluation support. The remaining prerequisite is
 tracked by [Issue #14](https://github.com/geekjapan/Soul2D/issues/14#issuecomment-6701920738).
+
+Before enabling generation, require independent reference values for an
+asymmetric three-key arc, a flat or repeated point, a change of parameter
+range, the first and last segments, and a mixed-axis grid. Each case needs
+the inserted parameter positions, form coordinates and boundary rules.
+Check the ellipse scale and the SNS endpoint neighborhood separately.
+Refuse an unsupported axis even when another axis is selected or no generated
+forms are present. The regression `native_keyform_edits_reject_nonlinear_axes_without_generated_forms`
+exercises the latter condition through Session and MCP.
+
+`unsupported_extended_interpolation_keeps_the_source_readable_and_writes_no_guess`
+also checks queries at both endpoints and between keys, conversion, rendering,
+a non-finite scale and unchanged source bytes. For new INX work, choose
+`Nearest`, `Linear` or `Cubic` on the binding with `binding_set_interpolation`.
+Nearest switches at the midpoint. Linear joins adjacent samples. Cubic
+uses neighboring keys on each axis and clamps indices at the ends.
+Add explicit poses to control a curved trajectory. These choices apply
+only to the artist's INX keys. They never rebuild an imported ellipse or
+SNS cache.
 
 Accepted primary-reader evidence is
 `build/verification/cmo-source-r3sheq3h/result.json`: four models, 1,261 sources,
@@ -1320,15 +1438,19 @@ The writer patches only changed scalar tokens in direct, unshared primary
 `float-array` position storage. It preserves all other XML bytes, numeric
 spellings, whitespace, image payloads and unknown container entries. It rejects
 aliases or inbound shared references, changes to any other scene field, changed
-vertex counts, owners with generated extended interpolation, base forms of an
-owner with blend shapes, and non-plain text storage. A blend shape's own form
-(one a morph target of the owner names, and no cell of its keyform grid) is
-edited like any other form: the file stores a shape as a whole form and the
-shape is its difference to the base form, so the edit changes that one shape.
-A base form of such an owner stays refused because every shape of the owner
-would change with it, and what Cubism Editor does to the shapes then was not
-observed. These restrictions remain delivery
-work; they do not establish full authoring compatibility. The rewritten CAFF is
+vertex counts, owners with generated extended interpolation, ambiguous form
+roles and non-plain text storage.
+
+Soul2D keeps each stored blend shape at its authored position and opacity
+when you edit an ArtMesh or Warp base vertex or an ArtMesh base opacity.
+The evaluator recomputes the difference from the default grid form. For
+example, moving that form from x=0 to x=2 with a shape at x=10 changes
+the halfway pose from x=5 to x=6. The full shape stays at x=10. Editing
+the shape itself leaves the base and the other targets in place. Opacity
+on a source with blend shapes must stay within 0 through 1. A changed
+grid or set of forms must still resolve against the source's morph targets.
+
+The rewritten CAFF is
 reparsed and its complete source scene must equal the requested canonical model
 before the edit reaches history. XML alias and position-user checks use bounded
 indexes. Immutable template data never becomes a second editable document.
@@ -1404,29 +1526,50 @@ with the current `expectedRevision`:
 - `live2d_reparent` moves a source under another Part, at the end of its
   children. The root Part, a move under the source itself or its descendant,
   and a file whose GUID entries are shared definitions are refused.
-- `live2d_reparent_deformer {sourceGuid, targetDeformerGuid, expectedRevision}`
-  reattaches one static ArtMesh between existing static Rotation chains. It
-  reexpresses the sole DeformerLocal form's positions, preserving canvas
-  coordinates within `1e-6` per coordinate. Source-local round-trip precision
-  loss above `1e-6` is refused before changing the model. Part membership, mesh opacity,
-  topology, UVs, material and coordinate labels remain unchanged. Rootmost
-  rotations require Canvas forms, nested rotations DeformerLocal, with neutral
-  opacity and positive individual and complete-chain scales at least `1e-6`.
-  Keyed, morph, extended/generated, Warp, reflected and Glue-bound geometry,
-  shared writable storage and numerically unsafe results are refused. Root or
-  detach destinations are unsupported. The same target is a no-op after
-  revision and identity checks. The last successful model is readable through
-  `live2d_authoring_read` and `model.sources` in `resource://vsoul/snapshot`. This bounded
-  operation preserves Soul2D's native canvas calculation; vendor reparent
-  equivalence has not been verified.
-  In the GUI, choose an ArtMesh under **Live2D objects**, choose a
-  **Rotation destination**, then press **Reparent to Rotation**. **Current target**
-  shows the stored relationship separately from the pending choice. Listed
-  Rotations are identities, not a guarantee of eligibility; unsupported edits
-  show the backend refusal without changing the document. Selecting the current
-  Rotation leaves revision and history unchanged. **Parent Part / Move** remains
-  a separate operation. Matching destination labels include their GUIDs;
-  destination tooltips also show GUIDs.
+- To change an ArtMesh, Warp or Rotation parent in **Live2D objects**, choose
+  **Deformer destination**, then **Reparent**. **Current target** shows the
+  stored relationship while you choose a Warp, Rotation or **Canvas (detach)**.
+  Matching labels include GUIDs. Hover over a destination to read its GUID.
+  To change Part membership and its child lists, use **Parent Part → Move**
+  separately. The INX node tree supports drag and drop. The CMO3 panel uses a
+  selector for this task, following the workflow outlined in the public
+  [parent selection guide](https://docs.live2d.com/en/cubism-editor-manual/setting-of-parent-child-relation/).
+- Call `live2d_reparent_deformer {sourceGuid, targetDeformerGuid, expectedRevision}`
+  with the current revision and the destination GUID. To detach to the canvas,
+  supply `71fae776-e218-4aee-873e-78e8ac0cb48a`. A missing source target also
+  denotes the canvas for a source with Canvas forms. Selecting the current
+  target keeps the revision and history unchanged. A successful move takes
+  one Undo step and is visible in `live2d_authoring_read` and `model.sources`
+  in `resource://vsoul/snapshot`.
+- Soul2D maps every stored mesh vertex or warp grid point through its old
+  parent chain and into its new parent. Canvas and source-local round trips
+  must agree within `1e-6` per coordinate. Root forms use Canvas and nested
+  forms use DeformerLocal. Rotation edits preserve the origin and both unit
+  directions, including reflected chains. Children retain their local
+  coordinates. Moving a Warp also adjusts the first Rotation on each branch
+  when its inherited scale changes. Topology, UVs, material, opacity, valid
+  Glue bindings and Part membership remain intact.
+- A keyed ancestor needs matching linear axes and keys on the moved source.
+  Extra axes on the source can vary independently. Separate blend shapes
+  require static affine parent maps. In rotation-only chains, a shared outer
+  rotation can keep its own keys and opacity. Soul2D checks the result under
+  every combination of shared forms. Other ancestors need opacity one, and
+  positive rotation scales and their chain products must reach `1e-6`.
+  A cycle, singular or folded warp, incompatible keys, generated forms,
+  shared writable slots or an inaccurate inverse leave the model unchanged.
+  These checks cover Soul2D's stored key poses. Interpolation between keys
+  can differ under nonlinear transforms. Scrub between keys after moving a
+  Part. Undo the move if the resulting path is unsuitable.
+- `native_deformer_reparent_keeps_key_pixels_and_exposes_nonlinear_inbetweens`
+  checks a triangle moving under two nested quads and a rotation. For
+  normalized time `t`, the moving vertex's canvas Y changes from `42 - 5t` to
+  `42 - 5t²`. The largest sampled difference is 1.25 units at the midpoint.
+  The 128 × 128 renders matched at both stored keys. At one quarter, one half
+  and three quarters, 151, 200 and 151 pixels respectively changed between
+  transparent and visible on Linux. Including changes to sampled texture
+  values, 2,533, 2,018 and 2,253 RGBA pixels differed. Undo restored the five
+  original images. Redo, save and a fresh session reproduced the five edited
+  images. This measures Soul2D's renderer on a synthetic input.
 - **Live2D objects → Add Parameter** creates and selects an unkeyed NORMAL parameter
   in the root parameter group, including the first parameter in an empty group.
   The default ID is the first available `Param`, `Param2`, etc. The display
@@ -1460,18 +1603,19 @@ with the current `expectedRevision`:
   reference prevents deletion, including unknown registry entries. The brush
   list remains present when its last brush is removed.
 
-No object can be created from nothing: every new object is a copy of one the
-file already holds.
+Use `live2d_parameter_add` to create an ordinary parameter without a donor.
+The duplication commands require an existing source of the requested kind.
 
 `live2d_keyform_add` and `live2d_keyform_delete` change keys on an existing
 ArtMesh or Warp parameter axis. Every axis of that source's grid must use
 LINEAR ordinary and extended interpolation, even when no generated forms are
-stored. Blend shapes and stored generated interpolation forms are refused.
-An unsupported mode on another axis of the same source also prevents the edit.
+stored. A grid with blend shapes retains the shape forms and the key at
+each parameter's default. The last key of any axis stays. Stored generated
+interpolation forms and unsupported modes on any axis prevent the edit.
 Each successful edit is one Undo step and requires the current `expectedRevision`.
 These operations do not implement extended interpolation or rebuild its forms.
 
-In **Live2D objects**, Name, ID, Parent Part, Rotation destination and parameter
+In **Live2D objects**, Name, ID, Parent Part, Deformer destination and parameter
 range are retained input groups. Each Apply commits its group through the
 existing Session operation. A successful Apply, including a no-op, keeps the
 other pending groups and their original comparison values. Duplicate and
@@ -1804,9 +1948,12 @@ empty inline settings list. Omit `group`, `list`, `index` and `field`, and pass
 `value: {name, normalization: {position: {min, default, max}, angle: {min, default, max}}, inputs: [], outputs: [], vertices: []}`.
 All five group fields are required. Populated arrays use the existing item shapes
 and parameter IDs. The writer allocates the next unused `PhysicsSetting<n>` ID;
-it preserves the surrounding XML and container entries. Missing, null, shared or
-nonempty settings lists refuse this operation. Existing group duplication remains
-available. Creation is one Undo step and uses the same save/reopen checks as edits.
+it preserves the surrounding XML and container entries. If the entire settings set
+is missing or a plain inline null, add `initialize: true` to the same request.
+Initialization refuses an existing set, a reference, an inherited field, or a null
+with metadata, identity or children. An existing set needs its own editable empty
+group list. The panel automatically requests initialization for an absent set.
+Creation is one Undo step and uses the same save/reopen checks as edits.
 Creation also gives the group a fresh GUID and selects it for the vendor editor.
 Duplication preserves the current selection. Removing the selected group chooses
 the first surviving group with a unique identity, or clears selection if none
@@ -1818,8 +1965,12 @@ classes introduced by the edit. Existing declarations and their formatting
 remain intact; a conflicting short class name refuses the edit atomically.
 The Physics groups panel exposes **Create first group** with empty input, output
 and vertex lists, position normalization `-10, 0, 10` and angle normalization
-`-30, 0, 30`. This creates storage; simulation and Cubism acceptance require
-separate verification.
+`-30, 0, 30`. Add a root and at least one moving vertex, then choose an input and
+an output parameter before exporting. The regression
+`physics3_created_strand_moves_the_exported_preview_by_the_measured_angle`
+creates an X input and Angle output, exports and reattaches the JSON. It checks
+the angle against a pendulum of height three with a unit offset and the rendered
+triangle against its predicted pixel position. That check runs in Soul2D.
 
 Before editing shared storage, use `live2d.physics3.edit` with only
 `expectedRevision` and `detach: true`. The Physics groups panel exposes the same
@@ -1889,7 +2040,17 @@ installed Cubism 5.3.04 source-type enum declares `SRC_TO_Y`; owned tests cover
 its serialization and runtime position normalization, weight and reflection.
 The sample comparison below predates this support and contains no Y inputs.
 Cubism GUI round-trip and visual parity for authored Y inputs remain unverified.
-This does not add translation-output editing or reinterpret `translationScale`.
+
+The source view reports imported X and Y outputs by their stored type and shows
+`translationScaleX` and `translationScaleY` when available. To change one component,
+use its name as the item `field` if its corresponding `translationScaleXEditable`
+or `translationScaleYEditable` flag is true. These flags cover only a private
+inline vector and its plain numeric leaves. An equal numeric value preserves even
+the spelling of the source. The X component controls the exported Angle scale for
+both types. A Y component edit is retained in the source and leaves exported
+motion unchanged. This rule applies to CMO3 export. Playback of a separate
+physics3 file with a literal X or Y output leaves its translation scale zero,
+as described in the runtime section above.
 
 Output `scale` edits require a known Angle type, including an Angle type stored
 through a reference. Imported X/Y, unknown and missing output types refuse this
@@ -2097,8 +2258,16 @@ and the small Agent panel still clips permission and prompt controls.
 
 ## CMO3 to INX conversion
 
-`live2d.convert.inx {path?, animation?, resourceGuid?}` writes the active CMO3 as an INX model in the lossy
-mode `doc/format-conversion-map.md` describes: the default pose is the node tree
+For an active CAN3, use [the attached model workflow](format-conversion-map.md#active-can3-and-its-attached-model--animated-inx).
+That workflow can start with a runtime package alone. For repeated comparisons of large models,
+both `live2d.animation.seek` and `animation.seek` accept `compact:true`. The reply includes `revision`,
+`documentFormat`, `values` and either `nativePlayback.active` or `animation`. On INX,
+`animation.advance` also accepts `compact:true`. Its position field is `animation`, `playlist` or
+`randomPose` according to the active preview. Omitting `compact` returns the full snapshot.
+
+`live2d.convert.inx {path?, animation?, resourceGuid?, combineAxes?, gridSubdivisions?, expectedRevision?}`
+writes the active CMO3 as an INX model in the lossy mode described in `doc/format-conversion-map.md`.
+With the default independent axes, the default pose is the node tree
 and every native parameter is a one-axis INX parameter whose keys hold baked
 vertex offsets. Single-parameter keys reproduce the CMO3 exactly on the four
 samples; combined poses add in INX and differ (worst 38 to 3,062 px on the

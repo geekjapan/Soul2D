@@ -17,6 +17,27 @@ struct AxisCell {
     offset: f64,
 }
 
+fn color_channel(channel: &str) -> Option<(&'static str, usize)> {
+    let (field, component) = channel.split_once('.')?;
+    let field = match field {
+        "tint" => "tint",
+        "screenTint" => "screenTint",
+        _ => return None,
+    };
+    let index = ["r", "g", "b"].iter().position(|&name| component == name)?;
+    Some((field, index))
+}
+
+pub(crate) fn rgb(node: &Value, field: &str) -> Result<[f64; 3], String> {
+    let Some(color) = node.get(field) else {
+        return Ok(if field == "tint" { [1.0; 3] } else { [0.0; 3] });
+    };
+    let Some([r, g, b]) = color.as_array().map(Vec::as_slice) else {
+        return Err(format!("{field} must have three components"));
+    };
+    Ok([finite_number(r, field)?, finite_number(g, field)?, finite_number(b, field)?])
+}
+
 pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<Value, String> {
     let linked = resolve_links(model, values)?;
     let values = &*linked;
@@ -29,6 +50,7 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
         }
     }
     let mut output = model.clone();
+    crate::stroke::pose(model, &mut output, values)?;
     let mut transforms = HashMap::new();
     let mut offsets: BTreeMap<(u32, String), f64> = BTreeMap::new();
     let root = output
@@ -103,11 +125,9 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
             if channel == "deform" {
                 continue;
             }
-            // Value channels that scale or shift one node field after the transforms: physics settings, opacity
-            // (neutral 1, so bindings multiply) and zSort (neutral 0, so bindings add), as `channel_default` states.
-            let offset_channel = matches!(channel,
+            let offset_channel = (color_channel(channel).is_some() || matches!(channel,
                 "zSort" | "opacity" | "gravity" | "length" | "frequency" | "angleDamping" | "lengthDamping"
-                    | "outputScale.x" | "outputScale.y")
+                    | "outputScale.x" | "outputScale.y"))
                 && crate::parameter_flip::node_has_param(
                     crate::nodes::find_node(model, node_id)
                         .and_then(|node| node.get("type")).and_then(Value::as_str).unwrap_or("Node"),
@@ -133,27 +153,24 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
                 continue;
             }
 
-            let mode = binding
-                .get("interpolate_mode")
-                .and_then(Value::as_str)
-                .unwrap_or("Linear");
-            if !mode.eq_ignore_ascii_case("linear") {
-                return Err(format!(
-                    "parameter {id} binding channel {channel:?} uses unsupported interpolation {mode:?}"
-                ));
-            }
+            let mode = crate::binding_grid::Mode::of(binding)
+                .map_err(|err| format!("parameter {id} binding channel {channel:?} uses unsupported interpolation: {err}"))?;
             let grid = binding_grid(binding, &axes, is_vec2, &format!("parameter {id} binding"))?;
-            let amount = interpolate_grid(&grid, cell_x, cell_y);
+            let amount = mode.sample(
+                (grid.len(), grid[0].len()),
+                [cell_x.left, cell_y.map_or(0, |cell| cell.left)],
+                [cell_x.offset, cell_y.map_or(0.0, |cell| cell.offset)],
+                |x, y| grid[x][y],
+            );
             if !amount.is_finite() {
                 return Err(format!(
                     "parameter {id} binding evaluated to a non-finite value"
                 ));
             }
             if offset_channel {
-                let additive = matches!(channel, "length" | "zSort");
-                let offset = offsets.entry((node_id, channel.to_owned()))
-                    .or_insert(if additive { 0.0 } else { 1.0 });
-                if additive {
+                let neutral = crate::parameter_edit::channel_default(channel);
+                let offset = offsets.entry((node_id, channel.to_owned())).or_insert(neutral);
+                if neutral == 0.0 {
                     *offset += amount;
                 } else {
                     *offset *= amount;
@@ -210,7 +227,18 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
     for ((id, channel), offset) in offsets {
         let node = crate::nodes::find_node_mut(&mut output, id)
             .ok_or_else(|| format!("binding targets missing node {id}"))?;
-        if channel.starts_with("outputScale.") {
+        if let Some((field, component)) = color_channel(&channel) {
+            let mut color = rgb(node, field)?;
+            if field == "tint" {
+                color[component] *= offset;
+            } else {
+                color[component] += offset;
+            }
+            if !color[component].is_finite() {
+                return Err(format!("evaluated {channel} is not finite"));
+            }
+            node[field] = json!(color);
+        } else if channel.starts_with("outputScale.") {
             let mut scale = vec2_field(node, "output_scale", [1.0, 1.0])?;
             let axis = usize::from(channel == "outputScale.y");
             scale[axis] *= offset;
@@ -494,13 +522,7 @@ pub(crate) fn set_trs(model: &mut Value, request: &Value) -> Result<Value, Strin
                 bindings.push(created.take());
                 bindings.last_mut().expect("binding was just appended")
             };
-            if let Some(existing) = binding.get("interpolate_mode").and_then(Value::as_str) {
-                if !existing.eq_ignore_ascii_case("linear") {
-                    return Err(format!(
-                        "node {node_id} {channel} binding uses unsupported interpolation {existing:?}"
-                    ));
-                }
-            }
+            crate::binding_grid::Mode::of(binding)?;
             let mut grid = binding_grid(binding, &axes, is_vec2, "binding")?;
             let mut flags = binding_flags(binding, &axes, is_vec2, "binding")?;
             let (gx, gy) = if is_vec2 { (x, y) } else { (x, 0) };
@@ -1016,19 +1038,6 @@ fn binding_has_values(binding: &Value) -> Result<bool, String> {
         }
     }
     Ok(false)
-}
-
-fn interpolate_grid(grid: &[Vec<f64>], x: AxisCell, y: Option<AxisCell>) -> f64 {
-    let Some(y) = y else {
-        return lerp(grid[x.left][0], grid[x.left + 1][0], x.offset);
-    };
-    let lower = lerp(grid[x.left][y.left], grid[x.left][y.left + 1], y.offset);
-    let upper = lerp(
-        grid[x.left + 1][y.left],
-        grid[x.left + 1][y.left + 1],
-        y.offset,
-    );
-    lerp(lower, upper, x.offset)
 }
 
 fn write_binding_grid(
@@ -2125,6 +2134,32 @@ mod tests {
     }
 
     #[test]
+    fn color_keys_multiply_tint_and_add_screen_components_at_the_sampled_pose() {
+        let mut model = json!({
+            "nodes":{"uuid":1,"type":"Composite","transform":{},"tint":[0.8,0.6,0.4],"children":[]},
+            "param":[
+                {"uuid":10,"min":[0,0],"max":[1,1],"axis_points":[[0,1],[0]],"bindings":[
+                    {"node":1,"param_name":"tint.r","values":[[1],[0]]},
+                    {"node":1,"param_name":"screenTint.g","values":[[0],[0.25]]}
+                ]},
+                {"uuid":11,"min":[0,0],"max":[1,1],"axis_points":[[0,1],[0]],"bindings":[
+                    {"node":1,"param_name":"tint.r","values":[[1],[0.5]]},
+                    {"node":1,"param_name":"screenTint.g","values":[[0],[0.5]]}
+                ]}
+            ]
+        });
+        let values = BTreeMap::from([(10, [0.5, 0.0]), (11, [1.0, 0.0])]);
+        let posed = evaluate(&model, &values).unwrap();
+        assert_eq!(posed["nodes"]["tint"], json!([0.2, 0.6, 0.4]));
+        assert_eq!(posed["nodes"]["screenTint"], json!([0.0, 0.625, 0.0]));
+        assert_eq!(model["nodes"]["tint"][0], 0.8);
+        model["nodes"]["tint"] = json!([0.8]);
+        assert!(evaluate(&model, &values).unwrap_err().contains("three components"));
+        model["nodes"]["type"] = json!("Node");
+        assert!(evaluate(&model, &values).unwrap_err().contains("unsupported"));
+    }
+
+    #[test]
     fn opacity_bindings_multiply_and_zsort_bindings_add_on_the_node() {
         let mut model = json!({
             "nodes": {"uuid":1,"type":"Node","transform":{},"children":[
@@ -2383,10 +2418,35 @@ mod tests {
     }
 
     #[test]
-    fn pitch_channels_reject_nonlinear_interpolation_and_keep_deform_off_trs() {
+    fn scalar_modes_drive_both_axes_and_survive_key_edits() {
+        let mut model = pitch_model();
+        model["param"][0] = json!({
+            "uuid":9, "is_vec2":true, "min":[0,0], "max":[1,1], "defaults":[0,0],
+            "axis_points":[[0,1],[0,1]],
+            "bindings":[{"node":4,"param_name":"transform.t.z","interpolate_mode":"Nearest",
+                "values":[[0,20],[10,30]],"isSet":[[true,true],[true,true]]}]
+        });
+        let z = |model: &Value, x, y| {
+            let posed = evaluate(model, &BTreeMap::from([(9, [x, y])])).unwrap();
+            posed["nodes"]["children"][0]["transform"]["trans"][2].as_f64().unwrap() - 3.0
+        };
+        assert_eq!(z(&model, 0.499, 0.5), 20.0);
+        assert_eq!(z(&model, 0.5, 0.499), 10.0);
+        assert_eq!(z(&model, 0.5, 0.5), 30.0);
+        model["param"][0]["bindings"][0]["interpolate_mode"] = json!("Cubic");
+        assert_eq!(z(&model, 0.25, 0.75), 17.96875);
+        assert_eq!(z(&model, -1.0, 0.0), 0.0);
+        assert_eq!(z(&model, 1.0, 2.0), 30.0);
+        set_trs(&mut model, &json!({"parameter":9,"nodes":[4],"key":[1,1],"translation_z":60})).unwrap();
+        assert_eq!(z(&model, 1.0, 1.0), 60.0);
+        assert_eq!(model["param"][0]["bindings"][0]["interpolate_mode"], "Cubic");
+    }
+
+    #[test]
+    fn pitch_channels_reject_unknown_interpolation_and_keep_deform_off_trs() {
         let mut nonlinear = pitch_model();
         nonlinear["param"][0]["bindings"] = json!([{
-            "node": 4, "param_name": "transform.r.x", "interpolate_mode": "Nearest",
+            "node": 4, "param_name": "transform.r.x", "interpolate_mode": "Future",
             "values": [[0.2], [0.2], [0.2]], "isSet": [[true], [true], [true]]
         }]);
         let before = nonlinear.clone();

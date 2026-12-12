@@ -129,6 +129,15 @@ const SOURCE_SETS: [&str; 4] = ["drawableSourceSet", "deformerSourceSet", "partS
 /// within that form, and the new text.
 pub(crate) struct FieldChange(FieldWrite);
 
+impl FieldChange {
+    pub(crate) fn rotation_source(&self) -> Option<&str> {
+        let FieldWrite::General(change) = &self.0 else { return None };
+        let rotation = matches!(change.spec.attribute,
+            Some("angle" | "scale" | "originX" | "originY" | "isReflectX" | "isReflectY"));
+        (rotation && change.form.is_some() && change.point.is_none()).then_some(change.source.as_str())
+    }
+}
+
 enum FieldWrite {
     General(ScalarFieldChange),
     ArtPathDrawOrder {

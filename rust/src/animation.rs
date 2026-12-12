@@ -12,6 +12,13 @@ pub const MAX_SEQUENCE_FILES: usize = 4096;
 /// Most group tracks a clip takes.
 pub const MAX_TRACK_GROUPS: usize = 32;
 
+pub(crate) fn loop_markers(clip: &Value, length: f32) -> (f32, f32) {
+    let marker = |key: &str, fallback: f32| clip.get(key).and_then(Value::as_f64)
+        .map(|value| value as f32).filter(|value| *value > 0.0 && *value + 1.0 < length)
+        .unwrap_or(fallback);
+    (marker("leadIn", 0.0), marker("leadOut", length))
+}
+
 pub(crate) fn apply(model: &Value, request: &Value, op: &str) -> Result<Value, String> {
     let mut candidate = model.clone();
     match op {
@@ -418,7 +425,9 @@ pub(crate) fn apply(model: &Value, request: &Value, op: &str) -> Result<Value, S
                     None => 0,
                     Some(_) => key_frame(request, length)?,
                 };
-                tracks.push(json!({"path": path, "frame": frame}));
+                let mut track = json!({"path": path, "frame": frame});
+                crate::audio_volume::edit(track.as_object_mut().unwrap(), request)?;
+                tracks.push(track);
             } else {
                 let index = request
                     .get("index")
@@ -433,10 +442,13 @@ pub(crate) fn apply(model: &Value, request: &Value, op: &str) -> Result<Value, S
                     let mute = request.get("mute").map(|mute| mute.as_bool().ok_or("mute must be a boolean"));
                     let mute = mute.transpose()?;
                     let group = request.get("group");
-                    if frame.is_none() && mute.is_none() && group.is_none() {
-                        return Err("animation.audio.set requires frame, mute or group".into());
+                    if frame.is_none() && mute.is_none() && group.is_none()
+                        && !["volumeDb", "volumeKey", "deleteVolumeKey"].iter().any(|key| request.get(*key).is_some())
+                    {
+                        return Err("animation.audio.set requires frame, mute, group, volumeDb, volumeKey or deleteVolumeKey".into());
                     }
                     let track = tracks[index].as_object_mut().ok_or("animation audio track must be an object")?;
+                    crate::audio_volume::edit(track, request)?;
                     if let Some(group) = group {
                         join_group(track, group)?;
                     }
@@ -1041,6 +1053,7 @@ fn edit_image(object: &mut Map<String, Value>, op: &str, request: &Value, name: 
         let mut track = json!({"path": path, "x": 0.0, "y": 0.0, "scale": 1.0, "opacity": 1.0});
         let track_map = track.as_object_mut().expect("a track is an object");
         set_fields(track_map, track_fields(request, &["front", "guide"])?);
+        crate::image_motion::edit(track_map, request)?;
         if let Some(group) = request.get("group") {
             join_group(track_map, group)?;
         }
@@ -1072,7 +1085,8 @@ fn edit_image(object: &mut Map<String, Value>, op: &str, request: &Value, name: 
         )?),
     };
     let joins = request.get("group");
-    let changes = fields.keys().any(|key| key != "locked") || to.is_some() || joins.is_some();
+    let changes = fields.keys().any(|key| key != "locked") || to.is_some() || joins.is_some()
+        || request.get("motionKey").is_some() || request.get("deleteMotionChannel").is_some();
     if fields.is_empty() && !changes {
         return Err("animation.image.set requires a field to change".into());
     }
@@ -1084,6 +1098,7 @@ fn edit_image(object: &mut Map<String, Value>, op: &str, request: &Value, name: 
     let images = object["images"].as_array_mut().expect("images is an array");
     let track = images[index].as_object_mut().ok_or("animation image track must be an object")?;
     set_fields(track, fields);
+    crate::image_motion::edit(track, request)?;
     if let Some(group) = joins {
         join_group(track, group)?;
     }
@@ -1403,6 +1418,7 @@ fn validate_layers(animation: &Value) -> Result<(), String> {
             return Err(format!("{at}.path must be a string"));
         }
         placed(image, &at, &["front", "hidden", "locked", "guide"])?;
+        crate::image_motion::validate(image, length).map_err(|message| format!("{at} {message}"))?;
         if let Some(sequence) = image.get("sequence") {
             validate_sequence(sequence, &format!("{at}.sequence"))?;
         }
@@ -1442,6 +1458,7 @@ fn validate_audio(animation: &Value, length: usize) -> Result<(), String> {
         if track.get("mute").is_some_and(|mute| !mute.is_boolean()) {
             return Err(format!("{path}.mute must be a boolean"));
         }
+        crate::audio_volume::VolumeEnvelope::read(animation, track).map_err(|error| format!("{path} {error}"))?;
     }
     Ok(())
 }

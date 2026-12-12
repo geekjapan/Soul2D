@@ -98,6 +98,7 @@ const ANIMATION_TEMPLATES_URI: &str = "resource://soul2d/animation/templates";
 const PHYSICS_SOURCE_URI: &str = "resource://soul2d/document/physics-source";
 const PHYSICS3_PRESETS_URI: &str = "resource://soul2d/physics3/presets";
 const PART_SPLIT_PLAN_URI: &str = "resource://soul2d/part-split/plan";
+const RECOGNITION_URI: &str = "resource://soul2d/illustration/roles";
 const PART_SPLIT_SOURCE_URI: &str = "resource://soul2d/part-split/source";
 const PART_SPLIT_MASK_PREFIX: &str = "resource://soul2d/part-split/masks/";
 const OBJECT_NAMES_CSV_URI: &str = "resource://soul2d/object/names-csv";
@@ -106,10 +107,14 @@ const OBJECT_NAMES_CSV_URI: &str = "resource://soul2d/object/names-csv";
 pub(crate) const EDITOR_TOOLS: &[&str] = &[
     "editor_flip_pairing_cancel",
     "editor_flip_pairing_open", "editor_flip_pairing_read", "editor_flip_pairing_edit", "editor_flip_pairing_save",
+    "editor_command_browser_read", "editor_command_browser_edit", "editor_command_browser_run_view",
+    "editor_command_browser_run_edit", "editor_command_browser_run_copy", "editor_command_browser_run_new",
+    "editor_command_browser_run_save",
     "editor_live2d_objects_discard",
     "editor_live2d_forms_discard", "editor_motion3_discard",
     "editor_quit", "editor_coding_agent_cancel", "editor_coding_agent_stop", "editor_coding_agent_set", "editor_coding_agent_start", "editor_coding_agent_new_session", "editor_coding_agent_prompt_set", "editor_coding_agent_send",
     "editor_selection_set", "editor_armed_set", "editor_camera_set", "editor_camera_fit", "editor_camera_sync", "editor_tool_set", "editor_grid_set",
+    "editor_playback_control",
     "editor_guides_set", "editor_physics_preview_set", "editor_solo_set", "editor_onion_set", "editor_playback_set", "editor_timeline_zoom_set", "editor_viewport_set", "editor_address_dialog", "editor_about_set", "editor_welcome_set", "editor_command_browser_set", "editor_texture_viewer_set", "editor_parameters_set", "editor_panel_set", "editor_layout_reset", "editor_workspace_save",
     "editor_workspace_apply", "editor_native_parameters_set", "editor_texture_viewer_load",
     "editor_workspace_delete", "editor_recovery_list", "editor_recovery_keep", "editor_recovery_restore",
@@ -392,6 +397,12 @@ fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
         "editor_about_set" => json!({"op":"editor.about.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
         "editor_welcome_set" => json!({"op":"editor.welcome.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
         "editor_command_browser_set" => json!({"op":"editor.command.browser.set", "open":args["open"].as_bool().ok_or("open must be a boolean")?}),
+        name if crate::editor_controller::browser::effect(name).is_some() => {
+            crate::editor_controller::browser::Request::parse(name, arguments)?;
+            let mut call = arguments.clone();
+            call["op"] = json!(name.replacen("editor_command_browser_", "editor.command.browser.", 1));
+            call
+        }
         "editor_texture_viewer_load" => json!({"op":"editor.texture.viewer.load"}),
         "editor_texture_viewer_set" => {
             let open = args["open"].as_bool().ok_or("open must be a boolean")?;
@@ -501,6 +512,33 @@ fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             if call.as_object().is_some_and(|call| call.len() == 1) {
                 return Err("give onion or trajectories".into());
             }
+            call
+        }
+        "editor_playback_control" => {
+            let revision = arguments["expectedRevision"].as_u64().ok_or("expectedRevision must be a nonnegative integer")?;
+            let mut call = json!({"op":"editor.playback.control","expectedRevision":revision});
+            let mut targets = 0;
+            for key in ["animation", "sceneGuid", "motion3"] {
+                if let Some(value) = args.get(key) {
+                    let name = value.as_str().filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| format!("{key} must be a nonempty string"))?;
+                    call[key] = json!(name);
+                    targets += 1;
+                }
+            }
+            if let Some(value) = args.get("loop") {
+                call["loop"] = json!(value.as_bool().ok_or("loop must be a boolean")?);
+            }
+            match arguments["action"].as_str() {
+                Some("play") if targets == 1 => {}
+                Some("pause") if targets == 0 && !args.contains_key("loop") => {}
+                Some("loop") if targets == 0 && args.contains_key("loop") => {}
+                Some("play") => return Err("play requires exactly one of animation, sceneGuid or motion3".into()),
+                Some("pause") => return Err("pause takes no target or loop flag".into()),
+                Some("loop") => return Err("loop requires the loop flag and no target".into()),
+                _ => return Err("action must be play, pause or loop".into()),
+            }
+            call["action"] = arguments["action"].clone();
             call
         }
         "editor_playback_set" => {
@@ -1025,6 +1063,23 @@ fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String>
 pub(crate) fn echoed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let names: Vec<String> = names.into_iter().take(8).map(|name| name.chars().take(64).collect()).collect();
     names.join(", ")
+}
+
+/// Validate the selected tool using the same argument checks as an ordinary call. Keep the public
+/// arguments intact, especially aliases. File and Session checks still run on the original transport.
+pub(crate) fn prepare_browser_tool(name: &str, arguments: Value) -> Result<Value, String> {
+    check_declared_arguments(name, &arguments)?;
+    let schema = tools().into_iter().find(|tool| tool["name"] == name)
+        .ok_or("the selected tool is unavailable")?;
+    let effect = crate::manifest::effect_of(name)
+        .or_else(||crate::manifest::effect_from_schema(name, &schema["inputSchema"]))
+        .ok_or("the selected tool has no declared effect")?;
+    if EDITOR_TOOLS.contains(&name) {
+        editor_tool_request(name, &arguments)?;
+    } else if name != crate::mcp_aliases::SCOPE_TOOL && name != "ViewCommand_CaptureLiveScreenshot" {
+        tool_request(name, &arguments)?;
+    }
+    Ok(json!({"name":name,"arguments":arguments,"effect":effect}))
 }
 
 fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
@@ -1612,6 +1667,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "merge_psd_plan" => "merge.psd.plan",
         "merge_psd_apply" => "merge.psd.apply",
         "import_kra" => "import.kra",
+        "import_model3" => "import.model3",
         "merge_kra_plan" => "merge.kra.plan",
         "merge_kra_apply" => "merge.kra.apply",
         "export_inp" => "export.inp",
@@ -1657,6 +1713,9 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "image_process" => "image.process",
         "nodes_list" => "nodes.list",
         "node_get" => "node.get",
+        "stroke_create" => "stroke.create",
+        "stroke_edit" => "stroke.edit",
+        "stroke_read" => "stroke.read",
         "node_create" => "node.create",
         "node_move" => "node.move",
         "node_delete" => "node.delete",
@@ -1678,6 +1737,9 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "deformer_generate_sway" => "deformer.generate_sway",
         "deformer_generate_face_turn" => "deformer.generate_face_turn",
         "deformer_generate_humanoid" => "deformer.generate_humanoid",
+        "deformer_recognize" => "deformer.recognize",
+        "deformer_accept_recognition" => "deformer.accept_recognition",
+        "deformer_recognition_read" => "deformer.recognition.read",
         "physics_set" => "physics.set",
         "physics_preset_save" => "physics.preset.save",
         "physics_preset_delete" => "physics.preset.delete",
@@ -1769,7 +1831,13 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "live2d_physics3_preset_list" => "live2d.physics3.preset.list",
         "live2d_userdata3_export" => "live2d.userdata3.export",
         "live2d_user_data_set" => "live2d.user_data.set",
+        "live2d_animation_create" => "live2d.animation.create",
+        "live2d_animation_sample" => "live2d.animation.sample",
+        "live2d_animation_guide_resource_add" => "live2d.animation.guide_resource.add",
+        "live2d_animation_sound_resource_add" => "live2d.animation.sound_resource.add",
         "live2d_animation_read" => "live2d.animation.read",
+        "live2d_animation_channel_add" => "live2d.animation.channel.add",
+        "live2d_animation_channel_delete" => "live2d.animation.channel.delete",
         "live2d_animation_key_add" => "live2d.animation.key.add",
         "live2d_animation_curve_add" => "live2d.animation.curve.add",
         "live2d_animation_curve_delete" => "live2d.animation.curve.delete",
@@ -1813,6 +1881,8 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "live2d_authoring_primary_forms" => "live2d.authoring.primary_forms",
         "live2d_authoring_morph_forms" => "live2d.authoring.morph_forms",
         "live2d_form_set_vertex" => "live2d.form.set_vertex",
+        "live2d_form_path_deform" => "live2d.form.path_deform",
+        "live2d_form_reflect_motion" => "live2d.form.reflect_motion",
         "live2d_form_set_opacity" => "live2d.form.set_opacity",
         "live2d_form_paste" => "live2d.form.paste",
         "live2d_form_set_opacities" => "live2d.form.set_opacities",
@@ -1887,6 +1957,8 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "depth_draw_diagnostics" => "depth.draw.diagnostics",
         "depth_draw_display" => "depth.draw.display",
         "depth_draw_select" => "depth.draw.select",
+        "illustration_providers" => "illustration.providers",
+        "split_propose" => "split.propose",
         "split_open" => "split.open",
         "split_part_set" => "split.part.set",
         "split_part_remove" => "split.part.remove",
@@ -2086,6 +2158,17 @@ fn tools() -> Vec<Value> {
                     "part": integer_schema(),
                 }, "required": ["layer", "action"]}})),
             ], &[]),
+        ),
+        tool(
+            "import_model3",
+            "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. \
+             Meshes, textures and sampled keys are embedded. Deformers and Glue are baked. combineAxes (default true) \
+             uses linked INX grids for disjoint two-axis sources. gridSubdivisions requests 1, 2 (default) or 4 \
+             intervals per key span within the reported sampling budget. Other combined poses may differ. \
+             Inspect imported.runtime for losses, warnings, linked grids and omitted references. \
+             Save to a new .inx path. No authoring project or vendor software is required.",
+            closed_schema(&[("path", string_schema()), ("combineAxes", json!({"type":"boolean"})),
+                ("gridSubdivisions", json!({"type":"integer","enum":[1,2,4]}))], &["path"]),
         ),
         tool(
             "import_kra",
@@ -2649,6 +2732,19 @@ flip-pair partners. The clipboard is used up.",
             "List node UUIDs, names, types, and parent links.",
             schema(&[], &[]),
         ),
+        tool("stroke_create",
+            "Create an editable INX stroke Part with manual points in parent-local units or trace an embedded texture. \
+             Supply exactly one of points or trace. Choose a brush texture slot, a local imagePath, or solid white by default. \
+             Keys use a scalar parameter, increasing values excluding the default and equal point counts.",
+            stroke_schema(true)),
+        tool("stroke_edit",
+            "Edit an INX stroke Part atomically. Provide changed brush fields, a whole points or keys array, \
+             a replacement trace, or a different texture or imagePath. Set texture to null for solid white. \
+             Remove keys and set parameter to null together to unbind. Read the new state with stroke_read.",
+            stroke_schema(false)),
+        tool("stroke_read",
+            "Read the editable INX stroke, its texture slot, revision and interpolated points at value or the current pose.",
+            schema(&[("node", integer_schema()), ("value", number_schema())], &["node"])),
         tool(
             "node_create",
             "Create Node children under one or more parents.",
@@ -2809,6 +2905,8 @@ flip-pair partners. The clipboard is used up.",
              absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which \
              render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, \
              ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. \
+             On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. \
+             The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. \
              MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
             schema(
                 &[("id", integer_schema()), ("property", string_schema()), ("value", json!({}))],
@@ -2934,8 +3032,9 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("path", string_schema()), ("resourceGuid", string_schema())], &["path"])),
         tool("live2d_animation_list", "List active CAN3 scenes and the explicit native model/resource attachment, if any.",
             schema(&[], &[])),
-        tool("live2d_animation_seek", "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write; multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels.",
-            schema(&[("sceneGuid", string_schema()), ("frame", number_schema())], &["sceneGuid", "frame"])),
+        tool("live2d_animation_seek", "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write. Multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels. Set compact:true for just revision, documentFormat, values and nativePlayback.active.",
+            schema(&[("sceneGuid", string_schema()), ("frame", number_schema()), ("compact", json!({"type":"boolean"}))],
+                &["sceneGuid", "frame"])),
         tool("live2d_animation_advance", "Advance the selected CAN3 preview by seconds; looping uses the scene frame duration.",
             schema(&[("dt", json!({"type":"number","minimum":0})), ("loop", json!({"type":"boolean"}))], &["dt", "loop"])),
         tool("live2d_animation_reset", "Clear only the session CAN3 preview values.", schema(&[], &[])),
@@ -2985,7 +3084,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("path", string_schema())], &[])),
         tool("live2d_authoring_read", "Read CMO3 source geometry, primary and generated forms, multi-axis grids, morph targets, blend-weight constraints, and texture metadata without changing the session. An ArtPath source lists its stroke settings and the control points of each keyform; it is not evaluated or drawn; its name, ID, parent, clipping masks and control points can be edited, and points added and deleted. The model's brushes list the stored ArtPath brush identifiers, drawing settings and textureInput metadata, including the current input's stored canvas transform. live2d_brush_set edits stored drawing settings and transform coefficients; live2d_brush_replace_image replaces an existing shared image with a same-size static PNG. Generated vertex-count and target-availability flags describe incomplete caches. Non-null morph edit base maps are not decoded. Positions retain source coordinate spaces; this is not an evaluated canvas pose.",
             schema(&[("path", string_schema())], &[])),
-        tool("live2d_animation_read", "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources lists linked image GUIDs and names/sourceFile paths only where stored; paths are literal and never opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
+        tool("live2d_animation_read", "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources, guideResources and soundResources list linked GUIDs and available names and paths. Projects created in Soul2D include soul2dAnimationVersion and can carry a Sound volume channel in soundCurves. No linked files are opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
             schema(&[("path", string_schema())], &[])),
         tool("live2d_authoring_linear_weights", "Compute in-range mathematical weights on primary LINEAR keyform grids without changing the session. Parameter IDs omitted from parameterValues use active runtime values, or model defaults for path queries; sourceGuid optionally selects one owner. Does not clamp, wrap, evaluate morphs or extended caches, transform coordinates, or produce a Cubism pose.",
             schema(&[("path", string_schema()), ("sourceGuid", string_schema()), ("parameterValues", json!({"type":"object","additionalProperties":{"type":"number"}}))], &[])),
@@ -3016,12 +3115,12 @@ flip-pair partners. The clipboard is used up.",
                 "value":{"type":"number","minimum":-48,"maximum":6},
                 "expectedRevision":{"type":"integer","minimum":0}},
                 "required":["sceneGuid","trackGuid","value","expectedRevision"]})),
-        tool("live2d_animation_key_set", "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or Image/Guide visual scalar anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+        tool("live2d_animation_key_set", "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide visual scalar or Soul2D Sound volume anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
             schema(&[("sceneGuid", string_schema()), ("trackGuid", string_schema()), ("curveId", string_schema()), ("partOpacityMapKey", json!({"type":"string","minLength":1})),
                 ("anchorFrame", json!({"type":"integer"})), ("value", number_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sceneGuid","trackGuid","curveId","anchorFrame","value","expectedRevision"])),
-        tool("live2d_animation_key_add", "Add one CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or existing Image or supported Guide visual scalar key in one undo step. expectedRevision must match the current document revision. anchorFrame is an unused signed 32-bit integer and value is finite. Omitted type defaults to LINEAR. Both controls coincide with the anchor, corner is true and positionOptimized is false. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+        tool("live2d_animation_key_add", "Add one CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide scalar or Soul2D Sound volume key in one undo step. Sound uses curveId volume with -48 to +6 dB. expectedRevision must match the current document revision. anchorFrame is an unused signed 32-bit integer and value is finite. Omitted type defaults to LINEAR. Both controls coincide with the anchor, corner is true and positionOptimized is false. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
             json!({"type":"object","properties":{
                 "sceneGuid": {"type":"string"},
                 "trackGuid": {"type":"string"},
@@ -3033,7 +3132,7 @@ flip-pair partners. The clipboard is used up.",
                 "expectedRevision": {"type":"integer","minimum":0}},
                 "required": ["sceneGuid","trackGuid","curveId","anchorFrame","value","expectedRevision"],
                 "additionalProperties": false})),
-        tool("live2d_animation_key_delete", "Delete the existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or Image or supported Guide visual scalar key at anchorFrame in one undo step. expectedRevision must match the current document revision. Its paired curve type is removed. Deleting the final key leaves empty arrays and keeps the original template extrema tokens. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+        tool("live2d_animation_key_delete", "Delete the existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide scalar or Soul2D Sound volume key at anchorFrame in one undo step. expectedRevision must match the current document revision. Its paired curve type is removed. Deleting the final key leaves empty arrays and keeps the original template extrema tokens. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
             json!({"type":"object","properties":{
                 "sceneGuid": {"type":"string"},
                 "trackGuid": {"type":"string"},
@@ -3043,21 +3142,21 @@ flip-pair partners. The clipboard is used up.",
                 "expectedRevision": {"type":"integer","minimum":0}},
                 "required": ["sceneGuid","trackGuid","curveId","anchorFrame","expectedRevision"],
                 "additionalProperties": false})),
-        tool("live2d_animation_curve_add", "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and a CMO3 modelPath. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
-            json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"modelPath":{"type":"string"},"parameterId":{"type":"string"},"partId":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","modelPath","expectedRevision"],"oneOf":[{"required":["parameterId"]},{"required":["partId"]}],"additionalProperties":false})),
+        tool("live2d_animation_curve_add", "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and modelPath. Use a CMO3, or in a Soul2D animation project use nativePlayback.modelPath for the runtime model attached to this track's resource and supply its attachmentId as expectedAttachmentId. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
+            json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"modelPath":{"type":"string"},"parameterId":{"type":"string"},"partId":{"type":"string"},"expectedAttachmentId":{"type":"integer","minimum":1},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","modelPath","expectedRevision"],"oneOf":[{"required":["parameterId"]},{"required":["partId"]}],"additionalProperties":false})),
         tool("live2d_animation_curve_delete", "Delete one CAN3 parameter, modern PartOpacity, legacy-colon PartOpacity or underscore-map PartOpacity curve in one undo step. Requires matching expectedRevision. Optional partOpacityMapKey selects an exact underscore map key and is required when curveId is ambiguous; a supplied selector never falls back. Removes the owned map entry, optional mapped member and attribute definition together; modern members remain required. A parameter curve's attribute-map entries go with it, and the shared GUID, id and type objects it names stay. The effect, shared or inline, and its registry remain. Shared, aliased, nested shared or externally referenced removed storage is refused. Other curves, unknown XML outside removed nodes and unrelated CAFF data are preserved. Cubism Editor acceptance is not established.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"curveId":{"type":"string"},"partOpacityMapKey":{"type":"string","minLength":1},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","curveId","expectedRevision"],"additionalProperties":false})),
-        tool("live2d_animation_track_add", "Add an empty CAN3 model track to an existing scene using an existing linked-model resource. Requires sceneGuid, resourceGuid, name and matching expectedRevision. Returns a session snapshot plus trackGuid. The track gets a new GUID, starts at frame 0 with offset 0, and uses the scene duration. Save copies a model track the file already stores, preferably from the same scene, with its effects, a new CTrackGuid, fresh xs.idx and empty curve lists, and adds it to the scene's root group; the synthetic layout is used only when the scene has no root group or no such track. Preserves unrelated native data and provides one undo step. Does not add model resources or claim Cubism vendor acceptance.",
+        tool("live2d_animation_track_add", "Place a linked resource in a CAN3 scene. The resourceGuid selects Model, Image, Guide or Sound. A fresh Image or Guide gets empty visual and point channels. Sound starts at 0 dB. The track gets a new GUID, zero start and offset, and the scene duration. No existing media track is needed. Rejects ambiguous resources, unsupported ownership and stale revisions. Returns a snapshot with trackGuid.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"resourceGuid":{"type":"string"},"name":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","resourceGuid","name","expectedRevision"],"additionalProperties":false})),
         tool("live2d_animation_track_duplicate", "Duplicate an existing CAN3 Image, supported Guide or supported Sound track in its own scene and parent group. Requires sceneGuid, trackGuid, name and matching expectedRevision; returns a snapshot plus trackGuid. Copies owned attributes, keys and caches without changing the linked resource. Guide copies preserve distinct image-number attributes and never open the directory. Sound copies require one SoundDefault effect with fixed volume, clone four private definitions and preserve timing, speed, default volume and volume caches without opening audio paths. Provides undo, redo and native save. Refuses unsupported effects, shared mutable storage and unknown references. Does not create blank tracks or replace resources. No Cubism Editor acceptance is claimed.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"name":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","name","expectedRevision"],"additionalProperties":false})),
-        tool("live2d_animation_track_delete", "Delete one owned CAN3 Model, Image, supported Sound or supported GuideImage track. Model tracks include owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions; image tracks include their owned VisualDefault attributes. Requires sceneGuid, unique trackGuid and matching expectedRevision. Part maps use exact stored identities; mapped members may be absent or one bare reference. Refuses unowned entries, shared or nested shared storage, referenced map keys and outside references; the effect-kind ids and attribute-map keys Cubism shares across tracks stay, and a null sequence backlink is accepted for older track families. Inline unshared Part inheritance is supported. A track's parameter controls go with it: its ParamCtrlGroups effect and attributes, its marker and point GUIDs, the scene's calculation-order entries naming it, and group heads and drawable identities no other track names. Local FormEdit data with distinct shared keyform and frame definitions is supported when time-remapping links, frame caches and ownership agree; retained form and object identities stay. Empty inline keyforms with private dummy-owned remapping attributes and sparse maps of shared-root attributes are supported; their lists, caches, identities and exclusive references must agree. Foreign parameter-group frame-step attributes remain unchanged and must not reference deleted storage; same-owner attributes use ordinary ownership checks. Global form maps and nonempty inline keyforms are refused. Preserves unrelated XML and linked resources and provides one undo step. Sound deletion requires exactly one SoundDefault effect and one fixed volume attribute; its four private definitions are removed while linked resources and shared identities remain. GuideImage deletion requires the evidenced VisualDefault and GuideImageDefault layout with eleven attributes, including distinct list and named image-number attributes; fifteen private definitions are removed, preserving the linked guide-directory resource. Sound and Guide creation and playback, and Sound key editing remain unsupported. Cubism vendor acceptance is not run.",
+        tool("live2d_animation_track_delete", "Delete one owned CAN3 Model, Image, supported Sound or supported GuideImage track. Model tracks include owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions; image tracks include their owned VisualDefault attributes. Requires sceneGuid, unique trackGuid and matching expectedRevision. Part maps use exact stored identities; mapped members may be absent or one bare reference. Refuses unowned entries, shared or nested shared storage, referenced map keys and outside references; the effect-kind ids and attribute-map keys Cubism shares across tracks stay, and a null sequence backlink is accepted for older track families. Inline unshared Part inheritance is supported. A track's parameter controls go with it: its ParamCtrlGroups effect and attributes, its marker and point GUIDs, the scene's calculation-order entries naming it, and group heads and drawable identities no other track names. Local FormEdit data with distinct shared keyform and frame definitions is supported when time-remapping links, frame caches and ownership agree; retained form and object identities stay. Empty inline keyforms with private dummy-owned remapping attributes and sparse maps of shared-root attributes are supported; their lists, caches, identities and exclusive references must agree. Foreign parameter-group frame-step attributes remain unchanged and must not reference deleted storage; same-owner attributes use ordinary ownership checks. Global form maps and nonempty inline keyforms are refused. Preserves unrelated XML and linked resources and provides one undo step. Sound deletion requires exactly one SoundDefault effect and one fixed volume attribute; its four private definitions are removed while linked resources and shared identities remain. GuideImage deletion requires the evidenced VisualDefault and GuideImageDefault layout with eleven attributes, including distinct list and named image-number attributes; fifteen private definitions are removed, preserving the linked guide-directory resource. Linked resources stay in the project. Soul2D-specific Sound automation is removed with its track. Cubism compatibility has not been verified.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","expectedRevision"],"additionalProperties":false})),
 
         tool("live2d_animation_handle_set", "Move one Bezier handle of an existing CAN3 parameter, modern PartOpacity or legacy-colon or underscore-map PartOpacity key, or supported Image/Guide visual scalar key: side previous or next, \
             frame (fractional) and value, with shared revision, undo/redo and native save. Give at least one of frame and \
             value. A smooth or Bezier segment the handle shapes must stay in frame order if it was. Save rewrites only the \
-            handle's posF and doubleValue; its integer pos and isPosOptimized and every other stored field stay as they are. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. New float scalar writes must fit finite 32-bit storage. Sound key controls remain unsupported. This edits stored controls without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+            handle's posF and doubleValue; its integer pos and isPosOptimized and every other stored field stay as they are. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. New float scalar writes must fit finite 32-bit storage. Sound handles require a Soul2D volume channel with -48 to +6 dB. This edits stored controls without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
             schema(&[("sceneGuid", string_schema()), ("trackGuid", string_schema()), ("curveId", string_schema()), ("partOpacityMapKey", json!({"type":"string","minLength":1})),
                 ("anchorFrame", json!({"type":"integer"})), ("side", json!({"type":"string","enum":["previous","next"]})),
                 ("frame", number_schema()), ("value", number_schema()),
@@ -3067,16 +3166,32 @@ flip-pair partners. The clipboard is used up.",
             existing key: SMOOTH, BEZIER, LINEAR or STEP, with shared revision, undo/redo and native save. A segment \
             set to smooth or Bezier must have its handles in frame order. The last key starts no segment, but its stored \
             type can be set. Soul2D plays SMOOTH and BEZIER the same way and does not \
-            recompute handles. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. Sound types remain unsupported. This edits stored types without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+            recompute handles. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. Sound interpolation requires a Soul2D volume channel. This edits stored types without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
             schema(&[("sceneGuid", string_schema()), ("trackGuid", string_schema()), ("curveId", string_schema()), ("partOpacityMapKey", json!({"type":"string","minLength":1})),
                 ("anchorFrame", json!({"type":"integer"})),
                 ("type", json!({"type":"string","enum":["SMOOTH","BEZIER","LINEAR","STEP"]})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sceneGuid","trackGuid","curveId","anchorFrame","type","expectedRevision"])),
-        tool("live2d_animation_resource_add", "Link a CMO3 model to the active CAN3 document as a new resource, the first half of placing a model on the animation canvas; live2d_animation_track_add then places it in a scene. Requires modelPath (a readable CMO3) and matching expectedRevision; the reply is the snapshot with resourceGuid. Save copies the file's own resource entry with a new CResourceGuid, the file name and the absolute model path, and lists it in the resource manager's reference list, GUID map and root group. A file without a resource entry in Cubism's layout is refused. One undo step. Cubism Editor acceptance is not run.",
+        tool("live2d_animation_resource_add", "Link a CMO3 to a CAN3 or a .model3.json runtime package to a Soul2D animation project. Checks the referenced model and textures. Use live2d_model_attach separately for playback and runtime curve editing. Returns a snapshot with resourceGuid for live2d_animation_track_add. Soul2D projects create the first link without a template. Imported files need an existing supported Model resource layout. The model stays external.",
             schema(&[("modelPath", string_schema()), ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["modelPath","expectedRevision"])),
-        tool("live2d_animation_image_resource_add", "Link a static PNG or JPEG to the active CAN3 as a new Image resource. Requires imagePath and matching expectedRevision; returns snapshot plus resourceGuid. Validates bounded complete image data, then stores its canonical path and basename using an existing owned Image resource as donor. The image is not embedded and no track is created. Mixed pending Model and Image resources share one save. Unknown references, ambiguous memberships and unsupported custom names are refused. One undo step; no Cubism Editor acceptance is claimed.",
+        tool("live2d_animation_sample", "Sample Image, Guide and Sound tracks on an active CAN3 at a fractional scene frame. Returns active intervals, local frames, keyed scalar values, linearly interpolated xy and anchor pairs and volume in dB. Scene endpoints clamp. No model attachment, file reads, history change or audio output. Soul2D interpolation is independent of Cubism.",
+            schema(&[("sceneGuid", string_schema()), ("frame", number_schema())], &["sceneGuid","frame"])),
+        tool("live2d_animation_channel_add", "Create an absent Image scalar or xy/anchor channel, or enable Sound volume automation in a project created by live2d_animation_create. Imported Sound tracks retain fixed volume only. Volume keys are absolute dB, with fixedVolumeDb as the unkeyed fallback. One revision and undo step. Existing channels and unresolved references are refused.",
+            animation_channel_schema()),
+        tool("live2d_animation_channel_delete", "Remove an owned Image channel or the Soul2D Sound volume channel with its keys. Removing Sound automation keeps the existing fixed level. One revision and undo step.",
+            animation_channel_schema()),
+        tool("live2d_animation_create", "Start a standalone Soul2D animation project in a clean session. Name the project and first scene and set its fps and durationFrames. Returns the new snapshot and sceneGuid. Saves as CAN3 in Soul2D's own layout. Does not require a Cubism template. Refuses unsaved changes or a stale revision.",
+            schema(&[("name", string_schema()), ("fps", number_schema()), ("durationFrames", json!({"type":"integer","minimum":0})),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["name","fps","durationFrames","expectedRevision"])),
+        tool("live2d_animation_guide_resource_add", "Link a static PNG or JPEG as a reference image for Guide tracks in a Soul2D animation project. Returns resourceGuid. Validates the image and stores its canonical path and basename. The image remains external.",
+            schema(&[("imagePath", string_schema()), ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["imagePath","expectedRevision"])),
+        tool("live2d_animation_sound_resource_add", "Link a local WAV as a Sound resource in a Soul2D animation project. Returns resourceGuid. Checks the RIFF/WAVE header and stores the canonical path and basename. The sound remains external.",
+            schema(&[("audioPath", string_schema()), ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["audioPath","expectedRevision"])),
+        tool("live2d_animation_image_resource_add", "Link a local static PNG or JPEG to the active CAN3. Validates the image, stores its canonical path and basename, and returns resourceGuid. Imported files need an owned Image resource template. New Soul2D projects can start without one. Place the resource with live2d_animation_track_add.",
             json!({"type":"object","properties":{"imagePath":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["imagePath","expectedRevision"],"additionalProperties":false})),
         tool("live2d_animation_image_resource_relink", "Replace only an existing Image resource's stored link with the canonical path of a validated static PNG or JPEG. All tracks sharing resourceGuid use that link; names, transforms, keys and memberships remain unchanged. Requires an editable stored path and matching expectedRevision. One undo step; a matching path is a no-op. No resizing, rendering or Cubism Editor equivalence is claimed.",
             json!({"type":"object","properties":{"resourceGuid":{"type":"string"},"imagePath":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["resourceGuid","imagePath","expectedRevision"],"additionalProperties":false})),
@@ -3090,7 +3205,7 @@ flip-pair partners. The clipboard is used up.",
                 ("durationFrames", json!({"type":"integer","minimum":0})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["name","fps","durationFrames","expectedRevision"])),
-        tool("live2d_animation_bindings", "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to one explicit CMO3 without changing the active session. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
+        tool("live2d_animation_bindings", "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to an explicit CMO3 or .model3.json without changing the active session. For runtime packages, GUIDs are reconstructed from the CAN3's IDs and matching curves. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
             json!({"type":"object","properties":{
                 "modelPath":{"type":"string"},
                 "resourceGuid":{"type":"string"},
@@ -3100,13 +3215,39 @@ flip-pair partners. The clipboard is used up.",
         tool("live2d_animation_scene_delete", "Delete one owned CAN3 scene and its supported Model, Image, Sound and Guide tracks in one undo step. Model tracks include parameter curves and modern, legacy-colon and underscore-map PartOpacity definitions; Image, Sound and Guide tracks use the same ownership checks as track deletion. Requires sceneGuid and matching expectedRevision. Refuses shared, aliased, externally referenced or unsupported track storage and unowned Part map/list entries. Inline unshared Part inheritance and tracks with parameter controls are supported; nested shared storage is refused. Local FormEdit data uses the same strict shared-keyform ownership checks as track deletion; unsupported form layouts are refused. A scene's shared GUID and the playlist items that name it go with it, and the animation's current scene and the resource manager's scene move to the next kept scene, else the previous. The last scene may be deleted only when no stored scene pointer needs a surviving target. Linked model, image, sound and guide-directory resources and shared identities remain. Guide tracks use the same strict layout checks as track deletion. Unsupported members are refused. Preserves unrelated native data. Cubism vendor acceptance is not run.",
             json!({"type":"object","properties":{"sceneGuid":{"type":"string"},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","expectedRevision"],"additionalProperties":false})),
 
-        tool("live2d_form_set_vertex", "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+        tool("live2d_form_set_vertex", "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
             schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("coordinateType", string_schema()),
                 ("vertexIndex", json!({"type":"integer","minimum":0})),
                 ("position", json!({"type":"array","items":{"type":"number"},"minItems":2,"maxItems":2})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","formGuid","coordinateType","vertexIndex","position","expectedRevision"])),
+        tool("live2d_form_reflect_motion", "Reflect a stored ArtMesh, Warp or Rotation key into another key of the \
+             same source. Horizontal mirrors X, vertical mirrors Y. The space center is the canvas midpoint or the \
+             parent deformer center. For guide give a numeric coordinate, for rotation give both Rotation GUIDs \
+             in the same parent space. An ArtMesh referenceFormGuid selects a third key for displacement-only \
+             reflection, otherwise the artwork flips with the geometry. Changes the target once, including when \
+             explicitly choosing a default key. Returns the edited snapshot.",
+            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+                ("fromFormGuid", string_schema()), ("coordinateType", string_schema()),
+                ("axis", json!({"type":"string","enum":["horizontal","vertical"]})),
+                ("center", json!({"type":"string","enum":["space","guide","rotation"]})),
+                ("guide", json!({"type":"number"})), ("rotationGuid", string_schema()),
+                ("rotationFormGuid", string_schema()), ("referenceFormGuid", string_schema()),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["sourceGuid","formGuid","fromFormGuid","coordinateType","axis","center","expectedRevision"])),
+        tool("live2d_form_path_deform", "Bend one ArtMesh or Warp keyform using an open path and its new handle \
+             positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior \
+             vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is \
+             samples per segment (default 40). Changes stored vertices only. Existing controllers stay intact.",
+            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+                ("coordinateType", string_schema()),
+                ("path", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
+                ("target", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
+                ("indices", json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":1,"uniqueItems":true})),
+                ("resolution", json!({"type":"integer","minimum":1,"maximum":1000})),
+                ("expectedRevision", json!({"type":"integer","minimum":0}))],
+                &["sourceGuid","formGuid","coordinateType","path","target","expectedRevision"])),
         tool("live2d_runtime_inspect", "Read a Live2D runtime model without changing the session: a .model3.json (its \
              file references, groups and hit areas, and the .moc3 it names, which must stay inside its folder) or a \
              .moc3 alone. Answers version, canvas {pixelsPerUnit, origin, size}, parts (IDs), deformers {ids, warp, \
@@ -3119,11 +3260,14 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("path", string_schema())], &[])),
         tool("live2d_physics3_export", "Return the physics settings of the active CMO3 document in the .physics3.json layout: inputs, outputs, pendulum vertices and normalization of each setting, numbered PhysicsSetting1..N in document order, with numbers rounded to three decimals. With path, also create that JSON atomically at an unused destination. History is unchanged.",
             schema(&[("path", string_schema())], &[])),
-        tool("live2d_convert_inx", "Convert the active CMO3 document to an INX model: the default pose becomes the node tree with the CMO3 textures, and every parameter becomes a one-axis INX parameter whose keys hold the vertex offsets of the pose at that key, so each single-parameter key looks the same. Lossy: warp and rotation deformers, Glue and blend shapes are baked into those offsets, combined poses add in INX, and physics, blend-shape constraints and CAN3 animations are not converted unless animation names a CAN3 file; the answer lists these counts under baked and notConverted. Keyed ArtMesh and offscreen-Part draw order and opacity become zSort and opacity bindings of the same parameter (a node whose opacity is keyed by several parameters multiplies them). With animation, every scene of that CAN3 that drives the model (resourceGuid picks the model resource when the CAN3 has several) becomes an INX animation of frame-exact Linear keyframes sampled by the CAN3 player, with Bezier handles baked. Each Part with opacity curves becomes a 0..1 \"<Part> opacity\" parameter whose opacity bindings reach the nodes the Part fades, driven by one lane per scene; a Part that fades no drawn node is counted as not converted, and so is a Part when a node it fades already has an opacity binding and is drawn at opacity 0 at the default pose. Between keys the INX draw order interpolates linearly where the CMO3 rounds to whole draw orders, so ties between meshes can resolve differently mid-key. Known projected Image, Sound and Guide tracks are omitted and listed in animations.notConverted.knownCan3Tracks with feature, direction and scene/track/resource owner identities, including empty curves and skipped scenes. This inventory does not cover unknown CAN3 semantics. With path, also create the INX atomically at an unused destination. History is unchanged.",
-            schema(&[("path", string_schema()), ("animation", string_schema()), ("resourceGuid", string_schema())], &[])),
-        tool("live2d_physics3_read", "Return the typed full-precision view of the physics settings stored in the active CMO3 document: per-group name, normalization ranges, inputs, outputs and pendulum vertices in document order, with a shared/editable flag on each. Groups have no stable ID; indexes are positions under the current revision. History is unchanged.",
+        tool("live2d_convert_inx", "Create an editable INX copy of the current CMO3, optionally with an explicit animation (CAN3 path), or of the current CAN3 with its attached CMO3 or runtime model3 package. For active CAN3 omit animation. resourceGuid selects the resource for a supplied CAN3 and must match the current attachment for an active CAN3. Use expectedRevision and, for active CAN3, expectedAttachmentId from nativePlayback. Omit path to preview the loss report or supply an unused path to write atomically. No history change. Meshes and textures are embedded. Warp, rotation, Glue and blend shapes bake to keys. Physics, controller logic and events are omitted. combineAxes defaults to true for runtime models and false for CMO3. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked span. Check baked.linkedGrids, notConverted, animations.skippedScenes and animations.notConverted. Selected model scenes are sampled at integer frames into Linear parameter and supported Part opacity lanes. Bezier handles are baked. Draw order, opacity, colors and combined poses can differ between keys. Image, Sound and Guide omissions are listed in knownCan3Tracks. Uninspected features are listed by category only.",
+            schema(&[("path", string_schema()), ("animation", string_schema()), ("resourceGuid", string_schema()),
+                ("expectedRevision", integer_schema()), ("expectedAttachmentId", integer_schema()),
+                ("combineAxes", json!({"type":"boolean"})),
+                ("gridSubdivisions", json!({"type":"integer","enum":[1,2,4]}))], &[])),
+        tool("live2d_physics3_read", "Return the typed full-precision view of the physics settings stored in the active CMO3 document: per-group name, normalization ranges, inputs, outputs and pendulum vertices in document order, with a shared/editable flag on each. For X/Y outputs, translationScaleX and translationScaleY have separate Editable flags. Groups have no stable ID; indexes are positions under the current revision. History is unchanged.",
             schema(&[], &[])),
-        tool("live2d_physics3_edit", "Apply one typed edit to the physics settings stored in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision. Address a group by its document-order index from live2d_physics3_read. Set a group field with field=name or normalization.position.min|default|max (or .angle.*) plus value; set the physics rate with field=fps and no group (value null clears it); edit one list item with group, list=inputs|outputs|vertices, index, field and value (fields: source/destination parameter ID, type X|Y|Angle on inputs, weight 0-100, reflect, input scale or known-Angle output scale, vertexIndex, x, y, mobility 0-1, delay, acceleration, radius); remove with group+remove or group+list+index+remove; insert with group+list+insert+value (object of item fields; vertices need x,y,mobility,delay,acceleration,radius, inputs need source+type, outputs need destination+vertexIndex; inserting a vertex at index 0 of a nonempty strand is rejected, the strand root stays fixed). group+duplicate=true appends a copy with new GUIDs and the next PhysicsSetting<n> ID. To create the first group in an existing empty inline settings list, omit group/list/index/field and use insert:0 plus value:{name,normalization:{position:{min,default,max},angle:{min,default,max}},inputs:[],outputs:[],vertices:[]}; supply all fields and use the same item shapes for populated arrays. Creation gives the group a fresh GUID and selects it. Duplication preserves selection; removing the selected group selects the first survivor with a unique GUID, or clears selection when none remain. Unsupported selection storage, ambiguous/missing survivor identities and opaque outside group-GUID links refuse atomically. Missing/null/shared sets and nonempty lists refuse donor-free creation. Inserted items use the known inline layout, and parameter fields use the file's own form (a reference to its shared GUID object when it keeps one). Ordinary edits reject aliased or shared storage. Output scale edits and selected-donor insertion refuse non-Angle, unknown or missing output types atomically, preserving translationScale; an Angle type reference is supported. With detach:true and only expectedRevision, explicitly copy the complete known physics ownership tree into private inline storage in one undo step; original shared definitions, parameter UUIDs and existing parameter-GUID references, unknown markup and numeric spelling are preserved. The selected-group GUID follows its copied group; ambiguous or missing selection and opaque physics-GUID links refuse atomically. Already private settings are unchanged. Mutable ownership uses direct known fields and one-hop aliases; parameter-GUID reference chains are kept unchanged; inherited fields, conflicting alias metadata, opaque cross-references into copied ownership, cycles and copies exceeding 16 MiB or 500000 nodes refuse atomically. A failed edit changes nothing. With group, list=inputs|vertices and preset (the name of a preset kept by live2d_physics3_preset_save) the list of that group is made the preset: matching items are set field by field, missing items are inserted at the end and surplus items are removed from the end, in one undo step; no other field is allowed with preset, and a step the edit would refuse (an unknown parameter, shared storage, an output that names a removed vertex) refuses the whole call.",
+        tool("live2d_physics3_edit", "Apply one typed edit to the physics settings stored in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision. Address a group by its document-order index from live2d_physics3_read. Set a group field with field=name or normalization.position.min|default|max (or .angle.*) plus value; set the physics rate with field=fps and no group (value null clears it); edit one list item with group, list=inputs|outputs|vertices, index, field and value (fields: source/destination parameter ID, type X|Y|Angle on inputs, weight 0-100, reflect, input scale or known-Angle output scale, vertexIndex, x, y, mobility 0-1, delay, acceleration, radius); remove with group+remove or group+list+index+remove; insert with group+list+insert+value (object of item fields; vertices need x,y,mobility,delay,acceleration,radius, inputs need source+type, outputs need destination+vertexIndex; inserting a vertex at index 0 of a nonempty strand is rejected, the strand root stays fixed). group+duplicate=true appends a copy with new GUIDs and the next PhysicsSetting<n> ID. To create the first group in an existing empty inline settings list, omit group/list/index/field and use insert:0 plus value:{name,normalization:{position:{min,default,max},angle:{min,default,max}},inputs:[],outputs:[],vertices:[]}; supply all fields and use the same item shapes for populated arrays. Creation gives the group a fresh GUID and selects it. Duplication preserves selection; removing the selected group selects the first survivor with a unique GUID, or clears selection when none remain. Unsupported selection storage, ambiguous/missing survivor identities and opaque outside group-GUID links refuse atomically. If the entire set is absent or a plain inline null, also pass initialize:true. Shared, decorated or nonempty slots refuse initialization. Imported X/Y outputs support field=translationScaleX or translationScaleY when its Editable flag is true. Export takes X as the Angle scale and Y stays in the source. Inserted items use the known inline layout, and parameter fields use the file's own form (a reference to its shared GUID object when it keeps one). Ordinary edits reject aliased or shared storage. Output scale edits and selected-donor insertion refuse non-Angle, unknown or missing output types atomically, preserving translationScale; an Angle type reference is supported. With detach:true and only expectedRevision, explicitly copy the complete known physics ownership tree into private inline storage in one undo step; original shared definitions, parameter UUIDs and existing parameter-GUID references, unknown markup and numeric spelling are preserved. The selected-group GUID follows its copied group; ambiguous or missing selection and opaque physics-GUID links refuse atomically. Already private settings are unchanged. Mutable ownership uses direct known fields and one-hop aliases; parameter-GUID reference chains are kept unchanged; inherited fields, conflicting alias metadata, opaque cross-references into copied ownership, cycles and copies exceeding 16 MiB or 500000 nodes refuse atomically. A failed edit changes nothing. With group, list=inputs|vertices and preset (the name of a preset kept by live2d_physics3_preset_save) the list of that group is made the preset: matching items are set field by field, missing items are inserted at the end and surplus items are removed from the end, in one undo step; no other field is allowed with preset, and a step the edit would refuse (an unknown parameter, shared storage, an output that names a removed vertex) refuses the whole call.",
             schema(&[("group", json!({"type":"integer","minimum":0})),
                 ("list", json!({"type":"string","enum":["inputs","outputs","vertices"]})),
                 ("index", json!({"type":"integer","minimum":0})),
@@ -3131,6 +3275,7 @@ flip-pair partners. The clipboard is used up.",
                 ("remove", json!({"type":"boolean"})),
                 ("duplicate", json!({"type":"boolean"})),
                 ("detach", json!({"type":"boolean"})),
+                ("initialize", json!({"type":"boolean"})),
                 ("field", string_schema()),
                 ("value", json!({})),
                 ("preset", string_schema()),
@@ -3158,7 +3303,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("guid", string_schema()), ("name", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["guid","name","expectedRevision"])),
-        tool("live2d_form_set_opacity", "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+        tool("live2d_form_set_opacity", "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
             schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("coordinateType", string_schema()), ("opacity", number_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
@@ -3322,16 +3467,15 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("guid", string_schema()), ("parent", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["guid","parent","expectedRevision"])),
-        tool("live2d_reparent_deformer", "Reattach one static ArtMesh of the active CMO3 to an existing static Rotation \
-             chain while preserving canvas coordinates within 1e-6 per coordinate. Source-local round-trip \
-             precision loss above 1e-6 is refused. Requires sourceGuid, \
-             targetDeformerGuid and the current expectedRevision. Changes only its target and sole DeformerLocal \
-             form positions; Part membership, opacity, topology, UVs and material stay unchanged. Root rotations \
-             must use Canvas forms, nested rotations DeformerLocal, with neutral opacity and positive individual \
-             and complete-chain scale at least 1e-6. Keyed, morph, extended, reflected, Warp, Glue-bound, aliased \
-             or numerically unsafe geometry is refused. Root/detach destinations are unsupported. One undo step; \
-             the same target is a no-op after revision and identity checks. Read back with live2d_authoring_read \
-             or the model in resource://vsoul/snapshot. This bounded source edit does not establish vendor parity.",
+        tool("live2d_reparent_deformer", "Move an ArtMesh, Warp or Rotation under a Warp or Rotation in the active CMO3. \
+             Use targetDeformerGuid 71fae776-e218-4aee-873e-78e8ac0cb48a to detach to the canvas. Supply sourceGuid \
+             and the current expectedRevision. Preserves canvas coordinates at stored keys within 1e-6 per coordinate \
+             and keeps Part membership, opacity, topology, UVs, material and valid Glue bindings. Supports reflected \
+             chains, matching linear key axes and separate blend shapes under static affine parents. A shared outer \
+             rotation in rotation-only chains can have its own keys. Refuses unsafe \
+             inverses, folded grids, shared writes, generated forms and unsupported bindings. One undo step. \
+             Selecting the current target leaves revision and history unchanged. Check live2d_authoring_read or \
+             model.sources in resource://vsoul/snapshot. Intermediate poses may differ.",
             closed_schema(&[("sourceGuid", string_schema()), ("targetDeformerGuid", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","targetDeformerGuid","expectedRevision"])),
@@ -3352,7 +3496,7 @@ flip-pair partners. The clipboard is used up.",
         tool("live2d_keyform_add", "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its \
              axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new \
              form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those \
-             of the end form) and is written as a copy of a form the file stores. Sources with blend shapes or extended \
+             of the end form) and is written as a copy of a stored grid form. Blend-shape targets stay fixed. Generated \
              interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended \
              interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
             schema(&[("sourceGuid", string_schema()), ("parameterGuid", string_schema()), ("key", json!({"type":"number"})),
@@ -3360,7 +3504,7 @@ flip-pair partners. The clipboard is used up.",
                 &["sourceGuid","parameterGuid","key","expectedRevision"])),
         tool("live2d_keyform_delete", "Delete one key, and the forms on it, from the axis of one ArtMesh or warp \
              deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis \
-             stays. Sources with blend shapes or generated extended interpolation forms are refused. Every axis of \
+             stays. Blend shapes retain their target forms and default keys. Generated forms are refused. Every axis of \
              the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are \
              stored. One undo step; needs the current expectedRevision.",
             schema(&[("sourceGuid", string_schema()), ("parameterGuid", string_schema()), ("key", json!({"type":"number"})),
@@ -3696,31 +3840,39 @@ flip-pair partners. The clipboard is used up.",
         tool("animation_blink_key_delete", "Delete the eye blinking key on a frame of an INX animation in one undo.", schema(&[
             ("name", string_schema()), ("frame", frame_schema()),
         ], &["name", "frame"])),
-        tool("animation_audio_add", "Add an audio track to an INX animation in one undo: a WAV file (RIFF/WAVE; RF64 and a name with '%' are refused) that starts at frame (default 0). The clip keeps it as audio: [{path, frame, mute?}], top track first, path resolved to an absolute name. Video export (export_video_start) mixes the tracks that are not muted at full volume, each starting where its frame first shows in the video and playing once, unless the request names its own audio file. An image sequence, frames, GIF, APNG, WebP and still-image exports leave them out, and an INP export drops them. Live playback in the editor plays no sound.", schema(&[
+        tool("animation_audio_add", "Link a local RIFF/WAVE file to an INX clip. Start at frame (default 0). Optional volumeDb sets a fixed level from -48 to +6 dB. An optional volumeKey starts a curve in local audio frames. Video export applies each track's level before mixing, unless the request supplies a separate audio file. The editor shows levels without playing audio.", schema(&[
             ("name", string_schema()), ("path", string_schema()), ("frame", frame_schema()),
+            ("volumeDb", volume_db_schema()), ("volumeKey", volume_key_schema()),
+            ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "path"])),
-        tool("animation_audio_set", "Move an audio track of an INX animation to another start frame, mute or unmute it, and/or put it in a group track (group names one, null leaves it; a hidden group's tracks are not exported), in one undo. index counts from 0 in the clip's audio list.", schema(&[
+        tool("animation_audio_set", "Edit an INX audio track by zero-based index. Set start frame, mute, group (null leaves it), fixed volumeDb or a volumeKey. Key frame counts from the track start. The key's type selects LINEAR dB interpolation or STEP hold until the next key. Set deleteVolumeKey to a local frame to remove a key. The first and last levels extend to the ends. Removing the last key restores the fixed level. Each track accepts 128 keys between -48 and +6 dB.", schema(&[
             ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})), ("frame", frame_schema()),
             ("mute", json!({"type":"boolean"})), ("group", json!({"type":["string","null"]})),
+            ("volumeDb", volume_db_schema()), ("volumeKey", volume_key_schema()), ("deleteVolumeKey", frame_schema()),
+            ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "index"])),
         tool("animation_audio_delete", "Remove an audio track of an INX animation in one undo. index counts from 0 in the clip's audio list.", schema(&[
             ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})),
+            ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "index"])),
-        tool("animation_image_add", "Add an image track (a background, or a foreground with front) to an INX animation in one undo: a PNG, TGA or baseline JPEG file, up to 8 tracks a clip. The clip keeps it as images: [{path, x, y, scale, opacity, front?, hidden?, locked?, group?}], top track first, path resolved to an absolute name. x and y place the image's centre in world units (default 0), scale is world units per image pixel (default 1), opacity 0 to 1 (default 1). Video, frames and GIF exports of the clip draw the tracks behind the model (in front with front), the top track over the lower ones; a hidden track is not exported. Still image and INP exports leave them out. The editor draws image tracks while an image sequence is present in the active clip, including guides; Solo and onion-skin views omit these overlays.", schema(&[
-            ("name", string_schema()), ("path", string_schema()), ("x", json!({"type":"number"})), ("y", json!({"type":"number"})),
+        tool("animation_image_add", "Link a local PNG, TGA or baseline JPEG to an INX clip. Up to eight images per clip. x/y are the center in world units. scale is world units per pixel and opacity ranges from 0 to 1. Set front to draw over the model and guide to show only in preview. Optional motionKey initializes one channel.", schema(&[
+            ("name", string_schema()), ("path", string_schema()), ("x", number_schema()), ("y", number_schema()),
             ("scale", json!({"type":"number","exclusiveMinimum":0})), ("opacity", json!({"type":"number","minimum":0,"maximum":1})),
-            ("front", json!({"type":"boolean"})), ("group", json!({"type":["string","null"]})),
+            ("front", json!({"type":"boolean"})), ("guide", json!({"type":"boolean"})), ("group", json!({"type":["string","null"]})),
+            ("motionKey", image_motion_key_schema()), ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "path"])),
-        tool("animation_image_set", "Change an image track of an INX animation in one undo: placement (x, y, scale, opacity), front, hidden, locked, guide (preview only, omitted from exports), its group (a name, or null to leave it) and its place in the list (to, an index). A locked track only changes in a request that unlocks it (locked: false); a track in a locked group does not change until the group is unlocked. index counts from 0 in the clip's images list.", schema(&[
-            ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})), ("x", json!({"type":"number"})),
-            ("y", json!({"type":"number"})), ("scale", json!({"type":"number","exclusiveMinimum":0})),
+        tool("animation_image_set", "Edit an INX image or guide by zero-based index. Set placement, visibility, lock, group (null leaves it) or list position (to). motionKey sets a key on one channel at a clip frame. A null value removes that key. deleteMotionChannel removes a whole channel. scaleX and scaleY multiply scale. rotate uses degrees, shear offsets x per y, and anchorX/Y are pixel offsets from the center. Interpolation applies to the channel and Bezier tension to the incoming segment. Preview and video export sample the same pose, excluding guides on export.", schema(&[
+            ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})), ("x", number_schema()),
+            ("y", number_schema()), ("scale", json!({"type":"number","exclusiveMinimum":0})),
             ("opacity", json!({"type":"number","minimum":0,"maximum":1})), ("front", json!({"type":"boolean"})),
-            ("guide", json!({"type":"boolean"})),
-            ("hidden", json!({"type":"boolean"})), ("locked", json!({"type":"boolean"})),
+            ("guide", json!({"type":"boolean"})), ("hidden", json!({"type":"boolean"})), ("locked", json!({"type":"boolean"})),
             ("group", json!({"type":["string","null"]})), ("to", json!({"type":"integer","minimum":0})),
+            ("motionKey", image_motion_key_schema()), ("deleteMotionChannel", json!({"enum":crate::IMAGE_CHANNELS})),
+            ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "index"])),
-        tool("animation_image_delete", "Remove an image track of an INX animation in one undo; a locked track, or one in a locked group, is refused. index counts from 0 in the clip's images list.", schema(&[
+        tool("animation_image_delete", "Remove an INX image or guide at a zero-based index in one undo. Refuses locked tracks and locked groups.", schema(&[
             ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})),
+            ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "index"])),
         tool("animation_image_sequence", "Add a numbered PNG/JPEG image sequence with name, directory and prefix, or reload an existing sequence with name and index. Numeric suffix gaps remain blank exposures. Reload preserves the source-frame origin and timing. Files remain external links; export_collect copies them. One undo; locked tracks and groups refuse reload.", schema(&[
             ("name", string_schema()), ("directory", string_schema()), ("prefix", string_schema()),
@@ -3807,7 +3959,7 @@ flip-pair partners. The clipboard is used up.",
             ("name", string_schema()), ("parameter", integer_schema()),
             ("frame", frame_schema()),
         ], &["name", "parameter", "frame"])),
-        tool("animation_sample", "Sample animation values without changing the session.",
+        tool("animation_sample", "Sample animation values without changing the session. Image and guide tracks include their sampled values before group placement. Clips with audio also return each track's index, active status, localFrame and volumeDb without accessing files.",
             schema(&[("name", string_schema()), ("frame", number_schema())], &["name", "frame"])),
         tool("animation_onion", "Onion skin: a PNG of the puppet at a frame over the frames before it (red) and after it \
              (blue), each fainter the further it is. before and after count the ghost frames (default 2 each, at most 8), \
@@ -3828,11 +3980,13 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("name", string_schema()), ("node", integer_schema()), ("from", number_schema()),
                 ("to", number_schema()), ("step", number_schema()),
                 ("vertices", json!({"type": "array", "items": {"type": "integer", "minimum": 0}}))], &["name", "node"])),
-        tool("animation_seek", "Preview an animation frame without changing document history.",
-            schema(&[("name", string_schema()), ("frame", number_schema())], &["name", "frame"])),
-        tool("animation_advance", "Advance the active animation preview using its timing and loop markers; also moves a random pose on by dt (loop has no effect there).",
+        tool("animation_seek", "Preview an animation frame without changing document history. Set compact:true for just revision, documentFormat, values and animation.",
+            schema(&[("name", string_schema()), ("frame", number_schema()), ("compact", json!({"type":"boolean"}))],
+                &["name", "frame"])),
+        tool("animation_advance", "Advance by dt seconds using the preview timing and loop markers. Random poses ignore loop. \
+             Set compact:true for just revision, documentFormat, values and the active animation, playlist or randomPose.",
             schema(&[("dt", json!({"type":"number","minimum":0})),
-                ("loop", json!({"type":"boolean"}))], &["dt"])),
+                ("loop", json!({"type":"boolean"})), ("compact", json!({"type":"boolean"}))], &["dt"])),
         tool("animation_reset", "Stop animation preview (or a random pose) and restore manual parameter values.",
             schema(&[], &[])),
         tool("random_pose_seek", "Preview a random pose at a time without changing the document, history or manual values. Soul2D's own formulas: pattern B moves every leaf parameter between random targets 1.5 s apart, A swings the default-ID head, eye, body and mouth parameters, Posing is B with the eyes, mouth and breath swinging. The same seed and time give the same pose. time is at most 1e9 seconds. animation_advance moves it on, animation_reset stops it.",
@@ -3929,9 +4083,30 @@ flip-pair partners. The clipboard is used up.",
                 ("axis", json!({"type":"string","enum":["x","y"]})), ("amount", number_schema()),
                 ("flip", json!({"type":"boolean"})), ("replaceKeys", json!({"type":"boolean"}))],
                 &["nodes", "parameter", "axis"])),
+        tool("deformer_recognize", "Propose editable mesh identities, warp roles and bones from names and neutral \
+             geometry. Requires host consent for local-v1. Choose layout bust or full. Pass useNames=false to \
+             consider only rest geometry. Default selection is all Parts. Inspect bounds and correct uncertain \
+             names against the rendered image. This call never edits the model.",
+            schema(&[("provider", json!({"enum":["local-v1"]})), ("layout",json!({"enum":["bust","full"]})),
+                ("nodes",node_ids_schema()), ("useNames",json!({"type":"boolean"}))], &["provider","layout"])),
+        tool("deformer_accept_recognition", "Generate fitted humanoid grids from human-reviewed assignments \
+             [{node, name}] using choices from deformer_recognize. Omit unwanted meshes and correct mistakes before \
+             applying. Optional rename updates the part names. Optional controls creates Face::Turn X and Hair::Sway \
+             for the available targets in the same undo step. Read the result at resource://soul2d/illustration/roles. \
+             The editor's ACP client must leave acceptance to the person reviewing the proposal.",
+            schema(&[("provider",json!({"enum":["local-v1"]})), ("expectedRevision",integer_schema()),
+                ("reviewed",json!({"type":"boolean","enum":[true]})),
+                ("assignments",json!({"type":"array","minItems":1,"maxItems":256,
+                    "items":{"type":"object","required":["node","name"],"additionalProperties":false,
+                        "properties":{"node":integer_schema(),"name":string_schema()}}})),
+                ("parent",integer_schema()), ("margin",number_schema()), ("divisions",integer_schema()),
+                ("rename",json!({"type":"boolean"})), ("controls",json!({"type":"boolean"}))],
+                &["provider","expectedRevision","reviewed","assignments"])),
+        tool("deformer_recognition_read", "Read reviewed mesh identities, fitted grids and face and sway target UUIDs. \
+             This reads the saved INX model even when the provider is off.",schema(&[],&[])),
         tool("deformer_generate_humanoid", "Generate the humanoid GridDeformer tree (Cubism's automatic deformer \
              generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that \
-             role. Roles and nesting: Body > Arm L, Arm R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair \
+             role. Roles and nesting: Body > Arm L, Arm R, Leg L, Leg R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair \
              R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes \
              GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with \
              their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the \
@@ -5229,6 +5404,21 @@ flip-pair partners. The clipboard is used up.",
                 &[],
             ),
         ),
+        tool("illustration_providers", "Read the host's configured illustration providers and consent. A client cannot grant consent.",
+            schema(&[], &[])),
+        tool("split_propose", "Propose a replacement split draft with local-v1. Requires host opt-in and the current expectedRevision and draftRevision. Choose layout bust or full, or pass named marker groups ordered back to front, with visible [x,y] pixels. Returned markers are editable for a second pass. Review the overlay before applying. Optional extendUnder fills only behind opaque upper Parts and marks generated pixels in magenta.",
+            schema(&[
+                ("provider", json!({"enum":["local-v1"]})),
+                ("expectedRevision", integer_schema()),
+                ("draftRevision", integer_schema()),
+                ("layout", json!({"enum":["bust","full"]})),
+                ("markers", json!({"type":"array","minItems":1,"maxItems":32,
+                    "items":{"type":"object","additionalProperties":false,"required":["name","points"],
+                        "properties":{"name":string_schema(),"points":{"type":"array","minItems":1,"maxItems":256,
+                            "items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0}}}}}})),
+                ("padding", json!({"type":"integer","minimum":0,"maximum":64})),
+                ("extendUnder", json!({"type":"integer","minimum":0,"maximum":32})),
+            ], &["provider", "expectedRevision", "draftRevision"])),
         tool(
             "split_open",
             "Open a PNG, TGA, JPEG or PSD illustration as the part split draft source and clear its parts. A PSD is flattened: its visible layers are composited (groups, opacity, clipping and the Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Subtract, LinearBurn, LinearLight, Hue and Color blend modes; other modes draw as Normal) and the merged image stored in the file is not used. A PSD without layers is refused. The picture is limited to 8192 pixels a side and 16 megapixels. Does not touch the document or its history.",
@@ -5236,12 +5426,15 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "split_part_set",
-            "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). Returns the part's statistics.",
+            "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). A regionV1 step retained from a proposal or nonzero extendUnder also needs local-v1 opt-in and the current expectedRevision and draftRevision. Returns the part's statistics.",
             schema(
                 &[
                     ("name", string_schema()),
                     ("steps", json!({ "type": "array", "items": { "type": "object", "properties": { "op": { "type": "string" } }, "required": ["op"] } })),
                     ("padding", json!({ "type": "integer", "minimum": 0, "maximum": 64 })),
+                    ("extendUnder", json!({"type":"integer","minimum":0,"maximum":32})),
+                    ("expectedRevision", integer_schema()),
+                    ("draftRevision", integer_schema()),
                     ("index", json!({ "type": "integer", "minimum": 0 })),
                 ],
                 &["name", "steps"],
@@ -5282,12 +5475,15 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "split_apply",
-            "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step.",
+            "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step. true uses grids for reviewed regions and edge extension, contours otherwise. For regions or edge extension, only apply after human review with reviewed=true, expectedRevision and (except for plan replay) draftRevision. ACP must leave application to the user.",
             schema(
                 &[
                     ("parent", integer_schema()),
                     ("plan", json!({ "type": "object" })),
                     ("automesh", json!({ "anyOf": [{ "type": "boolean" }, { "type": "object" }] })),
+                    ("expectedRevision", integer_schema()),
+                    ("draftRevision", integer_schema()),
+                    ("reviewed", json!({"type":"boolean"})),
                 ],
                 &[],
             ),
@@ -5404,7 +5600,10 @@ flip-pair partners. The clipboard is used up.",
     move_parent["description"] = json!("newParent (an integer UUID) is read when parent is absent");
     tools.extend([
         tool("node_get", "Read one node record by UUID.", schema(&[("id", integer_schema())], &["id"])),
-        tool("node_move", "Reparent nodes under parent, at index when given.",
+        tool("node_move", "Reparent INX nodes under parent, at index when given. Keeps the stored planar world transform \
+             including reflections and depth for representable moves. Refuses local shear. Reordering siblings leaves \
+             transforms unchanged. Authored transform keys keep their values. Moving a rig-bound grid can regenerate \
+             its deformation. Rig nodes keep local rotation and scale.",
             schema(&[("nodes", node_ids_schema()), ("parent", move_parent), ("index", integer_schema())], &[])),
         tool("node_delete", "Delete nodes and their subtrees.", schema(&[("nodes", node_ids_schema())], &[])),
         tool("deformer_define_mesh", "Define a MeshGroup mesh. Other drawables stay unsupported.",
@@ -5555,7 +5754,7 @@ flip-pair partners. The clipboard is used up.",
         tool("editor_live2d_objects_discard", "Action: admit native Reload and discard of all retained Live2D Object inputs. \
              Read live2dObjectInputs.identity and supply expectedInputIdentity. Requires a CMO3 document and an already loaded buffer; \
              reads do not initialize it. Includes clean, stale and missing retained inputs. Reload rebuilds Name, ID, Parent Part, \
-             Rotation destination and parameter range from the same object, the first available object, or none. \
+             Deformer destination and parameter range from the same object, the first available object, or none. \
              Identified successful local reply delivery and matching input, document and authority precede one reload after current UI. \
              Admission is not completion; read live2dObjectDiscard and match attempt. Every authenticated ACP occurrence needs \
              original-call human Allow once, even clean inputs. Native edits, document changes, closing, failed/lost/expired \
@@ -5687,11 +5886,34 @@ flip-pair partners. The clipboard is used up.",
              lang, UIScale), new, open and import_psd. Editor only, all document formats. No document, history or \
              settings write; no ACP host approval is needed.",
             closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
+        tool("editor_command_browser_read", "Read one explicit page of catalogue, selection, search, arguments, prepared \
+             call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply \
+             contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value \
+             describes a separate direct tools/call under the original caller's authority. Every ACP page needs \
+             its own Allow once. No execution, automatic retry, history or general state disclosure.",
+             browser_schema("read")),
+        tool("editor_command_browser_edit", "Edit the retained Browser. Search and arguments take literal text. Select \
+             takes the exact visible id. Refresh reloads tools, close discards this owner. Search and selection may \
+             replace arguments. Use the current view identity and revision. Each ACP occurrence needs Allow once. \
+             After the reply, poll commandBrowserOperation and read the new identity.", browser_schema("edit")),
+        tool("editor_command_browser_run_view", "Run the selected visible native Open, Save As, Settings, Browser or \
+             Palette command. Opening a dialog does not choose a file. Poll commandBrowserOperation. ACP needs \
+             Allow once. Identified editor requests only.", browser_schema("run_view")),
+        tool("editor_command_browser_run_edit", "Run the selected native Undo, Redo, Cut, Paste, Key All or Unkey All \
+             command. The history, clipboard or captured timeline must still match after local reply delivery. \
+             Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_edit")),
+        tool("editor_command_browser_run_copy", "Copy the captured node selection through the selected native command \
+             into the editor clipboard. Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_copy")),
+        tool("editor_command_browser_run_new", "Run the selected native New command. Keep native unsaved-work and \
+             draft decisions. Poll commandBrowserOperation. ACP needs Allow once.", browser_schema("run_new")),
+        tool("editor_command_browser_run_save", "Save the current project using the selected native Save command and \
+             captured path, or open Save As for an unnamed document. Existing draft and file checks apply. Poll \
+             commandBrowserOperation. ACP needs Allow once.", browser_schema("run_save")),
         tool("editor_command_browser_set", "Action: open or close the Command Browser, as Edit > Command Browser, its \
              shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated \
              open preserves the current search, selection, argument draft and result; closing clears them. Retained \
              across document replacement, layout reset and listener restart; closed on process restart. Editor only, \
-             all document formats. No document, history or settings write; no ACP host approval is needed.",
+             all document formats. ACP can open directly. For ACP close use editor_command_browser_edit with the current identity and approval.",
             closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
         tool("editor_texture_viewer_load", "Action: load the selected Part's textures into the already-open Texture Viewer, \
              sharing its Load textures operation. Refuses a closed viewer, pending load or selection that is not a Part. \
@@ -5777,6 +5999,19 @@ flip-pair partners. The clipboard is used up.",
              unaffected. Session only. Editor only. Not a document edit.",
             closed_schema(&[("lightweight", json!({"type": "boolean"})), ("snapToFramerate", json!({"type": "boolean"}))],
                 &[])),
+        tool("editor_playback_control", "Action: start or pause the editor's real-time preview, or set looping. \
+             Supply the current document revision. For play, give one INX animation name, CAN3 sceneGuid or Motion3 \
+             name and optionally loop. Pause before changing targets. For pause, omit targets and loop. For loop, \
+             supply only the loop flag in addition to action and expectedRevision. Returns editor state with transport. \
+             Read the playhead from document state. Editor only. Session only.",
+            closed_schema(&[
+                ("action", json!({"type":"string","enum":["play","pause","loop"]})),
+                ("expectedRevision", json!({"type":"integer","minimum":0})),
+                ("animation", json!({"type":"string","minLength":1})),
+                ("sceneGuid", json!({"type":"string","minLength":1})),
+                ("motion3", json!({"type":"string","minLength":1})),
+                ("loop", json!({"type":"boolean"})),
+            ], &["action","expectedRevision"])),
         tool("editor_timeline_zoom_set", "Action: set the Timeline's absolute display multiplier through the same stored value as its \
              Zoom out, slider, Zoom in and hover zoom gesture. Requires a finite number; rounds to the window's f32 and clamps to \
              0.5 through 10. Returns editor state with timeline.zoom reporting the stored value. Retained across animations, \
@@ -5867,7 +6102,19 @@ fn gif_properties() -> Vec<(&'static str, Value)> {
     properties
 }
 
-fn tool(name: &str, description: &str, input_schema: Value) -> Value {
+fn animation_channel_schema() -> Value {
+    schema(&[("sceneGuid", string_schema()), ("trackGuid", string_schema()),
+        ("curveId", json!({"type":"string","enum":["xy","scalex","scaley","rotate","shear","anchor","opacity","artPathWidth","volume"]})),
+        ("expectedRevision", json!({"type":"integer","minimum":0}))],
+        &["sceneGuid","trackGuid","curveId","expectedRevision"])
+}
+
+fn tool(name: &str, description: &str, mut input_schema: Value) -> Value {
+    if direct_operation(name).is_some_and(crate::guarded_model_edit) {
+        input_schema["properties"]["expectedRevision"] = json!({
+            "type":"integer","minimum":0,"description":"Refuse the edit if the document revision has changed."
+        });
+    }
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
@@ -5976,6 +6223,49 @@ fn psd_depth_properties() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn browser_schema(operation: &str) -> Value {
+    use crate::editor_controller::browser::{PAGE_LIMIT,ROUTES,SECTIONS};
+    let mut properties = vec![
+        ("expectedRevision", json!({"type":"integer","minimum":0,"maximum":u64::MAX-1})),
+        ("expectedViewIdentity", json!({"type":"string","minLength":1})),
+    ];
+    let mut required=vec!["expectedRevision","expectedViewIdentity"];
+    match operation {
+        "read" => {
+            properties.extend([("section",json!({"type":"string","enum":SECTIONS})),
+                ("offset",json!({"type":"integer","minimum":0})),
+                ("maxBytes",json!({"type":"integer","minimum":1,"maximum":PAGE_LIMIT}))]);
+            required.push("section");
+        }
+        "edit" => {
+            properties.extend([("action",json!({"type":"string","enum":["search","select","arguments","refresh","close"]})),
+                ("text",string_schema()),("id",string_schema())]);
+            required.push("action");
+        }
+        _ => {
+            let name=format!("editor_command_browser_{operation}");
+            let ids=ROUTES.iter().find(|r|r.0==name).expect("declared Browser operation").2;
+            properties.push(("id",json!({"type":"string","enum":ids})));
+            required.push("id");
+        }
+    }
+    let mut schema=closed_schema(&properties,&required);
+    if operation=="edit" {
+        schema["oneOf"]=Value::Array(["search","select","arguments","refresh","close"].into_iter().map(|action|{
+            let mut fields=properties[..2].to_vec();
+            fields.push(("action",json!({"const":action})));
+            match action {
+                "search"|"arguments"=>fields.push(("text",string_schema())),
+                "select"=>fields.push(("id",string_schema())),
+                _=>{}
+            }
+            let required:Vec<_>=fields.iter().map(|p|p.0).collect();
+            closed_schema(&fields,&required)
+        }).collect());
+    }
+    schema
+}
+
 fn flip_operation_schema(operation: &str) -> Value {
     let mut properties = vec![
         ("expectedRevision", json!({"type":"integer", "minimum":0, "maximum":u64::MAX})),
@@ -6017,6 +6307,56 @@ fn string_schema() -> Value {
 }
 fn integer_schema() -> Value {
     json!({ "type": "integer", "minimum": 1, "maximum": 4294967294u64 })
+}
+fn stroke_schema(create: bool) -> Value {
+    let component = json!({"type":"number","minimum":0,"maximum":1});
+    let point = schema(&[
+        ("position", pair_schema()), ("width", json!({"type":"number","minimum":0.001,"maximum":100000})),
+        ("opacity", component.clone()),
+        ("color", json!({"type":"array","minItems":3,"maxItems":3,"items":component})),
+    ], &["position","width"]);
+    let points = json!({"type":"array","minItems":2,"maxItems":512,"items":point});
+    let brush = schema(&[
+        ("name", string_schema()), ("widthScale", number_schema()), ("imageScale", pair_schema()),
+        ("smooth", json!({"type":"boolean"})), ("roundCaps", json!({"type":"boolean"})),
+    ], &[]);
+    let trace = schema(&[
+        ("slot", json!({"type":"integer","minimum":0})), ("axis", json!({"type":"string","enum":["x","y"]})),
+        ("samples", json!({"type":"integer","minimum":2,"maximum":512})),
+        ("threshold", json!({"type":"integer","minimum":1,"maximum":255})),
+    ], &["slot"]);
+    let key = schema(&[("value", number_schema()), ("points", points.clone())], &["value","points"]);
+    let mut fields = vec![
+        ("expectedRevision", json!({"type":"integer","minimum":0})), ("points", points), ("trace", trace),
+        ("texture", json!({"type":["integer","null"],"minimum":0})), ("imagePath", string_schema()),
+        ("brush", brush), ("parameter", json!({"type":["integer","null"],"minimum":1})),
+        ("keys", json!({"type":"array","maxItems":64,"items":key})),
+        ("interpolation", json!({"type":"string","enum":["Linear","Smooth","Stepped","Nearest"]})),
+    ];
+    if create {
+        fields.extend([("name",string_schema()),("parent",integer_schema())]);
+        schema(&fields, &["name","expectedRevision"])
+    } else {
+        fields.push(("node",integer_schema()));
+        schema(&fields, &["node","expectedRevision"])
+    }
+}
+
+fn image_motion_key_schema() -> Value {
+    schema(&[
+        ("id", json!({"type":"string","enum":crate::IMAGE_CHANNELS})), ("frame", frame_schema()),
+        ("value", json!({"type":["number","null"]})),
+        ("interpolation", json!({"type":"string","enum":["Linear","Nearest","Stepped","Cubic","Bezier"]})),
+        ("tension", json!({"type":"number","minimum":0,"maximum":1})),
+    ], &["id","frame","value"])
+}
+fn volume_db_schema() -> Value {
+    json!({"type":"number","minimum":-48,"maximum":6})
+}
+fn volume_key_schema() -> Value {
+    schema(&[
+        ("frame", frame_schema()), ("value", volume_db_schema()), ("type", json!({"enum":["LINEAR","STEP"]})),
+    ], &["frame","value"])
 }
 fn frame_schema() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 2147483647i64 })
@@ -6222,6 +6562,8 @@ fn read_resource(session: &Session, params: &Value) -> Result<Value, (i64, Strin
             return Err((-32002, "no active CMO3 document".to_owned()));
         }
         session.physics_source_view().map_err(|error| (-32002, error))?
+    } else if uri == RECOGNITION_URI {
+        session.recognition_result().map_err(|error| (-32002, error))?
     } else if uri == PART_SPLIT_PLAN_URI {
         if snapshot["documentFormat"] != "inx" {
             return Err((-32002, "split plans require an INP/INX document".to_owned()));
@@ -6355,6 +6697,7 @@ fn soul2d_resources(snapshot: &Value) -> Vec<Value> {
     }
     if snapshot["documentFormat"] == "inx" {
         out.push(resource(PART_SPLIT_PLAN_URI, "Read: split draft plan, per-part statistics and revisions"));
+        out.push(resource(RECOGNITION_URI, "Reviewed mesh identities and generated face and hair targets"));
     }
     if snapshot["documentFormat"] == "live2d.cmo3" {
         out.push(resource(PHYSICS_SOURCE_URI, "Read: full-precision CMO3 physics settings"));

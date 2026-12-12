@@ -534,6 +534,49 @@ fn imported() -> (Session, u64, Value) {
     (session, root, answer)
 }
 
+#[test]
+fn front_projection_can_be_reviewed_and_split_in_a_separate_document() {
+    let (mut source, _, _) = imported();
+    let render = |session: &mut Session, bounds: [i32; 4]| {
+        let reply = request(session, json!({"op":"render","width":160,"height":180,"bounds":bounds}));
+        base64::engine::general_purpose::STANDARD.decode(result(&reply)["png"].as_str().unwrap()).unwrap()
+    };
+    let original = source.snapshot();
+    let png = render(&mut source, [-80, -180, 80, 0]);
+    let reference = image::load_from_memory(&png).unwrap().to_rgba8();
+    let path = temp_dir().join("front.png");
+    fs::write(&path, png).unwrap();
+    let mut flat = Session::new();
+    flat.set_local_illustration_provider(true);
+    let opened = request(&mut flat, json!({"op":"split.open","path":path}));
+    let draft = &result(&opened)["revision"];
+    let proposed = request(&mut flat, json!({"op":"split.propose","expectedRevision":0,"draftRevision":draft,
+        "provider":"local-v1","layout":"full","padding":2}));
+    let proposed = result(&proposed);
+    assert_eq!(proposed["reviewRequired"], true);
+    assert_eq!(proposed["multiplyClaimedPixels"], 0);
+    assert_eq!(proposed["unclaimedPixels"], 0);
+    // The synthetic projection tests the lossless picture path only. Its palette is not an anatomical label set.
+    let mut markers = Vec::new();
+    for (index, colour) in COLOURS.iter().enumerate() {
+        if let Some((x, y, _)) = reference.enumerate_pixels().find(|(_, _, p)| p.0 == *colour) {
+            markers.push(json!({"name":format!("Palette {index}"),"points":[[x,y]]}));
+        }
+    }
+    assert!(markers.len() >= 2);
+    let corrected = request(&mut flat, json!({"op":"split.propose","expectedRevision":0,
+        "draftRevision":proposed["revision"],"provider":"local-v1","markers":markers,"padding":2}));
+    let overlay = request(&mut flat, json!({"op":"split.overlay"}));
+    assert!(result(&overlay)["png"].is_string());
+    let applied = request(&mut flat, json!({"op":"split.apply","expectedRevision":0,"reviewed":true,
+        "draftRevision":result(&corrected)["revision"],"automesh":true}));
+    assert_eq!(result(&applied)["automesh"]["meshed"], markers.len());
+    let output = image::load_from_memory(&render(&mut flat, [-80, -90, 80, 90])).unwrap().to_rgba8();
+    assert_eq!(output.dimensions(), reference.dimensions());
+    assert!(output.as_raw() == reference.as_raw());
+    assert_eq!(source.snapshot()["model"], original["model"]);
+}
+
 /// The uuid of the standard bone `name`.
 fn bone(session: &Session, name: &str) -> u64 {
     fn find(node: &Value, name: &str) -> Option<u64> {

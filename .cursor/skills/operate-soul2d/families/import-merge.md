@@ -11,7 +11,8 @@ INX document as one undo step. Save with `save` afterwards (session.md).
    for images, list the folder yourself.
 2. Act, importing: `import_folder {path}` (every PNG or TGA in the folder becomes a Part named after the file without extension),
    `import_inp {path}`, `import_psd {path}`, `import_kra {path}` (options `keepStructure`, `layerGroupNodeType: Node|Composite|DynamicComposite`).
-   These need no open document and discard the current one.
+   For a runtime model inspect the manifest with `live2d_runtime_inspect {path}` first, then use `import_model3 {path}`.
+   These operations replace the current document. Check unsaved work first.
 3. Act, merging into the open INX: `merge_images {paths:[...], parent?}`, `merge_inp {path, mergeParameters?, mergeAnimations?}`,
    `merge_psd_apply {path, choices?}` / `merge_kra_apply {path, choices?}` after reading the plan.
 4. Confirm: `nodes_list {}` shows the new nodes; `merge_*` and `import_*` answer `{created:[uuid...]}` or a snapshot. Then `history_summary {}` shows one entry
@@ -23,6 +24,7 @@ INX document as one undo step. Save with `save` afterwards (session.md).
 | --- | --- |
 | `import_folder` / `FileCommand_ImportImageFolder` | `{path}` folder of PNG/TGA files to a new project. |
 | `import_inp` / `FileCommand_ImportINP` | `{path}` open an INP/INX as a new unsaved project. |
+| `import_model3` | `{path, combineAxes?, gridSubdivisions?}` selects a .model3.json with its .moc3 and PNGs inside the same directory tree. With linked axes (default), request 1, 2 (default) or 4 intervals per key span. Check `imported.runtime` for baked deformers, linked two-axis grids, omitted references and warnings. Set `combineAxes:false` to bake the parameters separately. Verify a key and a combined pose with `render`, then save a new INX. |
 | `import_psd` | `{path, keepStructure?, layerGroupNodeType?}` layered PSD to a new project; a clipped layer gets a Mask binding. `imported.blendModesNotApplied` as for `import_kra`. |
 | `import_kra` | `{path, keepStructure?, layerGroupNodeType?}` Krita file to a new project. `imported.skippedLayers {visible, types:[{type,count}], other}` lists the layers not imported (vector, file, adjustment and other node types that are not read); `imported.groupBlendNotApplied {count, groups:[{name,blend}]}` lists groups whose blend mode no node carries; `imported.blendModesNotApplied {count, modes:[{mode,count}], other}` counts layers and groups whose blend mode the engine lacks (imported as Normal) and names up to 16 modes in the source's own words (`other` counts the rest). All of these are absent when empty. |
 | `merge_images` / `FileCommand_MergeImageFiles` | `{paths:[...], parent?}` one Part per file under `parent` (default root). The D form takes `paths` plus optional `context:{nodes:[parent]}`: the first node becomes the parent (run: `{paths, context:{nodes:[3]}}` created the Part under node 3). |

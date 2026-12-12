@@ -417,18 +417,28 @@ pub(crate) fn check_motion(model: &Value, motion: &Value) -> Result<usize, Strin
     Ok(checked)
 }
 
+fn read_manifest(path: &str) -> Result<Value, String> {
+    let text = crate::read_bounded_file(path, MAX_MODEL3_BYTES, ".model3.json")?;
+    let model: Value = serde_json::from_slice(&text).map_err(|error| format!("the .model3.json is not JSON: {error}"))?;
+    if let Some(version) = model.get("Version") {
+        if version.as_u64() != Some(3) {
+            return Err("unsupported .model3.json Version (expected the integer 3)".into());
+        }
+    }
+    Ok(model)
+}
+
 pub(crate) fn inspect(request: &Value) -> Result<Value, String> {
     let path = request.get("path").and_then(Value::as_str).ok_or("path must be a string")?;
     if path.to_ascii_lowercase().ends_with(".moc3") {
         return read(&crate::read_bounded_file(path, MAX_MOC3_BYTES, ".moc3")?);
     }
-    let text = crate::read_bounded_file(path, MAX_MODEL3_BYTES, ".model3.json")?;
-    let model3: Value = serde_json::from_slice(&text).map_err(|error| format!("the .model3.json is not JSON: {error}"))?;
+    let model3 = read_manifest(path)?;
     let references = model3.get("FileReferences").filter(|value| value.is_object())
         .ok_or("the .model3.json has no FileReferences")?;
     let moc = references["Moc"].as_str().ok_or("the .model3.json names no Moc")?;
     let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let moc_path = sibling(folder, moc, "Moc")?;
+    let moc_path = package_file(folder, moc, ".moc3")?;
     let mut model = read(&crate::read_bounded_file(&moc_path.to_string_lossy(), MAX_MOC3_BYTES, ".moc3")?)?;
     let textures = references["Textures"].as_array().cloned().unwrap_or_default();
     if let Some(over) = model["drawables"].as_array().into_iter().flatten()
@@ -1405,6 +1415,19 @@ fn sibling(folder: &Path, reference: &str, what: &str) -> Result<std::path::Path
     Ok(folder.join(path))
 }
 
+fn package_file(folder: &Path, reference: &str, kind: &str) -> Result<std::path::PathBuf, String> {
+    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+    let file = sibling(folder, reference, kind)?.canonicalize()
+        .map_err(|error| format!("could not open {kind} file: {error}"))?;
+    if !file.starts_with(folder.canonicalize().map_err(|error| error.to_string())?) {
+        return Err(format!("the .model3.json {kind} reference must stay inside its folder"));
+    }
+    if !file.is_file() || file.to_str().is_none() {
+        return Err(format!("the .model3.json {kind} reference must name a regular file with a UTF-8 path"));
+    }
+    Ok(file)
+}
+
 fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget: u64, rgba_budget: u64) -> Result<Vec<(String, Vec<u8>)>, String> {
     if references.len() > MAX_RUNTIME_TEXTURES {
         return Err("too many runtime textures".into());
@@ -1414,7 +1437,7 @@ fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget:
     let mut textures = Vec::new();
     for texture in references {
         let name = texture.as_str().ok_or("a .model3.json texture reference is not a string")?;
-        let file = sibling(folder, name, "texture")?;
+        let file = package_file(folder, name, "texture")?;
         let data = crate::read_bounded_file(&file.to_string_lossy(), MAX_TEXTURE_BYTES.min(remaining), "texture")?;
         let [width, height] = png_size(&data)?;
         crate::model_import::check_picture_size(name, width, height)?;
@@ -1428,16 +1451,40 @@ fn read_runtime_textures(folder: &Path, references: &[Value], compressed_budget:
 
 /// The native scene of a `.model3.json`: its `.moc3` with every keyform and its textures. A `.moc3` alone names
 /// no textures and is refused.
-pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, Vec<String>), String> {
+pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, Vec<String>, Vec<String>), String> {
+    read_package(path, guids)
+}
+
+pub(crate) fn import_model(
+    path: &str, sampling: crate::native_convert::AxisSampling,
+) -> Result<crate::model_import::ImportedModel, String> {
+    if !path.to_ascii_lowercase().ends_with(".model3.json") {
+        return Err("select the .model3.json that references the model and its textures".into());
+    }
+    let manifest = Path::new(path).canonicalize().map_err(|error| format!("could not open .model3.json: {error}"))?;
+    let path = manifest.to_str().ok_or("the model path is not UTF-8")?;
+    let (scene, warnings, omitted) = read_package(path, &RuntimeGuids::default())?;
+    let converted = crate::native_convert::to_inx(&scene, sampling)?;
+    crate::evaluation::evaluate(&converted.model, &Default::default())?;
+    let mut report = converted.report;
+    report["notConverted"]["runtimeReferences"] = json!(omitted);
+    report["warnings"].as_array_mut().ok_or("missing conversion warnings")?.extend(warnings.into_iter().map(Value::String));
+    Ok(crate::model_import::ImportedModel {
+        model: converted.model,
+        textures: converted.textures,
+        report: [("runtime".to_owned(), report)].into_iter().collect(),
+    })
+}
+
+fn read_package(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, Vec<String>, Vec<String>), String> {
     if path.to_ascii_lowercase().ends_with(".moc3") {
         return Err("attach the .model3.json: a .moc3 alone names no textures".into());
     }
-    let text = crate::read_bounded_file(path, MAX_MODEL3_BYTES, ".model3.json")?;
-    let model3: Value = serde_json::from_slice(&text).map_err(|error| format!("the .model3.json is not JSON: {error}"))?;
+    let model3 = read_manifest(path)?;
     let references = model3.get("FileReferences").filter(|value| value.is_object())
         .ok_or("the .model3.json has no FileReferences")?;
     let folder = Path::new(path).parent().unwrap_or(Path::new("."));
-    let moc = sibling(folder, references["Moc"].as_str().ok_or("the .model3.json names no Moc")?, "Moc")?;
+    let moc = package_file(folder, references["Moc"].as_str().ok_or("the .model3.json names no Moc")?, ".moc3")?;
     let bytes = crate::read_bounded_file(&moc.to_string_lossy(), MAX_MOC3_BYTES, ".moc3")?;
     let textures = read_runtime_textures(folder, references["Textures"].as_array().map(Vec::as_slice).unwrap_or_default(),
         MAX_RUNTIME_TEXTURE_BYTES, MAX_RUNTIME_TEXTURE_RGBA_BYTES)?;
@@ -1447,7 +1494,9 @@ pub(crate) fn attach(path: &str, guids: &RuntimeGuids) -> Result<(NativeScene, V
     let name = moc.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let (scene, warnings) = runtime_scene(&bytes, &name, &textures, guids)?;
     let blobs = textures.into_iter().enumerate().map(|(at, (_, data))| (format!("moc3-texture-{at}"), data)).collect();
-    Ok((NativeScene::from_runtime(ParsedScene::from_scene(scene), blobs)?, warnings))
+    let omitted = references.as_object().into_iter().flat_map(|object| object.keys())
+        .filter(|name| !matches!(name.as_str(), "Moc" | "Textures")).cloned().collect();
+    Ok((NativeScene::from_runtime(ParsedScene::from_scene(scene), blobs)?, warnings, omitted))
 }
 
 #[cfg(test)]
@@ -1803,6 +1852,365 @@ mod tests {
     }
 
     #[test]
+    fn linked_axes_reproduce_a_combined_pose_that_no_single_axis_moves() {
+        let read = || runtime_scene(&fixture().bytes(), "m", &[("t.png".into(), png())], &RuntimeGuids::default())
+            .unwrap().0;
+        let mut scene = read();
+        let mut second = read().parameters.remove(0);
+        second.id = "ParamB".into();
+        second.guid = "moc3-parameter-ParamB".into();
+        second.name = "Second".into();
+        scene.parameters.push(second);
+        let shape = scene.sources.iter_mut().find(|s| s.id == "MeshA").unwrap();
+        let grid = shape.grid.as_mut().unwrap();
+        let mut b = grid.axes[0].clone();
+        b.parameter_id = Some("ParamB".into());
+        b.parameter_guid = "moc3-parameter-ParamB".into();
+        b.binding_ref = "binding-b".into();
+        grid.axes.push(b);
+        grid.cells.clear();
+        shape.forms.clear();
+        for x in 0..3 {
+            for y in 0..3 {
+                let mut form = read().sources.into_iter().find(|s| s.id == "MeshA").unwrap().forms.remove(1);
+                form.guid = format!("cell-{x}-{y}");
+                if (x, y) == (2, 2) {
+                    let FormData::ArtMesh { positions } = &mut form.data else { unreachable!() };
+                    positions[0] += 24.0;
+                    form.opacity = 0.25;
+                    form.multiply_color = [0.5, 0.0, 1.0, 1.0];
+                    form.screen_color = [0.0, 0.75, 0.5, 1.0];
+                } else {
+                    form.opacity = 1.0;
+                    form.multiply_color = [0.0, 1.0, 1.0, 1.0];
+                    form.screen_color = [0.0, 0.25, 0.5, 1.0];
+                }
+                grid.cells.push(crate::authoring_keyforms::KeyformCell {
+                    indices: vec![x, y], form_guid: form.guid.clone(),
+                });
+                shape.forms.push(form);
+            }
+        }
+        let scene = NativeScene::from_runtime(ParsedScene::from_scene(scene), vec![("moc3-texture-0".into(), png())]).unwrap();
+        use crate::native_convert::{to_inx, AxisSampling};
+        let converted = to_inx(&scene, AxisSampling::Linked(2)).unwrap();
+        let a = converted.parameter_uuids["ParamA"];
+        let b = converted.parameter_uuids["ParamB"];
+        for (x, y, dx, opacity) in [(1.0, 1.0, 24.0, 0.25), (0.5, 0.5, 6.0, 0.8125),
+            (0.25, 1.0, 6.0, 0.8125), (0.0, 1.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.0)]
+        {
+            let values = [(a, [x, 0.0]), (b, [y, 0.0])].into_iter().collect();
+            let model = crate::evaluation::evaluate(&converted.model, &values).unwrap();
+            let deform = crate::evaluation::raster_deformations(&converted.model, &values).unwrap();
+            let part = &model["nodes"]["children"][0];
+            let node = part["uuid"].as_u64().unwrap() as u32;
+            assert_eq!(deform.get(&node).map_or(0.0, |offset| offset[0][0]), dx, "{x}, {y}");
+            assert_eq!(part["opacity"].as_f64(), Some(opacity), "{x}, {y}");
+            let weight = x * y;
+            assert_eq!(part["tint"], json!([0.5 * weight, 1.0 - weight, 1.0]), "{x}, {y}");
+            assert_eq!(part["screenTint"], json!([0.0, 0.25 + weight * 0.5, 0.5]), "{x}, {y}");
+        }
+        assert_eq!(converted.report["colorBindings"], 3);
+        assert_eq!(converted.report["baked"]["linkedGrids"][0]["axes"], json!(["ParamA", "ParamB"]));
+        assert_eq!(converted.model["param"][2]["is_vec2"], true);
+        for (subdivisions, side) in [(1, 3), (2, 5), (4, 9)] {
+            let sampled = to_inx(&scene, AxisSampling::Linked(subdivisions)).unwrap();
+            let grid = &sampled.report["baked"]["linkedGrids"][0];
+            assert_eq!(grid["subdivisions"], subdivisions);
+            assert_eq!(grid["size"], json!([side, side]));
+            assert_eq!(sampled.report["baked"]["sampledPoses"], side * side);
+        }
+    }
+
+    #[test]
+    fn import_model3_makes_a_standalone_editable_project_with_moving_keys() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("soul2d-model3-{}-{unique}", std::process::id()));
+        let package = dir.join("source");
+        std::fs::create_dir_all(package.join("images")).unwrap();
+        let manifest = package.join("model.model3.json");
+        let bytes = fixture().bytes();
+        std::fs::write(package.join("model.moc3"), &bytes).unwrap();
+        std::fs::write(package.join("images/model.png"), png()).unwrap();
+        std::fs::write(&manifest, json!({"Version":3, "FileReferences":{
+            "Moc":"model.moc3", "Textures":["images/model.png"], "Physics":"unopened.physics3.json"
+        }}).to_string()).unwrap();
+        let mut session = crate::Session::new();
+        let before = session.snapshot();
+        session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+        for options in [
+            json!({"gridSubdivisions":0}), json!({"gridSubdivisions":3}), json!({"gridSubdivisions":8}),
+            json!({"gridSubdivisions":"4"}), json!({"combineAxes":false, "gridSubdivisions":2}),
+        ] {
+            let mut args = options;
+            args["path"] = json!(manifest);
+            let refused = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"import_model3","arguments":args}})).unwrap();
+            assert_eq!(refused["result"]["isError"], true);
+            assert_eq!(session.snapshot(), before);
+        }
+        let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"import_model3","arguments":{"path":manifest}}})).unwrap();
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        let imported: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let report = &imported["imported"]["runtime"];
+        assert_eq!(report["notConverted"]["runtimeReferences"], json!(["Physics"]));
+        assert_eq!(report["deformBindings"], 1);
+        let model = &imported["model"];
+        assert_eq!(model["param"][0]["name"], "ParamA");
+        assert_eq!(model["param"][0]["axis_points"][0], json!([0.0, 0.5, 1.0]));
+        let parameter = model["param"][0]["uuid"].to_string();
+        let part = &model["param"][0]["bindings"][0]["node"];
+        let resource = session.handle_mcp(&json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+            "params":{"uri":"resource://vsoul/snapshot"}})).unwrap();
+        let view: Value = serde_json::from_str(resource["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(view, session.snapshot());
+        assert_eq!(view["model"], *model);
+        assert_eq!(view["revision"], before["revision"].as_u64().unwrap() + 1);
+        assert_eq!(view["canUndo"], false);
+
+        let call = |session: &mut crate::Session, request: Value| {
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["succeeded"], true, "{request}: {reply}");
+            reply["result"].clone()
+        };
+        let pose = |session: &mut crate::Session, value: f64| {
+            call(session, json!({"op":"render","width":120,"height":100,"bounds":[0,0,120,100],
+                "values":{(parameter.clone()):[value,0.0]}}))["png"].clone()
+        };
+        let start = pose(&mut session, -1.0);
+        let end = pose(&mut session, 1.0);
+        assert!(start.as_str().unwrap().len() > 100);
+        assert_ne!(start, end);
+        call(&mut session, json!({"op":"node.rename","id":part,"name":"Cheek"}));
+        let edited = session.snapshot()["model"].clone();
+        assert_ne!(edited, *model);
+        assert_eq!(call(&mut session, json!({"op":"undo"}))["model"], *model);
+        assert_eq!(call(&mut session, json!({"op":"redo"}))["model"], edited);
+        let saved = dir.join("independent.inx");
+        call(&mut session, json!({"op":"save","path":saved}));
+        assert_eq!(std::fs::read(package.join("model.moc3")).unwrap(), bytes);
+        std::fs::remove_dir_all(package).unwrap();
+        let mut reopened = crate::Session::new();
+        assert_eq!(call(&mut reopened, json!({"op":"open","path":saved}))["model"], edited);
+        assert_eq!(pose(&mut reopened, -1.0), start);
+        assert_eq!(pose(&mut reopened, 1.0), end);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_model_references_stay_in_the_package_after_symlink_resolution() {
+        let dir = std::env::temp_dir().join(format!("soul2d-model3-link-{}", std::process::id()));
+        let package = dir.join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(dir.join("outside.moc3"), fixture().bytes()).unwrap();
+        std::os::unix::fs::symlink("../outside.moc3", package.join("linked.moc3")).unwrap();
+        assert!(package_file(&package, "linked.moc3", ".moc3").unwrap_err().contains("inside its folder"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runtime_package_drives_a_new_animation_project_without_a_cmo3_or_template() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("soul2d-runtime-clip-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("model.model3.json");
+        std::fs::write(dir.join("model.moc3"), fixture().bytes()).unwrap();
+        std::fs::write(dir.join("model.png"), png()).unwrap();
+        std::fs::write(&manifest, json!({"Version":3,"FileReferences":{
+            "Moc":"model.moc3","Textures":["model.png"]
+        }}).to_string()).unwrap();
+        let call = |session: &mut crate::Session, mut request: Value| {
+            let op = request["op"].as_str().unwrap();
+            if op.starts_with("live2d.animation.") && !matches!(op, "live2d.animation.bindings" | "live2d.animation.seek") {
+                request["expectedRevision"] = session.snapshot()["revision"].clone();
+            }
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["succeeded"], true, "{request}: {reply}");
+            reply["result"].clone()
+        };
+        let refuse = |session: &mut crate::Session, mut request: Value| {
+            let before = session.snapshot();
+            request["expectedRevision"] = before["revision"].clone();
+            let response = session.handle_request(&request);
+            assert_eq!(response["succeeded"], false, "{request}");
+            assert_eq!(session.snapshot(), before);
+        };
+        let mut session = crate::Session::new();
+        let created = call(&mut session, json!({"op":"live2d.animation.create","name":"Turn","fps":24,"durationFrames":12}));
+        let scene = &created["sceneGuid"];
+        let resource = json!({"op":"live2d.animation.resource.add","modelPath":manifest});
+        refuse(&mut session, json!({"op":"live2d.animation.resource.add","modelPath":dir.join("missing.model3.json")}));
+        let linked = call(&mut session, resource.clone());
+        let other = call(&mut session, resource);
+        let track = call(&mut session, json!({"op":"live2d.animation.track.add","resourceGuid":linked["resourceGuid"],
+            "sceneGuid":scene,"name":"First"}));
+        let track_id = &track["trackGuid"];
+        let mut add = json!({"op":"live2d.animation.curve.add","sceneGuid":scene,"trackGuid":track_id,
+            "parameterId":"ParamA","modelPath":manifest});
+        refuse(&mut session, add.clone());
+        let wrong = call(&mut session, json!({"op":"live2d.model.attach","path":manifest,"resourceGuid":other["resourceGuid"]}));
+        refuse(&mut session, add.clone());
+        let attach = json!({"op":"live2d.model.attach","path":manifest,"resourceGuid":linked["resourceGuid"]});
+        let attached = call(&mut session, attach.clone());
+        assert_eq!(attached["nativePlayback"]["runtimeParts"], json!([{"id":"PartA","guid":"moc3-part-PartA"}]));
+        add["expectedAttachmentId"] = wrong["nativePlayback"]["attachmentId"].clone();
+        refuse(&mut session, add.clone());
+        add["expectedAttachmentId"] = attached["nativePlayback"]["attachmentId"].clone();
+        let curve = call(&mut session, add.clone());
+        assert_eq!(curve["model"]["scenes"][0]["tracks"][0]["parameterCurves"][0]["parameterGuid"], "moc3-parameter-ParamA");
+        refuse(&mut session, add.clone());
+        add.as_object_mut().unwrap().remove("parameterId");
+        add["partId"] = json!("__RootPart__");
+        refuse(&mut session, add.clone());
+        add["partId"] = json!("PartA");
+        let two = call(&mut session, add);
+        assert_eq!(call(&mut session, json!({"op":"undo"}))["model"], curve["model"]);
+        assert_eq!(call(&mut session, json!({"op":"redo"}))["model"], two["model"]);
+        for (id, from, to) in [("live2dParam_ParamA", -1.0, 1.0), ("live2DPartsOpacity_PartA", 1.0, 0.0)] {
+            for (frame, value) in [(0, from), (10, to)] {
+                call(&mut session, json!({"op":"live2d.animation.key.add","sceneGuid":scene,"trackGuid":track_id,
+                    "curveId":id,"anchorFrame":frame,"value":value,"type":"LINEAR"}));
+            }
+        }
+        let edited = session.snapshot();
+        let saved = dir.join("turn.can3");
+        call(&mut session, json!({"op":"save","path":saved}));
+        let mut reopened = crate::Session::new();
+        assert_eq!(call(&mut reopened, json!({"op":"open","path":saved}))["model"], edited["model"]);
+        assert!(reopened.snapshot()["nativePlayback"]["modelPath"].is_null());
+        call(&mut reopened, json!({"op":"live2d.animation.bindings","resourceGuid":linked["resourceGuid"],"modelPath":manifest}));
+        call(&mut reopened, attach);
+        let pose = call(&mut reopened, json!({"op":"live2d.animation.seek","sceneGuid":scene,"frame":5}));
+        assert_eq!(pose["values"]["ParamA"], 0.0);
+        assert_eq!(pose["nativePlayback"]["active"]["partOpacities"]["moc3-part-PartA"], 0.5);
+        let light = call(&mut reopened, json!({"op":"live2d.animation.seek","sceneGuid":scene,"frame":5,"compact":true}));
+        assert_eq!(light, json!({"revision":pose["revision"], "documentFormat":"live2d.can3",
+            "values":pose["values"], "nativePlayback":{"active":pose["nativePlayback"]["active"]}}));
+        let bad = json!({"op":"live2d.animation.seek","sceneGuid":scene,"frame":9,"compact":1});
+        assert_eq!(reopened.handle_request(&bad)["succeeded"], false);
+        assert_eq!(reopened.snapshot(), pose);
+        let output = dir.join("animated.inx");
+        let report = call(&mut reopened, json!({"op":"live2d.convert.inx","path":output}));
+        assert_eq!(report["animations"]["partOpacityLanes"], 1);
+        assert_eq!(report["animations"]["lanes"], 2);
+        let opened = call(&mut reopened, json!({"op":"open","path":output}));
+        assert_eq!(opened["model"]["animations"]["Turn"]["lanes"].as_array().unwrap().len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn active_can3_and_runtime_model_make_an_independent_animated_inx() {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("soul2d-animated-{}-{unique}", std::process::id()));
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let manifest = source.join("model.model3.json");
+        let animation = source.join("scene.can3");
+        let output = dir.join("copy.inx");
+        let content = include_str!("../tests/fixtures/can3-key-editor.xml").replace("ParamTest", "ParamA");
+        let can3 = crate::authoring_edit::tests::test_container(&content).encode();
+        let model3 = json!({"Version":3, "future":{"keep":true}, "FileReferences":{
+            "Moc":"model.moc3", "Textures":["model.png"], "Physics":"external.physics3.json", "Future":"unknown"
+        }}).to_string();
+        std::fs::write(&animation, &can3).unwrap();
+        std::fs::write(&manifest, &model3).unwrap();
+        std::fs::write(source.join("model.moc3"), fixture().bytes()).unwrap();
+        std::fs::write(source.join("model.png"), png()).unwrap();
+        let call = |session: &mut crate::Session, request: Value| {
+            let reply = session.handle_request(&request);
+            assert_eq!(reply["succeeded"], true, "{request}: {reply}");
+            reply["result"].clone()
+        };
+        let convert = |session: &mut crate::Session, args: Value, success: bool| {
+            let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"live2d_convert_inx","arguments":args}})).unwrap();
+            assert_eq!(reply["result"]["isError"], !success, "{reply}");
+            if !success { return Value::Null; }
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        };
+        let render = |session: &mut crate::Session| {
+            call(session, json!({"op":"render","width":120,"height":100,"bounds":[0,0,120,100]}))["png"].clone()
+        };
+        let mut session = crate::Session::new();
+        session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+        let initial = call(&mut session, json!({"op":"open","path":animation}));
+        convert(&mut session, json!({"path":output}), false);
+        assert_eq!(session.snapshot(), initial);
+        call(&mut session, json!({"op":"live2d.animation.scene.set","sceneGuid":"scene-guid",
+            "name":"Unsaved","expectedRevision":initial["revision"]}));
+        let attach = json!({"op":"live2d.model.attach","path":manifest,"resourceGuid":"res-guid"});
+        let old = call(&mut session, attach.clone());
+        let current = call(&mut session, attach);
+        let frames = [0, 5, 10, 119];
+        let originals = frames.map(|frame| {
+            call(&mut session, json!({"op":"live2d.animation.seek","sceneGuid":"scene-guid","frame":frame}));
+            (call(&mut session, json!({"op":"scene.geometry"}))["parts"][0]["vertices"].clone(), render(&mut session))
+        });
+        assert_ne!(originals[0].0, originals[1].0);
+        assert_ne!(originals[1].1, originals[2].1);
+        let before = session.snapshot();
+        for mut args in [
+            json!({"animation":animation}), json!({"resourceGuid":"other"}), json!({"expectedRevision":initial["revision"]}),
+            json!({"expectedAttachmentId":old["nativePlayback"]["attachmentId"]}), json!({"gridSubdivisions":3}),
+        ] {
+            args["path"] = json!(output);
+            convert(&mut session, args, false);
+            assert!(!output.exists());
+            assert_eq!(session.snapshot(), before);
+        }
+        let mut args = json!({"resourceGuid":"res-guid","expectedRevision":current["revision"],
+            "expectedAttachmentId":current["nativePlayback"]["attachmentId"]});
+        let mut report = convert(&mut session, args.clone(), true);
+        assert_eq!(report["animations"]["resourceGuid"], "res-guid");
+        assert_eq!(report["animations"]["direction"], "model3+CAN3 -> INX");
+        assert_eq!(report["animations"]["scenes"], 1);
+        assert_eq!(report["animations"]["lanes"], 1);
+        assert_eq!(report["notConverted"]["can3Animations"], false);
+        assert_eq!(report["notConverted"]["runtimeReferences"], json!(["Future","Physics"]));
+        assert!(!output.exists());
+        args["path"] = json!(output);
+        report["path"] = json!(output);
+        assert_eq!(convert(&mut session, args.clone(), true), report);
+        let bytes = std::fs::read(&output).unwrap();
+        convert(&mut session, args, false);
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        assert_eq!(session.snapshot(), before);
+        assert_eq!(std::fs::read(&animation).unwrap(), can3);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), model3);
+        assert_eq!(std::fs::read(source.join("model.moc3")).unwrap(), fixture().bytes());
+        assert_eq!(std::fs::read(source.join("model.png")).unwrap(), png());
+        std::fs::remove_dir_all(source).unwrap();
+
+        let mut reopened = crate::Session::new();
+        let opened = call(&mut reopened, json!({"op":"open","path":output}));
+        let model = &opened["model"];
+        let clip = &model["animations"]["Unsaved"];
+        assert_eq!(clip["length"], 120);
+        assert!((clip["timestep"].as_f64().unwrap() - 1.0 / 60.0).abs() < 1e-8);
+        assert_eq!(clip["lanes"][0]["uuid"], model["param"][0]["uuid"]);
+        let part = &model["param"][0]["bindings"][0]["node"];
+        call(&mut reopened, json!({"op":"node.rename","id":part,"name":"Cheek"}));
+        let edited = reopened.snapshot()["model"].clone();
+        assert_ne!(edited, *model);
+        assert_eq!(call(&mut reopened, json!({"op":"undo"}))["model"], *model);
+        assert_eq!(call(&mut reopened, json!({"op":"redo"}))["model"], edited);
+        let saved = dir.join("edited.inx");
+        call(&mut reopened, json!({"op":"save","path":saved}));
+        assert_eq!(call(&mut reopened, json!({"op":"open","path":saved}))["model"], edited);
+        for (frame, (vertices, png)) in frames.into_iter().zip(originals) {
+            let reply = call(&mut reopened, json!({"op":"animation.seek","name":"Unsaved","frame":frame,"compact":true}));
+            let full = reopened.snapshot();
+            assert_eq!(reply, json!({"revision":full["revision"], "documentFormat":"inx",
+                "values":full["values"], "animation":full["animation"]}));
+            assert_eq!(call(&mut reopened, json!({"op":"scene.geometry"}))["parts"][0]["vertices"], vertices);
+            assert_eq!(render(&mut reopened), png, "frame {frame}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn refused_runtime_attachments_preserve_the_previous_model_and_session() {
         let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("soul2d-moc3-session-{}-{unique}", std::process::id()));
@@ -1866,12 +2274,27 @@ mod tests {
             (json!({"Moc":"owned.moc3","Textures":["area.png"]}), "not a supported texture size"),
         ];
         let refused_path = dir.join("refused.model3.json");
+        for version in [json!(4), json!(2), json!("3"), json!(null), json!(3.5)] {
+            let bytes = json!({"Version":version, "FileReferences":model3["FileReferences"]}).to_string();
+            std::fs::write(&refused_path, &bytes).unwrap();
+            for op in ["live2d.runtime.inspect", "live2d.model.attach", "import.model3"] {
+                let refused = session.handle_request(&json!({"op":op,"path":refused_path}));
+                assert_eq!(refused["succeeded"], false, "{refused}");
+                assert!(refused["message"].as_str().unwrap().contains(".model3.json Version"), "{op}: {refused}");
+                assert_eq!(session.snapshot(), before);
+                assert_eq!(std::fs::read(&refused_path).unwrap(), bytes.as_bytes());
+            }
+        }
         for (references, message) in cases {
             let bytes = json!({"Version":3,"FileReferences":references}).to_string();
             std::fs::write(&refused_path, &bytes).unwrap();
             let refused = session.handle_request(&json!({"op":"live2d.model.attach","path":refused_path,"resourceGuid":"res-guid"}));
             assert_eq!(refused["succeeded"], false, "{refused}");
             assert!(refused["message"].as_str().unwrap().contains(message), "{message}: {refused}");
+            assert_eq!(session.snapshot(), before);
+            let import = session.handle_request(&json!({"op":"import.model3","path":refused_path}));
+            assert_eq!(import["succeeded"], false, "{import}");
+            assert!(import["message"].as_str().unwrap().contains(message), "{message}: {import}");
             assert_eq!(session.snapshot(), before);
             assert_eq!(call(&mut session, json!({"op":"scene.geometry"})), geometry);
             assert_eq!(call(&mut session, json!({"op":"render","width":32,"height":32,"bounds":[0,0,100,100]})), rendered);
@@ -1885,6 +2308,7 @@ mod tests {
             }
         }
         let recovered = call(&mut session, json!({"op":"live2d.model.attach","path":valid,"resourceGuid":"res-guid"}));
+        assert_ne!(recovered["nativePlayback"]["attachmentId"], before["nativePlayback"]["attachmentId"]);
         assert_eq!(std::fs::read(dir.join("unsupported.moc3")).unwrap(), unsupported);
         assert_eq!(recovered["values"]["ParamA"], 0.0);
         assert_eq!(recovered["revision"], before["revision"]);

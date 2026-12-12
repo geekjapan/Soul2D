@@ -459,11 +459,11 @@ def verify_psd(core, path, args):
             if BLEND_KEYS.get(layer["blend"], "Normal") != act["blend_mode"]:
                 mismatches["blend"] += 1
             w, h = layer["right"] - layer["left"], layer["bottom"] - layer["top"]
-            cx, cy = layer["left"] + w // 2 - W // 2, layer["top"] + h // 2 - H // 2
+            cx, cy = layer["left"] + w / 2 - W // 2, layer["top"] + h / 2 - H // 2
             if abs(world[0] - cx) > 0.01 or abs(world[1] - cy) > 0.01:
                 mismatches["position"] += 1
             verts = act["mesh"]["verts"]
-            if abs(verts[4] - (w // 2)) > 0.01 or abs(verts[3] - (h // 2)) > 0.01:
+            if abs(verts[4] - w / 2) > 0.01 or abs(verts[3] - h / 2) > 0.01:
                 mismatches["size"] += 1
     rec["mismatches"] = mismatches
     # Layer bitmaps: unmasked layers with raw or RLE channels, spread over the area range.
@@ -1247,9 +1247,9 @@ def kra_compare_level(doc, expected, actual_nodes, origin, mism, state, composit
         if rect is not None:
             left, top, right, bottom = node["x"] + rect[0], node["y"] + rect[1], node["x"] + rect[2], node["y"] + rect[3]
             w, h = right - left, bottom - top
-            if abs(cx - (left + w // 2)) > 0.01 or abs(cy - (top + h // 2)) > 0.01:
+            if abs(cx - (left + w / 2)) > 0.01 or abs(cy - (top + h / 2)) > 0.01:
                 mism["position"] += 1
-            if abs(half[0] - w // 2) > 0.01 or abs(half[1] - h // 2) > 0.01:
+            if abs(half[0] - w / 2) > 0.01 or abs(half[1] - h / 2) > 0.01:
                 mism["size"] += 1
             state["exact"] += 1
         else:  # too big to decode here: the centre must at least lie inside the layer's tile box

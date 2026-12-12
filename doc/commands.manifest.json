@@ -3289,7 +3289,7 @@
       ]
     },
     {
-      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to one explicit CMO3 without changing the active session. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
+      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to an explicit CMO3 or .model3.json without changing the active session. For runtime packages, GUIDs are reconstructed from the CAN3's IDs and matching curves. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
       "effect": "-",
       "headless_ok": true,
       "id": "Live2DCommand_AnimationBindings",
@@ -3318,7 +3318,7 @@
       ]
     },
     {
-      "description": "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or Image/Guide visual scalar anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide visual scalar or Soul2D Sound volume anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "Live2DCommand_AnimationKeySet",
@@ -3365,7 +3365,7 @@
       ]
     },
     {
-      "description": "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources lists linked image GUIDs and names/sourceFile paths only where stored; paths are literal and never opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
+      "description": "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources, guideResources and soundResources list linked GUIDs and available names and paths. Projects created in Soul2D include soul2dAnimationVersion and can carry a Sound volume channel in soundCurves. No linked files are opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
       "effect": "-",
       "headless_ok": true,
       "id": "Live2DCommand_AnimationRead",
@@ -3516,7 +3516,7 @@
       ]
     },
     {
-      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "Live2DCommand_FormSetOpacity",
@@ -3555,7 +3555,7 @@
       ]
     },
     {
-      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "Live2DCommand_FormSetVertex",
@@ -6036,7 +6036,7 @@
       ]
     },
     {
-      "description": "Advance the active animation preview using its timing and loop markers; also moves a random pose on by dt (loop has no effect there).",
+      "description": "Advance by dt seconds using the preview timing and loop markers. Random poses ignore loop. Set compact:true for just revision, documentFormat, values and the active animation, playlist or randomPose.",
       "effect": "session-state",
       "guiEntry": [
         "Animation controls"
@@ -6046,6 +6046,9 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "dt": {
             "minimum": 0,
             "type": "number"
@@ -6065,13 +6068,20 @@
       ]
     },
     {
-      "description": "Add an audio track to an INX animation in one undo: a WAV file (RIFF/WAVE; RF64 and a name with '%' are refused) that starts at frame (default 0). The clip keeps it as audio: [{path, frame, mute?}], top track first, path resolved to an absolute name. Video export (export_video_start) mixes the tracks that are not muted at full volume, each starting where its frame first shows in the video and playing once, unless the request names its own audio file. An image sequence, frames, GIF, APNG, WebP and still-image exports leave them out, and an INP export drops them. Live playback in the editor plays no sound.",
+      "description": "Link a local RIFF/WAVE file to an INX clip. Start at frame (default 0). Optional volumeDb sets a fixed level from -48 to +6 dB. An optional volumeKey starts a curve in local audio frames. Video export applies each track's level before mixing, unless the request supplies a separate audio file. The editor shows levels without playing audio.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Add WAV"
+      ],
       "headless_ok": true,
       "id": "animation_audio_add",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -6082,6 +6092,37 @@
           },
           "path": {
             "type": "string"
+          },
+          "volumeDb": {
+            "maximum": 6,
+            "minimum": -48,
+            "type": "number"
+          },
+          "volumeKey": {
+            "additionalProperties": true,
+            "properties": {
+              "frame": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "LINEAR",
+                  "STEP"
+                ]
+              },
+              "value": {
+                "maximum": 6,
+                "minimum": -48,
+                "type": "number"
+              }
+            },
+            "required": [
+              "frame",
+              "value"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -6098,11 +6139,18 @@
     {
       "description": "Remove an audio track of an INX animation in one undo. index counts from 0 in the clip's audio list.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Delete media track"
+      ],
       "headless_ok": true,
       "id": "animation_audio_delete",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "minimum": 0,
             "type": "integer"
@@ -6123,13 +6171,25 @@
       ]
     },
     {
-      "description": "Move an audio track of an INX animation to another start frame, mute or unmute it, and/or put it in a group track (group names one, null leaves it; a hidden group's tracks are not exported), in one undo. index counts from 0 in the clip's audio list.",
+      "description": "Edit an INX audio track by zero-based index. Set start frame, mute, group (null leaves it), fixed volumeDb or a volumeKey. Key frame counts from the track start. The key's type selects LINEAR dB interpolation or STEP hold until the next key. Set deleteVolumeKey to a local frame to remove a key. The first and last levels extend to the ends. Removing the last key restores the fixed level. Each track accepts 128 keys between -48 and +6 dB.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Set fixed volume / Set volume key / Delete media key / Mute sound / Start here"
+      ],
       "headless_ok": true,
       "id": "animation_audio_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "deleteVolumeKey": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -6150,6 +6210,37 @@
           },
           "name": {
             "type": "string"
+          },
+          "volumeDb": {
+            "maximum": 6,
+            "minimum": -48,
+            "type": "number"
+          },
+          "volumeKey": {
+            "additionalProperties": true,
+            "properties": {
+              "frame": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "enum": [
+                  "LINEAR",
+                  "STEP"
+                ]
+              },
+              "value": {
+                "maximum": 6,
+                "minimum": -48,
+                "type": "number"
+              }
+            },
+            "required": [
+              "frame",
+              "value"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -6629,6 +6720,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           }
@@ -6654,6 +6750,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           }
@@ -6676,6 +6777,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -6722,6 +6828,11 @@
             "maxItems": 2,
             "minItems": 2,
             "type": "array"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "frame": {
             "maximum": 2147483647,
@@ -6823,6 +6934,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "interpolation": {
             "enum": [
               "Linear",
@@ -7099,13 +7215,20 @@
       ]
     },
     {
-      "description": "Add an image track (a background, or a foreground with front) to an INX animation in one undo: a PNG, TGA or baseline JPEG file, up to 8 tracks a clip. The clip keeps it as images: [{path, x, y, scale, opacity, front?, hidden?, locked?, group?}], top track first, path resolved to an absolute name. x and y place the image's centre in world units (default 0), scale is world units per image pixel (default 1), opacity 0 to 1 (default 1). Video, frames and GIF exports of the clip draw the tracks behind the model (in front with front), the top track over the lower ones; a hidden track is not exported. Still image and INP exports leave them out. The editor draws image tracks while an image sequence is present in the active clip, including guides; Solo and onion-skin views omit these overlays.",
+      "description": "Link a local PNG, TGA or baseline JPEG to an INX clip. Up to eight images per clip. x/y are the center in world units. scale is world units per pixel and opacity ranges from 0 to 1. Set front to draw over the model and guide to show only in preview. Optional motionKey initializes one channel.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Add image / Add guide"
+      ],
       "headless_ok": true,
       "id": "animation_image_add",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "front": {
             "type": "boolean"
           },
@@ -7114,6 +7237,61 @@
               "string",
               "null"
             ]
+          },
+          "guide": {
+            "type": "boolean"
+          },
+          "motionKey": {
+            "additionalProperties": true,
+            "properties": {
+              "frame": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "enum": [
+                  "x",
+                  "y",
+                  "scale",
+                  "opacity",
+                  "scaleX",
+                  "scaleY",
+                  "rotate",
+                  "shear",
+                  "anchorX",
+                  "anchorY"
+                ],
+                "type": "string"
+              },
+              "interpolation": {
+                "enum": [
+                  "Linear",
+                  "Nearest",
+                  "Stepped",
+                  "Cubic",
+                  "Bezier"
+                ],
+                "type": "string"
+              },
+              "tension": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "frame",
+              "value"
+            ],
+            "type": "object"
           },
           "name": {
             "type": "string"
@@ -7149,13 +7327,20 @@
       ]
     },
     {
-      "description": "Remove an image track of an INX animation in one undo; a locked track, or one in a locked group, is refused. index counts from 0 in the clip's images list.",
+      "description": "Remove an INX image or guide at a zero-based index in one undo. Refuses locked tracks and locked groups.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Delete media track"
+      ],
       "headless_ok": true,
       "id": "animation_image_delete",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "minimum": 0,
             "type": "integer"
@@ -7238,13 +7423,34 @@
       ]
     },
     {
-      "description": "Change an image track of an INX animation in one undo: placement (x, y, scale, opacity), front, hidden, locked, guide (preview only, omitted from exports), its group (a name, or null to leave it) and its place in the list (to, an index). A locked track only changes in a request that unlocks it (locked: false); a track in a locked group does not change until the group is unlocked. index counts from 0 in the clip's images list.",
+      "description": "Edit an INX image or guide by zero-based index. Set placement, visibility, lock, group (null leaves it) or list position (to). motionKey sets a key on one channel at a clip frame. A null value removes that key. deleteMotionChannel removes a whole channel. scaleX and scaleY multiply scale. rotate uses degrees, shear offsets x per y, and anchorX/Y are pixel offsets from the center. Interpolation applies to the channel and Bezier tension to the incoming segment. Preview and video export sample the same pose, excluding guides on export.",
       "effect": "document-edit",
+      "guiEntry": [
+        "Timeline > Media tracks > Set image key / Delete media key / Delete image channel"
+      ],
       "headless_ok": true,
       "id": "animation_image_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "deleteMotionChannel": {
+            "enum": [
+              "x",
+              "y",
+              "scale",
+              "opacity",
+              "scaleX",
+              "scaleY",
+              "rotate",
+              "shear",
+              "anchorX",
+              "anchorY"
+            ]
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "front": {
             "type": "boolean"
           },
@@ -7266,6 +7472,58 @@
           },
           "locked": {
             "type": "boolean"
+          },
+          "motionKey": {
+            "additionalProperties": true,
+            "properties": {
+              "frame": {
+                "maximum": 2147483647,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "enum": [
+                  "x",
+                  "y",
+                  "scale",
+                  "opacity",
+                  "scaleX",
+                  "scaleY",
+                  "rotate",
+                  "shear",
+                  "anchorX",
+                  "anchorY"
+                ],
+                "type": "string"
+              },
+              "interpolation": {
+                "enum": [
+                  "Linear",
+                  "Nearest",
+                  "Stepped",
+                  "Cubic",
+                  "Bezier"
+                ],
+                "type": "string"
+              },
+              "tension": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "frame",
+              "value"
+            ],
+            "type": "object"
           },
           "name": {
             "type": "string"
@@ -7369,6 +7627,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7403,6 +7666,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7482,6 +7750,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7517,6 +7790,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7552,6 +7830,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "frame": {
             "maximum": 2147483647,
             "minimum": 0,
@@ -7594,6 +7877,11 @@
               0,
               1
             ],
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
             "type": "integer"
           },
           "frame": {
@@ -7655,6 +7943,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -7692,6 +7985,11 @@
               0,
               1
             ],
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
             "type": "integer"
           },
           "frozen": {
@@ -8274,6 +8572,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -8312,8 +8615,11 @@
       ]
     },
     {
-      "description": "Sample animation values without changing the session.",
+      "description": "Sample animation values without changing the session. Image and guide tracks include their sampled values before group placement. Clips with audio also return each track's index, active status, localFrame and volumeDb without accessing files.",
       "effect": "-",
+      "guiEntry": [
+        "Timeline > Media tracks"
+      ],
       "headless_ok": true,
       "id": "animation_sample",
       "inputSchema": {
@@ -8411,7 +8717,7 @@
       ]
     },
     {
-      "description": "Preview an animation frame without changing document history.",
+      "description": "Preview an animation frame without changing document history. Set compact:true for just revision, documentFormat, values and animation.",
       "effect": "session-state",
       "guiEntry": [
         "Animation controls"
@@ -8421,6 +8727,9 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "frame": {
             "type": "number"
           },
@@ -8455,6 +8764,11 @@
           },
           "animationWeight": {
             "type": "number"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "leadIn": {
             "maximum": 4294967294,
@@ -9247,6 +9561,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -9452,6 +9771,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "parameter": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -9477,6 +9801,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -9546,6 +9875,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "mode": {
             "enum": [
               "Nearest",
@@ -9580,6 +9914,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "key": {
             "items": {
               "minimum": 0,
@@ -10120,6 +10459,89 @@
       ]
     },
     {
+      "description": "Generate fitted humanoid grids from human-reviewed assignments [{node, name}] using choices from deformer_recognize. Omit unwanted meshes and correct mistakes before applying. Optional rename updates the part names. Optional controls creates Face::Turn X and Hair::Sway for the available targets in the same undo step. Read the result at resource://soul2d/illustration/roles. The editor's ACP client must leave acceptance to the person reviewing the proposal.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_accept_recognition",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "assignments": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "node": {
+                  "maximum": 4294967294,
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "node",
+                "name"
+              ],
+              "type": "object"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "type": "array"
+          },
+          "controls": {
+            "type": "boolean"
+          },
+          "divisions": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "margin": {
+            "type": "number"
+          },
+          "parent": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          },
+          "rename": {
+            "type": "boolean"
+          },
+          "reviewed": {
+            "enum": [
+              true
+            ],
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "expectedRevision",
+          "reviewed",
+          "assignments"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Apply one GridDeformer to its children and delete it: its keyed deform offsets are added to each direct child's deform binding on the same parameter, key by key, and the children take its place in the tree with their world transforms kept, so every pose looks the same. Refused for a dynamic or rig-driven grid, a grid with a binding other than deform, a child that is not a Part, Mask, MeshGroup, GridDeformer or PathDeformer, a child that passes the grid on to its own children, a child with a transform binding, and a child that interpolates a shared parameter differently. One undo step.",
       "effect": "document-edit",
       "headless_ok": true,
@@ -10288,6 +10710,11 @@
             "minItems": 1,
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "handleLength": {
             "type": "number"
           },
@@ -10338,6 +10765,11 @@
             },
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -10368,6 +10800,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "indices": {
             "items": {
               "maximum": 4294967294,
@@ -10412,6 +10849,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -10486,6 +10928,11 @@
             ],
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "flip": {
             "type": "boolean"
           },
@@ -10521,7 +10968,7 @@
       ]
     },
     {
-      "description": "Generate the humanoid GridDeformer tree (Cubism's automatic deformer generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that role. Roles and nesting: Body > Arm L, Arm R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the larger extent, default 0.05, at least 1 unit) with divisions cells per axis (default 4). A role with no mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], notGenerated}. Running it again is refused while the 'Warp <role>' names exist. One undo step.",
+      "description": "Generate the humanoid GridDeformer tree (Cubism's automatic deformer generation, GEO13, without part recognition): roles maps role names to mesh UUIDs placed directly in that role. Roles and nesting: Body > Arm L, Arm R, Leg L, Leg R, Neck, Head; Head > Face, Front Hair, Side Hair L, Side Hair R, Back Hair; Face > Eye L, Eye R, Brow L, Brow R, Mouth, Nose (inferred, not compared). Each role becomes GridDeformer 'Warp <role>' under parent (default the root) or its parent role, holding its meshes with their world transforms kept, sized to the rest bounds of every mesh under it plus margin (fraction of the larger extent, default 0.05, at least 1 unit) with divisions cells per axis (default 4). A role with no mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], notGenerated}. Running it again is refused while the 'Warp <role>' names exist. One undo step.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "deformer_generate_humanoid",
@@ -10531,6 +10978,11 @@
           "divisions": {
             "maximum": 4294967294,
             "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
             "type": "integer"
           },
           "margin": {
@@ -10572,6 +11024,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "flip": {
             "type": "boolean"
           },
@@ -10627,6 +11084,72 @@
       ]
     },
     {
+      "description": "Read reviewed mesh identities, fitted grids and face and sway target UUIDs. This reads the saved INX model even when the provider is off.",
+      "effect": "-",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_recognition_read",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Propose editable mesh identities, warp roles and bones from names and neutral geometry. Requires host consent for local-v1. Choose layout bust or full. Pass useNames=false to consider only rest geometry. Default selection is all Parts. Inspect bounds and correct uncertain names against the rendered image. This call never edits the model.",
+      "effect": "-",
+      "guiEntry": [
+        "Part recognition"
+      ],
+      "headless_ok": true,
+      "id": "deformer_recognize",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "layout": {
+            "enum": [
+              "bust",
+              "full"
+            ]
+          },
+          "nodes": {
+            "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
+            "items": {
+              "maximum": 4294967294,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          },
+          "useNames": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "provider",
+          "layout"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Set a persisted PathDeformer, GridDeformer, or MeshGroup deform property.",
       "effect": "document-edit",
       "headless_ok": true,
@@ -10634,6 +11157,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -12015,7 +12543,445 @@
       ]
     },
     {
-      "description": "Action: open or close the Command Browser, as Edit > Command Browser, its shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated open preserves the current search, selection, argument draft and result; closing clears them. Retained across document replacement, layout reset and listener restart; closed on process restart. Editor only, all document formats. No document, history or settings write; no ACP host approval is needed.",
+      "description": "Edit the retained Browser. Search and arguments take literal text. Select takes the exact visible id. Refresh reloads tools, close discards this owner. Search and selection may replace arguments. Use the current view identity and revision. Each ACP occurrence needs Allow once. After the reply, poll commandBrowserOperation and read the new identity.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Command Browser > Close window; Escape",
+        "Command Browser > Search, select, Arguments, Refresh or Close",
+        "Edit > Command Browser"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "search"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "select"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "arguments"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action",
+              "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "refresh"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "const": "close"
+              },
+              "expectedRevision": {
+                "maximum": 18446744073709551614,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expectedViewIdentity": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "expectedRevision",
+              "expectedViewIdentity",
+              "action"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "search",
+              "select",
+              "arguments",
+              "refresh",
+              "close"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "action"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Read one explicit page of catalogue, selection, search, arguments, prepared call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value describes a separate direct tools/call under the original caller's authority. Every ACP page needs its own Allow once. No execution, automatic retry, history or general state disclosure.",
+      "effect": "-",
+      "guiEntry": [
+        "Command Browser > Search, command list, Arguments and Result",
+        "Edit > Command Browser"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_read",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxBytes": {
+            "maximum": 16384,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "enum": [
+              "catalogue",
+              "selection",
+              "search",
+              "arguments",
+              "prepared",
+              "result"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "section"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Copy the captured node selection through the selected native command into the editor clipboard. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "session-state",
+      "guiEntry": [
+        "Command Browser > Run Command > Copy"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_copy",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "NodeCommand.CopyNode"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected native Undo, Redo, Cut, Paste, Key All or Unkey All command. The history, clipboard or captured timeline must still match after local reply delivery. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Command Browser > Run Command > Undo, Redo, Cut, Paste, Key All or Unkey All"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_edit",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "EditCommand.Undo",
+              "EditCommand.Redo",
+              "NodeCommand.CutNode",
+              "NodeCommand.PasteNode",
+              "AnimationCommand.KeyAll",
+              "AnimationCommand.UnkeyAll"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected native New command. Keep native unsaved-work and draft decisions. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "project-reset",
+      "guiEntry": [
+        "Command Browser > Run Command > New"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_new",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.NewFile"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Save the current project using the selected native Save command and captured path, or open Save As for an unnamed document. Existing draft and file checks apply. Poll commandBrowserOperation. ACP needs Allow once.",
+      "effect": "file-write",
+      "guiEntry": [
+        "Command Browser > Run Command > Save"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_save",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.ShowSaveFileDialog"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Run the selected visible native Open, Save As, Settings, Browser or Palette command. Opening a dialog does not choose a file. Poll commandBrowserOperation. ACP needs Allow once. Identified editor requests only.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Command Browser > Run Command > Open, Save As, Settings, Command Browser or Palette"
+      ],
+      "headless_ok": false,
+      "id": "editor_command_browser_run_view",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "expectedRevision": {
+            "maximum": 18446744073709551614,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedViewIdentity": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "id": {
+            "enum": [
+              "FileCommand.ShowOpenFileDialog",
+              "FileCommand.ShowSaveFileAsDialog",
+              "EditCommand.ShowSettingsWindow",
+              "EditCommand.ShowCommandBrowserWindow",
+              "PaletteCommand.ListCommand"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedRevision",
+          "expectedViewIdentity",
+          "id"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Action: open or close the Command Browser, as Edit > Command Browser, its shortcut, close button and Escape do. Read windows.commandBrowser in the returned editor state. Repeated open preserves the current search, selection, argument draft and result; closing clears them. Retained across document replacement, layout reset and listener restart; closed on process restart. Editor only, all document formats. ACP can open directly. For ACP close use editor_command_browser_edit with the current identity and approval.",
       "effect": "editor-state",
       "guiEntry": [
         "Command Browser > Close window; Escape",
@@ -12648,7 +13614,7 @@
       ]
     },
     {
-      "description": "Action: admit native Reload and discard of all retained Live2D Object inputs. Read live2dObjectInputs.identity and supply expectedInputIdentity. Requires a CMO3 document and an already loaded buffer; reads do not initialize it. Includes clean, stale and missing retained inputs. Reload rebuilds Name, ID, Parent Part, Rotation destination and parameter range from the same object, the first available object, or none. Identified successful local reply delivery and matching input, document and authority precede one reload after current UI. Admission is not completion; read live2dObjectDiscard and match attempt. Every authenticated ACP occurrence needs original-call human Allow once, even clean inputs. Native edits, document changes, closing, failed/lost/expired delivery or invalid consent prevent execution. Never retry automatically. No Session, history, files, other drafts or dialog answers change. Input contents are not returned. Headless, internal calls and notifications refuse.",
+      "description": "Action: admit native Reload and discard of all retained Live2D Object inputs. Read live2dObjectInputs.identity and supply expectedInputIdentity. Requires a CMO3 document and an already loaded buffer; reads do not initialize it. Includes clean, stale and missing retained inputs. Reload rebuilds Name, ID, Parent Part, Deformer destination and parameter range from the same object, the first available object, or none. Identified successful local reply delivery and matching input, document and authority precede one reload after current UI. Admission is not completion; read live2dObjectDiscard and match attempt. Every authenticated ACP occurrence needs original-call human Allow once, even clean inputs. Native edits, document changes, closing, failed/lost/expired delivery or invalid consent prevent execution. Never retry automatically. No Session, history, files, other drafts or dialog answers change. Input contents are not returned. Headless, internal calls and notifications refuse.",
       "effect": "editor-state",
       "guiEntry": [
         "Live2D objects > Reload and discard all object edits",
@@ -12885,6 +13851,57 @@
         },
         "required": [
           "enabled"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Action: start or pause the editor's real-time preview, or set looping. Supply the current document revision. For play, give one INX animation name, CAN3 sceneGuid or Motion3 name and optionally loop. Pause before changing targets. For pause, omit targets and loop. For loop, supply only the loop flag in addition to action and expectedRevision. Returns editor state with transport. Read the playhead from document state. Editor only. Session only.",
+      "effect": "editor-state",
+      "guiEntry": [
+        "Animation controls",
+        "INX animation, CAN3 scene or Motion3 > Play, Pause and Loop"
+      ],
+      "headless_ok": false,
+      "id": "editor_playback_control",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "play",
+              "pause",
+              "loop"
+            ],
+            "type": "string"
+          },
+          "animation": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loop": {
+            "type": "boolean"
+          },
+          "motion3": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sceneGuid": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "expectedRevision"
         ],
         "type": "object"
       },
@@ -14158,6 +15175,25 @@
       ]
     },
     {
+      "description": "Read the host's configured illustration providers and consent. A client cannot grant consent.",
+      "effect": "-",
+      "guiEntry": [
+        "Part split review"
+      ],
+      "headless_ok": true,
+      "id": "illustration_providers",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Inspect an 8-bit image or run the RGBA color-bleed padding transform without changing the session.",
       "effect": "-",
       "headless_ok": true,
@@ -14309,6 +15345,42 @@
       ]
     },
     {
+      "description": "Replace the session with a new editable INX project from .model3.json and its local .moc3 and PNGs. Meshes, textures and sampled keys are embedded. Deformers and Glue are baked. combineAxes (default true) uses linked INX grids for disjoint two-axis sources. gridSubdivisions requests 1, 2 (default) or 4 intervals per key span within the reported sampling budget. Other combined poses may differ. Inspect imported.runtime for losses, warnings, linked grids and omitted references. Save to a new .inx path. No authoring project or vendor software is required.",
+      "effect": "import",
+      "guiEntry": [
+        "File > Import > Import Live2D model..."
+      ],
+      "headless_ok": true,
+      "id": "import_model3",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "combineAxes": {
+            "type": "boolean"
+          },
+          "gridSubdivisions": {
+            "enum": [
+              1,
+              2,
+              4
+            ],
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Replace the session with a new model built from a layered PSD file. The snapshot gains imported {nodes, textures}, plus blendModesNotApplied (blend modes the engine lacks, imported as Normal) when there are any. A layer clipped to the layer below it gets a Mask binding to that layer (or its group).",
       "effect": "import",
       "guiEntry": [
@@ -14399,7 +15471,7 @@
       ]
     },
     {
-      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to one explicit CMO3 without changing the active session. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
+      "description": "Bind CAN3 parameter and PartOpacity channels of one linked-model resource to an explicit CMO3 or .model3.json without changing the active session. For runtime packages, GUIDs are reconstructed from the CAN3's IDs and matching curves. Parameters use exact parameter GUID and live2dParam_ attribute ID. Typed source parameter IDs are reported as matchesId/differentId, legacy s labels as legacyText, and empty source maps as null/missing after exact matching. Part GUIDs supply canonical Part IDs; raw source identity remains metadata. Underscore channels report exact mapKey with scene/track/curveId in underscorePartBindings or unboundUnderscorePartCurves; duplicate attribute IDs do not merge channels. Does not verify stored link provenance, play animation, or establish Cubism equivalence.",
       "effect": "-",
       "guiEntry": [
         "Live2D runtime panels"
@@ -14431,7 +15503,144 @@
       ]
     },
     {
-      "description": "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and a CMO3 modelPath. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
+      "description": "Create an absent Image scalar or xy/anchor channel, or enable Sound volume automation in a project created by live2d_animation_create. Imported Sound tracks retain fixed volume only. Volume keys are absolute dB, with fixedVolumeDb as the unkeyed fallback. One revision and undo step. Existing channels and unresolved references are refused.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > track > Add image channel / Add volume channel"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_channel_add",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "curveId": {
+            "enum": [
+              "xy",
+              "scalex",
+              "scaley",
+              "rotate",
+              "shear",
+              "anchor",
+              "opacity",
+              "artPathWidth",
+              "volume"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sceneGuid": {
+            "type": "string"
+          },
+          "trackGuid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sceneGuid",
+          "trackGuid",
+          "curveId",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Remove an owned Image channel or the Soul2D Sound volume channel with its keys. Removing Sound automation keeps the existing fixed level. One revision and undo step.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > track > Delete channel > Confirm curve deletion"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_channel_delete",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "curveId": {
+            "enum": [
+              "xy",
+              "scalex",
+              "scaley",
+              "rotate",
+              "shear",
+              "anchor",
+              "opacity",
+              "artPathWidth",
+              "volume"
+            ],
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sceneGuid": {
+            "type": "string"
+          },
+          "trackGuid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sceneGuid",
+          "trackGuid",
+          "curveId",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Start a standalone Soul2D animation project in a clean session. Name the project and first scene and set its fps and durationFrames. Returns the new snapshot and sceneGuid. Saves as CAN3 in Soul2D's own layout. Does not require a Cubism template. Refuses unsaved changes or a stale revision.",
+      "effect": "project-reset",
+      "guiEntry": [
+        "Create linked animation"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_create",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "durationFrames": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fps": {
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "fps",
+          "durationFrames",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Add an empty CAN3 parameter or modern PartOpacity curve in one undo step. Requires matching expectedRevision and modelPath. Use a CMO3, or in a Soul2D animation project use nativePlayback.modelPath for the runtime model attached to this track's resource and supply its attachmentId as expectedAttachmentId. Give exactly one of parameterId or partId. Parameter curves copy the source GUID and range; they also store the parameter's default as baseValue, and a re-added original keeps the baseValue it stores; new Part curves use the source Part GUID, typed CPartId identity and range [0,1]. Re-adding an original Part curve preserves its source identity and range. Creates an owned parts-visible effect when absent. A new parameter or modern Part curve is saved as a copy of a curve of its kind the file already stores, with the new identity, range, key and fresh xs.idx, the display name another curve of the same target carries, and the file's shared typed ID and GUID objects where it names them by reference; the synthetic layout is used only when the file has no such curve, or the track has no Part effect yet, or the curve it would copy stores no baseValue; in a track or scene added in the same save, such a curve is refused. Duplicate targets and unsupported or shared mutable storage are refused. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > New CAN3 curve > Parameter > target > Add CAN3 curve",
@@ -14455,6 +15664,10 @@
           }
         ],
         "properties": {
+          "expectedAttachmentId": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "expectedRevision": {
             "minimum": 0,
             "type": "integer"
@@ -14532,7 +15745,7 @@
       ]
     },
     {
-      "description": "Set interpolation of the CAN3 parameter, modern PartOpacity or legacy-colon or underscore-map PartOpacity, or supported Image/Guide visual scalar segment starting at an existing key: SMOOTH, BEZIER, LINEAR or STEP, with shared revision, undo/redo and native save. A segment set to smooth or Bezier must have its handles in frame order. The last key starts no segment, but its stored type can be set. Soul2D plays SMOOTH and BEZIER the same way and does not recompute handles. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. Sound types remain unsupported. This edits stored types without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Set interpolation of the CAN3 parameter, modern PartOpacity or legacy-colon or underscore-map PartOpacity, or supported Image/Guide visual scalar segment starting at an existing key: SMOOTH, BEZIER, LINEAR or STEP, with shared revision, undo/redo and native save. A segment set to smooth or Bezier must have its handles in frame order. The last key starts no segment, but its stored type can be set. Soul2D plays SMOOTH and BEZIER the same way and does not recompute handles. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. Sound interpolation requires a Soul2D volume channel. This edits stored types without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > track > curve > Edit segment type > Apply"
@@ -14588,7 +15801,37 @@
       ]
     },
     {
-      "description": "Move one Bezier handle of an existing CAN3 parameter, modern PartOpacity or legacy-colon or underscore-map PartOpacity key, or supported Image/Guide visual scalar key: side previous or next, frame (fractional) and value, with shared revision, undo/redo and native save. Give at least one of frame and value. A smooth or Bezier segment the handle shapes must stay in frame order if it was. Save rewrites only the handle's posF and doubleValue; its integer pos and isPosOptimized and every other stored field stay as they are. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. New float scalar writes must fit finite 32-bit storage. Sound key controls remain unsupported. This edits stored controls without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Link a static PNG or JPEG as a reference image for Guide tracks in a Soul2D animation project. Returns resourceGuid. Validates the image and stores its canonical path and basename. The image remains external.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Link files > Link Guide"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_guide_resource_add",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imagePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "imagePath",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Move one Bezier handle of an existing CAN3 parameter, modern PartOpacity or legacy-colon or underscore-map PartOpacity key, or supported Image/Guide visual scalar key: side previous or next, frame (fractional) and value, with shared revision, undo/redo and native save. Give at least one of frame and value. A smooth or Bezier segment the handle shapes must stay in frame order if it was. Save rewrites only the handle's posF and doubleValue; its integer pos and isPosOptimized and every other stored field stay as they are. Image/Guide use the six visualCurves IDs and reject partOpacityMapKey; Image requires owned consistent attribute references, and Guide requires complete supported ownership. New float scalar writes must fit finite 32-bit storage. Sound handles require a Soul2D volume channel with -48 to +6 dB. This edits stored controls without proving Image/Guide interpolation or playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > track > curve > Edit previous/next handle > Apply"
@@ -14648,8 +15891,11 @@
       ]
     },
     {
-      "description": "Link a static PNG or JPEG to the active CAN3 as a new Image resource. Requires imagePath and matching expectedRevision; returns snapshot plus resourceGuid. Validates bounded complete image data, then stores its canonical path and basename using an existing owned Image resource as donor. The image is not embedded and no track is created. Mixed pending Model and Image resources share one save. Unknown references, ambiguous memberships and unsupported custom names are refused. One undo step; no Cubism Editor acceptance is claimed.",
+      "description": "Link a local static PNG or JPEG to the active CAN3. Validates the image, stores its canonical path and basename, and returns resourceGuid. Imported files need an owned Image resource template. New Soul2D projects can start without one. Place the resource with live2d_animation_track_add.",
       "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Link files > Link Image"
+      ],
       "headless_ok": true,
       "id": "live2d_animation_image_resource_add",
       "inputSchema": {
@@ -14706,7 +15952,7 @@
       ]
     },
     {
-      "description": "Add one CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or existing Image or supported Guide visual scalar key in one undo step. expectedRevision must match the current document revision. anchorFrame is an unused signed 32-bit integer and value is finite. Omitted type defaults to LINEAR. Both controls coincide with the anchor, corner is true and positionOptimized is false. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Add one CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide scalar or Soul2D Sound volume key in one undo step. Sound uses curveId volume with -48 to +6 dB. expectedRevision must match the current document revision. anchorFrame is an unused signed 32-bit integer and value is finite. Omitted type defaults to LINEAR. Both controls coincide with the anchor, corner is true and positionOptimized is false. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > track > curve > New key > Add CAN3 key",
@@ -14769,7 +16015,7 @@
       ]
     },
     {
-      "description": "Delete the existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or Image or supported Guide visual scalar key at anchorFrame in one undo step. expectedRevision must match the current document revision. Its paired curve type is removed. Deleting the final key leaves empty arrays and keeps the original template extrema tokens. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Delete the existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide scalar or Soul2D Sound volume key at anchorFrame in one undo step. expectedRevision must match the current document revision. Its paired curve type is removed. Deleting the final key leaves empty arrays and keeps the original template extrema tokens. Requires supported inline sequence storage, valid extrema caches and valid affected current segments. Shared or referenced keys are refused. Image/Guide channels accept the six raw IDs listed in visualCurves and reject partOpacityMapKey; XY and integer channels are unsupported. Guide requires complete supported track ownership and consistent empty effect maps. Native save preserves unrelated XML and CAFF data. Cubism Editor acceptance is not established. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > track > curve > key > Delete key"
@@ -14815,7 +16061,7 @@
       ]
     },
     {
-      "description": "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, or Image/Guide visual scalar anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
+      "description": "Edit one existing CAN3 parameter, modern PartOpacity, legacy-colon or underscore-map PartOpacity, Image/Guide visual scalar or Soul2D Sound volume anchor value with shared revision, undo/redo and native save. Image/Guide curveId is scalex, scaley, rotate, shear, opacity or artPathWidth, as listed in visualCurves; these channels reject partOpacityMapKey. Guide requires its complete supported track ownership and empty-map layout. Supported Image/Guide scalar channels also accept handle and type edits. Signed anchorFrame identifies the key; controls, key frames and unknown data stay unchanged. Anchor extrema caches are verified and updated; stored evaluation caches are invalidated. Shared scalar storage is rejected; this raw source edit does not claim Cubism playback equivalence. For underscore-map channels, optional partOpacityMapKey selects the exact raw map key and is required when curveId is ambiguous; a supplied selector never falls back.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > track > curve > Edit anchor > Apply"
@@ -14883,6 +16129,9 @@
     {
       "description": "Add one CAN3 Image or supported Guide xy or anchor key with explicit frame, coordinates and corner. Requires increasing existing frames, a new signed-i32 frame and finite f32 coordinates; values round to f32. Uses a verified private inline layout, preserves retained points and base point, and refuses unknown structural metadata for insertion or corner replacement. Recreating an original frame with its original corner reconciles as a coordinate edit or no-op, preserving its original record and unknown metadata. Supports revision checks, Undo/Redo and native save/reopen. Does not establish interpolation or Cubism playback equivalence.",
       "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Image / Guide > New point > Add CAN3 key"
+      ],
       "headless_ok": true,
       "id": "live2d_animation_point_add",
       "inputSchema": {
@@ -14940,6 +16189,9 @@
     {
       "description": "Delete one existing CAN3 Image or supported Guide xy or anchor point. Requires a matching expectedRevision and unique signed anchorFrame. Preserves the channel, base point, retained points and unrelated native bytes; an empty channel remains readable. Supports only verified inline point-array layouts; shared, aliased or unknown structural storage is refused. Uses Undo/Redo and native save/reopen. Does not establish Cubism playback equivalence.",
       "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Image / Guide > Delete point"
+      ],
       "headless_ok": true,
       "id": "live2d_animation_point_delete",
       "inputSchema": {
@@ -14983,6 +16235,9 @@
     {
       "description": "Edit both coordinates of one existing CAN3 Image or supported Guide xy or anchor point, selected by sceneGuid, trackGuid, curveId and signed anchorFrame. x and y must fit finite f32 storage; values round to f32 and equivalent values are no-ops. Updates both stored coordinate copies while preserving frame, corner, base point, other channels and unrelated bytes. Shared or inconsistent storage is refused. Uses expectedRevision, Undo/Redo and native save/reopen; no point insertion, interpolation or Cubism playback claim.",
       "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Image / Guide > Edit point > Apply point"
+      ],
       "headless_ok": true,
       "id": "live2d_animation_point_set",
       "inputSchema": {
@@ -15032,7 +16287,7 @@
       ]
     },
     {
-      "description": "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources lists linked image GUIDs and names/sourceFile paths only where stored; paths are literal and never opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
+      "description": "Read CAN3 scenes, model tracks and existing parameter keys without changing the active session. scene.imageTracks separately lists image-track identity, timing, visualCurves and pointChannels for stored xy/anchor coordinates. scene.soundTracks lists existing Sound track guid, name, resourceGuid, start, internalOffset and duration, plus fixedVolumeDb for bounded locally readable fixed-volume storage with explicit standard limits. Its presence does not guarantee editability. Mutation also checks complete source ownership. Omitted fixedVolumeDb means unsupported local storage, not zero volume. Audio is never opened. scene.guideTracks lists the same identity and timing fields plus six supported visualCurves and pointChannels for stored xy/anchor coordinates of existing GuideImage tracks; guide directories are never opened. Unsupported or malformed optional scalar channels are omitted; budget exhaustion fails the read. imageResources, guideResources and soundResources list linked GUIDs and available names and paths. Projects created in Soul2D include soul2dAnimationVersion and can carry a Sound volume channel in soundCurves. No linked files are opened. Values and frames retain stored units; control positions and flags are not evaluated. scene.loop, scene.tag and a parameter curve's baseValue appear only where the file stores them. Does not load linked models, play animation, edit keys, or establish Cubism compatibility.",
       "effect": "-",
       "headless_ok": true,
       "id": "live2d_animation_read",
@@ -15068,9 +16323,10 @@
       ]
     },
     {
-      "description": "Link a CMO3 model to the active CAN3 document as a new resource, the first half of placing a model on the animation canvas; live2d_animation_track_add then places it in a scene. Requires modelPath (a readable CMO3) and matching expectedRevision; the reply is the snapshot with resourceGuid. Save copies the file's own resource entry with a new CResourceGuid, the file name and the absolute model path, and lists it in the resource manager's reference list, GUID map and root group. A file without a resource entry in Cubism's layout is refused. One undo step. Cubism Editor acceptance is not run.",
+      "description": "Link a CMO3 to a CAN3 or a .model3.json runtime package to a Soul2D animation project. Checks the referenced model and textures. Use live2d_model_attach separately for playback and runtime curve editing. Returns a snapshot with resourceGuid for live2d_animation_track_add. Soul2D projects create the first link without a template. Imported files need an existing supported Model resource layout. The model stays external.",
       "effect": "document-edit",
       "guiEntry": [
+        "CAN3 Outline > Link files > Link Model",
         "Live2D panels"
       ],
       "headless_ok": true,
@@ -15089,6 +16345,35 @@
         "required": [
           "modelPath",
           "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Sample Image, Guide and Sound tracks on an active CAN3 at a fractional scene frame. Returns active intervals, local frames, keyed scalar values, linearly interpolated xy and anchor pairs and volume in dB. Scene endpoints clamp. No model attachment, file reads, history change or audio output. Soul2D interpolation is independent of Cubism.",
+      "effect": "-",
+      "guiEntry": [
+        "CAN3 Outline > Linked preview > Play preview / Scene frame"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_sample",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "frame": {
+            "type": "number"
+          },
+          "sceneGuid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sceneGuid",
+          "frame"
         ],
         "type": "object"
       },
@@ -15212,13 +16497,16 @@
       ]
     },
     {
-      "description": "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write; multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels.",
+      "description": "Sample one CAN3 scene at a GUI frame from runtime/default parameter values. Unsupported curve tokens or conflicting writers are errors. Empty PartOpacity channels produce no write. Multiple populated channels for one Part are refused, including modern, legacy-colon and underscore-map channels. Set compact:true for just revision, documentFormat, values and nativePlayback.active.",
       "effect": "session-state",
       "headless_ok": true,
       "id": "live2d_animation_seek",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "compact": {
+            "type": "boolean"
+          },
           "frame": {
             "type": "number"
           },
@@ -15229,6 +16517,36 @@
         "required": [
           "sceneGuid",
           "frame"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Link a local WAV as a Sound resource in a Soul2D animation project. Returns resourceGuid. Checks the RIFF/WAVE header and stores the canonical path and basename. The sound remains external.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > Link files > Link Sound"
+      ],
+      "headless_ok": true,
+      "id": "live2d_animation_sound_resource_add",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "audioPath": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "audioPath",
+          "expectedRevision"
         ],
         "type": "object"
       },
@@ -15281,7 +16599,7 @@
       ]
     },
     {
-      "description": "Add an empty CAN3 model track to an existing scene using an existing linked-model resource. Requires sceneGuid, resourceGuid, name and matching expectedRevision. Returns a session snapshot plus trackGuid. The track gets a new GUID, starts at frame 0 with offset 0, and uses the scene duration. Save copies a model track the file already stores, preferably from the same scene, with its effects, a new CTrackGuid, fresh xs.idx and empty curve lists, and adds it to the scene's root group; the synthetic layout is used only when the scene has no root group or no such track. Preserves unrelated native data and provides one undo step. Does not add model resources or claim Cubism vendor acceptance.",
+      "description": "Place a linked resource in a CAN3 scene. The resourceGuid selects Model, Image, Guide or Sound. A fresh Image or Guide gets empty visual and point channels. Sound starts at 0 dB. The track gets a new GUID, zero start and offset, and the scene duration. No existing media track is needed. Rejects ambiguous resources, unsupported ownership and stale revisions. Returns a snapshot with trackGuid.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > New CAN3 track > Add CAN3 track",
@@ -15320,7 +16638,7 @@
       ]
     },
     {
-      "description": "Delete one owned CAN3 Model, Image, supported Sound or supported GuideImage track. Model tracks include owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions; image tracks include their owned VisualDefault attributes. Requires sceneGuid, unique trackGuid and matching expectedRevision. Part maps use exact stored identities; mapped members may be absent or one bare reference. Refuses unowned entries, shared or nested shared storage, referenced map keys and outside references; the effect-kind ids and attribute-map keys Cubism shares across tracks stay, and a null sequence backlink is accepted for older track families. Inline unshared Part inheritance is supported. A track's parameter controls go with it: its ParamCtrlGroups effect and attributes, its marker and point GUIDs, the scene's calculation-order entries naming it, and group heads and drawable identities no other track names. Local FormEdit data with distinct shared keyform and frame definitions is supported when time-remapping links, frame caches and ownership agree; retained form and object identities stay. Empty inline keyforms with private dummy-owned remapping attributes and sparse maps of shared-root attributes are supported; their lists, caches, identities and exclusive references must agree. Foreign parameter-group frame-step attributes remain unchanged and must not reference deleted storage; same-owner attributes use ordinary ownership checks. Global form maps and nonempty inline keyforms are refused. Preserves unrelated XML and linked resources and provides one undo step. Sound deletion requires exactly one SoundDefault effect and one fixed volume attribute; its four private definitions are removed while linked resources and shared identities remain. GuideImage deletion requires the evidenced VisualDefault and GuideImageDefault layout with eleven attributes, including distinct list and named image-number attributes; fifteen private definitions are removed, preserving the linked guide-directory resource. Sound and Guide creation and playback, and Sound key editing remain unsupported. Cubism vendor acceptance is not run.",
+      "description": "Delete one owned CAN3 Model, Image, supported Sound or supported GuideImage track. Model tracks include owned parameter and modern, legacy-colon and underscore-map PartOpacity definitions; image tracks include their owned VisualDefault attributes. Requires sceneGuid, unique trackGuid and matching expectedRevision. Part maps use exact stored identities; mapped members may be absent or one bare reference. Refuses unowned entries, shared or nested shared storage, referenced map keys and outside references; the effect-kind ids and attribute-map keys Cubism shares across tracks stay, and a null sequence backlink is accepted for older track families. Inline unshared Part inheritance is supported. A track's parameter controls go with it: its ParamCtrlGroups effect and attributes, its marker and point GUIDs, the scene's calculation-order entries naming it, and group heads and drawable identities no other track names. Local FormEdit data with distinct shared keyform and frame definitions is supported when time-remapping links, frame caches and ownership agree; retained form and object identities stay. Empty inline keyforms with private dummy-owned remapping attributes and sparse maps of shared-root attributes are supported; their lists, caches, identities and exclusive references must agree. Foreign parameter-group frame-step attributes remain unchanged and must not reference deleted storage; same-owner attributes use ordinary ownership checks. Global form maps and nonempty inline keyforms are refused. Preserves unrelated XML and linked resources and provides one undo step. Sound deletion requires exactly one SoundDefault effect and one fixed volume attribute; its four private definitions are removed while linked resources and shared identities remain. GuideImage deletion requires the evidenced VisualDefault and GuideImageDefault layout with eleven attributes, including distinct list and named image-number attributes; fifteen private definitions are removed, preserving the linked guide-directory resource. Linked resources stay in the project. Soul2D-specific Sound automation is removed with its track. Cubism compatibility has not been verified.",
       "effect": "document-edit",
       "guiEntry": [
         "CAN3 Outline > scene > Image row > Delete image track > Confirm track deletion",
@@ -15358,6 +16676,9 @@
     {
       "description": "Duplicate an existing CAN3 Image, supported Guide or supported Sound track in its own scene and parent group. Requires sceneGuid, trackGuid, name and matching expectedRevision; returns a snapshot plus trackGuid. Copies owned attributes, keys and caches without changing the linked resource. Guide copies preserve distinct image-number attributes and never open the directory. Sound copies require one SoundDefault effect with fixed volume, clone four private definitions and preserve timing, speed, default volume and volume caches without opening audio paths. Provides undo, redo and native save. Refuses unsupported effects, shared mutable storage and unknown references. Does not create blank tracks or replace resources. No Cubism Editor acceptance is claimed.",
       "effect": "document-edit",
+      "guiEntry": [
+        "CAN3 Outline > scene > track > Duplicate track"
+      ],
       "headless_ok": true,
       "id": "live2d_animation_track_duplicate",
       "inputSchema": {
@@ -15905,8 +17226,11 @@
       ]
     },
     {
-      "description": "Convert the active CMO3 document to an INX model: the default pose becomes the node tree with the CMO3 textures, and every parameter becomes a one-axis INX parameter whose keys hold the vertex offsets of the pose at that key, so each single-parameter key looks the same. Lossy: warp and rotation deformers, Glue and blend shapes are baked into those offsets, combined poses add in INX, and physics, blend-shape constraints and CAN3 animations are not converted unless animation names a CAN3 file; the answer lists these counts under baked and notConverted. Keyed ArtMesh and offscreen-Part draw order and opacity become zSort and opacity bindings of the same parameter (a node whose opacity is keyed by several parameters multiplies them). With animation, every scene of that CAN3 that drives the model (resourceGuid picks the model resource when the CAN3 has several) becomes an INX animation of frame-exact Linear keyframes sampled by the CAN3 player, with Bezier handles baked. Each Part with opacity curves becomes a 0..1 \"<Part> opacity\" parameter whose opacity bindings reach the nodes the Part fades, driven by one lane per scene; a Part that fades no drawn node is counted as not converted, and so is a Part when a node it fades already has an opacity binding and is drawn at opacity 0 at the default pose. Between keys the INX draw order interpolates linearly where the CMO3 rounds to whole draw orders, so ties between meshes can resolve differently mid-key. Known projected Image, Sound and Guide tracks are omitted and listed in animations.notConverted.knownCan3Tracks with feature, direction and scene/track/resource owner identities, including empty curves and skipped scenes. This inventory does not cover unknown CAN3 semantics. With path, also create the INX atomically at an unused destination. History is unchanged.",
+      "description": "Create an editable INX copy of the current CMO3, optionally with an explicit animation (CAN3 path), or of the current CAN3 with its attached CMO3 or runtime model3 package. For active CAN3 omit animation. resourceGuid selects the resource for a supplied CAN3 and must match the current attachment for an active CAN3. Use expectedRevision and, for active CAN3, expectedAttachmentId from nativePlayback. Omit path to preview the loss report or supply an unused path to write atomically. No history change. Meshes and textures are embedded. Warp, rotation, Glue and blend shapes bake to keys. Physics, controller logic and events are omitted. combineAxes defaults to true for runtime models and false for CMO3. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked span. Check baked.linkedGrids, notConverted, animations.skippedScenes and animations.notConverted. Selected model scenes are sampled at integer frames into Linear parameter and supported Part opacity lanes. Bezier handles are baked. Draw order, opacity, colors and combined poses can differ between keys. Image, Sound and Guide omissions are listed in knownCan3Tracks. Uninspected features are listed by category only.",
       "effect": "file-write",
+      "guiEntry": [
+        "Outline > Live2D native preview > Animated INX copy > Check conversion / Export animated INX"
+      ],
       "headless_ok": true,
       "id": "live2d_convert_inx",
       "inputSchema": {
@@ -15914,6 +17238,27 @@
         "properties": {
           "animation": {
             "type": "string"
+          },
+          "combineAxes": {
+            "type": "boolean"
+          },
+          "expectedAttachmentId": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "gridSubdivisions": {
+            "enum": [
+              1,
+              2,
+              4
+            ],
+            "type": "integer"
           },
           "path": {
             "type": "string"
@@ -16144,6 +17489,157 @@
       ]
     },
     {
+      "description": "Bend one ArtMesh or Warp keyform using an open path and its new handle positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is samples per segment (default 40). Changes stored vertices only. Existing controllers stay intact.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Live2D source forms > Bend along path"
+      ],
+      "headless_ok": true,
+      "id": "live2d_form_path_deform",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "coordinateType": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "formGuid": {
+            "type": "string"
+          },
+          "indices": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "path": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 1024,
+            "minItems": 2,
+            "type": "array"
+          },
+          "resolution": {
+            "maximum": 1000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "sourceGuid": {
+            "type": "string"
+          },
+          "target": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "maxItems": 1024,
+            "minItems": 2,
+            "type": "array"
+          }
+        },
+        "required": [
+          "sourceGuid",
+          "formGuid",
+          "coordinateType",
+          "path",
+          "target",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Reflect a stored ArtMesh, Warp or Rotation key into another key of the same source. Horizontal mirrors X, vertical mirrors Y. The space center is the canvas midpoint or the parent deformer center. For guide give a numeric coordinate, for rotation give both Rotation GUIDs in the same parent space. An ArtMesh referenceFormGuid selects a third key for displacement-only reflection, otherwise the artwork flips with the geometry. Changes the target once, including when explicitly choosing a default key. Returns the edited snapshot.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Live2D source forms > Reflect motion"
+      ],
+      "headless_ok": true,
+      "id": "live2d_form_reflect_motion",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "axis": {
+            "enum": [
+              "horizontal",
+              "vertical"
+            ],
+            "type": "string"
+          },
+          "center": {
+            "enum": [
+              "space",
+              "guide",
+              "rotation"
+            ],
+            "type": "string"
+          },
+          "coordinateType": {
+            "type": "string"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "formGuid": {
+            "type": "string"
+          },
+          "fromFormGuid": {
+            "type": "string"
+          },
+          "guide": {
+            "type": "number"
+          },
+          "referenceFormGuid": {
+            "type": "string"
+          },
+          "rotationFormGuid": {
+            "type": "string"
+          },
+          "rotationGuid": {
+            "type": "string"
+          },
+          "sourceGuid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourceGuid",
+          "formGuid",
+          "fromFormGuid",
+          "coordinateType",
+          "axis",
+          "center",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Edit the stored settings of one primary form in the active CMO3: drawOrder (integer 0..1000) of an ArtMesh or ArtPath form, multiplyColor or screenColor ([r,g,b] or [r,g,b,a] in 0..1) of an ArtMesh or Part form, angle, origin [x,y], scale and reflectX/reflectY of a rotation deformer form, intensity (0..1) of a Glue form. ArtPath drawOrder requires one existing private literal integer through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. It changes stored order, not ArtPath rendering. Every key is optional; other fields the file does not store are copied from the same field elsewhere in the file, and refused when the file stores it nowhere. coordinateType is omitted for Part and Glue forms. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
@@ -16283,7 +17779,7 @@
       ]
     },
     {
-      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; authored values are preserved without clamping. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
+      "description": "Edit the explicit opacity scalar of one primary ArtMesh or ArtPath form in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Values must fit the native finite float field; a source with blend shapes requires 0 through 1, and base edits keep stored shape opacities fixed. ArtPath requires one existing private literal float through private inline form inheritance; missing, aliased, shared, shadowed or nonliteral storage is refused. Unsupported derived forms are rejected. Stored editing does not establish ArtPath rendering or vendor acceptance.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "live2d_form_set_opacity",
@@ -16322,7 +17818,7 @@
       ]
     },
     {
-      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Unsupported shared storage or derived caches are rejected; this does not evaluate a canvas pose.",
+      "description": "Edit one primary ArtMesh or Warp form vertex in its recorded coordinate space in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision and exact owner/form/coordinate identity. Base edits keep stored blend-shape positions fixed. Unsupported shared storage or derived caches are rejected.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "live2d_form_set_vertex",
@@ -16371,7 +17867,7 @@
       ]
     },
     {
-      "description": "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those of the end form) and is written as a copy of a form the file stores. Sources with blend shapes or extended interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
+      "description": "Add a key to one ArtMesh or warp deformer of the active CMO3 (sourceGuid) on its axis for one parameter (parameterGuid). key lies in the parameter's range and is not a key yet. Each new form takes the vertices and opacity interpolated linearly between its neighbours on the axis (or those of the end form) and is written as a copy of a stored grid form. Blend-shape targets stay fixed. Generated interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"
@@ -16409,7 +17905,7 @@
       ]
     },
     {
-      "description": "Delete one key, and the forms on it, from the axis of one ArtMesh or warp deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis stays. Sources with blend shapes or generated extended interpolation forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
+      "description": "Delete one key, and the forms on it, from the axis of one ArtMesh or warp deformer of the active CMO3 (sourceGuid) for one parameter (parameterGuid). The last key of an axis stays. Blend shapes retain their target forms and default keys. Generated forms are refused. Every axis of the source grid must use LINEAR ordinary and extended interpolation, even when no generated forms are stored. One undo step; needs the current expectedRevision.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"
@@ -16620,7 +18116,7 @@
       ]
     },
     {
-      "description": "Apply one typed edit to the physics settings stored in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision. Address a group by its document-order index from live2d_physics3_read. Set a group field with field=name or normalization.position.min|default|max (or .angle.*) plus value; set the physics rate with field=fps and no group (value null clears it); edit one list item with group, list=inputs|outputs|vertices, index, field and value (fields: source/destination parameter ID, type X|Y|Angle on inputs, weight 0-100, reflect, input scale or known-Angle output scale, vertexIndex, x, y, mobility 0-1, delay, acceleration, radius); remove with group+remove or group+list+index+remove; insert with group+list+insert+value (object of item fields; vertices need x,y,mobility,delay,acceleration,radius, inputs need source+type, outputs need destination+vertexIndex; inserting a vertex at index 0 of a nonempty strand is rejected, the strand root stays fixed). group+duplicate=true appends a copy with new GUIDs and the next PhysicsSetting<n> ID. To create the first group in an existing empty inline settings list, omit group/list/index/field and use insert:0 plus value:{name,normalization:{position:{min,default,max},angle:{min,default,max}},inputs:[],outputs:[],vertices:[]}; supply all fields and use the same item shapes for populated arrays. Creation gives the group a fresh GUID and selects it. Duplication preserves selection; removing the selected group selects the first survivor with a unique GUID, or clears selection when none remain. Unsupported selection storage, ambiguous/missing survivor identities and opaque outside group-GUID links refuse atomically. Missing/null/shared sets and nonempty lists refuse donor-free creation. Inserted items use the known inline layout, and parameter fields use the file's own form (a reference to its shared GUID object when it keeps one). Ordinary edits reject aliased or shared storage. Output scale edits and selected-donor insertion refuse non-Angle, unknown or missing output types atomically, preserving translationScale; an Angle type reference is supported. With detach:true and only expectedRevision, explicitly copy the complete known physics ownership tree into private inline storage in one undo step; original shared definitions, parameter UUIDs and existing parameter-GUID references, unknown markup and numeric spelling are preserved. The selected-group GUID follows its copied group; ambiguous or missing selection and opaque physics-GUID links refuse atomically. Already private settings are unchanged. Mutable ownership uses direct known fields and one-hop aliases; parameter-GUID reference chains are kept unchanged; inherited fields, conflicting alias metadata, opaque cross-references into copied ownership, cycles and copies exceeding 16 MiB or 500000 nodes refuse atomically. A failed edit changes nothing. With group, list=inputs|vertices and preset (the name of a preset kept by live2d_physics3_preset_save) the list of that group is made the preset: matching items are set field by field, missing items are inserted at the end and surplus items are removed from the end, in one undo step; no other field is allowed with preset, and a step the edit would refuse (an unknown parameter, shared storage, an output that names a removed vertex) refuses the whole call.",
+      "description": "Apply one typed edit to the physics settings stored in the active CMO3 document, with shared revision and undo/redo. Requires the current expectedRevision. Address a group by its document-order index from live2d_physics3_read. Set a group field with field=name or normalization.position.min|default|max (or .angle.*) plus value; set the physics rate with field=fps and no group (value null clears it); edit one list item with group, list=inputs|outputs|vertices, index, field and value (fields: source/destination parameter ID, type X|Y|Angle on inputs, weight 0-100, reflect, input scale or known-Angle output scale, vertexIndex, x, y, mobility 0-1, delay, acceleration, radius); remove with group+remove or group+list+index+remove; insert with group+list+insert+value (object of item fields; vertices need x,y,mobility,delay,acceleration,radius, inputs need source+type, outputs need destination+vertexIndex; inserting a vertex at index 0 of a nonempty strand is rejected, the strand root stays fixed). group+duplicate=true appends a copy with new GUIDs and the next PhysicsSetting<n> ID. To create the first group in an existing empty inline settings list, omit group/list/index/field and use insert:0 plus value:{name,normalization:{position:{min,default,max},angle:{min,default,max}},inputs:[],outputs:[],vertices:[]}; supply all fields and use the same item shapes for populated arrays. Creation gives the group a fresh GUID and selects it. Duplication preserves selection; removing the selected group selects the first survivor with a unique GUID, or clears selection when none remain. Unsupported selection storage, ambiguous/missing survivor identities and opaque outside group-GUID links refuse atomically. If the entire set is absent or a plain inline null, also pass initialize:true. Shared, decorated or nonempty slots refuse initialization. Imported X/Y outputs support field=translationScaleX or translationScaleY when its Editable flag is true. Export takes X as the Angle scale and Y stays in the source. Inserted items use the known inline layout, and parameter fields use the file's own form (a reference to its shared GUID object when it keeps one). Ordinary edits reject aliased or shared storage. Output scale edits and selected-donor insertion refuse non-Angle, unknown or missing output types atomically, preserving translationScale; an Angle type reference is supported. With detach:true and only expectedRevision, explicitly copy the complete known physics ownership tree into private inline storage in one undo step; original shared definitions, parameter UUIDs and existing parameter-GUID references, unknown markup and numeric spelling are preserved. The selected-group GUID follows its copied group; ambiguous or missing selection and opaque physics-GUID links refuse atomically. Already private settings are unchanged. Mutable ownership uses direct known fields and one-hop aliases; parameter-GUID reference chains are kept unchanged; inherited fields, conflicting alias metadata, opaque cross-references into copied ownership, cycles and copies exceeding 16 MiB or 500000 nodes refuse atomically. A failed edit changes nothing. With group, list=inputs|vertices and preset (the name of a preset kept by live2d_physics3_preset_save) the list of that group is made the preset: matching items are set field by field, missing items are inserted at the end and surplus items are removed from the end, in one undo step; no other field is allowed with preset, and a step the edit would refuse (an unknown parameter, shared storage, an output that names a removed vertex) refuses the whole call.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"
@@ -16650,6 +18146,9 @@
           "index": {
             "minimum": 0,
             "type": "integer"
+          },
+          "initialize": {
+            "type": "boolean"
           },
           "insert": {
             "minimum": 0,
@@ -16800,7 +18299,7 @@
       ]
     },
     {
-      "description": "Return the typed full-precision view of the physics settings stored in the active CMO3 document: per-group name, normalization ranges, inputs, outputs and pendulum vertices in document order, with a shared/editable flag on each. Groups have no stable ID; indexes are positions under the current revision. History is unchanged.",
+      "description": "Return the typed full-precision view of the physics settings stored in the active CMO3 document: per-group name, normalization ranges, inputs, outputs and pendulum vertices in document order, with a shared/editable flag on each. For X/Y outputs, translationScaleX and translationScaleY have separate Editable flags. Groups have no stable ID; indexes are positions under the current revision. History is unchanged.",
       "effect": "-",
       "guiEntry": [
         "Live2D panels"
@@ -17101,7 +18600,7 @@
       ]
     },
     {
-      "description": "Reattach one static ArtMesh of the active CMO3 to an existing static Rotation chain while preserving canvas coordinates within 1e-6 per coordinate. Source-local round-trip precision loss above 1e-6 is refused. Requires sourceGuid, targetDeformerGuid and the current expectedRevision. Changes only its target and sole DeformerLocal form positions; Part membership, opacity, topology, UVs and material stay unchanged. Root rotations must use Canvas forms, nested rotations DeformerLocal, with neutral opacity and positive individual and complete-chain scale at least 1e-6. Keyed, morph, extended, reflected, Warp, Glue-bound, aliased or numerically unsafe geometry is refused. Root/detach destinations are unsupported. One undo step; the same target is a no-op after revision and identity checks. Read back with live2d_authoring_read or the model in resource://vsoul/snapshot. This bounded source edit does not establish vendor parity.",
+      "description": "Move an ArtMesh, Warp or Rotation under a Warp or Rotation in the active CMO3. Use targetDeformerGuid 71fae776-e218-4aee-873e-78e8ac0cb48a to detach to the canvas. Supply sourceGuid and the current expectedRevision. Preserves canvas coordinates at stored keys within 1e-6 per coordinate and keeps Part membership, opacity, topology, UVs, material and valid Glue bindings. Supports reflected chains, matching linear key axes and separate blend shapes under static affine parents. A shared outer rotation in rotation-only chains can have its own keys. Refuses unsafe inverses, folded grids, shared writes, generated forms and unsupported bindings. One undo step. Selecting the current target leaves revision and history unchanged. Check live2d_authoring_read or model.sources in resource://vsoul/snapshot. Intermediate poses may differ.",
       "effect": "document-edit",
       "guiEntry": [
         "Live2D panels"
@@ -17311,6 +18810,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "parent": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18352,6 +19856,11 @@
             "description": "toType is read when className is absent",
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18418,6 +19927,11 @@
           "className": {
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "name": {
             "type": "string"
           },
@@ -18478,6 +19992,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18508,6 +20027,11 @@
           "enabled": {
             "type": "boolean"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18533,6 +20057,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18590,6 +20119,11 @@
           "className": {
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
             "items": {
@@ -18622,6 +20156,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "locked": {
             "type": "boolean"
           },
@@ -18667,6 +20206,11 @@
             ],
             "type": "string"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18702,7 +20246,7 @@
       ]
     },
     {
-      "description": "Reparent nodes under parent, at index when given.",
+      "description": "Reparent INX nodes under parent, at index when given. Keeps the stored planar world transform including reflections and depth for representable moves. Refuses local shear. Reordering siblings leaves transforms unchanged. Authored transform keys keep their values. Moving a rig-bound grid can regenerate its deformation. Rig nodes keep local rotation and scale.",
       "effect": "document-edit",
       "guiEntry": [
         "Node tree"
@@ -18712,6 +20256,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18775,13 +20324,18 @@
       ]
     },
     {
-      "description": "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and Color, which are not modes of INX: render draws them with their formula, render_packet refuses them, and a program that knows the INX names only does not know them. alphaBlend (Part, DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
+      "description": "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and Color, which are not modes of INX: render draws them with their formula, render_packet refuses them, and a program that knows the INX names only does not know them. alphaBlend (Part, DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "node_property_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18812,6 +20366,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -18842,6 +20401,11 @@
         "properties": {
           "component": {
             "type": "string"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "id": {
             "maximum": 4294967294,
@@ -18902,6 +20466,11 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           },
           "nodes": {
             "description": "id (one integer UUID), then ids (an array of them), is read in place of nodes when given",
@@ -19167,6 +20736,11 @@
             ],
             "type": "integer"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "max": {
             "items": {
               "type": "number"
@@ -19227,6 +20801,11 @@
         "properties": {
           "all": {
             "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [],
@@ -19245,6 +20824,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19381,6 +20965,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "members": {
             "items": {
               "maximum": 4294967294,
@@ -19412,6 +21001,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19593,6 +21187,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "group": {
             "type": [
               "integer",
@@ -19660,6 +21259,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19719,6 +21323,11 @@
             "minItems": 2,
             "type": "array"
           },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19762,6 +21371,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "id": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19939,6 +21553,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "part": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -19969,6 +21588,11 @@
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
           "indices": {
             "items": {
               "type": "integer"
@@ -21805,7 +23429,7 @@
       ]
     },
     {
-      "description": "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step.",
+      "description": "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step. true uses grids for reviewed regions and edge extension, contours otherwise. For regions or edge extension, only apply after human review with reviewed=true, expectedRevision and (except for plan replay) draftRevision. ACP must leave application to the user.",
       "effect": "import",
       "guiEntry": [
         "Part split review"
@@ -21825,6 +23449,16 @@
               }
             ]
           },
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
           "parent": {
             "maximum": 4294967294,
             "minimum": 1,
@@ -21832,6 +23466,9 @@
           },
           "plan": {
             "type": "object"
+          },
+          "reviewed": {
+            "type": "boolean"
           }
         },
         "required": [],
@@ -21845,6 +23482,9 @@
     {
       "description": "Drop the split draft source and parts.",
       "effect": "session-state",
+      "guiEntry": [
+        "Part split review"
+      ],
       "headless_ok": true,
       "id": "split_close",
       "inputSchema": {
@@ -21911,7 +23551,8 @@
       "description": "Open a PNG, TGA, JPEG or PSD illustration as the part split draft source and clear its parts. A PSD is flattened: its visible layers are composited (groups, opacity, clipping and the Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Subtract, LinearBurn, LinearLight, Hue and Color blend modes; other modes draw as Normal) and the merged image stored in the file is not used. A PSD without layers is refused. The picture is limited to 8192 pixels a side and 16 megapixels. Does not touch the document or its history.",
       "effect": "session-state",
       "guiEntry": [
-        "Node tree"
+        "Node tree",
+        "Part split review"
       ],
       "headless_ok": true,
       "id": "split_open",
@@ -21935,6 +23576,9 @@
     {
       "description": "A PNG of the split source with each part tinted and outlined; with part, only that one.",
       "effect": "-",
+      "guiEntry": [
+        "Part split review"
+      ],
       "headless_ok": true,
       "id": "split_overlay",
       "inputSchema": {
@@ -22000,13 +23644,28 @@
       ]
     },
     {
-      "description": "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). Returns the part's statistics.",
+      "description": "Add or replace a part of the split draft. steps are evaluated in order into a coverage mask. Selection steps (alpha {threshold}, component {point, threshold}, flood {point, tolerance}, boundedFill {point, lineThreshold}, polygon {points}, box {rect: [x, y, w, h]}, part {name}, raster {path, crc32} from split_mask_inspect) take mode add (default), subtract or intersect; morphology steps are grow {radius}, shrink {radius}, feather {radius} and side {axisX, keep: left|right}. index is the draw order (0 is the back); padding is transparent pixels added around the texture (room for automesh and filtering; never colour). A regionV1 step retained from a proposal or nonzero extendUnder also needs local-v1 opt-in and the current expectedRevision and draftRevision. Returns the part's statistics.",
       "effect": "session-state",
       "headless_ok": true,
       "id": "split_part_set",
       "inputSchema": {
         "additionalProperties": true,
         "properties": {
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "extendUnder": {
+            "maximum": 32,
+            "minimum": 0,
+            "type": "integer"
+          },
           "index": {
             "minimum": 0,
             "type": "integer"
@@ -22057,6 +23716,562 @@
         "additionalProperties": true,
         "properties": {},
         "required": [],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Propose a replacement split draft with local-v1. Requires host opt-in and the current expectedRevision and draftRevision. Choose layout bust or full, or pass named marker groups ordered back to front, with visible [x,y] pixels. Returned markers are editable for a second pass. Review the overlay before applying. Optional extendUnder fills only behind opaque upper Parts and marks generated pixels in magenta.",
+      "effect": "session-state",
+      "guiEntry": [
+        "Part split review"
+      ],
+      "headless_ok": true,
+      "id": "split_propose",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "draftRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "extendUnder": {
+            "maximum": 32,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "enum": [
+              "bust",
+              "full"
+            ]
+          },
+          "markers": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "points": {
+                  "items": {
+                    "items": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 256,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "padding": {
+            "maximum": 64,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "provider": {
+            "enum": [
+              "local-v1"
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "expectedRevision",
+          "draftRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Create an editable INX stroke Part with manual points in parent-local units or trace an embedded texture. Supply exactly one of points or trace. Choose a brush texture slot, a local imagePath, or solid white by default. Keys use a scalar parameter, increasing values excluding the default and equal point counts.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Brush strokes > Create stroke"
+      ],
+      "headless_ok": true,
+      "id": "stroke_create",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "brush": {
+            "additionalProperties": true,
+            "properties": {
+              "imageScale": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roundCaps": {
+                "type": "boolean"
+              },
+              "smooth": {
+                "type": "boolean"
+              },
+              "widthScale": {
+                "type": "number"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "interpolation": {
+            "enum": [
+              "Linear",
+              "Smooth",
+              "Stepped",
+              "Nearest"
+            ],
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "points": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "color": {
+                        "items": {
+                          "maximum": 1,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "opacity": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "position": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "width": {
+                        "maximum": 100000,
+                        "minimum": 0.001,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "position",
+                      "width"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 512,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameter": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "parent": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "color": {
+                  "items": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "opacity": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "position": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "width": {
+                  "maximum": 100000,
+                  "minimum": 0.001,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "position",
+                "width"
+              ],
+              "type": "object"
+            },
+            "maxItems": 512,
+            "minItems": 2,
+            "type": "array"
+          },
+          "texture": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trace": {
+            "additionalProperties": true,
+            "properties": {
+              "axis": {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "maximum": 512,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "slot": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threshold": {
+                "maximum": 255,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slot"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "name",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Edit an INX stroke Part atomically. Provide changed brush fields, a whole points or keys array, a replacement trace, or a different texture or imagePath. Set texture to null for solid white. Remove keys and set parameter to null together to unbind. Read the new state with stroke_read.",
+      "effect": "document-edit",
+      "guiEntry": [
+        "Outline > Brush strokes > Apply stroke"
+      ],
+      "headless_ok": true,
+      "id": "stroke_edit",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "brush": {
+            "additionalProperties": true,
+            "properties": {
+              "imageScale": {
+                "items": {
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roundCaps": {
+                "type": "boolean"
+              },
+              "smooth": {
+                "type": "boolean"
+              },
+              "widthScale": {
+                "type": "number"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "expectedRevision": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "interpolation": {
+            "enum": [
+              "Linear",
+              "Smooth",
+              "Stepped",
+              "Nearest"
+            ],
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "points": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "color": {
+                        "items": {
+                          "maximum": 1,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "opacity": {
+                        "maximum": 1,
+                        "minimum": 0,
+                        "type": "number"
+                      },
+                      "position": {
+                        "items": {
+                          "type": "number"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "width": {
+                        "maximum": 100000,
+                        "minimum": 0.001,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "position",
+                      "width"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 512,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "value",
+                "points"
+              ],
+              "type": "object"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
+          "node": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "parameter": {
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "points": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "color": {
+                  "items": {
+                    "maximum": 1,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "opacity": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "position": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "width": {
+                  "maximum": 100000,
+                  "minimum": 0.001,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "position",
+                "width"
+              ],
+              "type": "object"
+            },
+            "maxItems": 512,
+            "minItems": 2,
+            "type": "array"
+          },
+          "texture": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "trace": {
+            "additionalProperties": true,
+            "properties": {
+              "axis": {
+                "enum": [
+                  "x",
+                  "y"
+                ],
+                "type": "string"
+              },
+              "samples": {
+                "maximum": 512,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "slot": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "threshold": {
+                "maximum": 255,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "slot"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "node",
+          "expectedRevision"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
+      "description": "Read the editable INX stroke, its texture slot, revision and interpolated points at value or the current pose.",
+      "effect": "-",
+      "guiEntry": [
+        "Outline > Brush strokes"
+      ],
+      "headless_ok": true,
+      "id": "stroke_read",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "node": {
+            "maximum": 4294967294,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "node"
+        ],
         "type": "object"
       },
       "mcpExposed": true,

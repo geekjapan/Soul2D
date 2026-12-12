@@ -24,6 +24,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("animation_advance", &[
         "Animation controls",
     ]),
+    ("animation_audio_add", &[
+        "Timeline > Media tracks > Add WAV",
+    ]),
+    ("animation_audio_delete", &[
+        "Timeline > Media tracks > Delete media track",
+    ]),
+    ("animation_audio_set", &[
+        "Timeline > Media tracks > Set fixed volume / Set volume key / Delete media key / Mute sound / Start here",
+    ]),
     ("animation_bookmark_set", &[
         "Timeline",
     ]),
@@ -45,8 +54,17 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("animation_freeze_set", &[
         "Timeline",
     ]),
+    ("animation_image_add", &[
+        "Timeline > Media tracks > Add image / Add guide",
+    ]),
+    ("animation_image_delete", &[
+        "Timeline > Media tracks > Delete media track",
+    ]),
     ("animation_image_sequence", &[
         "Timeline, images and physics",
+    ]),
+    ("animation_image_set", &[
+        "Timeline > Media tracks > Set image key / Delete media key / Delete image channel",
     ]),
     ("animation_image_time", &[
         "Timeline, images and physics",
@@ -78,6 +96,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("animation_reset", &[
         "Animation controls",
     ]),
+    ("animation_sample", &[
+        "Timeline > Media tracks",
+    ]),
     ("animation_seek", &[
         "Animation controls",
     ]),
@@ -101,6 +122,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("deform_edit", &[
         "Parameters panel, armed bindings",
+    ]),
+    ("deformer_accept_recognition", &[
+        "Part recognition",
+    ]),
+    ("deformer_recognition_read", &[
+        "Part recognition",
+    ]),
+    ("deformer_recognize", &[
+        "Part recognition",
     ]),
     ("depth_import_psd", &[
         "File > Import > Import Depth Map...",
@@ -150,6 +180,30 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("editor_coding_agent_stop", &[
         "Coding agent > Stop",
+    ]),
+    ("editor_command_browser_edit", &[
+        "Command Browser > Close window; Escape",
+        "Command Browser > Search, select, Arguments, Refresh or Close",
+        "Edit > Command Browser",
+    ]),
+    ("editor_command_browser_read", &[
+        "Command Browser > Search, command list, Arguments and Result",
+        "Edit > Command Browser",
+    ]),
+    ("editor_command_browser_run_copy", &[
+        "Command Browser > Run Command > Copy",
+    ]),
+    ("editor_command_browser_run_edit", &[
+        "Command Browser > Run Command > Undo, Redo, Cut, Paste, Key All or Unkey All",
+    ]),
+    ("editor_command_browser_run_new", &[
+        "Command Browser > Run Command > New",
+    ]),
+    ("editor_command_browser_run_save", &[
+        "Command Browser > Run Command > Save",
+    ]),
+    ("editor_command_browser_run_view", &[
+        "Command Browser > Run Command > Open, Save As, Settings, Command Browser or Palette",
     ]),
     ("editor_command_browser_set", &[
         "Command Browser > Close window; Escape",
@@ -219,6 +273,10 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("editor_physics_preview_set", &[
         "Viewport toolbar > Enable physics",
+    ]),
+    ("editor_playback_control", &[
+        "Animation controls",
+        "INX animation, CAN3 scene or Motion3 > Play, Pause and Loop",
     ]),
     ("editor_playback_set", &[
         "Animation controls",
@@ -329,6 +387,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("history_summary", &[
         "History",
     ]),
+    ("illustration_providers", &[
+        "Part split review",
+    ]),
     ("import_folder", &[
         "File > Import > Import Image Folder",
         "File > Import > Import Image Folder...",
@@ -341,6 +402,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "File > Import > Import KRA...",
         "Tools panel",
     ]),
+    ("import_model3", &[
+        "File > Import > Import Live2D model...",
+    ]),
     ("import_psd", &[
         "File > Import > Import PSD...",
         "Help > Welcome",
@@ -348,6 +412,15 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("live2d_animation_bindings", &[
         "Live2D runtime panels",
+    ]),
+    ("live2d_animation_channel_add", &[
+        "CAN3 Outline > track > Add image channel / Add volume channel",
+    ]),
+    ("live2d_animation_channel_delete", &[
+        "CAN3 Outline > track > Delete channel > Confirm curve deletion",
+    ]),
+    ("live2d_animation_create", &[
+        "Create linked animation",
     ]),
     ("live2d_animation_curve_add", &[
         "CAN3 Outline > New CAN3 curve > Parameter > target > Add CAN3 curve",
@@ -361,8 +434,14 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_curve_type_set", &[
         "CAN3 Outline > scene > track > curve > Edit segment type > Apply",
     ]),
+    ("live2d_animation_guide_resource_add", &[
+        "CAN3 Outline > Link files > Link Guide",
+    ]),
     ("live2d_animation_handle_set", &[
         "CAN3 Outline > scene > track > curve > Edit previous/next handle > Apply",
+    ]),
+    ("live2d_animation_image_resource_add", &[
+        "CAN3 Outline > Link files > Link Image",
     ]),
     ("live2d_animation_key_add", &[
         "CAN3 Outline > scene > track > curve > New key > Add CAN3 key",
@@ -374,8 +453,21 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_key_set", &[
         "CAN3 Outline > scene > track > curve > Edit anchor > Apply",
     ]),
+    ("live2d_animation_point_add", &[
+        "CAN3 Outline > Image / Guide > New point > Add CAN3 key",
+    ]),
+    ("live2d_animation_point_delete", &[
+        "CAN3 Outline > Image / Guide > Delete point",
+    ]),
+    ("live2d_animation_point_set", &[
+        "CAN3 Outline > Image / Guide > Edit point > Apply point",
+    ]),
     ("live2d_animation_resource_add", &[
+        "CAN3 Outline > Link files > Link Model",
         "Live2D panels",
+    ]),
+    ("live2d_animation_sample", &[
+        "CAN3 Outline > Linked preview > Play preview / Scene frame",
     ]),
     ("live2d_animation_scene_add", &[
         "CAN3 Outline > New CAN3 scene > Add CAN3 scene",
@@ -384,6 +476,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("live2d_animation_scene_delete", &[
         "CAN3 Outline > scene > Delete scene > Confirm scene deletion",
         "Live2D panels",
+    ]),
+    ("live2d_animation_sound_resource_add", &[
+        "CAN3 Outline > Link files > Link Sound",
     ]),
     ("live2d_animation_sound_volume_set", &[
         "CAN3 Outline > scene > Sound > Edit fixed volume > Apply",
@@ -397,6 +492,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "CAN3 Outline > scene > Image row > Delete image track > Confirm track deletion",
         "CAN3 Outline > scene > track > Delete track > Confirm track deletion",
         "Live2D panels",
+    ]),
+    ("live2d_animation_track_duplicate", &[
+        "CAN3 Outline > scene > track > Duplicate track",
     ]),
     ("live2d_artpath_point_add", &[
         "Live2D panels",
@@ -414,6 +512,9 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
         "CAN3 Outline > New CAN3 curve > PartOpacity > Refresh Part choices",
         "Live2D panels",
     ]),
+    ("live2d_convert_inx", &[
+        "Outline > Live2D native preview > Animated INX copy > Check conversion / Export animated INX",
+    ]),
     ("live2d_delete", &[
         "Live2D panels",
     ]),
@@ -425,6 +526,12 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ]),
     ("live2d_expression_reset", &[
         "Live2D runtime panels",
+    ]),
+    ("live2d_form_path_deform", &[
+        "Outline > Live2D source forms > Bend along path",
+    ]),
+    ("live2d_form_reflect_motion", &[
+        "Outline > Live2D source forms > Reflect motion",
     ]),
     ("live2d_form_set", &[
         "Live2D panels",
@@ -618,11 +725,30 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("split_apply", &[
         "Part split review",
     ]),
+    ("split_close", &[
+        "Part split review",
+    ]),
     ("split_open", &[
         "Node tree",
+        "Part split review",
+    ]),
+    ("split_overlay", &[
+        "Part split review",
     ]),
     ("split_plan", &[
         "Part split review",
+    ]),
+    ("split_propose", &[
+        "Part split review",
+    ]),
+    ("stroke_create", &[
+        "Outline > Brush strokes > Create stroke",
+    ]),
+    ("stroke_edit", &[
+        "Outline > Brush strokes > Apply stroke",
+    ]),
+    ("stroke_read", &[
+        "Outline > Brush strokes",
     ]),
     ("texture_export", &[
         "Tools > Puppet Texturing > Export textures...",

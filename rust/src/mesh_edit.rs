@@ -1297,6 +1297,17 @@ pub fn path_deform(
         check(*point, "path point")?;
     }
     need_indices(positions.len(), selected)?;
+    if target == path {
+        return Ok(());
+    }
+    let selected: HashSet<usize> = selected.iter().copied().collect();
+    let vertices = if selected.is_empty() { positions.len() } else { selected.len() };
+    let samples = (path.len() - 1) * resolution + 1;
+    // Bound the exhaustive nearest-point search as well as the two individual dimensions.
+    const MAX_PATH_PROBES: usize = 100 * 1024 * 1024;
+    if vertices > MAX_PATH_PROBES / samples {
+        return Err(format!("path deformation exceeds {MAX_PATH_PROBES} vertex-sample comparisons"));
+    }
     let (from, to) = (
         Spline::new(path.to_vec(), resolution),
         Spline::new(target.to_vec(), resolution),
@@ -1334,6 +1345,30 @@ pub fn path_deform(
         positions[index] = position;
     }
     Ok(())
+}
+
+pub(crate) fn bend_form(positions: &mut [Vec2], request: &Value) -> Result<(), String> {
+    let map = object(request, "live2d.form.path_deform", &[
+        "op", "sourceGuid", "formGuid", "coordinateType", "path", "target", "indices", "resolution", "expectedRevision",
+    ])?;
+    let path = pairs(&request["path"], "path")?;
+    let target = pairs(&request["target"], "target")?;
+    for curve in [&path, &target] {
+        if curve.windows(2).any(|pair| pair[0] == pair[1]) || curve.first() == curve.last() {
+            return Err("a bend needs an open path with distinct consecutive points".into());
+        }
+        if curve.iter().flatten().any(|v| !(*v as f32).is_finite()) {
+            return Err("path point exceeds native float range".into());
+        }
+    }
+    let mut selected = Vec::new();
+    if let Some(value) = map.get("indices") {
+        selected = indices(value, "indices")?;
+        if selected.is_empty() || selected.iter().collect::<HashSet<_>>().len() != selected.len() {
+            return Err("indices must name one or more distinct vertices".into());
+        }
+    }
+    path_deform(positions, &selected, &path, &target, resolution(map)?)
 }
 
 // -------------------------------------------------------------- deform tools
@@ -1935,7 +1970,7 @@ fn parse_deform_tool(request: &Value, positions: &[Vec2]) -> Result<DeformTool, 
 // ---------------------------------------------------------- Part document I/O
 
 /// Welds that name this Part (its own links, or links from any other node to it).
-fn has_welds(model: &Value, id: u32) -> bool {
+pub(crate) fn has_welds(model: &Value, id: u32) -> bool {
     fn links_to(node: &Value, id: u32) -> bool {
         let own = node.get("uuid").and_then(Value::as_u64) == Some(u64::from(id));
         let linked = node.get("weldedLinks").and_then(Value::as_array).is_some_and(|links| {
@@ -1954,7 +1989,7 @@ fn has_welds(model: &Value, id: u32) -> bool {
     model.get("nodes").is_some_and(|root| links_to(root, id))
 }
 
-fn has_depth_payload(node: &Value) -> bool {
+pub(crate) fn has_depth_payload(node: &Value) -> bool {
     ["depths", "depth-ops", "depth-op-base-depths"]
         .iter()
         .any(|key| node.get(*key).is_some_and(|v| !v.is_null()))

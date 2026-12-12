@@ -1,14 +1,32 @@
 # Acceptance scope
 
 This document defines compatibility obligations and their limits.
-It is not a completed acceptance report.
+The [standalone verification report](standalone-verification.md) links each tested workflow to its evidence.
 Soul2D remains incomplete and is published as source without binary distribution.
 
 ## Compatibility target
 
-The intended target is Cubism 5.3 Pro across the scoped feature set.
-The [feature ledger](cubism-feature-ledger.md) tracks implementation work.
-A feature family, parser, or sample collection is not an exhaustive inventory.
+An artist must be able to create, rig, pose, animate, save and reopen an editable
+model using Soul2D alone, without Cubism Editor or its SDK. INX is the working
+project for this workflow. Model compatibility means that the intended
+parts, controls, appearance and motion work together. A workflow that needs
+a Cubism template, an Editor export or a vendor runtime to finish is incomplete.
+
+The unit of acceptance is a modeling or animation task. Cubism Editor 5.3.04 Pro is a reference for
+terminology, file behavior and comparisons. The [feature ledger](cubism-feature-ledger.md)
+helps identify tasks. Full feature, menu, algorithm and pixel parity are
+outside the product goal.
+
+For each supported task, identify the input and the intended change. Verify
+the result in Soul2D, including the visible pose or animation when applicable.
+Check Undo, Redo, save and reopen for persistent edits. An alternative control
+or algorithm can meet the goal when it produces the documented outcome.
+Describe any differences, lossy conversions and unsupported combinations.
+Refuse unsafe edits before changing the document or writing output.
+
+Keep vendor results separate. A task verified in Soul2D can still have
+untested Cubism import, display, editing or export. Only claim each of those
+outcomes after checking it in the named application.
 
 Native authoring, evaluated display, animation, persistence, and conversion
 require separate evidence. Unsupported or unexecuted outcomes are not passes.
@@ -24,6 +42,10 @@ licensed for a particular run, or verified.
 Scope exclusions must be explicit and documented rather than inferred from
 missing implementation or fixtures.
 
+- Cubism project file compatibility is outside the goal. Creating and editing
+  a layered model in INX does not require a CMO3 writer. An INX animation
+  can live with its model without a CAN3 export. Existing import and editing
+  operations retain their documented data protection requirements.
 - The Cubism external application API has a documented Soul2D mapping rather
   than a wire-compatible endpoint. Related separate vendor products have no
   promised counterpart. See [ADR 0002](adr/0002-cubism-external-api-mapping.md).
@@ -39,11 +61,10 @@ missing implementation or fixtures.
 | --- | --- |
 | CMO3 and CAN3 back to their source formats | Persist supported edits and preserve unrelated source and opaque container data. |
 | INX to INX | Preserve supported model and animation semantics, images, and unknown data. |
-| CMO3 with linked CAN3 to INX | Preserve the declared hierarchy, geometry, parameters, and animation mapping. |
-| INX to CMO3 with CAN3 | Define representable mappings and pass the required authoring and runtime comparisons. |
+| CMO3 or runtime model3 with linked CAN3 to INX | Preserve the declared hierarchy, geometry, parameters and animation mapping. Report the effects that were sampled or omitted. |
+| INX to CMO3 with CAN3 | Outside scope. Keep the model and its editable animation in INX. |
 
-The conversion rows are obligations, not declarations that complete converters
-exist. See the [conversion map](format-conversion-map.md) for unresolved mappings.
+See the [conversion map](format-conversion-map.md) for documented losses.
 
 CAN3 is a separate animation project and requires an explicit model association.
 A stored source path does not authorize automatic discovery or attachment.

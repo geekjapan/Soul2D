@@ -876,6 +876,8 @@ pub(crate) const HUMANOID_ROLES: &[(&str, Option<&str>)] = &[
     ("Body", None),
     ("Arm L", Some("Body")),
     ("Arm R", Some("Body")),
+    ("Leg L", Some("Body")),
+    ("Leg R", Some("Body")),
     ("Neck", Some("Body")),
     ("Head", Some("Body")),
     ("Face", Some("Head")),

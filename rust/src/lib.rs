@@ -1,9 +1,14 @@
 mod animation;
+mod audio_volume;
+pub use audio_volume::sample_audio_levels;
+mod image_motion;
+pub use image_motion::{sample_image_pose, ImagePose, ImageTransform, IMAGE_CHANNELS};
 mod animation_bake;
 mod animation_clone;
 mod frame_step;
 mod app_shell;
 mod animation_source;
+pub use animation_source::image_channel_ids as animation_image_channel_ids;
 pub mod acp;
 pub mod atlas;
 pub mod autosave;
@@ -13,6 +18,7 @@ mod authoring;
 mod authoring_edit;
 mod authoring_graph;
 mod authoring_hierarchy;
+pub use authoring_hierarchy::ROOT_DEFORMER_GUID;
 mod authoring_forms;
 mod authoring_physics;
 mod authoring_keyforms;
@@ -66,6 +72,7 @@ mod native_pose;
 mod native_physics;
 mod native_blend;
 mod native_playback;
+pub use native_playback::sample_linked as sample_linked_tracks;
 mod native_convert;
 mod native_scene;
 pub mod mcp_http;
@@ -97,12 +104,14 @@ mod physics_runtime;
 mod scene_deform;
 mod psd_depth;
 mod random_pose;
+mod recognition;
 mod render;
 mod gltf_export;
 mod gltf_mesh;
 mod gltf_rig;
 mod skeleton;
 mod standard_params;
+mod stroke;
 #[cfg(test)]
 mod conversion3d_tests;
 #[cfg(test)]
@@ -111,7 +120,8 @@ mod test_scratch;
 mod weld;
 
 pub use nodes::{
-    properties_for, property_value, puppet_property, PropertyKind, PropertySpec, MASKED_TYPES, MASK_SOURCE_TYPES,
+    properties_for, property_value, puppet_property, uses_source_composition, PropertyKind, PropertySpec,
+    MASKED_TYPES, MASK_SOURCE_TYPES,
     PUPPET_PROPERTIES,
 };
 use document::Document;
@@ -233,9 +243,12 @@ enum PreviewTimeline {
 
 pub struct Session {
     document: Document,
+    inx_preview: render::InxPreview,
     authoring_scene: Option<authoring_scene::ParsedScene>,
     native_scene: Option<native_scene::NativeScene>,
     native_playback: native_playback::State,
+    // Attachments can be replaced at the same path without advancing the document revision.
+    native_attachment_id: u64,
     runtime_values: BTreeMap<u32, [f64; 2]>,
     native_runtime_values: BTreeMap<String, f64>,
     // shortcut: CMO3 clips are session-only; persist them when the native motion registry can round-trip.
@@ -299,6 +312,8 @@ pub struct Session {
     depth_draw: depth_session::State,
     /// The part split draft (source image and part plans); outside the document and its history.
     part_split: part_split::State,
+    /// The host alone can enable local illustration proposals for this Session.
+    local_illustration: bool,
     #[cfg(test)]
     pub(crate) fail_save_after_staging: bool,
 }
@@ -339,6 +354,7 @@ impl Session {
         let video = std::mem::take(&mut self.video);
         let motion_sync = std::mem::take(&mut self.motion_sync);
         let config_dir = self.config_dir.take();
+        let local_illustration = self.local_illustration;
         *self = Self::from_document(document, revision, file_path, file_baseline);
         self.gpu_probe = gpu_probe;
         self.scene_ambient = scene_ambient;
@@ -346,6 +362,7 @@ impl Session {
         self.video = video;
         self.motion_sync = motion_sync;
         self.config_dir = config_dir;
+        self.local_illustration = local_illustration;
     }
 
     pub fn handle_request(&mut self, request: &Value) -> Value {
@@ -381,7 +398,46 @@ impl Session {
         mcp::handle_mcp(self, request, |_, call| { guard(call)?; Ok(None) }, |_, _| {})
     }
 
+    fn write_preview_position(&self, state: &mut Value) {
+        let Some(preview) = &self.animation_preview else { return };
+        match &preview.timeline {
+            PreviewTimeline::Animation { name, frame, .. } => state["animation"] = json!({"name": name, "frame": frame}),
+            PreviewTimeline::Playlist { name, time } => state["playlist"] = json!({"name": name, "time": time}),
+            PreviewTimeline::RandomPose(pose) => state["randomPose"] = pose.summary(),
+            PreviewTimeline::Motion3 { .. } => {}
+        }
+    }
+
+    fn native_position(&self) -> Option<Value> {
+        self.native_playback.active.as_ref().map(|preview| json!({
+            "sceneGuid": preview.scene_guid, "frame": preview.frame, "clockFrame": preview.clock_frame,
+            "fps": preview.fps, "durationFrames": preview.duration_frames,
+            "poseSignals": preview.pose_signals, "partOpacities": preview.part_opacities
+        }))
+    }
+
+    // Scrubbing a large baked project should not require transferring its entire mesh and key grids per frame.
+    fn preview_response(&self, compact: bool) -> Value {
+        if !compact { return self.snapshot(); }
+        let mut result = json!({"revision":self.revision, "documentFormat":self.document.format()});
+        if self.document.is_native() || self.document.is_animation() {
+            result["values"] = json!(self.effective_native_playback_values().unwrap_or_else(|_| self.native_runtime_values.clone()));
+            result["nativePlayback"] = json!({"active":self.native_position()});
+        } else {
+            result["values"] = values_json(self.effective_values());
+            self.write_preview_position(&mut result);
+        }
+        result
+    }
+
     pub fn snapshot(&self) -> Value {
+        let mut snapshot = self.snapshot_state();
+        snapshot["model"] = self.document.model.clone();
+        snapshot
+    }
+
+    // The editor can refresh playback and history without serializing all the model's key grids.
+    fn snapshot_state(&self) -> Value {
         let native_context = self.document.is_native() || self.document.is_animation();
         let native_source = self.native_model_source();
         let native_parameters = native_source
@@ -393,24 +449,14 @@ impl Session {
             .unwrap_or_else(|_| self.native_runtime_values.clone());
         let mut snapshot = json!({
             "documentFormat": self.document.format(),
-            "model": self.document.model,
             "values": if native_context { json!(effective_native) }
                 else { values_json(self.effective_values()) },
             "physics": self.physics_snapshot(),
             "nativePose": self.native_pose.as_ref().map(native_pose::Runtime::snapshot),
             "nativePhysics": self.native_physics.as_ref().map(native_physics::Runtime::snapshot),
-            "animation": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::Animation { name, frame, .. } => Some(json!({"name": name, "frame": frame})),
-                _ => None,
-            }),
-            "playlist": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::Playlist { name, time } => Some(json!({"name": name, "time": time})),
-                _ => None,
-            }),
-            "randomPose": self.animation_preview.as_ref().and_then(|preview| match &preview.timeline {
-                PreviewTimeline::RandomPose(pose) => Some(pose.summary()),
-                _ => None,
-            }),
+            "animation": null,
+            "playlist": null,
+            "randomPose": null,
             "motion3": if self.document.is_native() {
                 self.native_motion_preview.as_ref().map(|preview| with_fade(json!({"name": preview.name,
                     "time": preview.time, "clipEnd": preview.clip_end,
@@ -486,14 +532,7 @@ impl Session {
                     .map(|model| model.resource_guid.clone())
             };
             let model_name = native_source.and_then(|source| source["name"].as_str());
-            let active = self.native_playback.active.as_ref().map(|preview| {
-                json!({
-                    "sceneGuid": preview.scene_guid, "frame": preview.frame,
-                    "clockFrame": preview.clock_frame,
-                    "fps": preview.fps, "durationFrames": preview.duration_frames,
-                    "poseSignals": preview.pose_signals, "partOpacities": preview.part_opacities
-                })
-            });
+            let active = self.native_position();
             let mut warnings = Vec::new();
             if let Some(warning) = self.part_opacity_binding_warning() {
                 warnings.push(warning);
@@ -521,11 +560,17 @@ impl Session {
                 "expressionWeight": expressions["weight"],
                 "parameters": native_parameters, "warnings": warnings
             });
-            if playback["resourceGuid"].is_null() {
-                playback["resourceGuid"] = Value::Null;
+            if let Some(model) = &self.native_playback.model {
+                playback["attachmentId"] = json!(self.native_attachment_id);
+                if model.runtime_references.is_some() {
+                    playback["runtimeParts"] = Value::Array(model.scene.source()["sources"].as_array().into_iter()
+                        .flatten().skip(1).filter(|part| part["data"]["type"] == "Part")
+                        .map(|part| json!({"id":part["id"], "guid":part["guid"]})).collect());
+                }
             }
             snapshot["nativePlayback"] = playback;
         }
+        self.write_preview_position(&mut snapshot);
         snapshot
     }
 
@@ -574,7 +619,7 @@ impl Session {
         )
     }
 
-    fn active_native_scene(&mut self) -> Result<&native_scene::NativeScene, String> {
+    fn active_native_scene(&mut self) -> Result<&mut native_scene::NativeScene, String> {
         if self.document.is_native() {
             if self.native_scene.is_none() {
                 let bytes = self.document.encode()?;
@@ -583,14 +628,14 @@ impl Session {
             }
             return self
                 .native_scene
-                .as_ref()
+                .as_mut()
                 .ok_or("native scene cache is missing".into());
         }
         self.native_playback
             .model
-            .as_ref()
-            .map(|model| &model.scene)
-            .ok_or_else(|| "rendering an active CAN3 requires an explicitly attached CMO3".into())
+            .as_mut()
+            .map(|model| &mut model.scene)
+            .ok_or_else(|| "rendering an active CAN3 requires an explicitly attached model".into())
     }
 
     fn native_render_scene(
@@ -755,9 +800,11 @@ impl Session {
             .collect();
         Self {
             document,
+            inx_preview: render::InxPreview::default(),
             authoring_scene: None,
             native_scene: None,
             native_playback: native_playback::State::default(),
+            native_attachment_id: 0,
             runtime_values,
             native_runtime_values,
             native_motions: BTreeMap::new(),
@@ -808,6 +855,7 @@ impl Session {
             deform_partial: Vec::new(),
             depth_draw,
             part_split: part_split::State::default(),
+            local_illustration: false,
             #[cfg(test)]
             fail_save_after_staging: false,
         }
@@ -821,6 +869,21 @@ impl Session {
         let Some(op) = object.get("op").and_then(Value::as_str) else {
             return error("request requires a string op");
         };
+        let checked;
+        let request = if let Some(revision) = object.get("expectedRevision").filter(|_| guarded_model_edit(op)) {
+            let Some(revision) = revision.as_u64() else {
+                return error("expectedRevision must be an unsigned integer");
+            };
+            if revision != self.revision {
+                return error("model edit revision conflict");
+            }
+            let mut arguments = object.clone();
+            arguments.remove("expectedRevision");
+            checked = Value::Object(arguments);
+            &checked
+        } else {
+            request
+        };
         self.history_op = op.to_owned();
         if self.deform_cursor.is_some() && !allows_pending_deform(op) {
             return error("a deform refresh is still pending");
@@ -828,7 +891,8 @@ impl Session {
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
             && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.inp" | "import.folder" | "snapshot" | "parameters" | "save" | "undo" | "redo"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
@@ -843,12 +907,17 @@ impl Session {
             | "live2d.animation.sound_volume.set"
             | "live2d.animation.key.add" | "live2d.animation.key.delete"
             | "live2d.animation.curve.add" | "live2d.animation.curve.delete"
+            | "live2d.animation.channel.add" | "live2d.animation.channel.delete"
+            | "live2d.animation.sample"
             | "live2d.animation.track.add" | "live2d.animation.track.delete" | "live2d.animation.track.duplicate"
             | "live2d.animation.scene.delete" | "live2d.animation.resource.add" | "live2d.animation.image_resource.add"
             | "live2d.animation.image_resource.relink"
+            | "live2d.animation.guide_resource.add" | "live2d.animation.sound_resource.add"
             | "live2d.authoring.inspect"
                     | "live2d.animation.attach"
                     | "live2d.model.attach"
+                    | "live2d.convert.inx"
+                    | "live2d.runtime.inspect"
                     | "live2d.animation.list"
                     | "live2d.animation.seek"
                     | "live2d.animation.advance"
@@ -872,7 +941,8 @@ impl Session {
             return error("operation is not supported for the active CAN3 animation document");
         }
         if self.document.is_native() && !matches!(op,
-            "new" | "open" | "import.psd" | "import.kra" | "import.inp" | "import.folder" | "snapshot" | "parameters" | "save" | "undo" | "redo"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
@@ -896,7 +966,9 @@ impl Session {
                     | "live2d.expression.reset"
                     | "live2d.expression.list"
                     | "live2d.authoring.linear_weights" | "live2d.authoring.primary_forms" | "live2d.authoring.morph_forms"
-            | "live2d.form.set_vertex" | "live2d.form.set_opacity" | "live2d.rename" | "live2d.parameter.set"
+            | "live2d.form.set_vertex" | "live2d.form.path_deform" | "live2d.form.set_opacity"
+            | "live2d.form.reflect_motion"
+            | "live2d.rename" | "live2d.parameter.set"
             | "live2d.form.paste" | "live2d.form.set_opacities" | "live2d.form.set" | "live2d.source.set"
             | "live2d.artpath.point.set" | "live2d.artpath.point.add" | "live2d.artpath.point.delete"
             | "live2d.brush.set" | "live2d.brush.replace_image" | "live2d.reparent" | "live2d.reparent_deformer" | "live2d.delete"
@@ -926,6 +998,9 @@ impl Session {
             "merge.psd.plan" => self.op_merge_plan(request, LayerFile::Psd),
             "merge.psd.apply" => self.op_merge_apply(request, LayerFile::Psd),
             "import.kra" => self.op_import_model(request, LayerFile::Kra),
+            "import.model3" => required_string(request, "path")
+                .and_then(|path| moc3::import_model(path, native_convert::AxisSampling::parse(request, true)?))
+                .and_then(|model| self.replace_import(model, None)),
             "merge.kra.plan" => self.op_merge_plan(request, LayerFile::Kra),
             "merge.kra.apply" => self.op_merge_apply(request, LayerFile::Kra),
             "export.inp" => self.op_export_inp(request),
@@ -968,6 +1043,8 @@ impl Session {
             "snapshot" => Ok(self.snapshot()),
             "live2d.authoring.inspect" | "live2d.authoring.read" | "live2d.animation.read" | "live2d.authoring.linear_weights" | "live2d.authoring.primary_forms" | "live2d.authoring.morph_forms" => self.op_authoring(request),
             "live2d.form.set_vertex" => self.op_authoring_set_vertex(request),
+            "live2d.form.path_deform" => self.op_authoring_edit(request, authoring_edit::path_deform),
+            "live2d.form.reflect_motion" => self.op_authoring_edit(request, authoring_edit::reflect_motion),
             "live2d.form.set_opacity" => self.op_authoring_set_opacity(request),
             "live2d.form.paste" => self.op_authoring_edit(request, authoring_edit::paste_form),
             "live2d.form.set_opacities" => self.op_authoring_edit(request, authoring_edit::set_opacities),
@@ -981,7 +1058,12 @@ impl Session {
             "live2d.brush.set" => self.op_authoring_edit(request, authoring_fields::set_brush),
             "live2d.brush.replace_image" => self.op_brush_replace_image(request),
             "live2d.reparent" => self.op_authoring_edit(request, authoring_reparent::reparent),
-            "live2d.reparent_deformer" => self.op_authoring_edit(request, authoring_reparent::reparent_deformer),
+            "live2d.reparent_deformer" => {
+                let initial = self.document.native_initial();
+                self.op_authoring_edit(request, |model, request| {
+                    authoring_reparent::reparent_deformer(model, request, initial.as_deref())
+                })
+            }
             "live2d.delete" => self.op_authoring_edit(request, authoring_delete::delete),
             "live2d.parameter.delete" => self.op_authoring_edit(request, authoring_delete::delete_parameter),
             "live2d.rename" => self.op_authoring_rename(request),
@@ -1012,9 +1094,14 @@ impl Session {
             "live2d.animation.key.delete" => self.op_animation_set_key(request, animation_source::delete_key),
             "live2d.animation.curve.add" => self.op_animation_curve(request, false),
             "live2d.animation.curve.delete" => self.op_animation_curve(request, true),
-            "live2d.animation.track.add" => self.op_animation_track(request, false),
-            "live2d.animation.track.delete" => self.op_animation_track(request, true),
-            "live2d.animation.track.duplicate" => self.op_animation_track_duplicate(request),
+            "live2d.animation.channel.add" | "live2d.animation.channel.delete" =>
+                self.op_animation_set_key(request, animation_source::edit_channel),
+            "live2d.animation.track.add" | "live2d.animation.track.delete" | "live2d.animation.track.duplicate" =>
+                self.op_animation_track(request),
+            "live2d.animation.create" => self.op_animation_create(request),
+            "live2d.animation.sample" => self.op_linked_animation_sample(request),
+            "live2d.animation.guide_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Guide),
+            "live2d.animation.sound_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Sound),
             "live2d.animation.resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Model),
             "live2d.animation.image_resource.add" => self.op_animation_resource(request, animation_source::ResourceKind::Image),
             "live2d.animation.image_resource.relink" => self.op_animation_image_relink(request),
@@ -1045,6 +1132,8 @@ impl Session {
             "image.process" => pixels::process(request),
             "nodes.list" => Ok(nodes::list_nodes(&self.document.model)),
             "node.get" => self.op_node_get(request),
+            "stroke.create" | "stroke.edit" => self.op_stroke_write(request),
+            "stroke.read" => self.op_stroke_read(request),
             "node.create" => self.op_node_create(request),
             "physics.set" => self.op_physics_set(request),
             "physics.preset.save" | "physics.preset.delete" | "automesh.preset.save" | "automesh.preset.delete"
@@ -1152,6 +1241,9 @@ impl Session {
             "deformer.bezier_warp" => self.op_deformer_bezier(request, true),
             "deformer.generate_face_turn" => self.op_deformer_generate_face_turn(request),
             "deformer.generate_sway" => self.op_deformer_generate_sway(request),
+            "deformer.recognize" => self.op_deformer_recognize(request),
+            "deformer.accept_recognition" => self.op_deformer_accept_recognition(request),
+            "deformer.recognition.read" => self.recognition_result(),
             "deformer.generate_humanoid" => self.op_deformer_generate_humanoid(request),
             "depth.list" => self.op_depth_list(request),
             "depth.set" => self.op_depth_set(request),
@@ -1183,6 +1275,8 @@ impl Session {
             "depth.draw.diagnostics" => self.op_depth_draw_diagnostics(request),
             "depth.draw.display" => self.op_depth_draw_display(request),
             "depth.draw.select" => self.op_depth_draw_select(request),
+            "illustration.providers" => self.op_illustration_providers(),
+            "split.propose" => self.op_split_propose(request),
             "split.open" => self.op_split_open(request),
             "split.part.set" => self.op_split_part_set(request),
             "split.part.remove" => self.op_split_part_remove(request),
@@ -1327,7 +1421,11 @@ impl Session {
             _ => Err(format!("unknown operation: {op}")),
         };
         match result {
-            Ok(result) => json!({ "succeeded": true, "status": "ok", "result": result }),
+            Ok(result) => {
+                let mut response = json!({ "succeeded": true, "status": "ok" });
+                response["result"] = result;
+                response
+            }
             Err(message) => error(&message),
         }
     }
@@ -1338,6 +1436,7 @@ impl Session {
             None => empty_model(),
         };
         prepare_model(&mut model)?;
+        stroke::validate(&model, 0)?;
         let revision = self.revision.saturating_add(1);
         self.replace_document(Document::new(model), revision, None, None);
         Ok(self.snapshot())
@@ -1521,13 +1620,12 @@ impl Session {
         let path = required_string(request, "path")?;
         let requested = optional_request_string(request, "resourceGuid")?;
         let resource_guid = native_playback::select_resource(&self.document.model, requested)?;
-        let mut runtime_warnings = Vec::new();
-        let scene = if path.to_ascii_lowercase().ends_with(".model3.json") || path.to_ascii_lowercase().ends_with(".moc3") {
+        let runtime = path.to_ascii_lowercase();
+        let (scene, runtime_warnings, runtime_references) = if runtime.ends_with(".model3.json") || runtime.ends_with(".moc3") {
             // A runtime model stores IDs only: its scene takes the GUIDs the CAN3's curves use for them.
             let guids = moc3::RuntimeGuids::from_animation(&self.document.model, &resource_guid)?;
-            let (scene, warnings) = moc3::attach(path, &guids)?;
-            runtime_warnings = warnings;
-            scene
+            let (scene, warnings, omitted) = moc3::attach(path, &guids)?;
+            (scene, warnings, Some(omitted))
         } else {
             let bytes = read_bounded_file(path, 256 * 1024 * 1024, "CMO3")?;
             let model = Document::parse(&bytes)?;
@@ -1537,15 +1635,17 @@ impl Session {
             let container = model
                 .native_container()
                 .ok_or("CMO3 container is missing")?;
-            native_scene::NativeScene::parse(container)?
+            (native_scene::NativeScene::parse(container)?, Vec::new(), None)
         };
         animation_source::bindings(&self.document.model, scene.source(), &resource_guid)?;
         let parameters = scene.parameters().to_vec();
         let path = path.to_owned();
         let defaults = native_parameter_defaults(&parameters)?;
+        self.native_attachment_id = self.native_attachment_id.checked_add(1).ok_or("model attachment counter exhausted")?;
         self.native_playback.model = Some(native_playback::AttachedModel {
             scene,
             warnings: runtime_warnings.clone(),
+            runtime_references,
             path,
             resource_guid,
         });
@@ -1614,6 +1714,7 @@ impl Session {
     }
 
     fn op_native_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_preview(request)?;
         let scene_guid = required_string(request, "sceneGuid")?;
         let frame = request["frame"]
             .as_f64()
@@ -1659,7 +1760,7 @@ impl Session {
         self.native_motion_preview = None;
         self.native_physics = physics;
         self.native_pose = pose;
-        Ok(self.snapshot())
+        Ok(self.preview_response(compact))
     }
 
     fn op_native_animation_advance(&mut self, request: &Value) -> Result<Value, String> {
@@ -1949,14 +2050,38 @@ impl Session {
         let candidate = if delete {
             animation_source::delete_curve(&self.document.model, request)?
         } else {
-            required_string(request, "modelPath")?;
-            let source = self.op_authoring(&json!({
-                "op": "live2d.authoring.read",
-                "path": request["modelPath"],
-            }))?;
+            let path = required_string(request, "modelPath")?;
+            let from_file;
+            let source = if path.to_ascii_lowercase().ends_with(".model3.json") {
+                if self.document.model["soul2dAnimationVersion"] != 1 {
+                    return Err("runtime model curves require a Soul2D animation project".into());
+                }
+                let model = self.native_playback.model.as_ref()
+                    .filter(|model| model.runtime_references.is_some() && model.path == path)
+                    .ok_or("attach this .model3.json to the selected model resource before adding curves")?;
+                let matches = self.document.model["scenes"].as_array().into_iter().flatten()
+                    .filter(|scene| scene["guid"] == request["sceneGuid"])
+                    .flat_map(|scene| scene["tracks"].as_array().into_iter().flatten())
+                    .any(|track| track["guid"] == request["trackGuid"] && track["resourceGuid"] == model.resource_guid);
+                if !matches { return Err("the selected track does not use the attached model resource".into()); }
+                if request.get("expectedAttachmentId").is_some_and(|id| id.as_u64() != Some(self.native_attachment_id)) {
+                    return Err("the attached model changed before curve creation".into());
+                }
+                let source = model.scene.source();
+                if request.get("partId").is_some() && request["partId"] == source["sources"][0]["id"] {
+                    return Err("the synthetic runtime root has no Part curve".into());
+                }
+                source
+            } else {
+                if request.get("expectedAttachmentId").is_some() {
+                    return Err("expectedAttachmentId requires an attached runtime model".into());
+                }
+                from_file = self.op_authoring(&json!({"op":"live2d.authoring.read", "path":path}))?;
+                &from_file
+            };
             animation_source::add_curve(&self.document.model,
                 self.document.animation_initial().ok_or("curve editing requires an active CAN3 source")?,
-                request, &source)?
+                request, source)?
         };
         self.commit_model(candidate)?;
         Ok(self.snapshot())
@@ -1990,7 +2115,7 @@ impl Session {
         Ok(reply)
     }
 
-    fn op_animation_track(&mut self, request: &Value, delete: bool) -> Result<Value, String> {
+    fn op_animation_track(&mut self, request: &Value) -> Result<Value, String> {
         if !self.document.is_animation() {
             return Err("track editing requires an active CAN3 document".into());
         }
@@ -2000,40 +2125,54 @@ impl Session {
         if revision != self.revision {
             return Err("CAN3 track edit revision conflict".into());
         }
-        let mut track_guid = None;
-        let candidate = if delete {
-            animation_source::delete_track(&self.document.model, request)?
+        if request["op"] == "live2d.animation.track.delete" {
+            self.commit_model(animation_source::delete_track(&self.document.model, request)?)?;
+            return Ok(self.snapshot());
+        }
+        let guid = animation_source::new_guid()?;
+        let (candidate, addition) = if request["op"] == "live2d.animation.track.duplicate" {
+            let (model, copy) = animation_source::duplicate_track(
+                &self.document.model, request, self.document.animation_track_additions(), &guid)?;
+            (model, Some(copy))
         } else {
-            let guid = animation_source::new_guid()?;
-            track_guid = Some(guid.clone());
             animation_source::add_track(&self.document.model, request, &guid)?
         };
-        self.commit_model(candidate)?;
-        let mut reply = self.snapshot();
-        if let Some(guid) = track_guid {
-            reply["trackGuid"] = json!(guid);
-        }
-        Ok(reply)
-    }
-
-    fn op_animation_track_duplicate(&mut self, request: &Value) -> Result<Value, String> {
-        if !self.document.is_animation() {
-            return Err("track copying requires an active CAN3 document".into());
-        }
-        let revision = request["expectedRevision"].as_u64()
-            .ok_or("expectedRevision must be an unsigned integer")?;
-        if revision != self.revision { return Err("CAN3 track copy revision conflict".into()); }
-        let guid = animation_source::new_guid()?;
-        let (candidate, copy) = animation_source::duplicate_track(
-            &self.document.model, request, self.document.animation_copies(), &guid)?;
-        let original = self.document.clone();
-        self.document.add_animation_copy(copy);
-        if let Err(error) = self.commit_model(candidate) {
-            self.document = original;
-            return Err(error);
+        if let Some(addition) = addition {
+            let original = self.document.clone();
+            self.document.add_animation_track(addition);
+            if let Err(error) = self.commit_model(candidate) {
+                self.document = original;
+                return Err(error);
+            }
+        } else {
+            self.commit_model(candidate)?;
         }
         let mut reply = self.snapshot();
         reply["trackGuid"] = json!(guid);
+        Ok(reply)
+    }
+
+    fn op_linked_animation_sample(&self, request: &Value) -> Result<Value, String> {
+        if !self.document.is_animation() {
+            return Err("linked track sampling requires an active CAN3 document".into());
+        }
+        animation_source::strict_keys(request, "live2d.animation.sample", &["op", "sceneGuid", "frame"])?;
+        native_playback::sample_linked(&self.document.model, required_string(request, "sceneGuid")?,
+            request["frame"].as_f64().ok_or("frame must be a number")?)
+    }
+
+    fn op_animation_create(&mut self, request: &Value) -> Result<Value, String> {
+        if request["expectedRevision"].as_u64() != Some(self.revision) {
+            return Err("CAN3 project creation revision conflict".into());
+        }
+        if self.is_modified() {
+            return Err("save current changes before creating an animation project".into());
+        }
+        let guid = animation_source::new_guid()?;
+        let document = Document::parse(&animation_source::project(request, &guid)?)?;
+        self.replace_document(document, self.revision.saturating_add(1), None, None);
+        let mut reply = self.snapshot();
+        reply["sceneGuid"] = json!(guid);
         Ok(reply)
     }
 
@@ -2044,6 +2183,8 @@ impl Session {
         let (op, path_key) = match kind {
             animation_source::ResourceKind::Model => ("live2d.animation.resource.add", "modelPath"),
             animation_source::ResourceKind::Image => ("live2d.animation.image_resource.add", "imagePath"),
+            animation_source::ResourceKind::Guide => ("live2d.animation.guide_resource.add", "imagePath"),
+            animation_source::ResourceKind::Sound => ("live2d.animation.sound_resource.add", "audioPath"),
         };
         animation_source::strict_keys(request, op, &["op", path_key, "expectedRevision"])?;
         let revision = request["expectedRevision"]
@@ -2056,13 +2197,27 @@ impl Session {
         if path.is_empty() {
             return Err(format!("{path_key} must be a nonempty string"));
         }
-        if kind == animation_source::ResourceKind::Model {
-            self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
-        }
-        let absolute = if kind == animation_source::ResourceKind::Image {
-            validated_linked_image(path)?
-        } else {
-            std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+        use animation_source::ResourceKind;
+        let absolute = match kind {
+            ResourceKind::Image | ResourceKind::Guide => validated_linked_image(path)?,
+            ResourceKind::Sound => PathBuf::from(export::wav_file(path)?),
+            ResourceKind::Model => {
+                if path.to_ascii_lowercase().ends_with(".model3.json") {
+                    if self.document.model["soul2dAnimationVersion"] != 1 {
+                        return Err("linking a runtime package requires a Soul2D animation project".into());
+                    }
+                    let absolute = std::fs::canonicalize(path).map_err(|_| "modelPath cannot be resolved")?;
+                    let path = absolute.to_str().ok_or("modelPath is not valid UTF-8")?;
+                    if !path.to_ascii_lowercase().ends_with(".model3.json") {
+                        return Err("the resolved manifest must end in .model3.json".into());
+                    }
+                    moc3::attach(path, &moc3::RuntimeGuids::default())?;
+                    absolute
+                } else {
+                    self.op_authoring(&json!({"op": "live2d.authoring.read", "path": path}))?;
+                    std::fs::canonicalize(path).map_err(|_| format!("{path_key} cannot be resolved"))?
+                }
+            }
         };
         let absolute = absolute.to_str().ok_or_else(|| format!("{path_key} is not valid UTF-8"))?;
         let guid = animation_source::new_guid()?;
@@ -2116,10 +2271,12 @@ impl Session {
                 "path": path,
             }))?,
         };
-        let model = self.op_authoring(&json!({
-            "op": "live2d.authoring.read",
-            "path": model_path,
-        }))?;
+        if model_path.to_ascii_lowercase().ends_with(".model3.json") {
+            let guids = moc3::RuntimeGuids::from_animation(&animation, resource_guid)?;
+            let (scene, _, _) = moc3::attach(model_path, &guids)?;
+            return animation_source::bindings(&animation, scene.source(), resource_guid);
+        }
+        let model = self.op_authoring(&json!({"op": "live2d.authoring.read", "path": model_path}))?;
         animation_source::bindings(&animation, &model, resource_guid)
     }
 
@@ -2215,7 +2372,7 @@ impl Session {
         Ok(self.snapshot())
     }
 
-    fn op_authoring_edit(&mut self, request: &Value, edit: fn(&Value, &Value) -> Result<Value, String>)
+    fn op_authoring_edit(&mut self, request: &Value, edit: impl FnOnce(&Value, &Value) -> Result<Value, String>)
     -> Result<Value, String> {
         if !self.document.is_native() {
             return Err("form editing requires an active Live2D document".into());
@@ -2458,33 +2615,67 @@ impl Session {
         Ok(document)
     }
 
-    /// `live2d.convert.inx`: the active CMO3 as an INX model (issue #146, the approved lossy mode). The answer is
-    /// the loss report of `native_convert`; with `path`, the INX is also written there.
+    /// Bake an editable copy of the active model or of the model explicitly bound to the current animation.
     fn op_convert_inx(&mut self, request: &Value) -> Result<Value, String> {
-        if !self.document.is_native() {
-            return Err("live2d.convert.inx needs an active CMO3 document".into());
+        if let Some(revision) = request.get("expectedRevision") {
+            if revision.as_u64() != Some(self.revision) {
+                return Err("INX conversion revision conflict".into());
+            }
         }
-        let mut converted = native_convert::to_inx(self.active_native_scene()?)?;
-        let mut report = converted.report.clone();
-        if request.get("animation").is_some() {
-            let can3 = required_string(request, "animation")?;
-            let animation = animation_source::read(&caff::CaffDocument::parse(&read_regular_file(can3, "animation")?)?)?;
-            let resource = match request.get("resourceGuid") {
-                None | Some(Value::Null) => None,
-                Some(guid) => Some(guid.as_str().ok_or("resourceGuid must be a string")?),
+        let resource = match request.get("resourceGuid") {
+            None | Some(Value::Null) => None,
+            Some(guid) => Some(guid.as_str().ok_or("resourceGuid must be a string")?),
+        };
+        let converted = if self.document.is_animation() {
+            if request.get("animation").is_some() {
+                return Err("the active CAN3 already supplies the animation".into());
+            }
+            let model = self.native_playback.model.as_ref().ok_or("attach a model to the active CAN3 before conversion")?;
+            if resource.is_some_and(|guid| guid != model.resource_guid) {
+                return Err("resourceGuid does not match the attached model".into());
+            }
+            if request.get("expectedAttachmentId").is_some_and(|id| id.as_u64() != Some(self.native_attachment_id)) {
+                return Err("the attached model changed before INX conversion".into());
+            }
+            let runtime = model.runtime_references.is_some();
+            let sampling = native_convert::AxisSampling::parse(request, runtime)?;
+            let mut converted = native_convert::to_inx(&model.scene, sampling)?;
+            if let Some(omitted) = &model.runtime_references {
+                converted.report["notConverted"]["runtimeReferences"] = json!(omitted);
+                converted.report["warnings"].as_array_mut().ok_or("missing conversion warnings")?
+                    .extend(model.warnings.iter().cloned().map(Value::String));
+            }
+            converted.report["attachmentId"] = json!(self.native_attachment_id);
+            converted.with_animation(&self.document.model, Some(&model.resource_guid), &model.scene, runtime)?
+        } else if self.document.is_native() {
+            if request.get("expectedAttachmentId").is_some() {
+                return Err("expectedAttachmentId requires an active CAN3 and an attached model".into());
+            }
+            let animation = if request.get("animation").is_some() {
+                let can3 = required_string(request, "animation")?;
+                Some(animation_source::read(&caff::CaffDocument::parse(&read_regular_file(can3, "animation")?)?)?)
+            } else {
+                if resource.is_some() {
+                    return Err("resourceGuid requires a CAN3 animation".into());
+                }
+                None
             };
-            let source = self.native_model_source().ok_or("native model source is missing")?;
-            let mut model = std::mem::take(&mut converted.model);
-            // `to_inx` above filled the scene cache, which lets the scene and the model source be shared borrows.
-            let scene = self.native_scene.as_ref().ok_or("native scene cache is missing")?;
-            let animations = native_convert::add_can3_animations(&mut model, &animation, source, resource, scene, &converted)?;
-            converted.model = model;
-            report["animations"] = animations;
-        }
+            let sampling = native_convert::AxisSampling::parse(request, false)?;
+            let scene = self.active_native_scene()?;
+            let converted = native_convert::to_inx(scene, sampling)?;
+            match animation {
+                Some(animation) => converted.with_animation(&animation, resource, scene, false)?,
+                None => converted,
+            }
+        } else {
+            return Err("live2d.convert.inx needs an active CMO3 or CAN3 document".into());
+        };
+        validate_model(&converted.model)?;
+        let mut report = converted.report;
+        report["revision"] = json!(self.revision);
         if request.get("path").is_some() {
             let path = required_string(request, "path")?;
             let target = normalized_export_target(path, Path::new(path), self.file_path.as_deref(), "live2d.convert.inx")?;
-            validate_model(&converted.model)?;
             let bytes = model_import::inx_bytes(&converted.model, &converted.textures)?;
             write_atomic(&target, &bytes, false)?;
             report["path"] = json!(path);
@@ -2763,6 +2954,10 @@ impl Session {
     }
 
     fn op_animation_edit(&mut self, request: &Value, op: &str) -> Result<Value, String> {
+        if (op.starts_with("animation.audio.") || op.starts_with("animation.image."))
+            && request.get("expectedRevision").is_some_and(|v| v.as_u64() != Some(self.revision)) {
+            return Err("media edit expectedRevision does not match the document".into());
+        }
         let candidate = animation::apply(&self.document.model, request, op)?;
         self.commit_model(candidate)?;
         Ok(self.snapshot())
@@ -2892,15 +3087,25 @@ impl Session {
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
         let values = animation::sample(&self.document.model, name, frame, &self.runtime_values, true)?;
-        Ok(json!({"values": values_json(&values)}))
+        let mut result = json!({"values": values_json(&values)});
+        let audio = sample_audio_levels(&self.document.model["animations"][name], frame)?;
+        if !audio.is_empty() {
+            result["audio"] = Value::Array(audio);
+        }
+        let images = image_motion::samples(&self.document.model["animations"][name], frame)?;
+        if !images.is_empty() {
+            result["images"] = Value::Array(images);
+        }
+        Ok(result)
     }
 
     fn op_animation_seek(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_preview(request)?;
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
         self.animation_preview = Some(self.animation_frame(name, frame)?);
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.preview_response(compact))
     }
 
     fn animation_frame(&self, name: &str, frame: f64) -> Result<AnimationPreview, String> {
@@ -2928,6 +3133,7 @@ impl Session {
     }
 
     fn op_animation_advance(&mut self, request: &Value) -> Result<Value, String> {
+        let compact = compact_preview(request)?;
         let dt = finite_number(request.get("dt").ok_or("dt not provided")?, "dt")?;
         if dt < 0.0 || !(dt as f32).is_finite() {
             return Err("animation dt must be finite, nonnegative, and fit in f32".into());
@@ -2943,13 +3149,13 @@ impl Session {
             let time = if looping && duration > 0.0 { (time + seconds) % duration } else { (time + seconds).min(duration) };
             self.animation_preview = Some(self.playlist_frame(&name, time)?);
             self.physics_output = None;
-            return Ok(self.snapshot());
+            return Ok(self.preview_response(compact));
         }
         if let PreviewTimeline::RandomPose(pose) = &preview.timeline {
             // A random pose does not loop: `loop` is accepted for the INX animation it shares this operation with.
             self.animation_preview = Some(self.random_pose_frame(pose.advanced(seconds)?)?);
             self.physics_output = None;
-            return Ok(self.snapshot());
+            return Ok(self.preview_response(compact));
         }
         let PreviewTimeline::Animation { name, time: old_time, .. } = &preview.timeline else {
             return Err("the current preview is not an INX animation".into());
@@ -2957,16 +3163,14 @@ impl Session {
         let animation = &self.document.model["animations"][name];
         let length = animation["length"].as_f64().ok_or("animation length is missing")? as f32;
         let timestep = animation["timestep"].as_f64().ok_or("animation timestep is missing")? as f32;
-        let marker = |key: &str, fallback: f32| animation.get(key).and_then(Value::as_f64)
-            .map(|value| value as f32).filter(|value| *value > 0.0 && *value + 1.0 < length)
-            .unwrap_or(fallback);
+        let (lead_in, lead_out) = animation::loop_markers(animation, length);
         let mut time = old_time + dt;
         let mut frame = time / timestep;
         if !time.is_finite() || !frame.is_finite() {
             return Err("animation time is not finite".into());
         }
-        if looping && frame >= marker("leadOut", length) {
-            time = marker("leadIn", 0.0) * timestep;
+        if looping && frame >= lead_out {
+            time = lead_in * timestep;
             frame = time / timestep;
         }
         if !looping && frame.round() + 1.0 >= length {
@@ -2977,7 +3181,7 @@ impl Session {
         if let PreviewTimeline::Animation { time: next_time, .. } = &mut next.timeline { *next_time = time; }
         self.animation_preview = Some(next);
         self.physics_output = None;
-        Ok(self.snapshot())
+        Ok(self.preview_response(compact))
     }
 
     fn op_playlist_seek(&mut self, request: &Value) -> Result<Value, String> {
@@ -3722,17 +3926,22 @@ impl Session {
     /// `incImport!KRA`. Replaces the session exactly like `new` does (the editor refuses it while the
     /// current document has unsaved changes).
     fn op_import_model(&mut self, request: &Value, format: LayerFile) -> Result<Value, String> {
-        let bytes = read_bounded_file(required_string(request, "path")?, format.max_bytes(), format.label())?;
+        let path = required_string(request, "path")?;
+        let bytes = read_bounded_file(path, format.max_bytes(), format.label())?;
         let options = model_import::ImportOptions::from_request(request, 1)?;
         let limits = psd::Limits::default();
         let imported = match format {
             LayerFile::Psd => model_import::import_psd(&bytes, &options, &limits),
             LayerFile::Kra => model_import::import_kra(&bytes, &options, &limits),
         }?;
+        self.replace_import(imported, (format == LayerFile::Psd).then_some(path))
+    }
+
+    fn replace_import(&mut self, imported: model_import::ImportedModel, psd: Option<&str>) -> Result<Value, String> {
         let mut document = Document::parse(&model_import::inx_bytes(&imported.model, &imported.textures)?)?;
         prepare_model(&mut document.model)?;
-        if format == LayerFile::Psd {
-            link_psd(&mut document.model, required_string(request, "path")?);
+        if let Some(path) = psd {
+            link_psd(&mut document.model, path);
         }
         let nodes = count_nodes(&document.model["nodes"]).saturating_sub(1);
         let revision = self.revision.saturating_add(1);
@@ -5049,7 +5258,11 @@ impl Session {
             .and_then(Value::as_u64)
             .map(|value| value as usize);
         let candidate = nodes::move_nodes(&self.document.model, &ids, parent, index)?;
-        let moved = ids.clone();
+        let result = json!({ "moved": ids, "parent": parent, "index": index });
+        // Refreshing a bound grid also writes preview state, even for a no-op.
+        if candidate == self.document.model {
+            return Ok(result);
+        }
         // D NodeMoveAction reparents and rewrites translation. It does not
         // rewrite rig bindings or regenerate "deform" for a rig node. A
         // non-rig node in the same request still marks its deform targets.
@@ -5068,7 +5281,7 @@ impl Session {
         } else {
             self.commit_targets(candidate, &planar)?;
         }
-        Ok(json!({ "moved": moved, "parent": parent, "index": index }))
+        Ok(result)
     }
 
     fn op_node_delete(&mut self, request: &Value) -> Result<Value, String> {
@@ -6689,14 +6902,8 @@ impl Session {
             }
             let (evaluated, geometry, warnings) = self.native_render_scene(request)?;
             let ambient = self.scene_ambient.map(|c| c as f32);
-            let png = render::render_png_lit(
-                &evaluated,
-                &geometry,
-                self.active_native_scene()?.textures(),
-                width,
-                height,
-                bounds,
-                ambient,
+            let png = self.active_native_scene()?.preview_textures().render_png(
+                &evaluated, &geometry, [width, height], bounds, ambient,
             )?;
             let mut result = json!({
                 "width": width, "height": height,
@@ -6733,7 +6940,12 @@ impl Session {
             Some(only) => {
                 render::render_png_solo(&evaluated, &scene, textures, width, height, bounds, ambient, only, cover)?
             }
-            None => render::render_png_lit(&evaluated, &scene, textures, width, height, bounds, ambient)?,
+            None => match self.document.inx_sections() {
+                Some(sections) => self.inx_preview.render_png(
+                    &evaluated, &scene, &sections, [width, height], bounds, ambient,
+                )?,
+                None => render::render_png_lit(&evaluated, &scene, textures, width, height, bounds, ambient)?,
+            },
         };
         let mut result = json!({ "width": width, "height": height, "png": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png) });
         if let Some(target) = &target {
@@ -7537,6 +7749,11 @@ fn required_string<'a>(request: &'a Value, key: &str) -> Result<&'a str, String>
         .ok_or_else(|| format!("{key} must be a string"))
 }
 
+fn compact_preview(request: &Value) -> Result<bool, String> {
+    request.get("compact").map(|v| v.as_bool().ok_or_else(|| "compact must be a boolean".to_owned()))
+        .transpose().map(Option::unwrap_or_default)
+}
+
 fn optional_request_string<'a>(request: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     match request.get(key) {
         None => Ok(None),
@@ -7722,24 +7939,45 @@ fn atlas_inputs(
     Ok(inputs)
 }
 
+fn guarded_model_edit(op: &str) -> bool {
+    matches!(op,
+        "merge.images" | "node.create" | "node.insert" | "node.move" | "node.delete" | "node.convert"
+        | "node.rename" | "node.transform" | "node.property.set" | "node.mask.edit" | "node.visibility.set"
+        | "node.lock.set" | "node.enabled.set" | "node.enabled.toggle" | "part.set_weld" | "part.clear_weld"
+        | "deformer.create_rotation" | "deformer.define_grid" | "deformer.define_vertices" | "deformer.define_mesh"
+        | "deformer.set" | "deformer.generate_humanoid" | "deformer.generate_face_turn" | "deformer.generate_sway"
+        | "parameter.create" | "parameter.rename" | "parameter.delete" | "parameter.move" | "parameter.set_axes"
+        | "parameter.set_defaults" | "parameter.create_standard" | "parameter.group.create" | "parameter.group.delete"
+        | "binding.keypoint" | "binding.set_trs" | "binding.set_deform" | "binding.remove" | "binding.set_interpolation"
+        | "animation.create" | "animation.rename" | "animation.delete" | "animation.set"
+        | "animation.key.set" | "animation.key.delete" | "animation.key.delete_all" | "animation.key.add"
+        | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
+        | "animation.form.key" | "animation.form.delete" | "animation.form.time"
+    )
+}
+
 fn flip_flag(request: &Value) -> Result<bool, String> {
     request.get("flip").filter(|flip| !flip.is_null()).map_or(Ok(false), |flip| flip.as_bool().ok_or("flip must be a boolean".into()))
 }
 
 fn validated_linked_image(path: &str) -> Result<std::path::PathBuf, String> {
+    linked_image(path).map(|(absolute, _)| absolute)
+}
+
+pub fn linked_image(path: &str) -> Result<(PathBuf, image::RgbaImage), String> {
     if path.is_empty() { return Err("imagePath must be a nonempty string".into()); }
     let absolute = std::fs::canonicalize(path).map_err(|_| "imagePath cannot be resolved")?;
     let name = absolute.to_str().ok_or("imagePath is not valid UTF-8")?;
     let bytes = read_bounded_file(name, 256 * 1024 * 1024, "image")?;
-    match absolute.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => { model_import::decode_complete_png(name, &bytes)?; }
+    let image = match absolute.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => model_import::decode_complete_png(name, &bytes)?,
         Some("jpg" | "jpeg") => {
             jpeg::check_complete(&bytes)?;
-            model_import::decode_rgba(name, None, &bytes)?;
+            model_import::decode_rgba(name, None, &bytes)?
         }
         _ => return Err("imagePath must name a static PNG or JPEG".into()),
-    }
-    Ok(absolute)
+    };
+    Ok((absolute, image))
 }
 
 fn read_bounded_file(path: &str, limit: u64, kind: &str) -> Result<Vec<u8>, String> {

@@ -185,6 +185,10 @@ in list order. ren_ja's 24 offscreen Parts, their masks, blends and opacities ma
 
 ## Attachment refusal checks
 
+Inspection, attachment and import require the integer 3 when a `.model3.json` declares
+`Version`. A missing field remains accepted for older unversioned packages. The manifest
+version is independent of the version in the referenced binary.
+
 The reader accepts header version bytes 1, 2, 3, 5 and 6. Any other value, including 4, produces an
 error identifying the supplied version and the supported versions. An unsuccessful attachment preserves
 the active model and timeline frame.
@@ -210,3 +214,128 @@ appearance or vendor rendering parity.
 `runtime_texture_rgba_budget_and_dimensions_preflight_each_slot` checks independent compressed and RGBA
 allowances with small valid PNGs. Header-only fixtures exercise dimension boundaries and the aggregate RGBA
 refusal before decoding, without allocating large images. They do not prove successful decoding at maximum size.
+
+## Paired source and desktop measurements
+
+The two checks below use the [CC0 Arch-chan package](https://github.com/LunaTheFoxgirl/archlive2d/tree/31664b6e5dbdb32fddb7c253b1b559259ed483d2/Live2D)
+and Soul2D alone. Keep the referenced files together. Use new output directories.
+The desktop check requires Linux, Xvfb, xauth and ImageMagick. It captures only its private X display.
+
+```sh
+./tools/build-rust-core.sh --locked --features gui
+model="Live2D/arch chan model0.model3.json"
+physics="Live2D/Arch Chan Model0.physics3.json"
+python3 -I tools/verify-model-pair.py "Live2D/cmo3/Arch Chan Model0.cmo3" "$model" \
+    --check-arch --pixels --atlas-control --physics "$physics" --output out/paired
+xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/verify-editor-model3.py \
+    "$model" --physics "$physics" --output out/runtime-desktop
+```
+
+The paired check opens the author's CMO3 and attaches the runtime model to a generated animation
+in a second process. It matches drawable IDs, triangle indices, vertex counts and drawing order.
+The 2026-12-12 run tested the default pose, both limits of each of 32 parameters and 12 seeded joint
+poses. Across 77 poses with 29 drawables and 3,246 vertices each, the largest position difference
+was 0.000460 model units and the largest opacity difference was below 0.000000071. Order and zSort
+matched throughout. The test limits for this pair are 0.02 model units, 0.00001 opacity and exact order.
+At 240 × 480, the default, first two limits and last joint pose differed at 783, 806, 754 and 745
+RGBA pixels respectively. The largest straight-channel difference was 36. One pixel reaching that
+maximum in all four pairs was (149, 239), with samples `[0, 0, 36, 1]` and `[0, 36, 36, 1]`. Opaque pairs differed
+by at most one level. The maximum alpha differences were 1, 1, 1 and 2. Compositing the straight
+8-bit samples over black gave maximum differences of 1, 2, 2 and 2. Over white the maximum was 2
+in every image. These are separate measurements in encoded RGB, rounded to the nearest byte.
+The command above requires four distinct renders per input, a maximum difference of one
+level on opaque pairs and at most two levels for alpha and for both background composites.
+The report records straight-channel differences separately, including faint edge pixels.
+
+The optional `--atlas-control` check isolates one input to the renderer. It verifies the hashes
+of this CC0 example, copies the runtime files into a temporary directory and uses the CMO3
+atlas there. It leaves both originals in place. All 29 Parts use slot 0. The two 2,048 × 2,048
+premultiplied textures used by the renderer differed at 8,261 texels, including 2,381 with
+different alpha. After the swap the runtime texture matched the source texture byte for byte.
+All four runtime geometry snapshots were identical before and after the swap.
+
+| Pose | Original source vs runtime | Runtime before vs after texture swap | Source vs runtime using the same atlas |
+| --- | ---: | ---: | ---: |
+| Default | 783 | 773 | 10 |
+| First parameter minimum | 806 | 795 | 11 |
+| First parameter maximum | 754 | 743 | 11 |
+| Last joint sample | 745 | 737 | 8 |
+
+Each count is the number of differing RGBA pixels out of 115,200. Changing the texture alone
+reproduced the 36-level peak. With the same atlas the maximum difference was one level in
+each image. The runtime-only workflow requires no source atlas or CMO3.
+
+The same check isolates the remaining differences using static INX copies. It holds the source
+atlas, topology, draw order and materials fixed. It substitutes the runtime vertex positions,
+texture coordinates (UVs) or both, then repeats each combination with the runtime opacities.
+After reopening each copy it checks the mesh, evaluated positions and opacity before drawing.
+The largest absolute difference in a normalized UV component was 0.000000029794.
+
+| Pose | Positions only | UVs only | Positions and UVs |
+| --- | ---: | ---: | ---: |
+| Default | 8 | 3 | 10 |
+| First parameter minimum | 14 | 6 | 11 |
+| First parameter maximum | 8 | 8 | 11 |
+| Last joint sample | 11 | 10 | 8 |
+
+These counts compare each variant with the source render. The two substitutions interact,
+so the columns do not add. In all four poses, using the source coordinates reproduced the
+original source PNG bytes. Replacing both sets of coordinates reproduced the runtime PNG
+bytes with the shared atlas. Switching opacities changed no pixels in the 16 paired comparisons.
+The first three poses had identical opacities. The fourth differed by up to 0.000000030.
+This isolates the visible effects on these four images. It does not establish how the
+coordinate differences arose in the original files or generalize to other models.
+
+The desktop check needs only the runtime package. It opens a generated CAN3, attaches the package
+and seeks to frames 0, 5, 10 and 0. In the recorded run all 34,102 sampled opaque interior pixels
+matched the scaled CPU renders within one level per channel. The first two transitions changed
+5,889 and 5,842 viewport pixels by more than eight levels. Returning to zero reproduced the first
+viewport. The check also exercises playback, looping, pause and failed reattachment by path and GUID.
+It does not compare translucent edges or measure playback frame rate.
+
+A second run used an isolated package with only six files. It contained the manifest, MOC3,
+one texture, the display information, one expression and the physics data. The folder had
+no CMO3. All four viewport hashes and four CPU render hashes matched the first run. After
+pausing and checking the document history, all six inputs still matched their original bytes.
+
+The CPU preview keeps up to 64 MiB of decoded textures and mip levels per immutable scene. Replacing
+the scene drops them. Unused levels yield space to current draws within the renderer's 640 MiB
+accounting limit. On Linux, the debug core rendered frames 0, 5, 10, 1, 6, 8 and 0 at 240 × 480
+with identical PNGs before and after caching. The first render took 3.30 and 3.27 CPU seconds
+respectively. Median CPU time for the six following renders fell from 3.235 to 0.32 seconds
+(user plus system time from the core process in `/proc`, excluding seek). The four desktop
+viewport hashes also matched across builds. See [import measurements](format-conversion-map.md#measure-an-imported-model)
+for comparisons against editable INX.
+
+### Physics with and without the source project
+
+The optional `--physics` checks above use Arch-chan's original physics3 file. The paired
+check also exports the settings from the CMO3. All parsed JSON fields matched, including
+three groups, five inputs, four outputs and seven vertices. The test starts a fresh process
+for each combination of reader and settings. It holds `ParamAngleZ`, `ParamAngleY`,
+`ParamAngleX`, `ParamEyeBallX` and `ParamEyeBallY` at 20, −20, 30, 1 and −1, respectively.
+It then takes 30 steps of 1/60 second.
+
+All four runs had identical `Hair1`, `Hair2`, `MouseX` and `MouseY` values at the initial
+pose and every step. In each reader, switching settings files preserved all four sampled
+PNG hashes. Reset restored the initial values and image with the five inputs still set.
+At 240 × 480 the two readers produced different images, consistent with the separate
+texture and coordinate checks above.
+
+| Step | Changed from initial CMO3 | Changed from initial runtime | CMO3 vs runtime |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 0 | 789 |
+| 5 | 1,195 | 1,195 | 769 |
+| 12 | 1,125 | 1,121 | 778 |
+| 30 | 1,195 | 1,190 | 778 |
+
+Each count covers all 115,200 RGBA pixels. Between readers the largest straight difference
+was 36 channel levels, one on opaque pairs and two when composited over black or white.
+
+The desktop check starts a second editor with only the runtime package and generated
+animation. It attaches the physics file explicitly and checks steps 0, 5 and 12, then
+resets the simulation. Both debug and release editors matched all 35,524 opaque samples
+in four views within one RGB level. The first two transitions changed 264 and 312 screen
+pixels by more than eight levels. Reset reproduced the initial viewport. The four output
+values at each stop matched the core runs. Revision, history and saved data were unchanged.
+These checks cover Soul2D's native preview. Exporting the animated INX still omits this rig.

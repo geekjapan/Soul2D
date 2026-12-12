@@ -31,6 +31,46 @@ fn temp_dir() -> PathBuf {
 }
 
 #[test]
+fn inx_media_preview_and_rendered_frames_share_transforms_but_omit_guides_on_export() {
+    let dir = temp_dir();
+    let layer = dir.join("colors.png");
+    let guide = dir.join("reference.png");
+    let red = [255,0,0,255];
+    let yellow = [255,255,0,255];
+    let green = [0,255,0,255];
+    image::RgbaImage::from_fn(2,2,|_,y| image::Rgba(if y==0 {red} else {yellow})).save(&layer).unwrap();
+    image::RgbaImage::from_pixel(2,2,image::Rgba(green)).save(&guide).unwrap();
+    let mut session = open_fixture(true);
+    let mut edit = |request:Value| {
+        let reply = session.handle_request(&request);
+        assert_eq!(reply["succeeded"],true,"{reply}");
+    };
+    edit(json!({"op":"animation.image.add","name":"Idle","path":layer,"front":true,"y":1}));
+    edit(json!({"op":"animation.image.add","name":"Idle","path":guide,"front":true,"x":1,"y":7,"guide":true}));
+    for (frame,x,angle) in [(0,1,0),(3,7,90)] {
+        edit(json!({"op":"animation.image.set","name":"Idle","index":0,"motionKey":{"id":"x","frame":frame,"value":x}}));
+        edit(json!({"op":"animation.image.set","name":"Idle","index":0,
+            "motionKey":{"id":"rotate","frame":frame,"value":angle,"interpolation":"Stepped"}}));
+    }
+    let before = session.snapshot();
+    let camera = camera_frame(&mut session,None).unwrap();
+    let (preview, warnings) = soul2d_core::export::render_clip_frame(&mut session,&camera,"Idle",3.0,true).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(preview.get_pixel(0,6).0,green);
+    assert_eq!(preview.get_pixel(6,0).0,yellow);
+    let mut seen = Vec::new();
+    render_video_frames(&mut session,&VideoExportOptions::default(),&mut |_, image| {
+        assert!(!image.pixels().any(|pixel| pixel.0==green));
+        let left = (0..8).find(|x| [red,yellow].contains(&image.get_pixel(*x,0).0)).unwrap();
+        seen.push((left,image.get_pixel(left,0).0));
+        Ok(())
+    }).unwrap();
+    assert_eq!(seen,[(0,red),(2,red),(4,red),(6,yellow)]);
+    assert_session_untouched(&before, &session.snapshot());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn shared_video_command_preview_is_nonexecuting_and_cleared_by_new() {
     let dir = temp_dir();
     let mut session = open_fixture(true);
@@ -731,7 +771,7 @@ fn ffmpeg_command_numbers_image_sequences_and_rejects_unsafe_input() {
     assert!(ffmpeg_command(&settings("libvpx-vp9", "a.webm")).is_ok());
 
     // An audio file is a second input, made as long as the video.
-    let tone = |path: &str, delay_ms: u64| AudioInput { path: path.into(), delay_ms };
+    let tone = |path: &str, delay_ms: u64| AudioInput { path: path.into(), delay_ms, volume: None };
     let with_audio = EncoderSettings { audio: vec![tone("/s/tone.wav", 0)], ..settings("auto", "a.mp4") };
     let args = ffmpeg_command(&with_audio).unwrap().args;
     let at = args.iter().position(|arg| arg == "/s/tone.wav").unwrap();
@@ -2371,7 +2411,7 @@ mod encoder_process {
                 codec: codec.into(),
                 file: file.clone(),
                 ffmpeg_options: format!("{options}{host}"),
-                audio: vec![AudioInput { path: tone.to_string_lossy().into_owned(), delay_ms: 0 }],
+                audio: vec![AudioInput { path: tone.to_string_lossy().into_owned(), delay_ms: 0, volume: None }],
             };
             let options = VideoExportOptions { overwrite: true, ..Default::default() };
             export_video(&mut session, &options, &output, no_cancel(), &mut |_, _| {}).unwrap();

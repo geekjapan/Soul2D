@@ -22,6 +22,9 @@ use crate::editor_input_epoch::{InputEpoch, InputEpochs, InputRefusal};
 use crate::editor_number_input::{new_input_view, try_new_input_view};
 use crate::editor_agent::ObjectDiscardDocument;
 
+mod browser;
+pub(crate) use browser::BrowserTarget;
+
 // ------------------------------------------------------------------------------------------ constants
 
 // source/soul2d/config.d
@@ -162,7 +165,7 @@ pub(crate) enum CapturedBrowserOperation {
     Close,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CapturedBrowserAction {
     New, OpenPrompt, Save(String), SaveAsPrompt, Undo(Value), Redo(Value), Settings, OpenBrowser,
     Node(PreparedNodeClipboard),
@@ -174,29 +177,36 @@ impl CapturedBrowserAction {
     pub(crate) fn keeps_open(&self) -> bool { matches!(self,Self::OpenBrowser) }
 
     fn capture(action: BrowserAction, env: &Env) -> Result<Self, String> {
+        Self::capture_from(action, env.snapshot, env.project, env.browser_node_capture, env.browser_keys,
+            env.browser_key_values)
+    }
+
+    fn capture_from(action: BrowserAction, snapshot: &Value, project: Option<&Path>,
+        node: &dyn Fn(NodeClipboardAction) -> Result<PreparedNodeClipboard,String>,
+        keys: &[Option<BrowserTimeline>; 2], values: &dyn Fn() -> Result<PreparedKeyValues,String>) -> Result<Self, String> {
         Ok(match action {
             BrowserAction::New => Self::New,
             BrowserAction::Open => Self::OpenPrompt,
-            BrowserAction::Save => match env.project {
+            BrowserAction::Save => match project {
                 Some(path) => Self::Save(path.to_str().ok_or("The saved path is not UTF-8")?.to_owned()),
                 None => Self::SaveAsPrompt,
             },
             BrowserAction::SaveAs => Self::SaveAsPrompt,
             BrowserAction::Undo | BrowserAction::Redo => {
-                let history = env.snapshot["history"].as_object().ok_or("The history position is unavailable")?;
+                let history = snapshot["history"].as_object().ok_or("The history position is unavailable")?;
                 if action == BrowserAction::Undo {Self::Undo(Value::Object(history.clone()))}
                 else {Self::Redo(Value::Object(history.clone()))}
             }
             BrowserAction::Settings => Self::Settings,
             BrowserAction::Browser | BrowserAction::Palette => Self::OpenBrowser,
-            BrowserAction::Cut => Self::Node((env.browser_node_capture)(NodeClipboardAction::Cut)?),
-            BrowserAction::Copy => Self::Node((env.browser_node_capture)(NodeClipboardAction::Copy)?),
-            BrowserAction::Paste => Self::Node((env.browser_node_capture)(NodeClipboardAction::Paste)?),
+            BrowserAction::Cut => Self::Node(node(NodeClipboardAction::Cut)?),
+            BrowserAction::Copy => Self::Node(node(NodeClipboardAction::Copy)?),
+            BrowserAction::Paste => Self::Node(node(NodeClipboardAction::Paste)?),
             BrowserAction::KeyAll => Self::KeyAll {
-                timeline:env.browser_keys[0].clone().ok_or("The timeline target is unavailable")?,
-                values:(env.browser_key_values)()?,
+                timeline:keys[0].clone().ok_or("The timeline target is unavailable")?,
+                values:values()?,
             },
-            BrowserAction::UnkeyAll => Self::UnkeyAll(env.browser_keys[1].clone().ok_or("The timeline target is unavailable")?),
+            BrowserAction::UnkeyAll => Self::UnkeyAll(keys[1].clone().ok_or("The timeline target is unavailable")?),
         })
     }
 }
@@ -2104,6 +2114,7 @@ pub(crate) enum PromptKind {
     SaveAs,
     ImportPsd,
     ImportKra,
+    ImportModel3,
     ImportInp,
     ImportFolder,
     Export(ExportKind),
@@ -2123,6 +2134,7 @@ struct PathPrompt {
     kind: PromptKind,
     text: String,
     focused: bool,
+    model_subdivisions: u8,
 }
 
 fn import_request(store: &Settings, op: &str, path: &str) -> Value {
@@ -2134,7 +2146,7 @@ fn import_request(store: &Settings, op: &str, path: &str) -> Value {
 
 impl PathPrompt {
     fn new(kind: PromptKind, text: String) -> Self {
-        Self { kind, text, focused: false }
+        Self { kind, text, focused: false, model_subdivisions: 2 }
     }
 
     /// Returns (still open, the request to send).
@@ -2147,6 +2159,7 @@ impl PathPrompt {
             PromptKind::SaveAs => (env.t("Save As..."), env.t("Save")),
             PromptKind::ImportPsd => ("Import PSD".to_owned(), env.t("Import")),
             PromptKind::ImportKra => (env.t("Import KRA...").trim_end_matches('.').to_owned(), env.t("Import")),
+            PromptKind::ImportModel3 => (env.t("Import Live2D model"), env.t("Import")),
             PromptKind::Export(ExportKind::Image) => (env.t("Export Image...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::Export(ExportKind::Frames) => (env.t("Export Frames"), env.t("Export")),
             PromptKind::Export(ExportKind::Inp) => (env.t("Export soul2d_live puppet"), env.t("Export")),
@@ -2167,6 +2180,18 @@ impl PathPrompt {
             .open(&mut open)
             .collapsible(false)
             .show(ctx, |ui| {
+                if self.kind == PromptKind::ImportModel3 {
+                    ui.label(env.t("Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."));
+                    ui.label(env.t("Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."));
+                    ui.label(env.t("Two-axis poses"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut self.model_subdivisions, 0, env.t("Independent axes"));
+                        ui.radio_value(&mut self.model_subdivisions, 1, env.t("Original keys"));
+                        ui.radio_value(&mut self.model_subdivisions, 2, env.t("Add midpoints"));
+                        ui.radio_value(&mut self.model_subdivisions, 4, env.t("Add quarter steps"));
+                    });
+                    ui.label(env.t("More samples can improve intermediate poses and increase the INX file size."));
+                }
                 let caption = ui.label(match self.kind {
                     PromptKind::Workspace => "Name",
                     PromptKind::TextureExport | PromptKind::TextureReplace => "Directory",
@@ -2192,6 +2217,15 @@ impl PathPrompt {
                             PromptKind::SaveAs => Request::SaveAs(path.clone()),
                             PromptKind::ImportPsd => Request::Core(import_request(env.store, "import.psd", &path)),
                             PromptKind::ImportKra => Request::Core(import_request(env.store, "import.kra", &path)),
+                            PromptKind::ImportModel3 => {
+                                let mut request = json!({"op":"import.model3", "path":path});
+                                match self.model_subdivisions {
+                                    0 => request["combineAxes"] = json!(false),
+                                    2 => {}
+                                    count => request["gridSubdivisions"] = json!(count),
+                                }
+                                Request::Core(request)
+                            }
                             PromptKind::Export(kind) => Request::Export(kind, path.clone()),
                             PromptKind::ImportInp => Request::Core(json!({"op": "import.inp", "path": path})),
                             PromptKind::ImportFolder => Request::Core(json!({"op": "import.folder", "path": path})),
@@ -2245,6 +2279,7 @@ pub(crate) fn browse(kind: PromptKind, typed: &str) -> Option<String> {
             .add_filter("Live2D animation", &["can3"]).save_file(),
         PromptKind::ImportPsd => dialog.add_filter("Photoshop document", &["psd"]).pick_file(),
         PromptKind::ImportKra => dialog.add_filter("Krita document", &["kra"]).pick_file(),
+        PromptKind::ImportModel3 => dialog.add_filter("Live2D model (.model3.json)", &["json"]).pick_file(),
         PromptKind::ImportInp => dialog.add_filter("soul2d_live puppet", &["inp"]).pick_file(),
         PromptKind::MergeInp => dialog.add_filter("Soul2D project", &["inx", "inp"]).pick_file(),
         PromptKind::Export(ExportKind::Inp) => dialog.add_filter("soul2d_live puppet", &["inp"]).save_file(),
@@ -2311,6 +2346,10 @@ enum PaletteExecution {
 
 struct Palette {
     owner: Option<egui::Id>,
+    search_view: egui::Id,
+    args_view: egui::Id,
+    result_view: egui::Id,
+    changed: bool,
     tools: Vec<Entry>,
     query: String,
     chosen: Option<String>,
@@ -2325,6 +2364,10 @@ impl Palette {
     fn new() -> Self {
         Self {
             owner: try_new_input_view(),
+            search_view: new_input_view(),
+            args_view: new_input_view(),
+            result_view: new_input_view(),
+            changed: false,
             tools: Vec::new(),
             query: String::new(),
             chosen: None,
@@ -2338,6 +2381,9 @@ impl Palette {
 
     fn choose(&mut self, entry: &Entry) {
         if self.chosen.as_deref() != Some(&entry.id) {
+            self.changed = true;
+            self.args_view = new_input_view();
+            self.result_view = new_input_view();
             self.chosen = Some(entry.id.clone());
             self.args = match &entry.kind {
                 EntryKind::Tool(schema) => args_template(schema),
@@ -2384,7 +2430,8 @@ impl Palette {
             .show(ctx, |ui| {
                 let search_focused = ui.horizontal(|ui| {
                     let caption = ui.label(env.t("Search"));
-                    let field = ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(320.0));
+                    let field = ui.add(egui::TextEdit::singleline(&mut self.query).id(self.search_view).desired_width(320.0));
+                    self.changed |= field.changed();
                     field.clone().labelled_by(caption.id);
                     if self.focus {
                         field.request_focus();
@@ -2490,6 +2537,7 @@ impl Palette {
     fn activate(&mut self, entries: &[Entry], env: &Env, gesture: PaletteActivation) -> Option<PaletteAction> {
         let entry = entries.iter().find(|entry| Some(&entry.id) == self.chosen.as_ref())?;
         if !self.activation_allowed(entry, env, gesture) { return None; }
+        self.changed = true;
         match &entry.kind {
             EntryKind::Action => Some(PaletteAction::Run(entry.id.clone())),
             EntryKind::Tool(schema) => match validate_arguments(&self.args, schema) {
@@ -2527,8 +2575,8 @@ impl Palette {
             EntryKind::Tool(schema) => {
                 let required = required_fields(schema);
                 let caption = ui.label(format!("Arguments (JSON object); required: {}", required.join(", ")));
-                ui.add(egui::TextEdit::multiline(&mut self.args).code_editor().desired_rows(6).desired_width(f32::INFINITY))
-                    .labelled_by(caption.id);
+                self.changed |= ui.add(egui::TextEdit::multiline(&mut self.args).id(self.args_view)
+                    .code_editor().desired_rows(6).desired_width(f32::INFINITY)).labelled_by(caption.id).changed();
                 let enabled = self.activation_allowed(entry, env, PaletteActivation::Run);
                 if ui.add_enabled(enabled, egui::Button::new(env.t("Run Command"))).clicked() {
                     action = self.activate(std::slice::from_ref(entry), env, PaletteActivation::Run);
@@ -2544,7 +2592,7 @@ impl Palette {
             ui.colored_label(color, if outcome.ok { "Succeeded" } else { "Failed" });
             let mut shown = outcome.text.clone();
             let caption = ui.label("Result");
-            ui.add(egui::TextEdit::multiline(&mut shown).code_editor().desired_rows(6).desired_width(f32::INFINITY))
+            ui.add(egui::TextEdit::multiline(&mut shown).id(self.result_view).code_editor().desired_rows(6).desired_width(f32::INFINITY))
                 .labelled_by(caption.id);
         }
         action
@@ -3105,8 +3153,15 @@ mod flip_content {
             right_pattern:&fields.right, message:&fields.message,
             nodes:Nodes {window, filter:FlipNodeFilter::new(fields)}, rows:Rows {window},
             controls:Controls {add:fields.add_enabled(), pair:true, save:true, cancel:true}};
+        slice(&projection, offset, max_bytes)
+    }
+
+    pub(super) fn slice(projection: &impl Serialize, offset: usize, max_bytes: usize) -> Result<FlipContentPage, FlipRefusal> {
+        if !(1..=soul2d_core::editor_controller::browser::PAGE_LIMIT).contains(&max_bytes) {
+            return Err(FlipRefusal::InvalidTarget);
+        }
         let mut writer = SliceWriter {offset, limit:max_bytes, position:0, bytes:Vec::with_capacity(max_bytes)};
-        serde_json::to_writer(&mut writer, &projection).map_err(|_|FlipRefusal::InvalidTarget)?;
+        serde_json::to_writer(&mut writer, projection).map_err(|_|FlipRefusal::InvalidTarget)?;
         if offset > writer.position {return Err(FlipRefusal::InvalidTarget);}
         let next_offset = offset.checked_add(writer.bytes.len()).ok_or(FlipRefusal::InvalidTarget)?;
         Ok(FlipContentPage {bytes:writer.bytes, next_offset, done:next_offset == writer.position})
@@ -3127,6 +3182,7 @@ pub struct Windows {
     palette: Option<Palette>,
     browser_requests: InputEpochs,
     browser_view: BrowserLocalView,
+    browser_content: Option<InputEpoch>,
     texture: Option<TextureViewer>,
     /// The texture answers a load of the viewer still waits for.
     texture_request: Option<TextureLoad>,
@@ -3139,6 +3195,31 @@ pub struct Windows {
     notices: Vec<String>,
     prompt: Option<PathPrompt>,
     link: Option<AddressDialog>,
+}
+
+/// Transfer keyboard history while giving a replaced field a fresh IME and focus owner.
+fn replace_text_view(ctx: &egui::Context, view: &mut egui::Id, before: String, after: &str) {
+    use egui::text::{CCursor, CCursorRange};
+    use egui::text_edit::TextEditState;
+    let old = TextEditState::load(ctx, *view).unwrap_or_default();
+    let count = before.chars().count();
+    let mut cursor = old.cursor.char_range().unwrap_or(CCursorRange::one(CCursor::new(count)));
+    cursor.primary.index = cursor.primary.index.min(count);
+    cursor.secondary.index = cursor.secondary.index.min(count);
+    let mut undoer = old.undoer();
+    undoer.add_undo(&(cursor, before));
+    let cursor = CCursorRange::one(CCursor::new(after.chars().count()));
+    let next = (cursor, after.to_owned());
+    undoer.feed_state(ctx.input(|input|input.time), &next);
+    undoer.add_undo(&next);
+    let next_id = new_input_view();
+    let mut state = TextEditState::default();
+    state.cursor.set_char_range(Some(cursor));
+    state.set_undoer(undoer);
+    state.store(ctx, next_id);
+    ctx.data_mut(|data|data.remove::<TextEditState>(*view));
+    ctx.memory_mut(|memory|memory.surrender_focus(*view));
+    *view = next_id;
 }
 
 impl Windows {
@@ -3169,32 +3250,10 @@ impl Windows {
         self.check_flip_view(target).map_err(FlipRefusal::Input)?;
         let window = self.flip.as_mut().ok_or(FlipRefusal::Input(InputRefusal::Unavailable))?;
         if let FlipEdit::ReplaceText {field, ..} = &edit {
-            use egui::text::{CCursor, CCursorRange};
-            use egui::text_edit::TextEditState;
             let field = *field;
-            let old_id = window.text_views[field.index()];
-            let old = TextEditState::load(ctx, old_id).unwrap_or_default();
             let before_text = window.fields.text(field).to_owned();
-            let count = before_text.chars().count();
-            let mut before_cursor = old.cursor.char_range().unwrap_or(CCursorRange::one(CCursor::new(count)));
-            before_cursor.primary.index = before_cursor.primary.index.min(count);
-            before_cursor.secondary.index = before_cursor.secondary.index.min(count);
-            let mut undoer = old.undoer();
-            undoer.add_undo(&(before_cursor, before_text));
             window.edit(edit, &mut self.flip_epochs)?;
-            let after_text = window.fields.text(field).to_owned();
-            let after_cursor = CCursorRange::one(CCursor::new(after_text.chars().count()));
-            let after = (after_cursor, after_text);
-            undoer.feed_state(ctx.input(|input|input.time), &after);
-            undoer.add_undo(&after);
-            let new_id = new_input_view();
-            let mut state = TextEditState::default();
-            state.cursor.set_char_range(Some(after_cursor));
-            state.set_undoer(undoer);
-            state.store(ctx, new_id);
-            ctx.data_mut(|data|data.remove::<TextEditState>(old_id));
-            ctx.memory_mut(|memory|memory.surrender_focus(old_id));
-            window.text_views[field.index()] = new_id;
+            replace_text_view(ctx, &mut window.text_views[field.index()], before_text, window.fields.text(field));
             Ok(())
         } else { window.edit(edit, &mut self.flip_epochs) }
     }
@@ -3387,6 +3446,7 @@ impl Windows {
     }
 
     pub fn set_command_browser_open(&mut self, open: bool) {
+        if self.palette.is_some() != open { self.advance_browser_content(); }
         if open {
             if matches!(self.browser_view, BrowserLocalView::Initial) { self.next_browser_view(); }
             self.palette.get_or_insert_with(Palette::new);
@@ -3501,6 +3561,7 @@ impl Windows {
 
     fn store_browser_reply(&mut self, target: BrowserReplyTarget, response: Option<Value>, outcome: Option<Outcome>) {
         if !self.accepts_browser_target(target) { return; }
+        self.advance_browser_content();
         let Some(palette) = self.palette.as_mut() else { return; };
         match target {
             BrowserReplyTarget::List(_) => {
@@ -3513,7 +3574,10 @@ impl Windows {
                     }
                 } else { PaletteList::Failed(outcome.text) };
             }
-            BrowserReplyTarget::Call(_) => { palette.execution = PaletteExecution::Idle(outcome); }
+            BrowserReplyTarget::Call(_) => {
+                palette.result_view = new_input_view();
+                palette.execution = PaletteExecution::Idle(outcome);
+            }
         }
     }
 
@@ -3541,6 +3605,7 @@ impl Windows {
 
     fn allocate_browser_request(&mut self) -> Option<BrowserRequest> {
         let owner = self.palette.as_ref()?.owner?;
+        self.advance_browser_content();
         match self.browser_requests.try_next() {
             Some(sequence) => Some(BrowserRequest {owner, sequence}),
             None => {
@@ -3556,6 +3621,7 @@ impl Windows {
 
     fn reject_browser_target(&mut self, target: BrowserReplyTarget, reason: &str) {
         if !self.accepts_browser_target(target) { return; }
+        self.advance_browser_content();
         let Some(palette) = self.palette.as_mut() else { return; };
         match target {
             BrowserReplyTarget::List(_) => palette.listing.cancel(),
@@ -4017,6 +4083,7 @@ impl Windows {
                             action = Some(MenuAction::Prompt(PromptKind::ImportKra));
                         }
                         for (kind, label) in [
+                            (PromptKind::ImportModel3, "Import Live2D model"),
                             (PromptKind::ImportInp, "Import soul2d_live puppet"),
                             (PromptKind::ImportFolder, "Import Image Folder"),
                         ] {
@@ -4283,6 +4350,9 @@ impl Windows {
                 || matches!(&action, Some(PaletteAction::Refresh)));
             (keep, action, refresh)
         });
+        if self.palette.as_mut().is_some_and(|p| std::mem::take(&mut p.changed)) {
+            self.advance_browser_content();
+        }
         if let Some((keep, action, refresh)) = browser_frame {
             if !keep {
                 if let Some(ticket) = self.allocate_browser_request() {
@@ -5221,6 +5291,27 @@ mod frame_tests {
     }
 
     #[test]
+    fn model3_import_samples_the_selected_density_and_resets_the_next_prompt() {
+        let ctx = context();
+        let mut rig = Rig::new();
+        let mut windows = Windows::new();
+        windows.started = true;
+        for (label, count) in [
+            ("Add quarter steps", 4), ("Original keys", 1), ("Independent axes", 0), ("Add midpoints", 2),
+        ] {
+            windows.prompt = Some(PathPrompt::new(PromptKind::ImportModel3, "test.model3.json".to_owned()));
+            assert_eq!(windows.prompt.as_ref().unwrap().model_subdivisions, 2);
+            let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::RadioButton, label);
+            assert!(requests.is_empty());
+            let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Import");
+            let mut expected = json!({"op":"import.model3","path":"test.model3.json"});
+            if count == 0 { expected["combineAxes"] = json!(false); }
+            if count == 1 || count == 4 { expected["gridSubdivisions"] = json!(count); }
+            assert_eq!(only(requests), Request::Core(expected));
+        }
+    }
+
+    #[test]
     fn the_shell_prompts_send_the_import_merge_tool_and_screenshot_requests() {
         let ctx = context();
         let mut rig = Rig::new();
@@ -5229,6 +5320,7 @@ mod frame_tests {
             (PromptKind::ImportKra, "Import", json!({"op": "import.kra", "path": "/p/a|b.inp",
                 "keepStructure": true, "layerGroupNodeType": "Node"})),
             (PromptKind::ImportInp, "Import", json!({"op": "import.inp", "path": "/p/a|b.inp"})),
+            (PromptKind::ImportModel3, "Import", json!({"op": "import.model3", "path": "/p/a|b.inp"})),
             (PromptKind::ImportFolder, "Import", json!({"op": "import.folder", "path": "/p/a|b.inp"})),
             (PromptKind::MergeInp, "Merge", json!({"op": "merge.inp", "path": "/p/a|b.inp"})),
             (PromptKind::MergeImages, "Merge", json!({"op": "merge.images", "paths": "/p/a|b.inp", "parent": 7})),
@@ -5273,6 +5365,7 @@ mod frame_tests {
         rig.store.set("hasDoneQuickSetup", true).unwrap();
         for (path, kind) in [
             (["File", "Import", "Import KRA..."], Some(PromptKind::ImportKra)),
+            (["File", "Import", "Import Live2D model..."], Some(PromptKind::ImportModel3)),
             (["File", "Export", "Export Image..."], Some(PromptKind::Export(ExportKind::Image))),
             (["File", "Export", "Export Frames..."], Some(PromptKind::Export(ExportKind::Frames))),
             (["File", "Export", "Export soul2d_live puppet..."], Some(PromptKind::Export(ExportKind::Inp))),
@@ -5789,6 +5882,54 @@ mod frame_tests {
         assert_eq!(env(&mut rig, None), [true, false, false, true, true, true, false]);
         rig.snapshot["documentFormat"] = json!("live2d.can3");
         assert_eq!(env(&mut rig, Some(9)), [true, false, false, false, true, true, false]);
+    }
+
+    #[test]
+    fn command_browser_remote_replacement_retires_ime_and_preserves_native_undo() {
+        use soul2d_core::editor_controller::{browser::{Operation,Request}, EditorController};
+        for search in [true, false] {
+            let ctx = context();
+            let mut rig = Rig::new();
+            rig.store.set("firstrun_complete", true).unwrap();
+            rig.store.set("hasDoneQuickSetup", true).unwrap();
+            let mut windows = Windows::new();
+            loaded_palette(&mut windows);
+            choose(&mut windows, "node_rename");
+            let field = |w:&Windows| {
+                let p=w.palette.as_ref().unwrap();
+                if search {(p.search_view, p.query.clone())} else {(p.args_view,p.args.clone())}
+            };
+            for _ in 0..3 { frame(&ctx,&mut windows,&mut rig,Vec::new()); }
+            let old=field(&windows).0;
+            ctx.memory_mut(|m|m.request_focus(old));
+            let initial = windows.browser_identity().unwrap();
+            frame(&ctx,&mut windows,&mut rig,vec![egui::Event::Ime(egui::ImeEvent::Enabled),
+                egui::Event::Ime(egui::ImeEvent::Preedit("入力中".into()))]);
+            let (id,before) = field(&windows);
+            assert_eq!(id,old);
+            assert!(before.contains("入力中"));
+            let identity=windows.browser_identity().unwrap();
+            assert_ne!(identity,initial);
+            let replacement = if search {"node_rename"} else {"  🌠\r\n\0  "};
+            let operation = if search {Operation::Search(replacement.into())} else {Operation::Arguments(replacement.into())};
+            let target = windows.capture_browser_target(Request {revision:0,identity,operation},
+                &EditorController::new(), &[None,None]).unwrap();
+            windows.browser_command(&ctx,&target,&ObjectDiscardDocument {revision:0,path:None}).unwrap();
+            let (next,after) = field(&windows);
+            assert_ne!(next,old);
+            assert_eq!(after,replacement);
+            assert!(windows.check_browser_target(&target).is_err());
+            assert!(!ctx.memory(|m|m.has_focus(old) || m.has_focus(next)));
+            frame(&ctx,&mut windows,&mut rig,vec![egui::Event::Ime(egui::ImeEvent::Commit("retired".into())),
+                egui::Event::Ime(egui::ImeEvent::Disabled)]);
+            assert_eq!(field(&windows).1,replacement);
+            ctx.memory_mut(|m|m.request_focus(next));
+            frame(&ctx,&mut windows,&mut rig,vec![key(egui::Key::End,true,false)]);
+            frame(&ctx,&mut windows,&mut rig,vec![key(egui::Key::Z,true,false)]);
+            assert_eq!(field(&windows).1,before);
+            frame(&ctx,&mut windows,&mut rig,vec![key(egui::Key::Z,true,true)]);
+            assert_eq!(field(&windows).1,replacement);
+        }
     }
 
     #[test]

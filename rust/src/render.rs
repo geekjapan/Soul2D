@@ -1,9 +1,10 @@
 use crate::bone_deform::{self, Mat4};
-use crate::document::TextureBlob;
+use crate::document::{InxSections, TextureBlob};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Write};
+use std::sync::{Arc, Weak};
 
 const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_TEXTURE_PIXELS: u64 = 16 * 1024 * 1024;
@@ -96,6 +97,90 @@ pub(crate) struct CpuTexture {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
+    // Keep a high precision base level for native-size sampling of premultiplied RGBA16 PNGs.
+    rgba16: Option<Vec<u16>>,
+}
+
+impl CpuTexture {
+    fn bytes(&self) -> u64 {
+        self.rgba.len() as u64 + self.rgba16.as_ref().map_or(0, |pixels| pixels.len() as u64 * 2)
+    }
+}
+
+// The immutable texture list and decoded pixels share a lifetime. Replacing the model also drops
+// its pixels, even if the replacement has the same path, revision, slot numbers and dimensions.
+pub(crate) struct NativeTextures {
+    blobs: Vec<TextureBlob>,
+    cache: PreviewCache,
+}
+
+impl NativeTextures {
+    pub(crate) fn new(blobs: Vec<TextureBlob>) -> Self {
+        Self { blobs, cache: PreviewCache::default() }
+    }
+
+    pub(crate) fn blobs(&self) -> &[TextureBlob] {
+        &self.blobs
+    }
+
+    pub(crate) fn render_png(
+        &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform,
+        size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
+    ) -> Result<Vec<u8>, String> {
+        render_png_composited(evaluated, geometry, &self.blobs, size[0], size[1], bounds, ambient, false,
+            None, Some(&mut self.cache))
+    }
+}
+
+const MAX_PREVIEW_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Poses and mesh edits share an immutable texture section. A weak reference identifies
+/// that allocation without keeping discarded history or the original image bytes alive.
+#[derive(Default)]
+pub(crate) struct InxPreview {
+    owner: Weak<InxSections>,
+    cache: PreviewCache,
+}
+
+impl InxPreview {
+    pub(crate) fn render_png(
+        &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform, sections: &Arc<InxSections>,
+        size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
+    ) -> Result<Vec<u8>, String> {
+        let owner = Arc::downgrade(sections);
+        if !self.owner.ptr_eq(&owner) {
+            self.cache = PreviewCache::default();
+            self.owner = owner;
+        }
+        render_png_composited(evaluated, geometry, &sections.textures, size[0], size[1], bounds, ambient,
+            false, None, Some(&mut self.cache))
+    }
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    pixels: HashMap<usize, CpuTexture>,
+    chains: HashMap<usize, Vec<CpuTexture>>,
+    bytes: u64,
+}
+
+impl PreviewCache {
+    fn keep(&mut self, pixels: HashMap<usize, CpuTexture>, mut chains: HashMap<usize, Vec<CpuTexture>>, limit: u64) {
+        let mut slots = pixels.into_iter().collect::<Vec<_>>();
+        slots.sort_unstable_by_key(|&(slot, _)| slot);
+        for (slot, texture) in slots {
+            if self.bytes + texture.bytes() > limit { continue; }
+            self.bytes += texture.bytes();
+            self.pixels.insert(slot, texture);
+            if let Some(levels) = chains.remove(&slot) {
+                let bytes = levels.iter().map(CpuTexture::bytes).sum::<u64>();
+                if self.bytes + bytes <= limit {
+                    self.bytes += bytes;
+                    self.chains.insert(slot, levels);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +264,7 @@ struct RenderContext<'a> {
     world_matrices: &'a BTreeMap<u32, Mat4>,
     textures: &'a [TextureBlob],
     decoded_textures: HashMap<usize, CpuTexture>,
+    previous: PreviewCache,
     /// The reduced levels of each texture a Part samples with mipmaps, level 1 first.
     mip_chains: HashMap<usize, Vec<CpuTexture>>,
     width: u32,
@@ -210,8 +296,14 @@ impl RenderContext<'_> {
         let blob = self.textures.get(texture_index).ok_or_else(|| {
             format!("Part node {node_id} refers to missing texture slot {texture_index}")
         })?;
-        let decoded = decode_texture(blob, texture_index)?;
-        self.reserve_memory(decoded.rgba.len() as u64)?;
+        let decoded = match self.previous.pixels.remove(&texture_index) {
+            Some(texture) => {
+                self.previous.bytes -= texture.bytes();
+                texture
+            }
+            None => decode_for_drawing(blob, texture_index, true)?,
+        };
+        self.reserve_memory(decoded.bytes())?;
         self.decoded_textures.insert(texture_index, decoded);
         Ok(())
     }
@@ -221,8 +313,14 @@ impl RenderContext<'_> {
         if self.mip_chains.contains_key(&texture_index) {
             return Ok(());
         }
-        let chain = mip_chain(&self.decoded_textures[&texture_index]);
-        self.reserve_memory(chain.iter().map(|level| level.rgba.len() as u64).sum())?;
+        let chain = match self.previous.chains.remove(&texture_index) {
+            Some(levels) => {
+                self.previous.bytes -= levels.iter().map(CpuTexture::bytes).sum::<u64>();
+                levels
+            }
+            None => mip_chain(&self.decoded_textures[&texture_index]),
+        };
+        self.reserve_memory(chain.iter().map(CpuTexture::bytes).sum())?;
         self.mip_chains.insert(texture_index, chain);
         Ok(())
     }
@@ -234,6 +332,10 @@ impl RenderContext<'_> {
             .ok_or_else(|| "render memory limit overflow".to_string())?;
         if next > MAX_RENDER_MEMORY_BYTES {
             return Err(RENDER_MEMORY_REFUSAL.to_string());
+        }
+        // An unused texture from the last frame must never crowd out this frame's allocations.
+        if self.previous.bytes > MAX_RENDER_MEMORY_BYTES - next {
+            self.previous = PreviewCache::default();
         }
         self.active_memory_bytes = next;
         Ok(())
@@ -658,7 +760,7 @@ pub(crate) fn render_png_lit(
     bounds: [f64; 4],
     ambient: [f32; 3],
 ) -> Result<Vec<u8>, String> {
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, None)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, None, None)
 }
 
 /// The Solo view of [`render_png_lit`]: only the Parts in `only` and the Composites that hold one. With `cover`
@@ -679,7 +781,7 @@ pub(crate) fn render_png_solo(
     cover: Option<[u8; 4]>,
 ) -> Result<Vec<u8>, String> {
     let solo = Some((only, cover));
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, solo)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, ambient, false, solo, None)
 }
 
 /// PSD clipping stacks retain their base alpha; ordinary model masks keep their binary stencil behavior.
@@ -691,7 +793,7 @@ pub(crate) fn render_png_psd(
     height: u32,
     bounds: [f64; 4],
 ) -> Result<Vec<u8>, String> {
-    render_png_composited(evaluated, geometry, textures, width, height, bounds, [1.0; 3], true, None)
+    render_png_composited(evaluated, geometry, textures, width, height, bounds, [1.0; 3], true, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -705,6 +807,7 @@ fn render_png_composited(
     ambient: [f32; 3],
     psd_clip_stacks: bool,
     solo: Option<(&HashSet<u64>, Option<[u8; 4]>)>,
+    mut cache: Option<&mut PreviewCache>,
 ) -> Result<Vec<u8>, String> {
     fn clipped_nodes(node: &Value, inherited: bool, out: &mut HashSet<u64>) -> Result<(), String> {
         let id = node["uuid"].as_u64().unwrap_or(0);
@@ -759,6 +862,7 @@ fn render_png_composited(
         world_matrices: &geometry.world_matrices,
         textures,
         decoded_textures: HashMap::new(),
+        previous: cache.as_deref_mut().map(std::mem::take).unwrap_or_default(),
         mip_chains: HashMap::new(),
         width,
         height,
@@ -785,6 +889,9 @@ fn render_png_composited(
         context.solo = Some(SoloPass::Only(only));
     }
     render_scope(&scene, 0, &mut canvas, None, &mut context)?;
+    if let Some(cache) = cache {
+        cache.keep(context.decoded_textures, context.mip_chains, MAX_PREVIEW_TEXTURE_BYTES);
+    }
     // The canvas is premultiplied, so scaling rgb scales the straight colour and leaves alpha alone.
     for pixel in canvas.chunks_exact_mut(4) {
         for (channel, light) in pixel.iter_mut().zip(ambient) {
@@ -795,8 +902,11 @@ fn render_png_composited(
     let mut bytes = Vec::with_capacity(canvas.len());
     for pixel in canvas.chunks_exact(4) {
         let alpha = pixel[3].clamp(0.0, 1.0);
+        let alpha_byte = (alpha * 255.0).round() as u8;
         let unpremultiply = |component: f32| {
-            if alpha == 0.0 {
+            // Subpixel interpolation can leave a tiny positive value in a transparent texel.
+            // Do not amplify its rounding noise into RGB when the output alpha is zero.
+            if alpha_byte == 0 {
                 0
             } else {
                 ((component / alpha).clamp(0.0, 1.0) * 255.0).round() as u8
@@ -806,7 +916,7 @@ fn render_png_composited(
             unpremultiply(pixel[0]),
             unpremultiply(pixel[1]),
             unpremultiply(pixel[2]),
-            (alpha * 255.0).round() as u8,
+            alpha_byte,
         ]);
     }
     let image = RgbaImage::from_raw(width, height, bytes)
@@ -1249,6 +1359,12 @@ fn build_packet(
             object.insert("vertices".into(), Value::Array(vertices));
             object.insert("uvs".into(), Value::Array(uvs));
             object.insert("indices".into(), Value::Array(indices));
+            if draw.node.get("soul2dStroke").is_some() {
+                let colors = &draw.node["mesh"]["strokeColors"];
+                let count = colors.as_array().ok_or("missing stroke colors")?.len();
+                charge_packet_bytes(&mut resource_bytes, count as u64 * 4 * 8)?;
+                object.insert("vertexColors".into(), colors.clone());
+            }
         }
         if let Some((scope, source_bounds, surface)) = composite_data {
             let object = draw_value
@@ -3328,6 +3444,7 @@ fn raster_mask_source(
             .as_ref()
             .map(|(uvs, texture, threshold)| AlphaTest {
                 uvs: [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]],
+                colors: crate::stroke::colors(node, ids),
                 texture,
                 threshold: *threshold,
             });
@@ -3429,6 +3546,7 @@ fn raster_part(
             ],
             RasterTarget::Color {
                 uvs: [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]],
+                colors: crate::stroke::colors(node, ids),
                 texture,
                 mips: mips.map_or(&[][..], Vec::as_slice),
                 material,
@@ -3595,17 +3713,30 @@ fn texture_slot(slot: &Value, id: u64, position: usize) -> Result<Option<usize>,
 }
 
 pub(crate) fn decode_texture(blob: &TextureBlob, slot: usize) -> Result<CpuTexture, String> {
-    let mut texture = decode_stored_texture(blob, slot)?;
+    decode_for_drawing(blob, slot, false)
+}
+
+fn decode_for_drawing(blob: &TextureBlob, slot: usize, keep_precision: bool) -> Result<CpuTexture, String> {
+    let mut texture = decode_stored(blob, slot, keep_precision)?;
     // Textures are drawn as premultiplied, where a fully transparent texel has no colour. Colour bleed
     // (`tool.rebleed_textures`) stores some there for other consumers; drawn as is it would add a halo.
     for pixel in texture.rgba.chunks_exact_mut(4).filter(|pixel| pixel[3] == 0) {
         pixel[..3].fill(0);
+    }
+    if let Some(high) = &mut texture.rgba16 {
+        for pixel in high.chunks_exact_mut(4).filter(|p| p[3] == 0) {
+            pixel[..3].fill(0);
+        }
     }
     Ok(texture)
 }
 
 /// The pixels of a texture as they are stored, with whatever colour its fully transparent texels hold.
 pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<CpuTexture, String> {
+    decode_stored(blob, slot, false)
+}
+
+fn decode_stored(blob: &TextureBlob, slot: usize, keep_precision: bool) -> Result<CpuTexture, String> {
     let format = match blob.tag {
         0 => ImageFormat::Png,
         1 => ImageFormat::Tga,
@@ -3623,8 +3754,7 @@ pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<C
     reader.limits(limits);
     let image = reader
         .decode()
-        .map_err(|error| format!("could not decode texture slot {slot}: {error}"))?
-        .into_rgba8();
+        .map_err(|error| format!("could not decode texture slot {slot}: {error}"))?;
     let pixels = u64::from(image.width()) * u64::from(image.height());
     if image.width() == 0 || image.height() == 0 || pixels > MAX_TEXTURE_PIXELS {
         return Err(format!(
@@ -3632,11 +3762,17 @@ pub(crate) fn decode_stored_texture(blob: &TextureBlob, slot: usize) -> Result<C
         ));
     }
     let (width, height) = (image.width(), image.height());
-    Ok(CpuTexture { width, height, rgba: image.into_raw() })
+    let (rgba, rgba16) = if keep_precision && image.as_rgba16().is_some() {
+        (image.to_rgba8().into_raw(), Some(image.into_rgba16().into_raw()))
+    } else {
+        (image.into_rgba8().into_raw(), None)
+    };
+    Ok(CpuTexture { width, height, rgba, rgba16 })
 }
 
 struct AlphaTest<'a> {
     uvs: [[f64; 2]; 3],
+    colors: Option<[[f32; 4]; 3]>,
     texture: &'a CpuTexture,
     threshold: f32,
 }
@@ -3644,6 +3780,7 @@ struct AlphaTest<'a> {
 enum RasterTarget<'a> {
     Color {
         uvs: [[f64; 2]; 3],
+        colors: Option<[[f32; 4]; 3]>,
         texture: &'a CpuTexture,
         /// Levels 1 and below of `texture`; empty samples the base level only.
         mips: &'a [CpuTexture],
@@ -3741,6 +3878,7 @@ fn raster_triangle(
             match &mut target {
                 RasterTarget::Color {
                     uvs,
+                    colors,
                     texture,
                     mips,
                     material,
@@ -3755,8 +3893,12 @@ fn raster_triangle(
                         continue;
                     }
                     let uv = interpolate_uv(*uvs, weights);
-                    let source = sample_lod(texture, mips, uv[0], uv[1], lod);
-                    let src = material_color(source, *material);
+                    let source = if colors.is_some() {
+                        sample_brush(texture, uv)
+                    } else {
+                        sample_lod(texture, mips, uv[0], uv[1], lod)
+                    };
+                    let src = material_color(stroke_color(source, colors, weights, uv), *material);
                     let offset = pixel * 4;
                     let destination = [
                         canvas[offset],
@@ -3777,7 +3919,12 @@ fn raster_triangle(
                 } => {
                     if let Some(alpha) = alpha {
                         let uv = interpolate_uv(alpha.uvs, weights);
-                        if sample(alpha.texture, uv[0], uv[1])[3] <= alpha.threshold {
+                        let source = if alpha.colors.is_some() {
+                            sample_brush(alpha.texture, uv)
+                        } else {
+                            sample(alpha.texture, uv[0], uv[1])
+                        };
+                        if stroke_color(source, &alpha.colors, weights, uv)[3] <= alpha.threshold {
                             continue;
                         }
                     }
@@ -3918,6 +4065,30 @@ fn blend_pixel(destination: [f32; 4], source: [f32; 4], mode: BlendMode) -> [f32
     ]
 }
 
+/// The stroke supplies its own contour. Clamp filtering to the texel centers inside that contour,
+/// including a one-pixel solid tip whose alpha would otherwise fade toward all four edges.
+fn sample_brush(texture: &CpuTexture, uv: [f64; 2]) -> [f32; 4] {
+    let half_x = 0.5 / f64::from(texture.width);
+    let half_y = 0.5 / f64::from(texture.height);
+    sample(texture, uv[0].clamp(half_x, 1.0 - half_x), uv[1].clamp(half_y, 1.0 - half_y))
+}
+
+/// Apply the interpolated straight stroke color to a premultiplied sample. Transparent
+/// margins around a shrunken brush also apply when the Part is used as a stencil.
+fn stroke_color(
+    sample: [f32; 4], colors: &Option<[[f32; 4]; 3]>, weights: [f64; 3], uv: [f64; 2],
+) -> [f32; 4] {
+    let Some(colors) = colors else { return sample };
+    if uv.iter().any(|v| !(-1e-9..=1.000000001).contains(v)) {
+        return [0.0; 4];
+    }
+    let channel = |i: usize| {
+        colors[0][i] * weights[0] as f32 + colors[1][i] * weights[1] as f32 + colors[2][i] * weights[2] as f32
+    };
+    let alpha = channel(3);
+    std::array::from_fn(|i| sample[i] * alpha * if i == 3 { 1.0 } else { channel(i) })
+}
+
 fn interpolate_uv(uvs: [[f64; 2]; 3], weights: [f64; 3]) -> [f64; 2] {
     [
         weights[0] * uvs[0][0] + weights[1] * uvs[1][0] + weights[2] * uvs[2][0],
@@ -4027,7 +4198,7 @@ fn mip_chain(base: &CpuTexture) -> Vec<CpuTexture> {
                 }
             }
         }
-        chain.push(CpuTexture { width, height, rgba });
+        chain.push(CpuTexture { width, height, rgba, rgba16: None });
     }
 }
 
@@ -4070,6 +4241,9 @@ fn texel(texture: &CpuTexture, x: i64, y: i64) -> [f32; 4] {
         return [0.0; 4];
     }
     let offset = (y as usize * texture.width as usize + x as usize) * 4;
+    if let Some(high) = &texture.rgba16 {
+        return std::array::from_fn(|component| f32::from(high[offset + component]) / 65535.0);
+    }
     std::array::from_fn(|component| f32::from(texture.rgba[offset + component]) / 255.0)
 }
 
@@ -4204,6 +4378,82 @@ mod tests {
         part
     }
 
+    #[test]
+    fn inx_preview_reuses_pixels_until_texture_replacement_undo_or_redo() {
+        let mut part = render_part(2, json!(0), 0);
+        part["textureMipmaps"] = json!(true);
+        let view = scene(part);
+        let geometry = crate::scene_deform::evaluate(&view, &BTreeMap::new()).unwrap();
+        let bounds = [0.0, 0.0, 8.0, 8.0];
+        let sections = |texture| Arc::new(InxSections { tail: Vec::new(), textures: vec![texture] });
+        let red = sections(red_texture([200, 0, 0, 255]));
+        let green = sections(red_texture([0, 160, 0, 255]));
+        let draw = |cache: &mut InxPreview, input: &Arc<InxSections>, light: f32| {
+            cache.render_png(&view, &geometry, input, [4, 4], bounds, [light; 3])
+        };
+        let mut cache = InxPreview::default();
+        let first = draw(&mut cache, &red, 1.0).unwrap();
+        let base = cache.cache.pixels[&0].rgba.as_ptr();
+        let level = cache.cache.chains[&0][0].rgba.as_ptr();
+        assert_eq!(pixel(&draw(&mut cache, &red, 0.5).unwrap(), 1, 1), [100, 0, 0, 255]);
+        assert_eq!(cache.cache.pixels[&0].rgba.as_ptr(), base);
+        assert_eq!(cache.cache.chains[&0][0].rgba.as_ptr(), level);
+        let replaced = draw(&mut cache, &green, 1.0).unwrap();
+        assert_eq!(pixel(&replaced, 1, 1), [0, 160, 0, 255]);
+        assert_eq!(draw(&mut cache, &red, 1.0).unwrap(), first);
+        assert_eq!(draw(&mut cache, &green, 1.0).unwrap(), replaced);
+        assert_eq!(Arc::strong_count(&green), 1);
+        drop(green);
+        assert!(cache.owner.upgrade().is_none());
+        let invalid = sections(TextureBlob { tag: 0, data: vec![0] });
+        assert!(draw(&mut cache, &invalid, 1.0).is_err());
+        assert_eq!(draw(&mut cache, &red, 1.0).unwrap(), first);
+    }
+
+    #[test]
+    fn native_preview_reuses_only_immutable_pixels_and_mips_while_rerendering_each_pose() {
+        let mut part = render_part(2, json!(0), 0);
+        part["textureMipmaps"] = json!(true);
+        let view = scene(part);
+        let geometry = crate::scene_deform::evaluate(&view, &BTreeMap::new()).unwrap();
+        let bounds = [0.0, 0.0, 8.0, 8.0];
+        let draw = |owner: &mut NativeTextures, ambient| {
+            owner.render_png(&view, &geometry, [4, 4], bounds, [ambient; 3]).unwrap()
+        };
+        let mut first = NativeTextures::new(vec![red_texture([200, 0, 0, 255])]);
+        let red = draw(&mut first, 1.0);
+        let base = first.cache.pixels[&0].rgba.as_ptr();
+        let level = first.cache.chains[&0][0].rgba.as_ptr();
+        assert_eq!(first.cache.bytes, 4 * (16 + 4 + 1));
+        let dimmed = draw(&mut first, 0.5);
+        assert_eq!(first.cache.pixels[&0].rgba.as_ptr(), base);
+        assert_eq!(first.cache.chains[&0][0].rgba.as_ptr(), level);
+        assert_eq!(first.cache.bytes, 4 * (16 + 4 + 1));
+        assert_eq!(pixel(&red, 1, 1), [200, 0, 0, 255]);
+        assert_eq!(pixel(&dimmed, 1, 1), [100, 0, 0, 255]);
+        assert_eq!(dimmed, render_png_lit(&view, &geometry, first.blobs(), 4, 4, bounds, [0.5; 3]).unwrap());
+        let mut other = NativeTextures::new(vec![red_texture([0, 100, 0, 255])]);
+        assert_eq!(pixel(&draw(&mut other, 1.0), 1, 1), [0, 100, 0, 255]);
+        assert_eq!(red, draw(&mut first, 1.0));
+    }
+
+    #[test]
+    fn native_texture_retention_charges_precision_and_mips_and_skips_oversized_entries() {
+        let texture = |high: bool| CpuTexture {
+            width: 2, height: 2, rgba: vec![0; 16], rgba16: high.then(|| vec![0; 16]),
+        };
+        for (limit, bytes, levels) in [(15, 0, 0), (16, 16, 0), (20, 20, 1), (48, 48, 0), (52, 52, 1)] {
+            let mut cache = PreviewCache::default();
+            cache.keep(HashMap::from([(0, texture(true)), (1, texture(false))]),
+                HashMap::from([(0, mip_chain(&texture(true))), (1, mip_chain(&texture(false)))]), limit);
+            assert_eq!(cache.bytes, bytes);
+            assert_eq!(cache.chains.len(), levels);
+            assert_eq!(cache.pixels.contains_key(&0), limit >= 48);
+            assert_eq!(cache.pixels.contains_key(&1), (16..48).contains(&limit));
+            assert!(cache.chains.keys().all(|slot| cache.pixels.contains_key(slot)));
+        }
+    }
+
     fn composite(id: u32, children: Vec<Value>, opacity: f64) -> Value {
         json!({
             "uuid": id, "type": "Composite", "enabled": true, "zsort": 0,
@@ -4307,12 +4557,12 @@ mod tests {
 
     #[test]
     fn mip_levels_halve_with_a_box_filter_down_to_one_texel() {
-        let base = CpuTexture { width: 4, height: 2, rgba: [0u8, 40, 80, 120].repeat(8) };
+        let base = CpuTexture { width: 4, height: 2, rgba: [0u8, 40, 80, 120].repeat(8), rgba16: None };
         let chain = mip_chain(&base);
         let sizes: Vec<_> = chain.iter().map(|level| (level.width, level.height)).collect();
         assert_eq!(sizes, [(2, 1), (1, 1)]);
         assert_eq!(chain[1].rgba, [0, 40, 80, 120]);
-        let odd = CpuTexture { width: 3, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255] };
+        let odd = CpuTexture { width: 3, height: 1, rgba: vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255], rgba16: None };
         assert_eq!(mip_chain(&odd)[0].rgba, [128, 128, 128, 255], "the last odd column is dropped, as in GL");
     }
 
@@ -4346,6 +4596,7 @@ mod tests {
             width: 1,
             height: 1,
             rgba: vec![255, 0, 0, 255],
+            rgba16: None,
         };
         assert_eq!(sample(&texture, 0.0, 0.5), [0.5, 0.0, 0.0, 0.5]);
         assert_eq!(sample(&texture, f64::MAX, 0.5), [0.0; 4]);

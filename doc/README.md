@@ -11,6 +11,7 @@ and are marked (ja).
 - [Tutorials](../user-doc/tutorial/en/01-model-structuring.md): model structuring and parameter definition.
   Japanese: [チュートリアル](../user-doc/tutorial/ja/01-model-structuring.md).
 - [Build from source](../BUILD.md): prerequisites, build commands, local checks and packaging.
+- [Standalone Live2D checks](standalone-verification.md) link each workflow to its tests, results and limits.
 - [Authoring capacity](authoring-capacity.md): synthetic workloads, defensive limits and release measurement CI.
 - [Translate the editor](../TRANSLATING.md): gettext workflow for `tl/*.po`.
 
@@ -31,13 +32,14 @@ and are marked (ja).
 - [Commands](commands.md): how [`commands.manifest.json`](commands.manifest.json) lists the MCP tools.
 - [GUI operation inventory](gui-operation-inventory.md): GUI operations and the MCP tools that reach them.
   `tools/gen-gui-entries.py` reads this file. (Partly ja.)
+- [Standalone automation](standalone-automation.md) records the MCP and live ACP checks for each operating family.
 - [Rust host rendering](rust-render-packet.md): the read-only `render.packet` request.
 - [Command Browser and tool results](command_palette.md): how the editor and MCP report success, failure and
   affected resources.
 
 ## Formats and conversion
 
-- [Semantic conversion obligations](format-conversion-map.md): what each conversion direction must keep.
+- [Model conversion](format-conversion-map.md) explains what transfers to an editable INX project.
 - [Layered image import](layered-import.md): PSD and KRA import.
 - [Live2D authoring containers](live2d-authoring.md): CMO3 and CAN3 source files.
 - [The `.moc3` layout Soul2D reads](moc3-layout.md).
@@ -50,6 +52,7 @@ and are marked (ja).
   [layered export](3d-layered-export.md).
 - [MMD motion and pose readers](mmd-motion.md) (partly ja) and [motion sync from WAV speech](motion-sync.md).
 - [Part split](part-split.md): split an illustration into parts.
+- [Illustration quality](illustration-quality.md) records named masks, recognition and exact reconstruction checks.
 
 ## Depth and bones
 

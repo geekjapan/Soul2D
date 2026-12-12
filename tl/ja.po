@@ -4809,6 +4809,682 @@ msgstr "PSDファイルをインポート..."
 msgid "Import KRA..."
 msgstr "KRAファイルをインポート..."
 
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Local media file"
+msgstr "ローカルのメディアファイル"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add image"
+msgstr "画像を追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add guide"
+msgstr "ガイドを追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Add WAV"
+msgstr "WAV を追加"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Guides appear in preview only. WAV starts at this frame. Listen in the exported video."
+msgstr "ガイドはプレビューにのみ表示します。WAV はこのフレームから再生し、書き出した動画で音声を確認できます。"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Images and guides"
+msgstr "画像とガイド"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Sound"
+msgstr "音声"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Media track"
+msgstr "メディアトラック"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Image channel"
+msgstr "画像チャンネル"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Volume (dB)"
+msgstr "音量 (dB)"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Image key value"
+msgstr "画像キーの値"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Tension"
+msgstr "張力"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set volume key"
+msgstr "音量キーを設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set image key"
+msgstr "画像キーを設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete media key"
+msgstr "メディアキーを削除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Reset media fields"
+msgstr "メディアの入力値をリセット"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Set fixed volume"
+msgstr "固定音量を設定"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Unmute sound"
+msgstr "ミュートを解除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Mute sound"
+msgstr "音声をミュート"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Start here"
+msgstr "ここから開始"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Behind model"
+msgstr "モデルの背面へ"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "In front of model"
+msgstr "モデルの前面へ"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Include in export"
+msgstr "書き出しに含める"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Use as guide"
+msgstr "ガイドとして使用"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete media track"
+msgstr "メディアトラックを削除"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "The document, track or frame changed. Return to the original target or reset the media fields."
+msgstr "ドキュメント、トラックまたはフレームが変わりました。元の対象に戻るか、メディアの入力値をリセットしてください。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Edit fixed volume..."
+msgstr "固定音量を編集…"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Add volume channel"
+msgstr "音量チャンネルを追加"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Fixed volume unavailable"
+msgstr "固定音量を取得できません"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Add image channel"
+msgstr "画像チャンネルを追加"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link files"
+msgstr "ファイルをリンク"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link a model3.json or CMO3 model, PNG or JPEG image or guide, or WAV sound."
+msgstr "model3.json・CMO3 モデル、PNG・JPEG の画像やガイド、WAV 音声をリンクします。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Link another CMO3 model or PNG/JPEG image using an existing resource as a template."
+msgstr "既存のリソースをひな形にして、別の CMO3 モデルまたは PNG・JPEG 画像をリンクします。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Resource path"
+msgstr "リソースのパス"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Linked preview"
+msgstr "リンク先のプレビュー"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Pause preview"
+msgstr "プレビューを一時停止"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Play preview"
+msgstr "プレビューを再生"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Scene frame"
+msgstr "シーンのフレーム"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "In CAN3 source / edit anchors, open Link files, link an image, guide or sound and add a track."
+msgstr "CAN3 source / edit anchors の「ファイルをリンク」で画像、ガイド、音声をリンクし、トラックを追加してください。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Preview an explicit local image or use the colored guides. Sound shows its level in dB."
+msgstr "ローカル画像を選択するか色付きのガイドを使います。音量は dB で表示します。"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Preview file"
+msgstr "プレビュー用ファイル"
+
+#: rust/src/editor_ui/can3_linked.rs
+msgid "Clear preview images"
+msgstr "プレビュー画像をクリア"
+
+#: rust/src/editor_ui.rs
+msgid "Create linked animation"
+msgstr "リンク式アニメーションを作成"
+
+#: rust/src/editor_ui.rs
+msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
+msgstr "リンク式のアニメーションを別に作成します。現在の INX モデルにクリップを追加するには「アニメーションを作成」を使います。"
+
+#: rust/src/editor_ui.rs
+msgid "Media tracks"
+msgstr "メディアトラック"
+
+#: rust/src/editor_ui.rs
+msgid "Pause and step to a whole frame to edit media tracks."
+msgstr "メディアトラックを編集するには一時停止し、整数フレームへ移動してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Create animation"
+msgstr "アニメーションを作成"
+
+#: rust/src/editor_ui/media_tracks.rs
+msgid "Delete image channel"
+msgstr "画像チャンネルを削除"
+
+#: rust/src/editor_physics_groups.rs
+msgid "No physics settings in this CMO3"
+msgstr "この CMO3 には物理演算の設定がありません"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Make physics settings independent"
+msgstr "物理演算の設定を独立させる"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Create first group"
+msgstr "最初のグループを作成"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Physics3 export uses X scale as Angle. Y scale stays in the source."
+msgstr "Physics3 では X 倍率を角度として書き出します。Y 倍率は元のデータに保持します。"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Translation scale X"
+msgstr "移動倍率 X"
+
+#: rust/src/editor_physics_groups.rs
+msgid "Translation scale Y"
+msgstr "移動倍率 Y"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush strokes"
+msgstr "ブラシストローク"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "New stroke"
+msgstr "新しい線"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Edit selected stroke"
+msgstr "選択した線を編集"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Select a stroke Part in Nodes to edit it."
+msgstr "編集する線のパーツをノードで選択してください。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "The document changed. Discard this draft and select the stroke again."
+msgstr "文書が変わりました。下書きを破棄して、もう一度線を選択してください。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Apply stroke"
+msgstr "線を適用"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Create stroke"
+msgstr "線を作成"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Discard stroke draft"
+msgstr "線の下書きを破棄"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke name"
+msgstr "線の名前"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush and image"
+msgstr "ブラシと画像"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush name"
+msgstr "ブラシ名"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Smooth path"
+msgstr "パスを滑らかにする"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Round caps"
+msgstr "線端を丸くする"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Width scale"
+msgstr "線幅の倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Image scale X"
+msgstr "画像の横倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Image scale Y"
+msgstr "画像の縦倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Solid brush"
+msgstr "単色ブラシ"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Embedded texture"
+msgstr "埋め込みテクスチャ"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Local image"
+msgstr "ローカル画像"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush texture slot"
+msgstr "ブラシのテクスチャ番号"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Brush image path"
+msgstr "ブラシ画像のパス"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace texture alpha"
+msgstr "テクスチャの透明度をトレース"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace texture slot"
+msgstr "トレースするテクスチャ番号"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Trace samples"
+msgstr "トレースの分割数"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Drag a point to move it. Click the canvas to extend the base path."
+msgstr "点をドラッグして移動します。キャンバスをクリックして基本のパスを延ばします。"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Path zoom"
+msgstr "パスの表示倍率"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke point"
+msgstr "線の制御点"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Insert point"
+msgstr "制御点を挿入"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Remove point"
+msgstr "制御点を削除"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point width"
+msgstr "制御点の線幅"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point opacity"
+msgstr "制御点の不透明度"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Point color"
+msgstr "制御点の色"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke keys"
+msgstr "線のキー"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke parameter"
+msgstr "線のパラメーター"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Base stroke"
+msgstr "基本の線"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Stroke key value"
+msgstr "線のキー値"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Add stroke key"
+msgstr "線のキーを追加"
+
+#: rust/src/editor_ui/strokes.rs
+msgid "Remove stroke key"
+msgstr "線のキーを削除"
+
+#: rust/src/editor_part_split.rs
+msgid "Allow local-v1 for this session"
+msgstr "このセッションで local-v1 を許可"
+
+#: rust/src/editor_part_split.rs
+msgid "Offline processing only. No uploads or charges."
+msgstr "オフラインで処理します。画像の送信や課金はありません。"
+
+#: rust/src/editor_part_split.rs
+msgid "Illustration path"
+msgstr "イラストのパス"
+
+#: rust/src/editor_part_split.rs
+msgid "Open split source"
+msgstr "分割する画像を開く"
+
+#: rust/src/editor_part_split.rs
+msgid "Extend behind opaque parts"
+msgstr "不透明なパーツの裏側まで延長"
+
+#: rust/src/editor_part_split.rs
+msgid "Propose bust parts"
+msgstr "バストアップの分割案を作る"
+
+#: rust/src/editor_part_split.rs
+msgid "Propose full body parts"
+msgstr "全身の分割案を作る"
+
+#: rust/src/editor_part_split.rs
+msgid "Preview all parts before applying. Magenta marks generated pixels."
+msgstr "適用前に全パーツをプレビューしてください。赤紫の部分は補完した画素です。"
+
+#: rust/src/editor_part_split.rs
+msgid "generated"
+msgstr "補完"
+
+#: rust/src/editor_part_split.rs
+msgid "Mesh each new part"
+msgstr "各パーツにメッシュを作成"
+
+#: rust/src/editor_part_split.rs
+msgid "Close split draft"
+msgstr "分割案を閉じる"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Ignore existing part names"
+msgstr "既存のパーツ名を使わない"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Propose part roles"
+msgstr "パーツの役割を提案"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Document changed. Discard the proposed roles and inspect again."
+msgstr "ドキュメントが変更されました。役割の提案を破棄してもう一度確認してください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Check each part. Left and right refer to the image. Skip anything uncertain."
+msgstr "各パーツを確認してください。左右は画像上の向きです。判断しにくい場合はスキップしてください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Skip part"
+msgstr "このパーツをスキップ"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Rename parts to match the skeleton"
+msgstr "スケルトンに合わせてパーツ名を変更"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Add face turn and hair sway controls"
+msgstr "顔の向きと髪の揺れのパラメータを追加"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Apply reviewed roles"
+msgstr "確認した役割を適用"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Created fitted deformers. Inspect the new grids in the node tree."
+msgstr "各部位に合わせてデフォーマを作成しました。ノードツリーで新しいグリッドを確認してください。"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Discard proposed roles"
+msgstr "役割の提案を破棄"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Part recognition"
+msgstr "パーツ認識"
+
+#: rust/src/editor_ui/recognition.rs
+msgid "Full body"
+msgstr "全身"
+
+#: rust/src/editor_part_split.rs
+msgid "Split overlay"
+msgstr "分割のプレビュー"
+
+#: rust/src/editor_part_split.rs
+msgid "Add a marker"
+msgstr "目印を追加する"
+
+#: rust/src/editor_part_split.rs
+msgid "Click to add a marker for"
+msgstr "クリックで目印を追加"
+
+#: rust/src/editor_part_split.rs
+msgid "Click to move the nearest marker for"
+msgstr "クリックで最寄りの目印を移動"
+
+#: rust/src/editor_part_split.rs
+msgid "Grids preserve the edges of reviewed regions."
+msgstr "グリッドで確認済み領域の縁を保ちます。"
+
+#: rust/src/editor_windows.rs
+msgid "Two-axis poses"
+msgstr "2軸のポーズ"
+
+#: rust/src/editor_windows.rs
+msgid "Independent axes"
+msgstr "各軸を独立させる"
+
+#: rust/src/editor_windows.rs
+msgid "Original keys"
+msgstr "元のキー"
+
+#: rust/src/editor_windows.rs
+msgid "Add midpoints"
+msgstr "中点を追加"
+
+#: rust/src/editor_windows.rs
+msgid "Add quarter steps"
+msgstr "4分割点を追加"
+
+#: rust/src/editor_windows.rs
+msgid "More samples can improve intermediate poses and increase the INX file size."
+msgstr "サンプルを増やすと、中間ポーズの精度が上がる場合があります。INX のファイルサイズも大きくなります。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Animated INX copy"
+msgstr "アニメーション付き INX のコピー"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Browse..."
+msgstr "参照..."
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Check conversion"
+msgstr "変換内容を確認"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Choose an unused .inx path"
+msgstr "未使用の .inx ファイル名を指定してください"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Conversion details"
+msgstr "変換の詳細"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Export animated INX"
+msgstr "アニメーション付き INX を書き出す"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "INX copy written"
+msgstr "INX のコピーを書き出しました"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Lanes"
+msgstr "レーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Model curves are sampled per frame. Physics, controllers, events and media are skipped."
+msgstr "モデルのカーブはフレームごとにサンプリングします。物理演算、コントローラー、イベント、メディアは書き出しません。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Scenes"
+msgstr "シーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Skipped scenes"
+msgstr "除外したシーン"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "This copy has no animated lanes."
+msgstr "このコピーには動きのあるレーンがありません。"
+
+#: rust/src/editor_ui/animated_inx.rs
+msgid "Uses the attached model and current scenes. Keeps the animation open and the source files unchanged."
+msgstr "接続中のモデルと現在のシーンを使います。アニメーションは開いたままで、元ファイルは変更しません。"
+
+#: rust/src/editor_agent.rs
+msgid "Create an editable INX copy"
+msgstr "編集可能な INX のコピーを作成"
+
+#: rust/src/editor_agent.rs
+msgid "Animation input"
+msgstr "入力アニメーション"
+
+#: rust/src/editor_agent.rs
+msgid "Attached model"
+msgstr "接続中のモデル"
+
+#: rust/src/editor_ui.rs
+msgid "Attach a model to this track's resource before adding curves."
+msgstr "カーブを追加する前に、このトラックのリソースにモデルを接続してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Create a Soul2D animation project to add curves to a runtime model."
+msgstr "ランタイムモデルにカーブを追加するには、Soul2D のアニメーションプロジェクトを作成してください。"
+
+#: rust/src/editor_ui.rs
+msgid "Use Refresh Part choices to read the attached model's Part IDs."
+msgstr "「Refresh Part choices」で接続中のモデルのパーツ ID を読み取ります。"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend along path"
+msgstr "パスに沿って曲げる"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Drag a handle to bend this form. Release to apply."
+msgstr "ハンドルをドラッグして形状を曲げ、離すと適用します。"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend start"
+msgstr "曲げの始点"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend center"
+msgstr "曲げの中心"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Reflect motion"
+msgstr "動きの反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Replace the selected key"
+msgstr "置き換えるキー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Copy movement from"
+msgstr "動きのコピー元"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Flip artwork with geometry"
+msgstr "絵柄ごと反転する"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Reference for movement"
+msgstr "動きの基準キー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror left and right"
+msgstr "左右反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Mirror up and down"
+msgstr "上下反転"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Canvas or parent center"
+msgstr "キャンバスまたは親の中心"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a guide"
+msgstr "ガイドを使用"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Use a Rotation origin"
+msgstr "回転デフォーマの中心を使用"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Guide coordinate"
+msgstr "ガイドの座標"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Rotation key"
+msgstr "回転デフォーマのキー"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Apply reflection"
+msgstr "反転を適用"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "Bend end"
+msgstr "曲げの終点"
+
+#: rust/src/editor_live2d_forms.rs
+msgid "A bend needs a form with distinct vertices."
+msgstr "曲げるには位置の異なる頂点が必要です。"
+
+#: rust/src/editor_windows.rs
+msgid "Import Live2D model"
+msgstr "Live2Dモデルをインポート"
+
+#: rust/src/editor_windows.rs
+msgid "Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."
+msgstr "編集用のINXプロジェクトを作るには .model3.json を選択します。モデルとPNGは同じフォルダかその下に置いてください。"
+
+#: rust/src/editor_windows.rs
+msgid "Deformers are baked into parameter keys. Combined poses can change. Physics and motion files are skipped."
+msgstr "デフォーマの効果をパラメータのキーに記録します。複数のキーを組み合わせたポーズは変わる場合があります。物理演算とモーションのファイルは読み込みません。"
+
+#: rust/src/editor_ui.rs
+msgid "Warnings"
+msgstr "警告"
+
+#: rust/src/editor_ui.rs
+msgid "Save the editable model as a new INX project."
+msgstr "編集用モデルを新しいINXプロジェクトとして保存してください。"
+
 #: source/soul2d/windows/welcome.d:255
 msgid "Recent Projects"
 msgstr "最近開いたプロジェクト..."

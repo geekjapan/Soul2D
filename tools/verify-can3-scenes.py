@@ -220,7 +220,10 @@ def add_scene(host, label, name="New & <Scene>", duration=120):
     reply, model = KEYS.edit(host, label, "live2d_animation_scene_add",
                              name=name, fps=30, durationFrames=duration)
     guid = reply["sceneGuid"]
-    assert model["scenes"][-1] == {"guid": guid, "name": name, "fps": 30, "durationFrames": duration, "tracks": []}
+    assert model["scenes"][-1] == {
+        "guid": guid, "name": name, "fps": 30, "durationFrames": duration,
+        "tracks": [], "imageTracks": [], "soundTracks": [], "guideTracks": [],
+    }
     return guid, model
 
 
@@ -411,8 +414,10 @@ def verify(host, run, result):
         assert model == initial
         guid, model = add_scene(host, "retained-" + label + "-add")
         grown_model = copy.deepcopy(initial)
-        grown_model["scenes"].append({"guid": guid, "name": "New & <Scene>", "fps": 30,
-                                     "durationFrames": 120, "tracks": []})
+        grown_model["scenes"].append({
+            "guid": guid, "name": "New & <Scene>", "fps": 30, "durationFrames": 120,
+            "tracks": [], "imageTracks": [], "soundTracks": [], "guideTracks": [],
+        })
         assert model == grown_model
         grown = CURVES.save_and_reopen(host, "retained-" + label + "-grown",
                                        run / f"retained-{label}-grown.can3", model, template)
@@ -472,7 +477,7 @@ def main():
     evidence.mkdir(parents=True, exist_ok=True)
     run = Path(tempfile.mkdtemp(prefix="mcp-", dir=evidence))
     result = {"passed": False, "run": str(run), "checks": ["independent-scene-span-oracle-negative-self-tests"],
-              "scope": "Synthetic native CAN3 scene-delete HTTP MCP; native GUI SKIP; vendor NOT_RUN; CI skipped"}
+              "scope": "Synthetic native CAN3 scene-delete HTTP MCP; native GUI SKIP; vendor NOT_RUN"}
     host = None
     paths = [args.core.resolve(), args.njc.resolve(), CURVES.FIXTURE, *sorted(proof_helpers()),
              *[ROOT / "rust/src" / name for name in

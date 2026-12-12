@@ -2,9 +2,9 @@
 
 Status: **OPEN — enumeration and probe design, not a compatibility verdict**.
 Target: Editor 5.3.04 Pro (2026-09-03); Native R5 is a separate runtime reference.
-This ledger expands the [scope](acceptance-scope.md); it does not replace the
-all-features target with the operations listed here. Manual suboptions, cumulative
-release fixes, capacities, and related-product boundaries still need reconciliation.
+Use this inventory to identify modeling tasks under the
+[partial compatibility policy](acceptance-scope.md). Record how Soul2D
+performs each supported task and which comparisons remain open.
 
 ## Source and coverage rules
 
@@ -255,8 +255,40 @@ or accepted Soul2D behavior.
   describes baking opposite-side keyforms around the parameter default, rejecting
   the default source form, selectable ArtMesh axes, and parent-first processing.
   It does not settle asymmetric/even key pairing or the exact nested-space
-  transformation. A three-key, single-deformer observation is the next bounded
-  definition check; these notes are not implementation or vendor acceptance.
+  transformation. Soul2D defines the operation below for its own editor.
+
+### Reflect motion between stored keys (PAR20)
+
+Choose the destination form, then the source form on the same object.
+`live2d_form_reflect_motion` uses their distinct GUIDs. Each must
+identify a single stored grid cell in the same coordinates. With even
+or asymmetric keys, pick either existing destination explicitly. A default
+form can be chosen in either role. A source with no keyed pair, generated
+interpolation, mixed spaces or ambiguous cells cannot be reflected.
+The operation does not create keys or keep a live link.
+
+- Horizontal reflects X, vertical reflects Y. The space center is half
+  the canvas dimension for a root object, 0.5 under a Warp and 0 under a
+  Rotation. A numeric guide is in those stored coordinates. A selected
+  Rotation form can supply its origin when it shares the parent and space.
+- For an ArtMesh, select a third reference form to keep the artwork facing
+  the same way. At each reference vertex, find the reference vertex nearest
+  its reflection, breaking ties by vertex index. Reflect that vertex's
+  displacement from the reference to the source key and add it to the
+  original reference vertex. This transfers motion on asymmetric meshes
+  without changing UVs. The search allows 4,096 vertices. Without a
+  reference the entire pose, including the visible artwork, flips.
+- Warp control points reflect about the chosen axis. Reverse grid columns
+  for horizontal reflections or rows for vertical ones to keep the local
+  direction of the child artwork. Rotation mirrors its origin and negates
+  the total angle including the base angle. It copies scale and both
+  reflection flags, keeping the handedness of children.
+- Only the destination geometry changes. Other keys, opacity, colors,
+  draw order and unselected objects stay intact. Reflect a parent before
+  editing its children. Unkeyed descendants follow that parent's transform.
+  Inspect the result in Soul2D and undo once to restore the previous pose.
+
+This is a Soul2D operation. No Cubism Editor round trip was measured.
 
 ### GEO19 evidence update on 2026-11-07
 
@@ -285,16 +317,32 @@ the models, save/reopen preserved the edited model, and the original input
 and binary hashes stayed unchanged. This bounds preservation to that model
 and operation. No model, geometry or vendor code is distributed with this record.
 
-GEO19 remains open. Define placement separately from mesh deformation, including
-binding and influence calculations, selected parameter keyforms, coordinate
-spaces, levels and main/sub targets. A control-point metadata setter alone does
-not establish deformation. An independently owned minimal fixture must exercise
-the supported contract through Session, MCP, resource readback, operating
-guidance and the GUI, including revisions, atomic refusal, Undo/Redo and
-save/reopen with unrelated data retained. The Cubism workflow, geometry and
-render comparisons remain **NOT_RUN**; the ledger's S5 source identifier does
-not mean implementation or acceptance. Private evidence is indexed in
+Private evidence is indexed in
 [Issue #13](https://github.com/geekjapan/Soul2D/issues/13#issuecomment-6699283423).
+
+### GEO19 model editing contract
+
+Soul2D provides two ways to bend a model. In an INX project, insert a
+`PathDeformer` above the selected Parts, define its curve and key its
+control points. The curve can drive multiple descendants and stays editable.
+For a stored ArtMesh or Warp keyform use a one-shot bend. Place an open
+path in the coordinates of that form and specify where each handle should
+move. The placement has no effect until applied. Applying stores the moved
+vertices in one history step. It leaves every other form, mesh topology,
+texture and controller definition in place.
+
+The one-shot bend uses the same sampled Catmull–Rom path as the INX mesh
+tool. Each chosen vertex keeps its offsets along and across the tangent at
+the nearest interior point. The target uses the corresponding curve
+parameter. Endpoints and vertices outside the ends remain pinned. Selection
+sets the influence to one, or zero for an omitted vertex. The default
+selection is the whole form. The tool does not interpret controller edit
+levels, extrapolate binding weights or move linked sub-mesh keyforms.
+
+An independent, public [CC0 project](https://github.com/LunaTheFoxgirl/archlive2d/tree/31664b6e5dbdb32fddb7c253b1b559259ed483d2)
+contains thirteen controller records, including an open three-point curve.
+This establishes a preservation case. The definition above is Soul2D's own
+geometry operation. Vendor comparisons remain **NOT_RUN**.
 
 ### Successor feature backlog
 
@@ -302,6 +350,21 @@ The [alpha2 manual](https://cubism.live2d.com/editor-alpha/doc/manual/alpha2/ja/
 describes these candidates. They are outside the 5.3.04 baseline. The states below
 distinguish related code from implementation of the successor feature. All six
 successor vendor workflows remain **UNTESTED**. No expired alpha is run.
+
+The [2026-12-12 release check](cubism-53-research.md#release-check-on-2026-12-12)
+found the 5.3.05 maintenance release dated 2026-11-17. For NEXT01 through NEXT06, successor CMO3
+and CAN3 reader checks remain **NOT_RUN** without a licensed successor file.
+Matching runtime evaluation is **NOT_RUN** for NEXT01. Check the other rows
+in the Editor, including save and reopen where the operation changes a file.
+
+The independent regression
+`future_source_versions_preserve_unfamiliar_records_and_refuse_incompatible_shapes`
+uses synthetic XML versions 900000001 and 900000002. It adds a nested unknown
+record to each fixture, edits a known field, and checks its preservation on
+reopen. Replacing a required form or project type must fail without losing
+unsaved edits. These invented versions describe the reader's behavior when
+the input changes. Verify any real successor schema with a licensed file
+before listing support here.
 
 | ID | Candidate | Implemented related behavior | Missing behavior or evidence |
 | --- | --- | --- | --- |

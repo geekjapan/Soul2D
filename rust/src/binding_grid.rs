@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 pub(crate) type Cell = Vec<f64>;
 
-const MAX_AXIS_POINTS: usize = 256;
+pub(crate) const MAX_AXIS_POINTS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -22,6 +22,38 @@ pub(crate) enum Mode {
 }
 
 impl Mode {
+    pub(crate) fn sample(
+        self,
+        counts: (usize, usize),
+        left: [usize; 2],
+        offset: [f64; 2],
+        at: impl Fn(usize, usize) -> f64,
+    ) -> f64 {
+        let (nx, ny) = counts;
+        let [x, y] = left;
+        let [u, v] = offset;
+        match self {
+            Mode::Nearest => at(x + usize::from(u >= 0.5), y + usize::from(ny > 1 && v >= 0.5)),
+            Mode::Linear => {
+                let lerp = |a: f64, b: f64, t: f64| a * (1.0 - t) + b * t;
+                let column = |i| if ny == 1 { at(i, 0) } else { lerp(at(i, y), at(i, y + 1), v) };
+                lerp(column(x), column(x + 1), u)
+            }
+            Mode::Cubic => {
+                let row = |j| evaluation::cubic_component(
+                    at(x.saturating_sub(1), j), at(x, j), at(x + 1, j), at((x + 2).min(nx - 1), j), u,
+                );
+                if ny == 1 {
+                    row(0)
+                } else {
+                    evaluation::cubic_component(
+                        row(y.saturating_sub(1)), row(y), row(y + 1), row((y + 2).min(ny - 1)), v,
+                    )
+                }
+            }
+        }
+    }
+
     pub(crate) fn of(binding: &Value) -> Result<Mode, String> {
         match binding.get("interpolate_mode") {
             None | Some(Value::Null) => Ok(Mode::Linear),
@@ -332,50 +364,11 @@ impl Binding {
         if left[0] + 1 >= x_count || (axes.is_vec2 && left[1] + 1 >= y_count) {
             return Err("interpolation cell is outside the parameter axis points".into());
         }
-        let at = |x: usize, y: usize| &self.values[x][y];
-        let lerp = |a: &Cell, b: &Cell, t: f64| -> Cell {
-            a.iter().zip(b).map(|(a, b)| a * (1.0 - t) + b * t).collect()
-        };
-        Ok(match self.mode {
-            Mode::Nearest => {
-                let px = left[0] + usize::from(offset[0] >= 0.5);
-                let py = if axes.is_vec2 { left[1] + usize::from(offset[1] >= 0.5) } else { 0 };
-                at(px, py).clone()
-            }
-            Mode::Linear => {
-                let (p0, p1) = if axes.is_vec2 {
-                    let (x, y) = (left[0], left[1]);
-                    (lerp(at(x, y), at(x, y + 1), offset[1]), lerp(at(x + 1, y), at(x + 1, y + 1), offset[1]))
-                } else {
-                    (at(left[0], 0).clone(), at(left[0] + 1, 0).clone())
-                };
-                lerp(&p0, &p1, offset[0])
-            }
-            Mode::Cubic => {
-                let cubic = |p: [&Cell; 4], t: f64| -> Cell {
-                    (0..p[1].len())
-                        .map(|c| evaluation::cubic_component(p[0][c], p[1][c], p[2][c], p[3][c], t))
-                        .collect()
-                };
-                let xlen = x_count - 1;
-                let xk = left[0];
-                let column = |y: usize| {
-                    cubic(
-                        [at(xk.saturating_sub(1), y), at(xk, y), at(xk + 1, y), at((xk + 2).min(xlen), y)],
-                        offset[0],
-                    )
-                };
-                if axes.is_vec2 {
-                    let ylen = y_count - 1;
-                    let rows: Vec<Cell> = (0..4)
-                        .map(|y| column((left[1] as isize + y as isize - 1).clamp(0, ylen as isize) as usize))
-                        .collect();
-                    cubic([&rows[0], &rows[1], &rows[2], &rows[3]], offset[1])
-                } else {
-                    column(0)
-                }
-            }
-        })
+        let y_count = if axes.is_vec2 { y_count } else { 1 };
+        let left = [left[0], if axes.is_vec2 { left[1] } else { 0 }];
+        Ok((0..self.width)
+            .map(|component| self.mode.sample((x_count, y_count), left, offset, |x, y| self.values[x][y][component]))
+            .collect())
     }
 
     /// `reInterpolate`: unset cells follow the set ones; with nothing set every cell is neutral again.
