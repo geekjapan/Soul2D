@@ -213,6 +213,46 @@ memory. Compilation, the Python measurement driver and other matrix jobs are
 outside the measured child. No speedup, bottleneck or recommended latency claim
 is made from these results.
 
+## Standalone Linux measurements on 2026-12-12
+
+The commands above ran at `da0135ac9b6e9542b20388a36907ae8c1d06815c` with
+Rust and Cargo 1.95.0, Ubuntu 24.04.5 x86-64, eight logical CPUs on an AMD EPYC
+7763 and 62.739 GiB RAM. The Xvfb screen was 1600×1000×24. This was a shared
+machine with other builds running. The initial batch load averages were
+19.56, 17.08 and 14.00. Treat the times as observations on this host.
+It differs from the four-CPU reference runner.
+
+All 35 release test processes passed. The table reports the median and
+`[min, max]` of five fresh processes per case, including fixture construction.
+
+| Workload | Elapsed seconds | Peak resident MiB |
+| --- | --- | --- |
+| 2,000 additional meshes, 1,000 parameters, 100×100 warp | 8.758 [7.789, 10.329] | 384.555 [384.355, 385.070] |
+| 1,000 textures and meshes, 500 warps and 500 rotations | 11.671 [10.847, 16.956] | 502.301 [501.980, 502.516] |
+| 20,000-key CAN3 curve | 28.039 [22.867, 28.693] | 908.797 [908.434, 909.113] |
+| Four 2048×2048 textures | 1.705 [1.448, 2.417] | 91.707 [91.570, 91.781] |
+| 1,027 keyed parameters, 5,337 forms | 31.475 [25.711, 40.589] | 600.020 [599.750, 600.418] |
+| Texture refusal and recovery | 0.223 [0.187, 0.292] | 75.781 [75.648, 75.863] |
+| Seven source and two render refusals with an unsaved edit | 4.143 [3.215, 6.711] | 267.867 [267.738, 267.977] |
+
+The ten fresh editor processes also passed. The edit workload used 218.328
+[217.715, 220.512] MiB and playback used 343.988 [343.805, 351.039] MiB.
+The following times include the capture that verified the expected pixels.
+Each pair gives the median and maximum in seconds for five repetitions.
+
+| Edit operation | Median / max | Playback operation | Median / max |
+| --- | --- | --- | --- |
+| Open | 1.328 / 1.481 | Open | 1.445 / 1.986 |
+| Pan | 0.376 / 0.582 | Attach and seek | 2.048 / 3.344 |
+| Opacity | 0.641 / 0.868 | Last frame | 0.363 / 0.472 |
+| Refuse stale edit | 0.399 / 0.601 | Intermediate frame | 0.358 / 0.531 |
+| Undo | 0.550 / 0.778 | Refuse invalid attachment | 0.267 / 0.483 |
+| | | First frame | 0.369 / 0.529 |
+
+The two receipts had no budget failures. Recalculation from individual runs
+confirmed all minima, medians and maxima, and all 166 recorded source hashes
+matched the measured tree. No vendor editor or third-party model was used.
+
 ## Completed measurements on 2026-10-27
 
 [Run 40444207528](https://github.com/geekjapan/Soul2D/actions/runs/40444207528)
