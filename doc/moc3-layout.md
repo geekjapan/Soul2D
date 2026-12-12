@@ -237,9 +237,13 @@ poses. Across 77 poses with 29 drawables and 3,246 vertices each, the largest po
 was 0.000460 model units and the largest opacity difference was below 0.000000071. Order and zSort
 matched throughout. The test limits for this pair are 0.02 model units, 0.00001 opacity and exact order.
 At 240 × 480, the default, first two limits and last joint pose differed at 783, 806, 754 and 745
-RGBA pixels respectively, with up to 36 levels per channel. The cause has not been isolated. These
-measurements compare two Soul2D import paths sharing the evaluator and renderer. They cannot establish
-Cubism parity.
+RGBA pixels respectively. The largest straight-channel difference was 36. One pixel reaching that
+maximum in all four pairs was (149, 239), with samples `[0, 0, 36, 1]` and `[0, 36, 36, 1]`. Opaque pairs differed
+by at most one level. The maximum alpha differences were 1, 1, 1 and 2. Compositing the straight
+8-bit samples over black gave maximum differences of 1, 2, 2 and 2. Over white the maximum was 2
+in every image. These are separate measurements in encoded RGB, rounded to the nearest byte.
+The underlying reason for the raw differences is unresolved. Both readers use Soul2D's evaluator
+and renderer. The comparison does not establish Cubism parity.
 
 The desktop check needs only the runtime package. It opens a generated CAN3, attaches the package
 and seeks to frames 0, 5, 10 and 0. In the recorded run all 34,102 sampled opaque interior pixels

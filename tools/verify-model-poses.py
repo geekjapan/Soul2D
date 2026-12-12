@@ -81,8 +81,25 @@ def pixels(reference, imported):
         assert len(result.stdout) == 240 * 480 * 4
         return result.stdout
     a, b = rgba(reference), rgba(imported)
-    return dict(total=len(a) // 4, changed=sum(a[i:i + 4] != b[i:i + 4] for i in range(0, len(a), 4)),
-                maxChannel=max(abs(x - y) for x, y in zip(a, b)))
+    report = dict(total=len(a) // 4, changed=0, maxChannel=0, maxAlpha=0,
+                  maxOpaque=0, overBlack=0, overWhite=0)
+    for i in range(0, len(a), 4):
+        left, right = a[i:i+4], b[i:i+4]
+        if left == right:
+            continue
+        report["changed"] += 1
+        delta = max(abs(x - y) for x, y in zip(left, right))
+        if delta > report["maxChannel"]:
+            report.update(maxChannel=delta, example=dict(x=i//4 % 240, y=i//960, a=list(left), b=list(right)))
+        report["maxAlpha"] = max(report["maxAlpha"], abs(left[3] - right[3]))
+        if left[3] == right[3] == 255:
+            report["maxOpaque"] = max(report["maxOpaque"], delta)
+        # Composite straight 8-bit PNG samples in encoded space, rounding once per channel.
+        for x, y in zip(left[:3], right[:3]):
+            u, v = (x*left[3]+127)//255, (y*right[3]+127)//255
+            report["overBlack"] = max(report["overBlack"], abs(u-v))
+            report["overWhite"] = max(report["overWhite"], abs((u-left[3]) - (v-right[3])))
+    return report
 
 
 def verify(args, output):
