@@ -250,8 +250,8 @@ def check(args, layout):
         plan = client.read("resource://soul2d/part-split/plan")
         assert not plan["applied"] and plan["draftRevision"] == reviewed["revision"]
         write(dest / "plan.json", plan["plan"])
-        apply = {"expectedRevision":plan["documentRevision"], "draftRevision":plan["draftRevision"],
-                 "automesh":{"algorithm":"grid"}}
+        # Exercise the editor's Mesh each new part checkbox. The explicit grid replay below must match it.
+        apply = {"expectedRevision":plan["documentRevision"], "draftRevision":plan["draftRevision"], "automesh":True}
         refuse(client, "split_apply", apply)
         refuse(client, "split_apply", dict(apply, reviewed=True, draftRevision=auto["revision"]))
         refuse(client, "split_apply", dict(apply, reviewed=True, expectedRevision=0))

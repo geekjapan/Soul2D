@@ -278,8 +278,10 @@ the root) in plan order; the renderer draws later siblings of equal `zsort` on t
   y down. It therefore sits where it was in the source when `parent` is at the origin (the root is); a parent with its
   own translation shifts the whole result.
 - A part that selects no visible pixel fails the whole apply and nothing is created.
-- `automesh: true` runs `automesh.generate` with the `contour` algorithm on each new Part inside the same commit; an
-  object is used as that request (`{"algorithm": "grid"}` meshes every part), and its `preset` may name a preset
+- `automesh: true` and **Mesh each new part** use a grid for a plan with region steps or edge extension.
+  This preserves the rectangular texture and the antialiasing at shared boundaries. Ordinary manual masks
+  keep the contour default. An explicit options object selects the requested algorithm
+  (`{"algorithm": "grid"}` meshes every part), and its `preset` may name a preset
   saved with `automesh.preset.save`. `contour` gives no mesh to very small or
   thin parts (a 6x6 eye): they keep their quad and are listed in `skipped`.
 - With `plan`, the source named by `plan.source.path` is loaded, its size and its CRC-32 (over the decoded RGBA

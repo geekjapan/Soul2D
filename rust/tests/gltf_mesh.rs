@@ -569,7 +569,7 @@ fn front_projection_can_be_reviewed_and_split_in_a_separate_document() {
     let overlay = request(&mut flat, json!({"op":"split.overlay"}));
     assert!(result(&overlay)["png"].is_string());
     let applied = request(&mut flat, json!({"op":"split.apply","expectedRevision":0,"reviewed":true,
-        "draftRevision":result(&corrected)["revision"],"automesh":{"algorithm":"grid"}}));
+        "draftRevision":result(&corrected)["revision"],"automesh":true}));
     assert_eq!(result(&applied)["automesh"]["meshed"], markers.len());
     let output = image::load_from_memory(&render(&mut flat, [-80, -90, 80, 90])).unwrap().to_rgba8();
     assert_eq!(output.dimensions(), reference.dimensions());

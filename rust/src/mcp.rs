@@ -5440,7 +5440,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "split_apply",
-            "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step. For regions or edge extension, only apply after human review with reviewed=true, expectedRevision and (except for plan replay) draftRevision. ACP must leave application to the user.",
+            "Create one Part per split part under parent (default: the root) in ONE undo step. plan replays a split_plan plan without an open draft. automesh (true, or an automesh_generate request) meshes each new Part in the same step. true uses grids for reviewed regions and edge extension, contours otherwise. For regions or edge extension, only apply after human review with reviewed=true, expectedRevision and (except for plan replay) draftRevision. ACP must leave application to the user.",
             schema(
                 &[
                     ("parent", integer_schema()),

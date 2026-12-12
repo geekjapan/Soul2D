@@ -302,6 +302,9 @@ impl PartSplitReview {
         }
         let previewed = self.overlay.as_ref().is_some_and(|(which, _)| which.is_none());
         ui.checkbox(&mut self.automesh, tr("Mesh each new part"));
+        if review && self.automesh {
+            ui.weak(tr("Grids preserve the edges of reviewed regions."));
+        }
         if applied {
             ui.label("This plan is already applied — its Parts are in the document (Undo restores the state before it).");
         } else if ui

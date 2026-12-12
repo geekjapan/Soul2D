@@ -1589,18 +1589,6 @@ impl Session {
             }
             Ok(())
         };
-        let automesh = match request.get("automesh") {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
-            Some(Value::Bool(true)) => Some(json!({"algorithm": "contour"})),
-            Some(options @ Value::Object(_)) => {
-                let mut options = options.clone();
-                if options.get("algorithm").is_none() {
-                    options["algorithm"] = json!("contour");
-                }
-                Some(automesh::with_user_preset(self.config_dir.as_deref(), &options)?)
-            }
-            Some(_) => return Err("automesh must be a boolean or an automesh.generate request".into()),
-        };
         let ((images, provenance), plan) = match request.get("plan") {
             None | Some(Value::Null) => {
                 let state = &self.part_split;
@@ -1626,6 +1614,23 @@ impl Session {
                 }
                 (render_parts(&source, &plan.parts)?, plan)
             }
+        };
+        let automesh = match request.get("automesh") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+            // Contour simplification can cut holes between adjacent regions and drop translucent pixels.
+            // Match the editor checkbox to the full-coverage mesh for both live review and plan replay.
+            Some(Value::Bool(true)) => {
+                let algorithm = if needs_review(&plan.parts) { "grid" } else { "contour" };
+                Some(json!({"algorithm": algorithm}))
+            }
+            Some(options @ Value::Object(_)) => {
+                let mut options = options.clone();
+                if options.get("algorithm").is_none() {
+                    options["algorithm"] = json!("contour");
+                }
+                Some(automesh::with_user_preset(self.config_dir.as_deref(), &options)?)
+            }
+            Some(_) => return Err("automesh must be a boolean or an automesh.generate request".into()),
         };
         let root = self.document.model["nodes"]["uuid"].as_u64().and_then(crate::valid_id).ok_or("root has no uuid")?;
         let parent = match request.get("parent") {

@@ -26,7 +26,9 @@ part. Use the default of zero when the hidden shape is unknown.
 
 ## Apply and check
 
-Check **Mesh each new part** if you want automatic contour meshes. Tiny parts may retain their quad.
+Check **Mesh each new part** to create a grid for each proposed region. The grid covers the full
+texture, including translucent edges. Manual masks without region steps or edge extension use the
+contour mesher, which can trim edge pixels. Tiny manual parts may retain their quad.
 Click **Preview all parts** again and **Apply reviewed split**. One Undo removes the entire split.
 Redo restores it. Check the neutral view against your picture and save an INX copy. The project keeps
 the applied parts. To reuse the draft, keep the source file and export the plan with

@@ -146,12 +146,19 @@ mod tests {
             .op_split_propose(&json!({"op":"split.propose","provider":NAME,
             "markers":[{"name":"All","points":[[128,128]]}],"draftRevision":1,"expectedRevision":0}))
             .unwrap();
-        session.op_split_apply(&json!({"expectedRevision":0,"draftRevision":2,"reviewed":true})).unwrap();
-        let rendered =
-            session.handle_request(&json!({"op":"render","width":256,"height":255,"bounds":[-128,-127,128,128]}));
-        let drawing = png(&rendered["result"]);
-        assert_eq!(drawing.as_raw().len(), rgba.len());
-        assert!(drawing.as_raw() == &rgba);
+        for mesh in [false, true] {
+            let revision = session.revision;
+            let applied = session.op_split_apply(&json!({
+                "expectedRevision":revision,"draftRevision":2,"reviewed":true,"automesh":mesh
+            })).unwrap();
+            assert_eq!(applied["automesh"]["meshed"], usize::from(mesh));
+            let rendered =
+                session.handle_request(&json!({"op":"render","width":256,"height":255,"bounds":[-128,-127,128,128]}));
+            let drawing = png(&rendered["result"]);
+            assert_eq!(drawing.as_raw().len(), rgba.len());
+            assert!(drawing.as_raw() == &rgba, "pixel loss with automatic mesh {mesh}");
+            assert_eq!(session.handle_request(&json!({"op":"undo"}))["succeeded"], true);
+        }
     }
 }
 

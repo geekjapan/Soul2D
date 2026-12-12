@@ -41,6 +41,9 @@ Read the source and mask resources and the revision requirements in the split Sk
 
 ## Gotchas
 
+- `automesh:true` uses grids for reviewed regions and edge extension to keep edge pixels. Manual masks
+  default to contours. For exact reconstruction request `automesh:{"algorithm":"grid"}` explicitly.
+
 - Verified: `{"op":"alpha","threshold":0.5}` fails with "invalid type: floating point `0.5`, expected u8"; `threshold` is an integer 0..255. A `component` at `[32,32]` on a 64x64 disc claimed 1789 pixels, bbox `[9,9,47,47]`.
 - Verified: `split_apply` answered `created:[{id, name, size, trans}]` and an `automesh {meshed, skipped}` block even without `automesh`.
 - Per the split-illustration skill (not re-run here): `new`, `open` and `import_*` drop the draft, and a second `split_apply` adds the Parts again, so `undo` first.

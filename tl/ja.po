@@ -5285,6 +5285,10 @@ msgstr "クリックで目印を追加"
 msgid "Click to move the nearest marker for"
 msgstr "クリックで最寄りの目印を移動"
 
+#: rust/src/editor_part_split.rs
+msgid "Grids preserve the edges of reviewed regions."
+msgstr "グリッドで確認済み領域の縁を保ちます。"
+
 #: rust/src/editor_live2d_forms.rs
 msgid "Bend along path"
 msgstr "パスに沿って曲げる"
