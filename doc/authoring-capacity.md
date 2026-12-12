@@ -1,9 +1,8 @@
 # Authoring capacity measurements
 
-The capacity workflow measures synthetic authoring regression processes. Its
-results describe the tested workload on the recorded runner, not an unlimited
-document size, interactive latency guarantee or vendor-editor comparison.
-No defensive product limit is increased for these workloads.
+The capacity workflow measures synthetic CMO3 and CAN3 operations in isolated
+test processes and in the Linux desktop editor. The results apply to the
+specified workloads and hosts. They leave all product limits in place.
 
 ## Workloads
 
@@ -19,8 +18,9 @@ model or texture is required or uploaded.
 | `a_pro_size_cmo3_large_textures_render_and_roundtrip` | Four 2048x2048 RGBA textures, 64 MiB decoded pixels; actual rendering with a distinct checked colour in each region, opacity edit, undo/redo, save/reopen, unchanged PNG entries and source bytes |
 | `a_pro_size_cmo3_keyed_parameters_and_dense_forms_roundtrip` | 512 meshes with two independent three-key axes each, plus one mesh with three nine-key axes. All 1,027 parameters are sampled together across 5,337 forms; checked interpolated positions/weights, two vertex edits, undo/redo, stale-edit refusal, new-session save/reopen and unchanged image/opaque data. |
 | `a_capacity_native_texture_limits_refuse_without_state_changes` | Valid PNGs at 8193x1 and 4097x4096 exercise dimension and decoder-allocation refusal. State/history/source remain unchanged; a normal file still opens and renders afterward. |
+| `a_capacity_native_source_limits_preserve_unsaved_edits` | With an unsaved opacity edit, try to open seven over-budget documents. Check each refusal, the complete session snapshot, and the original bytes. Undo, redo, save a copy and reopen it. |
 
-The last three tests are ignored in the ordinary parallel suite and run explicitly
+The last four tests are ignored in the ordinary parallel suite and run explicitly
 and sequentially in capacity CI. Large images are decoded during rendering;
 opening a file or counting its texture records alone would not prove that work.
 
@@ -36,7 +36,7 @@ cargo run --locked --offline --manifest-path rust/Cargo.toml --target-dir out/ru
 The destination's parent must exist. The producer takes exactly one destination and refuses existing
 files, directories and symlinks. A failed write can leave a partial new file. It shares the regression's
 XML, four 2048×2048 RGBA textures and CAFF encoder; it adds no product API or configurable limits.
-This synthetic fixture is input for future GUI workloads, not practical-capacity or vendor acceptance.
+Both desktop workloads below use this fixture.
 
 Rust CI explicitly checks the example and original ignored render/edit/history/save/reopen case on
 all three supported platforms. `tools/verify-four-color-fixture.py` independently decodes the actual
@@ -73,12 +73,93 @@ xvfb-run -a -s '-screen 0 1600x1000x24' \
   --out /existing/evidence-directory
 ```
 
-This witness checks synthetic Linux window correctness. Native preview composites the four source
-images on the CPU and presents one preview texture. It does not demonstrate four source GPU uploads,
-other-platform window acceptance, practical authoring capacity, latency or memory budgets, vendor
-interoperability, or formal proof. Those remain separate acceptance work.
+This witness checks synthetic Linux window correctness. Native preview composites
+the four source images on the CPU and presents one preview texture. The capacity
+check below measures this same presentation path. Neither check establishes
+four independent GPU uploads or behavior on other desktop platforms.
 
-## Reproduction and evidence
+## Desktop capacity check
+
+The Linux leg of the manual workflow measures two operations on the same
+four-texture model. Each run starts the production editor with a new settings
+directory. Each command goes through the editor's stdio MCP connection.
+
+- **Model editing** pans the camera by 12 pixels, changes one mesh's opacity
+  to 0.5, rejects an edit with a stale revision, and undoes the change.
+- **Linked animation** attaches a generated CAN3 to the active CMO3 by
+  resource GUID. The scene has 20,000 frames at 60 fps. A linear Part opacity
+  curve has one key per frame. A separate two-key parameter curve targets
+  `ParamTest`. The check seeks to frames 0, 19,999, and 10,000.5. The expected
+  Part opacities are 0.5, 1, and 0.75. It then rejects an attachment whose CAFF
+  header declares 100,001 entries. The active pose must remain unchanged,
+  and a second seek to frame 0 must still work.
+
+The driver alternates the two cases for five rounds. It checks actual X11
+pixels at each step with the [preview check](#native-preview-window-correctness)
+above. It also checks camera and document state, parameter values, Part
+opacity, input hashes, and normal editor exit. Each reported stage needs a
+matching screen capture. The separate Rust CI correctness check still requires
+two consecutive matching frames.
+
+### Desktop budgets
+
+These are engineering limits for one open model on a Linux x86-64 VM with
+four logical CPUs, at least 15 GiB RAM, a 1600×1000 Xvfb screen, and software
+OpenGL. The goal is visible feedback within one second for a typical edit
+or seek. Each command can take up to three seconds on a busy runner.
+Launch initializes the window and preview. Attaching a project parses and
+binds the animation before the first seek. The check allows five seconds
+for a typical load and up to ten for the slowest. The editor's memory
+allowance is one eighth of a nominal 16 GiB runner.
+
+| Measurement | Median of five | Maximum of five |
+| --- | ---: | ---: |
+| Launch and configure the view, or attach CAN3 and seek to frame 0 | 5 seconds | 10 seconds |
+| Each subsequent command, including refusals | 1 second | 3 seconds |
+| Peak editor RSS per case | Reported | 2 GiB |
+
+Every stage must meet its own limits. A wrong image, failed operation, forced
+shutdown, missing sample, or budget overrun fails the check. The report
+retains failures. A budget overrun does not change the file reader's limits.
+
+Wall time starts before launch or command dispatch. It ends when the driver
+receives the first matching raw RGB capture. This includes the command reply,
+an editor-state read, and X11 capture. The report also gives reply and
+capture times separately. Encoding and checking the accepted PNG happen
+after the timer stops. Earlier rejected attempts count toward elapsed time.
+The timings describe end-to-end checks on a virtual display. They do not
+measure mouse input latency, continuous playback frame rate, or a physical GPU.
+
+The driver reads `VmHWM` in `/proc/<editor-pid>/status` after the final frame
+and before Quit. This covers the editor since executable startup. It excludes
+the Python driver, ImageMagick, the X server, and shutdown. On Linux,
+`wait4` can retain a high-water mark inherited from the launcher. Each
+run records that separate value after exit.
+
+### Repeat the desktop check
+
+Use Python 3.12, a stable Rust toolchain, Xvfb, xauth, ImageMagick, and the
+Linux GUI libraries listed in [the workflow](../.github/workflows/capacity.yml).
+Fetch the locked crates once. Choose a new output directory for each run.
+
+```sh
+python3 -I tools/test-measure-editor-capacity.py
+python3 -I tools/verify-editor-native-preview.py --self-test
+./tools/build-rust-core.sh --locked --release --features gui --bin soul2d-editor \
+  --example four-color-cmo3 --message-format=json-render-diagnostics > editor-build.jsonl
+xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/measure-editor-capacity.py \
+  --editor out/rust/release/soul2d-editor --example out/rust/release/examples/four-color-cmo3 \
+  --build-receipt editor-build.jsonl --out out/editor-capacity
+```
+
+`result.json` records the machine, build, source hashes, limits, per-run
+measurements, and summaries. `referenceHardware` indicates whether the CPU
+count and memory match the target. A run on a different machine describes
+that machine only. Each run directory contains the editor log, MCP transcript,
+screenshots, image checks, and exit status. CI retains only JSON, JSONL, logs,
+and PNGs for 14 days. The generated documents stay local.
+
+## Batch reproduction and evidence
 
 Run the **Authoring capacity** GitHub Actions workflow with `workflow_dispatch`,
 or `gh workflow run capacity.yml --repo geekjapan/Soul2D --ref main`.
@@ -94,11 +175,32 @@ Cases alternate between rounds. An exit failure, timeout, missing peak counter
 or zero selected tests fails the workflow. The measurement self-check verifies
 independent child high-water values, a failed exit and a killed timeout.
 
+To repeat the batch on Linux with the locked crates available locally, use
+a fresh output directory.
+
+```sh
+python3 -I tools/test-measure-authoring-capacity.py
+cargo test --locked --offline --release --manifest-path rust/Cargo.toml \
+  --target-dir out/rust --test core --no-run --message-format=json-render-diagnostics > core-build.jsonl
+exe="$(python3 -I - <<'PY'
+import json
+with open("core-build.jsonl") as receipt:
+    [binary] = [r["executable"] for r in map(json.loads, receipt)
+                if r.get("executable") and r["target"]["name"] == "core" and r["profile"]["test"]]
+print(binary)
+PY
+)"
+python3 -I tools/measure-authoring-capacity.py --executable "$exe" \
+  --build-receipt core-build.jsonl --out out/batch-capacity --repeats 5
+```
+
 Artifacts contain raw logs, commands, exit codes, repeated wall times and memory
 high-water values, median/min/max, commit and executable/source/lock hashes,
 Rust/Cargo versions, runner image, CPU model, logical CPUs, physical RAM and load
 average where the OS provides one. The Cargo build receipt is retained separately.
-Linux/macOS use `wait4` child resource usage. Windows uses the owned process
+Linux/macOS use `wait4` child resource usage. The Linux driver records its own
+peak before each launch. It fails the measurement if the child's peak does
+not exceed that value. Windows uses the owned process
 handle's `GetProcessMemoryInfo` peak working set. These OS counters differ; do
 not rank platforms by treating them as identical memory measurements.
 
@@ -164,12 +266,19 @@ payloads, XML, document/history JSON and other allocations are outside it.
 An OS OOM termination is a failure, not graceful refusal or a supported boundary.
 The capacity workflow retains failure logs instead of labelling such cases PASS.
 
-## Remaining acceptance
+The source refusal test exercises a 256 MiB plus one byte input, a header
+with 100,001 entries, 64 MiB plus one byte of expanded XML, and separate CMO3
+and CAN3 node overruns. It also tries 5,000,002 position scalars and two
+references to the same 32 MiB plus one byte name. Copied text is charged
+per use even when the XML stores it once.
 
-Results must be read from a completed run at the reviewed commit. The successful
-tested sizes establish a synthetic envelope, not the maximum possible document.
-The keyed-parameter and dense-grid workload is covered by the 90-process receipt.
-Representative interactive GUI workloads still need separate measurements.
-Target hardware and acceptable interactive time/memory budgets remain unfrozen
-in `vendor-comparison-contract.md`. No value in this document substitutes a
-chosen user workload or establishes Cubism interoperability.
+## Scope
+
+Passing sizes establish a tested range. Other layouts, combinations of
+limits, and larger documents may fail earlier. A single dense CAN3 curve
+does not exercise many simultaneous animation tracks. The desktop workloads
+test a small set of visible triangles and deliberately stress texture
+decoding and long-curve sampling. Compare desktop receipts only with the
+same workload, hardware, and display settings. The [vendor comparison
+contract](vendor-comparison-contract.md) is separate. These measurements
+make no claim about Cubism Editor or proprietary models.
