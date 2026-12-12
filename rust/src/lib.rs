@@ -13,6 +13,7 @@ mod authoring;
 mod authoring_edit;
 mod authoring_graph;
 mod authoring_hierarchy;
+pub use authoring_hierarchy::ROOT_DEFORMER_GUID;
 mod authoring_forms;
 mod authoring_physics;
 mod authoring_keyforms;
@@ -1006,7 +1007,12 @@ impl Session {
             "live2d.brush.set" => self.op_authoring_edit(request, authoring_fields::set_brush),
             "live2d.brush.replace_image" => self.op_brush_replace_image(request),
             "live2d.reparent" => self.op_authoring_edit(request, authoring_reparent::reparent),
-            "live2d.reparent_deformer" => self.op_authoring_edit(request, authoring_reparent::reparent_deformer),
+            "live2d.reparent_deformer" => {
+                let initial = self.document.native_initial();
+                self.op_authoring_edit(request, |model, request| {
+                    authoring_reparent::reparent_deformer(model, request, initial.as_deref())
+                })
+            }
             "live2d.delete" => self.op_authoring_edit(request, authoring_delete::delete),
             "live2d.parameter.delete" => self.op_authoring_edit(request, authoring_delete::delete_parameter),
             "live2d.rename" => self.op_authoring_rename(request),
@@ -2240,7 +2246,7 @@ impl Session {
         Ok(self.snapshot())
     }
 
-    fn op_authoring_edit(&mut self, request: &Value, edit: fn(&Value, &Value) -> Result<Value, String>)
+    fn op_authoring_edit(&mut self, request: &Value, edit: impl FnOnce(&Value, &Value) -> Result<Value, String>)
     -> Result<Value, String> {
         if !self.document.is_native() {
             return Err("form editing requires an active Live2D document".into());
@@ -5080,7 +5086,11 @@ impl Session {
             .and_then(Value::as_u64)
             .map(|value| value as usize);
         let candidate = nodes::move_nodes(&self.document.model, &ids, parent, index)?;
-        let moved = ids.clone();
+        let result = json!({ "moved": ids, "parent": parent, "index": index });
+        // Refreshing a bound grid also writes preview state, even for a no-op.
+        if candidate == self.document.model {
+            return Ok(result);
+        }
         // D NodeMoveAction reparents and rewrites translation. It does not
         // rewrite rig bindings or regenerate "deform" for a rig node. A
         // non-rig node in the same request still marks its deform targets.
@@ -5099,7 +5109,7 @@ impl Session {
         } else {
             self.commit_targets(candidate, &planar)?;
         }
-        Ok(json!({ "moved": moved, "parent": parent, "index": index }))
+        Ok(result)
     }
 
     fn op_node_delete(&mut self, request: &Value) -> Result<Value, String> {

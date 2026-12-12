@@ -1,7 +1,12 @@
 use crate::authoring_values::Budget;
 use std::collections::HashMap;
 
-pub(crate) const ROOT_DEFORMER_GUID: &str = "71fae776-e218-4aee-873e-78e8ac0cb48a";
+/// A deformer target of the canvas itself. No source may use this identity.
+pub const ROOT_DEFORMER_GUID: &str = "71fae776-e218-4aee-873e-78e8ac0cb48a";
+
+pub(crate) fn target_coordinate(target: &str) -> &'static str {
+    if target == ROOT_DEFORMER_GUID { "Canvas" } else { "DeformerLocal" }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SourceKind {

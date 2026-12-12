@@ -4970,6 +4970,444 @@ fn native_morph_artmesh_xml(base_fields: &str, upper_fields: &str) -> String {
     )
 }
 
+fn rotation_parent_xml(mesh: &str) -> String {
+    let fixture = include_str!("fixtures/rotation-reparent.xml");
+    let fields = |start: &str, end: &str| &fixture[fixture.find(start).unwrap()..fixture.find(end).unwrap()];
+    mesh.replace(
+        "<CDeformerSourceSet xs.n='deformerSourceSet'><carray_list xs.n='_sources' count='0'/></CDeformerSourceSet>",
+        fields("<CDeformerSourceSet", "<CPartSourceSet"),
+    ).replace("</ACDrawableSource>",
+        "<CDeformerGuid xs.n='targetDeformerGuid' xs.ref='old-guid-def'/></ACDrawableSource>")
+        .replace(">Canvas</s>", ">DeformerLocal</s>")
+        .replace("</root>", &format!("{}</root>", fields("<CDeformerGuid xs.id='old-guid-def'", "<CPartSource xs.id='part'>")))
+}
+
+fn nested_warp_xml(mesh: &str, quad: bool) -> String {
+    let warp = |id: &str, parent: &str, positions: &str| format!(
+        r#"<CWarpGuid xs.id='{id}-guid-def' uuid='{id}-guid'/>
+        <CWarpDeformerSource xs.id='{id}'>
+          <CWarpGuid xs.n='guid' xs.ref='{id}-guid-def'/><CWarpId xs.n='id' idstr='{id}'/>
+          <CPartGuid xs.n='parentGuid' uuid='part-guid'/><CDeformerGuid xs.n='targetDeformerGuid' xs.ref='{parent}-guid-def'/>
+          <i xs.n='col'>1</i><i xs.n='row'>1</i><b xs.n='isQuadTransform'>{quad}</b>
+          <carray_list xs.n='keyforms' count='1'><CWarpDeformerForm>
+            <CFormGuid xs.n='guid' uuid='{id}-form'/><CWarpDeformerSource xs.n='_source' xs.ref='{id}'/>
+            <CoordType xs.n='coordType'><s xs.n='coordName'>DeformerLocal</s></CoordType>
+            <float-array xs.n='positions' count='8'>{positions}</float-array>
+          </CWarpDeformerForm></carray_list>
+        </CWarpDeformerSource>"#);
+    rotation_parent_xml(mesh)
+        .replace("<CDeformerSourceSet xs.n='deformerSourceSet'><carray_list xs.n='_sources' count='3'>",
+            "<CDeformerSourceSet xs.n='deformerSourceSet'><carray_list xs.n='_sources' count='5'>\
+             <CWarpDeformerSource xs.ref='warp'/><CWarpDeformerSource xs.ref='inner'/>")
+        .replace("</root>", &format!("{}{}</root>",
+            warp("warp", "old", "1 2 11 2 1 12 16 12"), warp("inner", "warp", "0 0 1 0 0 1 1 1")))
+}
+
+fn native_move(session: &mut Session, source: &str, target: &str) -> Value {
+    let revision = session.snapshot()["revision"].clone();
+    let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":10,"method":"tools/call",
+        "params":{"name":"live2d_reparent_deformer","arguments":{"sourceGuid":source,
+        "targetDeformerGuid":target,"expectedRevision":revision}}})).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let resource = session.handle_mcp(&json!({"jsonrpc":"2.0","id":11,"method":"resources/read",
+        "params":{"uri":"resource://vsoul/snapshot"}})).unwrap();
+    let readback: Value = serde_json::from_str(resource["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(readback, session.snapshot());
+    assert_eq!(readback["revision"].as_u64().unwrap(), revision.as_u64().unwrap() + 1);
+    readback
+}
+
+fn add_upper_deformer_form(xml: &mut String, guid: &str, from: &str, to: &str) {
+    let grid_start = xml.find("<KeyformGridSource").unwrap();
+    let grid_end = xml.find("</KeyformGridSource>").unwrap() + "</KeyformGridSource>".len();
+    let grid = xml[grid_start..grid_end].replace("form-guid", guid);
+    let row = xml.find(&format!("uuid='{guid}'")).unwrap();
+    let list = "<carray_list xs.n='keyforms' count='1'>";
+    let start = xml[..row].rfind(list).unwrap();
+    let end = row + xml[row..].find("</carray_list>").unwrap();
+    let base = &xml[start + list.len()..end];
+    let upper = base.replace(guid, &format!("upper-{guid}")).replace(from, to);
+    let both = format!("{grid}<carray_list xs.n='keyforms' count='2'>{base}{upper}");
+    xml.replace_range(start..end, &both);
+}
+
+fn assert_native_points(session: &mut Session, expected: &[[f64; 2]]) {
+    let packet = request(session, json!({"op":"render.packet"}));
+    let points = result(&packet)["draws"][0]["vertices"].as_array().unwrap();
+    assert_eq!(points.len(), expected.len());
+    for (point, check) in points.iter().zip(expected) {
+        for axis in 0..2 {
+            assert!((point[axis].as_f64().unwrap() - check[axis]).abs() < 1e-6, "{points:?} != {expected:?}");
+        }
+    }
+}
+
+#[test]
+fn native_deformer_reparent_keeps_linear_and_blend_shapes_under_reflections() {
+    let directory = temp_dir();
+    let source = directory.join("source.cmo3");
+    for (name, mesh, samples) in [
+        ("linear", native_morph_artmesh_xml("", ""), [(-1.0,[2.0,14.0]), (0.0,[-34.0,-13.0]), (1.0,[-70.0,-40.0])]),
+        ("blend", native_blend_shape_xml(), [(0.0,[2.0,14.0]), (0.5,[-2.0,10.0]), (1.0,[-6.0,6.0])]),
+    ] {
+        let saved = directory.join(format!("{name}.cmo3"));
+        let xml = rotation_parent_xml(&mesh)
+            .replace("scale='2' isReflectX='false'", "scale='2' isReflectX='true'")
+            .replace("scale='0.5' isReflectX='false' isReflectY='false'", "scale='0.5' isReflectX='false' isReflectY='true'");
+        let bytes = authoring_bytes(&xml);
+        fs::write(&source, &bytes).unwrap();
+        let mut session = Session::new();
+        let initial = result(&request(&mut session,json!({"op":"open","path":source}))).clone();
+        let check = |session: &mut Session| {
+            for (value, middle) in samples {
+                result(&request(session,json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":value})));
+                assert_native_points(session, &[[6.0,18.0], middle, [-2.0,10.0]]);
+            }
+        };
+        check(&mut session);
+        let call = |revision: &Value| json!({"op":"live2d.reparent_deformer","sourceGuid":"mesh-guid",
+            "targetDeformerGuid":"new-child-guid","expectedRevision":revision});
+        let changed = result(&request(&mut session, call(&initial["revision"]))).clone();
+        let mut expected = initial["model"].clone();
+        let mesh = &mut expected["sources"][0];
+        mesh["targetDeformerGuid"] = json!("new-child-guid");
+        for index in 0..2 {
+            mesh["forms"][index]["data"]["positions"] =
+                changed["model"]["sources"][0]["forms"][index]["data"]["positions"].clone();
+        }
+        assert_eq!(changed["model"], expected);
+        assert_eq!(result(&request(&mut session, call(&changed["revision"]))), &changed);
+        assert_eq!(request(&mut session, call(&initial["revision"]))["succeeded"], false);
+        assert_eq!(session.snapshot(), changed);
+        check(&mut session);
+        assert_eq!(result(&request(&mut session,json!({"op":"undo"})))["model"], initial["model"]);
+        assert_eq!(result(&request(&mut session,json!({"op":"redo"})))["model"], expected);
+        result(&request(&mut session,json!({"op":"save","path":saved})));
+        let mut reopened = Session::new();
+        assert_eq!(result(&request(&mut reopened,json!({"op":"open","path":saved})))["model"], expected);
+        check(&mut reopened);
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+        // Preserve exact coordinates when the artist has not moved the base.
+        let back = native_move(&mut session, "mesh-guid", "old-guid");
+        check(&mut session);
+        if name == "blend" {
+            assert_eq!(back["model"]["sources"][0]["forms"][0], initial["model"]["sources"][0]["forms"][0]);
+            let moved = native_move(&mut session, "mesh-guid", "new-child-guid");
+            let change = request(&mut session, json!({"op":"live2d.form.set_vertex","sourceGuid":"mesh-guid",
+                "formGuid":"form-guid","coordinateType":"DeformerLocal","vertexIndex":1,
+                "position":[7.0,9.0],"expectedRevision":moved["revision"]}));
+            result(&change);
+            let poses = |s: &mut Session| [0.0, 0.5, 1.0].map(|value| {
+                result(&request(s,json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":value})));
+                result(&request(s, json!({"op":"render.packet"})))["draws"][0]["vertices"][1].clone()
+            });
+            let edited = poses(&mut session);
+            let returned = native_move(&mut session, "mesh-guid", "old-guid");
+            assert_ne!(returned["model"]["sources"][0]["forms"][0], initial["model"]["sources"][0]["forms"][0]);
+            result(&request(&mut session,json!({"op":"save","path":directory.join("returned.cmo3")})));
+            let mut reopened = Session::new();
+            result(&request(&mut reopened,json!({"op":"open","path":directory.join("returned.cmo3")})));
+            for (before, after) in edited.iter().zip(poses(&mut reopened)) {
+                for axis in 0..2 {
+                    assert!((before[axis].as_f64().unwrap() - after[axis].as_f64().unwrap()).abs() <= 1e-6);
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_matches_each_parent_corner_and_refuses_independent_axes() {
+    let directory = temp_dir();
+    let source = directory.join("keys.cmo3");
+    let mut xml = rotation_parent_xml(&native_morph_artmesh_xml("", ""));
+    let grid_start = xml.find("<KeyformGridSource").unwrap();
+    let grid_end = xml.find("</KeyformGridSource>").unwrap() + "</KeyformGridSource>".len();
+    let grid = xml[grid_start..grid_end].to_owned();
+    add_upper_deformer_form(&mut xml, "old-form", "originX='10'", "originX='30'");
+    let move_to = |target: &str, revision: &Value| json!({
+        "op":"live2d.reparent_deformer","sourceGuid":"mesh-guid","targetDeformerGuid":target,"expectedRevision":revision
+    });
+    let mut session = Session::new();
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let initial = result(&request(&mut session,json!({"op":"open","path":source}))).clone();
+    let check = |session: &mut Session| {
+        for (value, x, middle) in [(-1.0, 6.0, [2.0,26.0]), (0.0, 16.0, [-24.0,53.0]), (1.0, 26.0, [-50.0,80.0])] {
+            result(&request(session,json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":value})));
+            assert_native_points(session, &[[x,22.0],middle,[x-8.0,30.0]]);
+        }
+    };
+    check(&mut session);
+    let moved = result(&request(&mut session,move_to("new-child-guid",&initial["revision"]))).clone();
+    check(&mut session);
+    result(&request(&mut session,move_to("old-guid",&moved["revision"])));
+    check(&mut session);
+
+    let mut static_mesh = xml.replacen(&grid, "", 1);
+    let second = static_mesh.find("</CArtMeshForm><CArtMeshForm>").unwrap() + "</CArtMeshForm>".len();
+    let after = static_mesh[second..].find("</CArtMeshForm>").unwrap() + second + "</CArtMeshForm>".len();
+    static_mesh.replace_range(second..after, "");
+    static_mesh = static_mesh.replacen("<carray_list xs.n='keyforms' count='2'>","<carray_list xs.n='keyforms' count='1'>",1);
+    fs::write(&source, authoring_bytes(&static_mesh)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session,json!({"op":"open","path":source}))).clone();
+    let refused = request(&mut session,move_to("new-child-guid",&initial["revision"]));
+    assert_eq!(refused["succeeded"],false,"{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("ancestor axis"));
+    assert_eq!(session.snapshot(),initial);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_detaches_and_attaches_every_key_and_preserves_part_membership() {
+    use soul2d_core::ROOT_DEFORMER_GUID;
+
+    let directory = temp_dir();
+    let source = directory.join("keys.cmo3");
+    let link = "<CDeformerGuid xs.n='targetDeformerGuid' xs.ref='old-guid-def'/>";
+    let raw = rotation_parent_xml(&native_morph_artmesh_xml("", ""));
+    let move_to = |target: &str, revision: &Value| json!({
+        "op":"live2d.reparent_deformer","sourceGuid":"mesh-guid","targetDeformerGuid":target,"expectedRevision":revision
+    });
+    for slot in [link, "", "<null xs.n='targetDeformerGuid'/>"] {
+        let original = if slot == link {
+            raw.clone()
+        } else {
+            raw.replace(link, slot).replacen(">DeformerLocal</s>", ">Canvas</s>", 2)
+        };
+        fs::write(&source, authoring_bytes(&original)).unwrap();
+        let mut session = Session::new();
+        let initial = result(&request(&mut session, json!({"op":"open", "path":source}))).clone();
+        let attached = result(&request(&mut session, move_to("old-guid", &initial["revision"]))).clone();
+        let detached = result(&request(&mut session, move_to(ROOT_DEFORMER_GUID, &attached["revision"]))).clone();
+        for state in [&attached, &detached] {
+            assert_eq!(state["model"]["sources"][0]["parentPartGuid"], "part-guid");
+            assert_eq!(state["model"]["sources"].as_array().unwrap()[1..],
+                initial["model"]["sources"].as_array().unwrap()[1..]);
+        }
+        let mesh = &detached["model"]["sources"][0];
+        assert_eq!(mesh["targetDeformerGuid"], ROOT_DEFORMER_GUID);
+        for form in mesh["forms"].as_array().unwrap() {
+            assert_eq!(form["coordinateType"], "Canvas");
+        }
+        assert_eq!(result(&request(&mut session, move_to(ROOT_DEFORMER_GUID, &detached["revision"]))), &detached);
+        result(&request(&mut session, json!({"op":"save", "path":source})));
+        let reopened = result(&request(&mut session, json!({"op":"open", "path":source}))).clone();
+        assert_eq!(reopened["model"], detached["model"]);
+        let check = |session: &mut Session| {
+            for (value, x, y) in [(-1.0, 3.0, 4.0), (1.0, 30.0, 40.0)] {
+                result(&request(session, json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":value})));
+                if slot == link {
+                    assert_native_points(session, &[[6.0,22.0], [10.0-2.0*y,20.0+2.0*x], [-2.0,30.0]]);
+                } else {
+                    assert_native_points(session, &[[1.0,2.0], [x,y], [5.0,6.0]]);
+                }
+            }
+        };
+        check(&mut session);
+        result(&request(&mut session, move_to("new-child-guid", &reopened["revision"])));
+        check(&mut session);
+    }
+    let bad = raw.replacen("<s xs.n='coordName'>", "<s xs.id='shared' xs.n='coordName'>", 1)
+        .replace("</root>", "<Opaque xs.ref='shared'/></root>");
+    fs::write(&source, authoring_bytes(&bad)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session, json!({"op":"open", "path":source}))).clone();
+    let refused = request(&mut session, move_to(ROOT_DEFORMER_GUID, &initial["revision"]));
+    assert_eq!(refused["succeeded"], false, "{refused}");
+    assert_eq!(session.snapshot(), initial);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_preserves_keyed_meshes_through_nested_warp_cells_and_borders() {
+    let directory = temp_dir();
+    let source = directory.join("nested.cmo3");
+    for (quad, split, x) in [(true, false, 4.4375), (false, false, 3.5), (true, true, 4.4375), (false, true, 4.125)] {
+        let mesh = native_morph_artmesh_xml("", "")
+            .replace("1 2 3 4 5 6", &format!("{x} 9.5 11 2 5 6"))
+            .replace("1 2 30 40 5 6", &format!("{x} 9.5 30 40 5 6"));
+        let mut xml = nested_warp_xml(&mesh, quad);
+        if split {
+            // A second column changes the triangular diagonal through (1/4, 3/4).
+            xml = xml.replace("<i xs.n='col'>1</i>", "<i xs.n='col'>2</i>")
+                .replace("count='8'>1 2 11 2 1 12 16 12", "count='12'>1 2 6 2 11 2 1 12 8.5 12 16 12")
+                .replace("count='8'>0 0 1 0 0 1 1 1", "count='12'>0 0 0.5 0 1 0 0 1 0.5 1 1 1");
+        }
+        fs::write(&source, authoring_bytes(&xml)).unwrap();
+        let mut session = Session::new();
+        let initial = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        let check = |session: &mut Session| {
+            // At (1/4,3/4) the inner grid maps to (x,9.5). The outer
+            // rotation maps every (u,v) to (10-2v,20+2u).
+            for (key, middle) in [(-1, [6.0,42.0]), (1, [-70.0,80.0])] {
+                result(&request(session, json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":key})));
+                assert_native_points(session, &[[-9.0,20.0+2.0*x],middle,[-2.0,30.0]]);
+            }
+        };
+        check(&mut session);
+        let moved = native_move(&mut session, "mesh-guid", "inner-guid");
+        for form in moved["model"]["sources"][0]["forms"].as_array().unwrap() {
+            let positions = &form["data"]["positions"];
+            assert!((positions[0].as_f64().unwrap() - 0.25).abs() < 1e-9);
+            assert!((positions[1].as_f64().unwrap() - 0.75).abs() < 1e-9);
+        }
+        assert_eq!(moved["model"]["sources"][0]["data"], initial["model"]["sources"][0]["data"]);
+        check(&mut session);
+        native_move(&mut session, "inner-guid", "new-child-guid");
+        check(&mut session);
+        let detached = native_move(&mut session, "mesh-guid", soul2d_core::ROOT_DEFORMER_GUID);
+        check(&mut session);
+        result(&request(&mut session, json!({"op":"save","path":source})));
+        let reopened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+        assert_eq!(reopened["model"], detached["model"]);
+        check(&mut session);
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_moves_warp_and_rotation_subtrees_and_keeps_the_child_frame() {
+    let directory = temp_dir();
+    let source = directory.join("rotation.cmo3");
+    let xml = nested_warp_xml(&native_artmesh_xml(""), true)
+        .replacen("xs.ref='old-guid-def'", "xs.ref='new-child-guid-def'", 1)
+        .replace("scale='0.5' isReflectX='false' isReflectY='false'", "scale='0.5' isReflectX='false' isReflectY='true'");
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    // The original reflected rotation chain maps (u,v) to (103.5-2u,-52.5+2v).
+    let expected = [[101.5,-48.5], [97.5,-44.5], [93.5,-40.5]];
+    assert_native_points(&mut session, &expected);
+    let rotation_scale = |state: &Value| {
+        let sources = state["model"]["sources"].as_array().unwrap();
+        let rotation = sources.iter().find(|s| s["guid"] == "new-child-guid").unwrap();
+        assert_eq!(rotation["forms"][0]["data"]["reflectY"], true);
+        rotation["forms"][0]["data"]["scale"].as_f64().unwrap()
+    };
+    let turned = native_move(&mut session, "new-child-guid", "inner-guid");
+    assert!((rotation_scale(&turned) - 1.0).abs() < 1e-9);
+    assert_native_points(&mut session, &expected);
+    let moved = native_move(&mut session, "warp-guid", "new-root-guid");
+    assert!((rotation_scale(&moved) - 4.0).abs() < 1e-9);
+    assert_eq!(moved["model"]["sources"][0], initial["model"]["sources"][0]);
+    assert_native_points(&mut session, &expected);
+    let cycle = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"warp-guid",
+        "targetDeformerGuid":"new-child-guid","expectedRevision":moved["revision"]}));
+    assert_eq!(cycle["succeeded"], false, "{cycle}");
+    assert_eq!(session.snapshot(), moved);
+    assert_eq!(result(&request(&mut session, json!({"op":"undo"})))["model"], turned["model"]);
+    assert_native_points(&mut session, &expected);
+    assert_eq!(result(&request(&mut session, json!({"op":"redo"})))["model"], moved["model"]);
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    assert_eq!(result(&request(&mut session, json!({"op":"open","path":source})))["model"], moved["model"]);
+    assert_native_points(&mut session, &expected);
+    let detached = native_move(&mut session, "new-child-guid", soul2d_core::ROOT_DEFORMER_GUID);
+    assert!((rotation_scale(&detached) - 2.0).abs() < 1e-9);
+    assert_native_points(&mut session, &expected);
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    assert_eq!(result(&request(&mut session, json!({"op":"open","path":source})))["model"], detached["model"]);
+    assert_native_points(&mut session, &expected);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_keeps_a_keyed_warp_and_inherited_rotation_at_both_keys() {
+    let directory = temp_dir();
+    let source = directory.join("bound.cmo3");
+    let mut xml = nested_warp_xml(&native_morph_artmesh_xml("", ""), true)
+        .replacen("xs.ref='old-guid-def'", "xs.ref='new-child-guid-def'", 1)
+        .replace("xs.n='targetDeformerGuid' xs.ref='new-root-guid-def'", "xs.n='targetDeformerGuid' xs.ref='inner-guid-def'")
+        .replace("angle='90' originX='5' originY='-7'", "angle='0' originX='0.25' originY='0.75'")
+        .replace("1 2 11 2 1 12 16 12", "0 0 10 0 0 10 10 10");
+    add_upper_deformer_form(&mut xml, "old-form", "scale='2'", "scale='3'");
+    add_upper_deformer_form(&mut xml, "warp-form", "0 0 10 0 0 10 10 10", "0 0 14 0 0 12 14 12");
+    add_upper_deformer_form(&mut xml, "new-child-form", "scale='4'", "scale='5'");
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let original = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let check = |session: &mut Session| {
+        // The inner Warp is the identity. The outer one places the local
+        // rotation at (width/4, 3*height/4). The ancestor turns it 90 degrees.
+        for (key, scale, width, height, child, middle) in [
+            (-1, 2.0, 10.0, 10.0, 4.0, [3.0, 4.0]), (1, 3.0, 14.0, 12.0, 5.0, [30.0, 40.0]),
+        ] {
+            result(&request(session,json!({"op":"live2d.parameter.set","parameterId":"ParamTest","value":key})));
+            let expected = [[1.0, 2.0], middle, [5.0, 6.0]].map(|[x, y]| [
+                10.0 - scale * (0.75 * height + child * y), 20.0 + scale * (0.25 * width + child * x),
+            ]);
+            assert_native_points(session, &expected);
+        }
+    };
+    check(&mut session);
+    let moved = native_move(&mut session, "warp-guid", "new-root-guid");
+    check(&mut session);
+    let sources = moved["model"]["sources"].as_array().unwrap();
+    let turns = &sources.iter().find(|s| s["guid"] == "new-child-guid").unwrap()["forms"];
+    assert_eq!(turns[0]["data"]["scale"], 16.0);
+    assert_eq!(turns[1]["data"]["scale"], 30.0);
+    assert_eq!(sources[0], original["model"]["sources"][0]);
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    let reopened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    assert_eq!(reopened["model"], moved["model"]);
+    check(&mut session);
+    native_move(&mut session, "warp-guid", soul2d_core::ROOT_DEFORMER_GUID);
+    check(&mut session);
+    fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn native_deformer_reparent_keeps_glue_pairs_and_post_glue_vertices() {
+    let directory = temp_dir();
+    let source = directory.join("glue.cmo3");
+    let mut xml = rotation_parent_xml(&native_artmesh_xml("")).replace("<CArtMeshSource xs.id='mesh'>",
+        "<CArtMeshSource xs.id='mesh'><carray_list xs.n='_extensions' count='1'>\
+         <CEditableMeshExtension><ACExtension xs.n='super'><CArtMeshSource xs.n='_owner' xs.ref='mesh'/></ACExtension>\
+         <EditableMesh xs.n='editableMesh'><int-array xs.n='pointUid' count='3'>10 11 12</int-array></EditableMesh>\
+         </CEditableMeshExtension></carray_list>");
+    let start = xml.find("<CArtMeshSource xs.id='mesh'>").unwrap();
+    let end = xml.find("</CArtMeshSource>").unwrap() + "</CArtMeshSource>".len();
+    let other = xml[start..end].replace("'mesh'", "'other'").replace("mesh-guid","other-guid")
+        .replace("form-guid","other-form-guid").replace("10 11 12","20 21 22")
+        .replace("1 2 3 4 5 6","21 22 23 24 25 26").replace("DeformerLocal","Canvas")
+        .replace("xs.ref='old-guid-def'", "uuid='71fae776-e218-4aee-873e-78e8ac0cb48a'");
+    xml.insert_str(end, &other);
+    xml = xml.replace("count='1'><CArtMeshSource xs.ref='mesh'/>",
+        "count='2'><CArtMeshSource xs.ref='mesh'/><CArtMeshSource xs.ref='other'/>")
+        .replace("<CPartSource xs.n='rootPart'", "<CAffecterSourceSet xs.n='affecterSourceSet'>\
+            <carray_list xs.n='_sources' count='1'><CGlueSource xs.ref='glue'/></carray_list></CAffecterSourceSet>\
+            <CPartSource xs.n='rootPart'")
+        .replace("</root>", "<CGlueSource xs.id='glue'><CAffecterGuid xs.n='guid' uuid='glue-guid'/>\
+            <CAffecterId xs.n='id' idstr='Glue'/><CPartGuid xs.n='parentGuid' uuid='part-guid'/>\
+            <CDrawableGuid xs.n='targetArtMeshA_guid' uuid='mesh-guid'/><CDrawableGuid xs.n='targetArtMeshB_guid' uuid='other-guid'/>\
+            <long-array xs.n='bindVertexUids' count='2'>10 20</long-array><float-array xs.n='weights' count='2'>0.5 0.5</float-array>\
+            <carray_list xs.n='keyforms' count='1'><CGlueForm><CFormGuid xs.n='guid' uuid='glue-form'/>\
+            <CGlueSource xs.n='_source' xs.ref='glue'/><f xs.n='intensity'>1</f></CGlueForm></carray_list></CGlueSource></root>");
+    fs::write(&source, authoring_bytes(&xml)).unwrap();
+    let mut session = Session::new();
+    let initial = result(&request(&mut session,json!({"op":"open","path":source}))).clone();
+    let expected = [[13.5,22.0],[2.0,26.0],[-2.0,30.0]];
+    assert_native_points(&mut session, &expected);
+    let moved = result(&request(&mut session,json!({"op":"live2d.reparent_deformer","sourceGuid":"mesh-guid",
+        "targetDeformerGuid":"new-child-guid","expectedRevision":initial["revision"]}))).clone();
+    assert_eq!(moved["model"]["sources"].as_array().unwrap()[1..], initial["model"]["sources"].as_array().unwrap()[1..]);
+    assert_native_points(&mut session, &expected);
+    result(&request(&mut session,json!({"op":"save","path":source})));
+    assert_eq!(result(&request(&mut session,json!({"op":"open","path":source})))["model"], moved["model"]);
+    assert_native_points(&mut session, &expected);
+    let stale = xml.replace("count='2'>10 20</long-array>", "count='2'>10 99</long-array>");
+    fs::write(&source, authoring_bytes(&stale)).unwrap();
+    let mut session = Session::new();
+    let before = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    let refused = request(&mut session, json!({"op":"live2d.reparent_deformer","sourceGuid":"mesh-guid",
+        "targetDeformerGuid":"new-child-guid","expectedRevision":before["revision"]}));
+    assert_eq!(refused["succeeded"], false, "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("Glue"));
+    assert_eq!(session.snapshot(), before);
+    fs::remove_dir_all(directory).unwrap();
+}
+
 #[test]
 fn native_deformer_reparent_is_one_undo_and_observable_through_mcp() {
     let directory = temp_dir();
@@ -5011,6 +5449,9 @@ fn native_deformer_reparent_is_one_undo_and_observable_through_mcp() {
         "params":{"uri":"resource://vsoul/snapshot"}})).unwrap();
     let readback: Value = serde_json::from_str(resource["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(readback, changed);
+    let authoring = session.handle_mcp(&json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+        "params":{"name":"live2d_authoring_read","arguments":{}}})).unwrap();
+    assert_eq!(authoring["result"]["structuredContent"], changed["model"]);
     result(&request(&mut session,json!({"op":"live2d.reparent_deformer","sourceGuid":"mesh-guid",
         "targetDeformerGuid":"new-child-guid","expectedRevision":changed["revision"]})));
     assert_eq!(session.snapshot(), changed);

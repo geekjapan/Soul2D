@@ -465,6 +465,128 @@ fn dropping_a_selection_moves_it_in_tree_order_in_one_undo_step() {
 }
 
 #[test]
+fn reparent_keeps_a_reflected_descendant_pose_through_unequal_parent_scales() {
+    let mut controller = EditorController::new();
+    let mut original = fixture();
+    let ninety = std::f64::consts::FRAC_PI_2;
+    let a = &mut original["nodes"]["children"][0];
+    a["transform"] = json!({"trans": [10, 20, 0], "rot": [0, 0, ninety], "scale": [-2, 3]});
+    let moved = &mut a["children"][1];
+    moved["transform"] = json!({"trans": [3, 4, 0], "rot": [0, 0, ninety], "scale": [2, 5]});
+    let mut part = node(9, "Triangle", "Part", json!([]));
+    part["transform"]["trans"] = json!([1, 2, 0]);
+    part["textures"] = json!([u32::MAX, u32::MAX, u32::MAX]);
+    part["mesh"] = json!({"verts": [0, 0, 1, 0, 0, 1], "indices": [0, 1, 2], "origin": [0, 0]});
+    moved["children"] = json!([part]);
+    original["param"][0]["bindings"][0]["node"] = json!(9);
+    original["nodes"]["children"][2]["transform"] =
+        json!({"trans": [20, -30, 0], "rot": [0, 0, ninety], "scale": [2, 4]});
+    ok(&controller.core_request(&json!({"op": "new", "model": original})));
+    let check_preview = |controller: &mut EditorController| {
+        // The old chain maps (u,v) to (-2-6u, 14+10v). The triangle's
+        // local origin is (1,2) plus a keyed x offset of 1, 2 or 3.
+        for (key, x) in [(-1, -14.0), (0, -20.0), (1, -26.0)] {
+            let packet = controller.core_request(&json!({"op": "render.packet", "values": {"20": [key, 0]}}));
+            let draws = ok(&packet)["draws"].as_array().unwrap();
+            let part = draws.iter().find(|draw| draw["id"] == 9).unwrap();
+            assert_eq!(part["indices"], json!([0, 1, 2]));
+            for (i, [u, v]) in [[x, 34.0], [x - 6.0, 34.0], [x, 44.0]].into_iter().enumerate() {
+                let vertex = &part["vertices"][i];
+                assert!((vertex[0].as_f64().unwrap() - u).abs() < 1e-9, "{vertex}");
+                assert!((vertex[1].as_f64().unwrap() - v).abs() < 1e-9, "{vertex}");
+            }
+        }
+    };
+    check_preview(&mut controller);
+    let before = model(&controller);
+    controller.select_node_target(6).unwrap();
+    ok(&controller.node_action(NodeAction::Drop { site: DropSite::Onto(8) }));
+    assert_eq!(children(&controller, 8), [6]);
+    check_preview(&mut controller);
+    let after = model(&controller);
+    let moved = find_node(&after["nodes"], 6).unwrap();
+    assert_eq!(moved["children"], find_node(&before["nodes"], 6).unwrap()["children"]);
+    assert_eq!(after["param"], before["param"]);
+    undo(&mut controller);
+    assert_eq!(model(&controller), before);
+    check_preview(&mut controller);
+    ok(&controller.core_request(&json!({"op": "redo"})));
+    assert_eq!(model(&controller), after);
+    check_preview(&mut controller);
+}
+
+#[test]
+fn reparent_composes_arbitrary_rotations_under_a_root_locked_parent() {
+    let mut controller = EditorController::new();
+    let mut original = fixture();
+    original["nodes"]["children"][0]["transform"]["rot"] = json!([1.1, 0, 0]);
+    let parent = &mut original["nodes"]["children"][0]["children"][1];
+    parent["lockToRoot"] = json!(true);
+    parent["transform"] = json!({"trans": [0, 0, 1], "rot": [0, 0, 0.38], "scale": [2, 3]});
+    parent["children"] = json!([node(9, "Point", "Node", json!([]))]);
+    parent["children"][0]["transform"] = json!({"trans": [3, 4, 5], "rot": [0, 0, 1.2], "scale": [1, 1]});
+    original["nodes"]["children"][2]["transform"] =
+        json!({"trans": [0, 0, -8], "rot": [0, 0, 0.38], "scale": [1, 1.5]});
+    ok(&controller.core_request(&json!({"op": "new", "model": original})));
+    let response = controller.mcp_request(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "node_move", "arguments": {"nodes": [9], "parent": 8}},
+    })).unwrap();
+    assert_eq!(response["result"]["isError"], false, "{response}");
+    let after = model(&controller);
+    let transform = &find_node(&after["nodes"], 9).unwrap()["transform"];
+    for (key, expected) in [("trans", &[6.0, 8.0, 14.0][..]), ("rot", &[0.0, 0.0, 1.2]), ("scale", &[2.0, 2.0])] {
+        for (i, value) in expected.iter().enumerate() {
+            assert!((transform[key][i].as_f64().unwrap() - value).abs() < 1e-10, "{transform}");
+        }
+    }
+}
+
+#[test]
+fn reparent_preserves_accumulated_zsort_or_rejects_the_move() {
+    let mut controller = EditorController::new();
+    let mut original = fixture();
+    original["nodes"]["zsort"] = json!(1);
+    let groups = &mut original["nodes"]["children"];
+    groups[0]["zsort"] = json!(2);
+    groups[0]["children"][1]["zsort"] = json!(5);
+    // A sibling outside the moved node's path must not affect its accumulated zsort.
+    groups[1]["zsort"] = json!(1e30);
+    ok(&controller.core_request(&json!({"op": "new", "model": original})));
+    controller.select_node_target(6).unwrap();
+    ok(&controller.node_action(NodeAction::Drop { site: DropSite::Onto(8) }));
+    assert_eq!(find_node(&model(&controller)["nodes"], 6).unwrap()["zsort"], 7.0);
+
+    for (source, destination) in [(2.0, 1e30), (1e308, -1e308)] {
+        let mut controller = EditorController::new();
+        original["nodes"]["children"][0]["zsort"] = json!(source);
+        original["nodes"]["children"][2]["zsort"] = json!(destination);
+        ok(&controller.core_request(&json!({"op": "new", "model": original})));
+        controller.select_node_target(6).unwrap();
+        let message = rejected(&mut controller, NodeAction::Drop { site: DropSite::Onto(8) });
+        assert!(message.contains("zsort"), "{message}");
+    }
+}
+
+#[test]
+fn reparent_refuses_shear_atomically_and_sibling_reordering_keeps_raw_transforms() {
+    let mut controller = EditorController::new();
+    let mut original = fixture();
+    let a = &mut original["nodes"]["children"][0];
+    a["transform"]["scale"] = json!([2, 3]);
+    a["children"][1]["transform"] = json!({"trans": [3, 4, 5], "rot": [0, 0, 7.1], "scale": [-2, 5]});
+    ok(&controller.core_request(&json!({"op": "new", "model": original})));
+    let before = model(&controller);
+    select(&mut controller, &[5, 6]);
+    let message = rejected(&mut controller, NodeAction::Drop { site: DropSite::Onto(8) });
+    assert!(message.contains("shear"), "{message}");
+    controller.select_node_target(6).unwrap();
+    ok(&controller.node_action(NodeAction::Drop { site: DropSite::Before(5) }));
+    assert_eq!(children(&controller, 2), [6, 5]);
+    assert_eq!(find_node(&model(&controller)["nodes"], 6), find_node(&before["nodes"], 6));
+}
+
+#[test]
 fn illegal_and_no_op_drops_leave_the_document_unchanged() {
     let mut controller = controller();
     controller.select_node_target(2).unwrap();

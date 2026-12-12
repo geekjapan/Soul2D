@@ -1,4 +1,5 @@
 use crate::authoring_graph::Graph;
+use crate::authoring_hierarchy::{target_coordinate, ROOT_DEFORMER_GUID};
 use crate::authoring_scene;
 use crate::authoring_values::{self as values, Budget};
 use crate::caff::CaffDocument;
@@ -27,7 +28,7 @@ struct FormChange {
 
 struct TargetChange {
     source_guid: String,
-    from: String,
+    from: Option<String>,
     to: String,
 }
 
@@ -667,10 +668,10 @@ pub(crate) fn rewrite(
     }
     let (deletions, rest) = crate::authoring_delete::changes(initial, &rest)?;
     let (names, named_model) = name_changes(initial, &rest);
-    let (fields, fields_model) = crate::authoring_fields::changes(initial, &named_model)?;
+    let (targets, targeted_model) = target_changes(initial, &named_model)?;
+    let (fields, fields_model) = crate::authoring_fields::changes(initial, &targeted_model)?;
     let (moves, moved_model) = crate::authoring_reparent::changes(initial, &fields_model)?;
-    let (targets, targeted_model) = target_changes(initial, &moved_model)?;
-    let (brushes, brushed_model) = brush_changes(initial, &targeted_model)?;
+    let (brushes, brushed_model) = brush_changes(initial, &moved_model)?;
     let (clips, forms_model) = crate::authoring_clips::changes(initial, &brushed_model)?;
     let changes = form_changes(initial, &forms_model)?;
     let structure = Structure { fields: &fields, moves: &moves, targets: &targets, brushes: &brushes,
@@ -690,19 +691,34 @@ fn target_changes(initial: &Value, model: &Value) -> Result<(Vec<TargetChange>, 
     let (Some(old), Some(new)) = (initial["sources"].as_array(), model["sources"].as_array()) else {
         return Ok((changes, normalized));
     };
-    let rotations = new.iter().filter(|s| s["data"]["type"] == "Rotation")
+    let deformers = new.iter().filter(|s| matches!(s["data"]["type"].as_str(), Some("Rotation" | "Warp")))
         .filter_map(|s| s["guid"].as_str()).collect::<HashSet<_>>();
     for (index, (old, new)) in old.iter().zip(new).enumerate() {
         if old["guid"] != new["guid"] || old["targetDeformerGuid"] == new["targetDeformerGuid"] {
             continue;
         }
-        let from = required_nonempty_string(old.get("targetDeformerGuid"), "old targetDeformerGuid")?;
+        let from = old["targetDeformerGuid"].as_str();
         let to = required_nonempty_string(new.get("targetDeformerGuid"), "targetDeformerGuid")?;
-        if old["data"]["type"] != "ArtMesh" || new["data"]["type"] != "ArtMesh" || !rotations.contains(to) {
-            return Err("authoring target edits require an ArtMesh and a Rotation destination".into());
+        if !matches!(old["data"]["type"].as_str(), Some("ArtMesh" | "Warp" | "Rotation"))
+            || new["data"]["type"] != old["data"]["type"] || (to != ROOT_DEFORMER_GUID && !deformers.contains(to))
+        {
+            return Err("authoring target edit has an unsupported source or destination".into());
+        }
+        let before = target_coordinate(from.unwrap_or(ROOT_DEFORMER_GUID));
+        let after = target_coordinate(to);
+        let forms = old["forms"].as_array().ok_or("authoring target source has no forms")?;
+        let moved = new["forms"].as_array().filter(|list| list.len() == forms.len())
+            .ok_or("authoring target edit changed the form list")?;
+        for (i, (old_form, new_form)) in forms.iter().zip(moved).enumerate() {
+            if old_form["guid"] != new_form["guid"] || old_form["coordinateType"] != before
+                || new_form["coordinateType"] != after
+            {
+                return Err("authoring target edit has inconsistent form coordinates".into());
+            }
+            normalized["sources"][index]["forms"][i]["coordinateType"] = old_form["coordinateType"].clone();
         }
         changes.push(TargetChange { source_guid: required_nonempty_string(old.get("guid"), "source GUID")?.to_owned(),
-            from: from.to_owned(), to: to.to_owned() });
+            from: from.map(str::to_owned), to: to.to_owned() });
         normalized["sources"][index]["targetDeformerGuid"] = old["targetDeformerGuid"].clone();
     }
     Ok((changes, normalized))
@@ -867,7 +883,7 @@ fn finite_positions(value: Option<&Value>, name: &str) -> Result<Vec<f64>, Strin
     positions.iter().map(finite_json_number).collect()
 }
 
-fn source_position_count(data: &Value, source_type: &str) -> Result<usize, String> {
+pub(crate) fn source_position_count(data: &Value, source_type: &str) -> Result<usize, String> {
     match source_type {
         "ArtMesh" => Ok(finite_positions(data.get("positions"), "source positions")?.len()),
         "Warp" => {
@@ -1074,24 +1090,7 @@ fn patch_primary_fields(
             } else {
                 "Warp"
             };
-            let form_list = direct_field(source, "keyforms")
-                .ok_or("authoring primary forms must use direct source keyforms storage")?;
-            if form_list.attribute("xs.ref").is_some() {
-                return Err("authoring primary forms use shared keyforms storage".into());
-            }
-            let form_list = graph.resolve(form_list)?;
-            if !form_list.has_tag_name("carray_list") {
-                return Err("authoring primary forms must use a carray_list".into());
-            }
-            reject_inbound_refs(&xml_index, form_list)?;
-            if form_list
-                .children()
-                .filter(|child| child.is_element())
-                .any(|row| row.attribute("xs.ref").is_some())
-            {
-                return Err("authoring primary form list contains a shared row".into());
-            }
-            for form in values::list(&graph, form_list, &mut budget)? {
+            for form in private_forms(&graph, &xml_index, source, &mut budget)? {
                 let Some(form_guid) = graph.guid(form)? else {
                     return Err("authoring editable form lacks GUID".into());
                 };
@@ -1157,8 +1156,28 @@ fn patch_primary_fields(
     }
     if !structure.targets.is_empty() || !structure.brushes.is_empty() {
         let sources = crate::authoring_reparent::source_nodes(&graph, model)?;
+        if !structure.targets.is_empty() {
+            // A Warp move can also write scale on Rotation descendants whose own target stays put.
+            let mut checked = HashSet::new();
+            for guid in structure.fields.iter().filter_map(|field| field.rotation_source()) {
+                if checked.insert(guid) {
+                    let source = *sources.get(guid).ok_or("authoring rotation source was not found")?;
+                    for form in private_forms(&graph, &xml_index, source, &mut budget)? {
+                        reject_inbound_refs(&xml_index, form)?;
+                    }
+                }
+            }
+        }
         for change in structure.targets {
-            patches.push(target_patch(text, &graph, &xml_index, &sources, change)?);
+            let source = *sources.get(change.source_guid.as_str()).ok_or("authoring target source was not found")?;
+            patches.push(target_patch(text, &graph, &xml_index, &sources, source, change)?);
+            let before = target_coordinate(change.from.as_deref().unwrap_or(ROOT_DEFORMER_GUID));
+            let after = target_coordinate(&change.to);
+            if before != after {
+                for form in private_forms(&graph, &xml_index, source, &mut budget)? {
+                    patches.push(coordinate_patch(text, &graph, &xml_index, form, before, after)?);
+                }
+            }
         }
         if !structure.brushes.is_empty() {
             let brushes = brush_nodes(&graph, model)?;
@@ -1185,6 +1204,52 @@ fn patch_primary_fields(
     Ok(rewritten)
 }
 
+fn private_forms<'doc, 'input>(
+    graph: &Graph<'doc, 'input>,
+    index: &XmlIndex<'_>,
+    source: Node<'doc, 'input>,
+    budget: &mut Budget,
+) -> Result<Vec<Node<'doc, 'input>>, String> {
+    let form_list = direct_field(source, "keyforms")
+        .ok_or("authoring primary forms must use direct source keyforms storage")?;
+    if form_list.attribute("xs.ref").is_some() {
+        return Err("authoring primary forms use shared keyforms storage".into());
+    }
+    let form_list = graph.resolve(form_list)?;
+    if !form_list.has_tag_name("carray_list") {
+        return Err("authoring primary forms must use a carray_list".into());
+    }
+    reject_inbound_refs(index, form_list)?;
+    if form_list
+        .children()
+        .filter(|child| child.is_element())
+        .any(|row| row.attribute("xs.ref").is_some())
+    {
+        return Err("authoring primary form list contains a shared row".into());
+    }
+    values::list(graph, form_list, budget)
+}
+
+fn coordinate_patch<'doc, 'input>(
+    text: &str,
+    graph: &Graph<'doc, 'input>,
+    index: &XmlIndex<'_>,
+    form: Node<'doc, 'input>,
+    from: &str,
+    to: &str,
+) -> Result<XmlPatch, String> {
+    let coord = inline_form_field(graph, index, form, "coordType")?.filter(|node| node.has_tag_name("CoordType"))
+        .ok_or("authoring target edit requires an inline CoordType")?;
+    let name = inline_form_field(graph, index, coord, "coordName")?.filter(|node| node.has_tag_name("s"))
+        .ok_or("authoring target edit requires an inline coordName")?;
+    let value = name.first_child().filter(|node| node.is_text() && node.next_sibling().is_none())
+        .ok_or("authoring coordName must be a single text token")?;
+    if text.get(value.range()) != Some(from) {
+        return Err("authoring coordName differs from the stored target".into());
+    }
+    Ok(XmlPatch { range: value.range(), value: to.to_owned() })
+}
+
 fn inline_form_field<'doc, 'input>(
     graph: &Graph<'doc, 'input>,
     index: &XmlIndex<'_>,
@@ -1194,12 +1259,12 @@ fn inline_form_field<'doc, 'input>(
     reject_inbound_refs(index, form)?;
     let Some(field) = private_field_slot(index, form, name)? else { return Ok(None) };
     if field.attribute("xs.ref").is_some() {
-        return Err("authoring opacity field uses xs.ref storage".into());
+        return Err(format!("authoring {name} field uses xs.ref storage"));
     }
     reject_inbound_refs(index, field)?;
-    let resolved = graph.field(form, name)?.ok_or("authoring primary form lacks an explicit opacity field")?;
+    let resolved = graph.field(form, name)?.ok_or_else(|| format!("authoring primary form lacks an explicit {name} field"))?;
     if resolved.id() != field.id() {
-        return Err("authoring opacity field does not resolve inline".into());
+        return Err(format!("authoring {name} field does not resolve inline"));
     }
     Ok(Some(resolved))
 }
@@ -1256,25 +1321,49 @@ fn target_patch<'doc, 'input>(
     graph: &Graph<'doc, 'input>,
     index: &XmlIndex<'_>,
     sources: &HashMap<&str, Node<'doc, 'input>>,
+    source: Node<'doc, 'input>,
     change: &TargetChange,
 ) -> Result<XmlPatch, String> {
-    let source = *sources.get(change.source_guid.as_str()).ok_or("authoring target source was not found")?;
-    let slot = private_field_slot(index, source, "targetDeformerGuid")?
-        .ok_or("authoring source has no targetDeformerGuid storage")?;
-    if !matches!(slot.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid") || slot.attribute("xs.id").is_some()
+    let escape = |value: &str| value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        .replace('\'', "&apos;").replace('"', "&quot;");
+    let slot = private_field_slot(index, source, "targetDeformerGuid")?;
+    let Some(from) = change.from.as_deref() else {
+        let range = match slot {
+            None => {
+                let forms = direct_field(source, "keyforms").ok_or("authoring source needs inline keyforms")?;
+                forms.range().start..forms.range().start
+            }
+            Some(null) if null.has_tag_name("null") && null.attributes().len() == 1
+                && null.children().next().is_none() => null.range(),
+            _ => return Err("authoring canvas target is not a private empty slot".into()),
+        };
+        let value = format!("<CDeformerGuid xs.n='targetDeformerGuid' uuid='{}'/>", escape(&change.to));
+        return Ok(XmlPatch { range, value });
+    };
+    let slot = slot.ok_or("authoring source has no targetDeformerGuid storage")?;
+    if !matches!(slot.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid" | "CWarpDeformerGuid" | "CWarpGuid")
+        || slot.attribute("xs.id").is_some()
         || slot.children().any(|child| child.is_element())
     {
         return Err("authoring target link is not a private CDeformerGuid slot".into());
     }
-    if graph.resolve(slot)?.attribute("uuid") != Some(change.from.as_str()) {
+    if graph.resolve(slot)?.attribute("uuid") != Some(from) {
         return Err("authoring old target link differs from its source model".into());
     }
     let (attribute, value) = match (slot.attribute("uuid"), slot.attribute("xs.ref")) {
         (Some(_), None) => ("uuid", change.to.as_str()),
+        (None, Some(old)) if change.to == ROOT_DEFORMER_GUID => {
+            // The root is a sentinel, so it has no source definition to reference.
+            let attribute = slot.attribute_node("xs.ref").ok_or("authoring target reference is missing")?;
+            if text.get(attribute.range_value()) != Some(old) {
+                return Err("the CMO3 xs.ref is stored escaped".into());
+            }
+            return Ok(XmlPatch { range: attribute.range(), value: format!("uuid='{ROOT_DEFORMER_GUID}'") });
+        }
         (None, Some(_)) => {
             let destination = *sources.get(change.to.as_str()).ok_or("authoring destination was not found")?;
             let guid = graph.field(destination, "guid")?.ok_or("authoring destination has no GUID field")?;
-            if !matches!(guid.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid")
+            if !matches!(guid.tag_name().name(), "CDeformerGuid" | "CRotationDeformerGuid" | "CWarpDeformerGuid" | "CWarpGuid")
                 || guid.attribute("uuid") != Some(change.to.as_str())
             {
                 return Err("authoring destination has unsupported GUID storage".into());
@@ -1283,9 +1372,7 @@ fn target_patch<'doc, 'input>(
         }
         _ => return Err("authoring target link has ambiguous UUID/reference storage".into()),
     };
-    let value = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-        .replace('\'', "&apos;").replace('"', "&quot;");
-    crate::authoring_reparent::attribute_patch(text, slot, attribute, value)
+    crate::authoring_reparent::attribute_patch(text, slot, attribute, escape(value))
 }
 
 fn brush_patch<'d, 'i>(

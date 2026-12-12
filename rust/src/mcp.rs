@@ -3363,16 +3363,15 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("guid", string_schema()), ("parent", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["guid","parent","expectedRevision"])),
-        tool("live2d_reparent_deformer", "Reattach one static ArtMesh of the active CMO3 to an existing static Rotation \
-             chain while preserving canvas coordinates within 1e-6 per coordinate. Source-local round-trip \
-             precision loss above 1e-6 is refused. Requires sourceGuid, \
-             targetDeformerGuid and the current expectedRevision. Changes only its target and sole DeformerLocal \
-             form positions; Part membership, opacity, topology, UVs and material stay unchanged. Root rotations \
-             must use Canvas forms, nested rotations DeformerLocal, with neutral opacity and positive individual \
-             and complete-chain scale at least 1e-6. Keyed, morph, extended, reflected, Warp, Glue-bound, aliased \
-             or numerically unsafe geometry is refused. Root/detach destinations are unsupported. One undo step; \
-             the same target is a no-op after revision and identity checks. Read back with live2d_authoring_read \
-             or the model in resource://vsoul/snapshot. This bounded source edit does not establish vendor parity.",
+        tool("live2d_reparent_deformer", "Move an ArtMesh, Warp or Rotation under a Warp or Rotation in the active CMO3. \
+             Use targetDeformerGuid 71fae776-e218-4aee-873e-78e8ac0cb48a to detach to the canvas. Supply sourceGuid \
+             and the current expectedRevision. Preserves canvas coordinates at stored keys within 1e-6 per coordinate \
+             and keeps Part membership, opacity, topology, UVs, material and valid Glue bindings. Supports reflected \
+             chains, matching linear key axes and separate blend shapes under static affine parents. A shared outer \
+             rotation in rotation-only chains can have its own keys. Refuses unsafe \
+             inverses, folded grids, shared writes, generated forms and unsupported bindings. One undo step. \
+             Selecting the current target leaves revision and history unchanged. Check live2d_authoring_read or \
+             model.sources in resource://vsoul/snapshot. Intermediate poses may differ.",
             closed_schema(&[("sourceGuid", string_schema()), ("targetDeformerGuid", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","targetDeformerGuid","expectedRevision"])),
@@ -5445,7 +5444,10 @@ flip-pair partners. The clipboard is used up.",
     move_parent["description"] = json!("newParent (an integer UUID) is read when parent is absent");
     tools.extend([
         tool("node_get", "Read one node record by UUID.", schema(&[("id", integer_schema())], &["id"])),
-        tool("node_move", "Reparent nodes under parent, at index when given.",
+        tool("node_move", "Reparent INX nodes under parent, at index when given. Keeps the stored planar world transform \
+             including reflections and depth for representable moves. Refuses local shear. Reordering siblings leaves \
+             transforms unchanged. Authored transform keys keep their values. Moving a rig-bound grid can regenerate \
+             its deformation. Rig nodes keep local rotation and scale.",
             schema(&[("nodes", node_ids_schema()), ("parent", move_parent), ("index", integer_schema())], &[])),
         tool("node_delete", "Delete nodes and their subtrees.", schema(&[("nodes", node_ids_schema())], &[])),
         tool("deformer_define_mesh", "Define a MeshGroup mesh. Other drawables stay unsupported.",
@@ -5596,7 +5598,7 @@ flip-pair partners. The clipboard is used up.",
         tool("editor_live2d_objects_discard", "Action: admit native Reload and discard of all retained Live2D Object inputs. \
              Read live2dObjectInputs.identity and supply expectedInputIdentity. Requires a CMO3 document and an already loaded buffer; \
              reads do not initialize it. Includes clean, stale and missing retained inputs. Reload rebuilds Name, ID, Parent Part, \
-             Rotation destination and parameter range from the same object, the first available object, or none. \
+             Deformer destination and parameter range from the same object, the first available object, or none. \
              Identified successful local reply delivery and matching input, document and authority precede one reload after current UI. \
              Admission is not completion; read live2dObjectDiscard and match attempt. Every authenticated ACP occurrence needs \
              original-call human Allow once, even clean inputs. Native edits, document changes, closing, failed/lost/expired \
