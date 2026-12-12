@@ -437,43 +437,13 @@ impl NativeScene {
             let frame = self.frame(source, parent, sources, forms, visiting, depth, warnings, frames)?;
             frames.insert(guid.to_owned(), frame);
         }
-        let step = match &frames[guid] {
-            Frame::Warp { .. } => None,
-            Frame::Rotation { transform, warp } => {
-                Some(Step::Rotation { transform: *transform, warp: *warp })
+        let result = match &frames[guid] {
+            Frame::Warp(grid) => grid.map(point)?,
+            Frame::Rotation { transform, warp: Some(basis) } => basis.map(transform.offset(point)),
+            Frame::Rotation { transform, warp: None } => {
+                self.to_canvas(transform.map(point), parent, sources, forms, visiting, depth + 1, warnings, frames)?
             }
-            Frame::Part => Some(Step::Part),
-        };
-        let result = match step {
-            None => {
-                let Frame::Warp { grid, columns, rows, quad } = &frames[guid] else { unreachable!() };
-                warp_point(point, grid, *columns, *rows, *quad)?
-            }
-            Some(Step::Rotation { transform, warp }) => {
-                match warp {
-                    // The warp turns the deformer by the angle it turns this one direction. It does not scale or
-                    // shear it; the rotation deformers above the warp scale it, as they scale the warp's own grid.
-                    // `down` is where the warp sends the local +y direction.
-                    Some((center, down, unit)) => {
-                        let local = transform.offset(point);
-                        [center[0] + (down[1] * local[0] + down[0] * local[1]) * unit,
-                         center[1] + (down[1] * local[1] - down[0] * local[0]) * unit]
-                    }
-                    None => self.to_canvas(
-                        transform.map(point),
-                        parent,
-                        sources,
-                        forms,
-                        visiting,
-                        depth + 1,
-                        warnings,
-                        frames,
-                    )?,
-                }
-            }
-            Some(Step::Part) => {
-                self.to_canvas(point, parent, sources, forms, visiting, depth + 1, warnings, frames)?
-            }
+            Frame::Part => self.to_canvas(point, parent, sources, forms, visiting, depth + 1, warnings, frames)?,
         };
         visiting.remove(guid);
         if result.iter().any(|v| !v.is_finite()) {
@@ -498,43 +468,9 @@ impl NativeScene {
         let guid = string_field(source, "guid", "deformer")?;
         let form = select_form(source, forms.get(guid).copied())?;
         match source["data"]["type"].as_str() {
-            Some("Warp") => {
-                let columns = source["data"]["columns"]
-                    .as_u64()
-                    .ok_or("native warp column count is missing")?
-                    as usize;
-                let rows = source["data"]["rows"]
-                    .as_u64()
-                    .ok_or("native warp row count is missing")? as usize;
-                // Cubism maps the grid to the canvas and interpolates in the mapped grid. Mapping the interpolated
-                // point instead gives another result wherever a parent is not affine across the cell.
-                let positions = number_array(&form["data"]["positions"], "native warp positions")?;
-                let expected = columns
-                    .checked_add(1)
-                    .and_then(|x| rows.checked_add(1).and_then(|y| x.checked_mul(y)))
-                    .and_then(|n| n.checked_mul(2))
-                    .ok_or("native warp grid size overflows")?;
-                if positions.len() != expected || columns == 0 || rows == 0 {
-                    return Err(
-                        "native warp grid dimensions do not match evaluated positions".into(),
-                    );
-                }
-                let mut grid = Vec::with_capacity(positions.len());
-                for node in positions.chunks_exact(2) {
-                    grid.extend(self.to_canvas(
-                        [node[0], node[1]],
-                        parent,
-                        sources,
-                        forms,
-                        visiting,
-                        depth + 1,
-                        warnings,
-                        frames,
-                    )?);
-                }
-                let quad = source["data"]["quadTransform"].as_bool().unwrap_or(false);
-                Ok(Frame::Warp { grid, columns, rows, quad })
-            }
+            Some("Warp") => WarpGrid::read(source, form, |point| {
+                self.to_canvas(point, parent, sources, forms, visiting, depth + 1, warnings, frames)
+            }).map(Frame::Warp),
             Some("Rotation") => {
                 let transform = RotationTransform::read(source, form)?;
                 if transform.reflect_x || transform.reflect_y {
@@ -544,20 +480,10 @@ impl NativeScene {
                     .get(parent.unwrap_or_default())
                     .is_some_and(|parent_source| parent_source["data"]["type"] == "Warp");
                 let warp = if parent_warp {
-                    let center = self.to_canvas(transform.origin, parent, sources, forms, visiting, depth + 1, warnings, frames)?;
-                    let above = self.to_canvas(
-                        [transform.origin[0], transform.origin[1] - WARP_ROTATION_PROBE],
-                        parent,
-                        sources,
-                        forms,
-                        visiting,
-                        depth + 1,
-                        warnings,
-                        frames,
-                    )?;
                     let unit = self.ancestor_rotation_scale(parent, sources, forms)?;
-                    let down = normalize([center[0] - above[0], center[1] - above[1]])?;
-                    Some((center, down, unit))
+                    Some(WarpBasis::read(transform.origin, unit, |point| {
+                        self.to_canvas(point, parent, sources, forms, visiting, depth + 1, warnings, frames)
+                    })?)
                 } else {
                     None
                 };
@@ -571,19 +497,70 @@ impl NativeScene {
 
 /// One deformer as `to_canvas` applies it to a vertex, read once per pose.
 enum Frame {
-    /// The warp's grid mapped to the canvas.
-    Warp { grid: Vec<f64>, columns: usize, rows: usize, quad: bool },
-    /// A rotation deformer; `warp` holds its canvas centre, the direction its parent warp sends local +y and the
-    /// scale of the rotation deformers above that warp when the parent is a warp.
-    Rotation { transform: RotationTransform, warp: Option<([f64; 2], [f64; 2], f64)> },
+    Warp(WarpGrid),
+    Rotation { transform: RotationTransform, warp: Option<WarpBasis> },
     Part,
 }
 
-/// What `to_canvas` copies out of a frame before it recurses.
+/// Interpolate the grid after mapping its nodes to the canvas. A nonlinear parent
+/// can bend the space between nodes, so the order matters.
+struct WarpGrid {
+    positions: Vec<f64>,
+    columns: usize,
+    rows: usize,
+    quad: bool,
+}
+
+impl WarpGrid {
+    fn read(
+        source: &Value, form: &Value, mut to_canvas: impl FnMut([f64; 2]) -> Result<[f64; 2], String>,
+    ) -> Result<Self, String> {
+        let columns = source["data"]["columns"].as_u64().ok_or("native warp column count is missing")? as usize;
+        let rows = source["data"]["rows"].as_u64().ok_or("native warp row count is missing")? as usize;
+        let positions = number_array(&form["data"]["positions"], "native warp positions")?;
+        let expected = columns.checked_add(1)
+            .and_then(|x| rows.checked_add(1).and_then(|y| x.checked_mul(y)))
+            .and_then(|n| n.checked_mul(2))
+            .ok_or("native warp grid size overflows")?;
+        if positions.len() != expected || columns == 0 || rows == 0 {
+            return Err("native warp grid dimensions do not match evaluated positions".into());
+        }
+        let mut grid = Vec::with_capacity(positions.len());
+        for node in positions.chunks_exact(2) {
+            grid.extend(to_canvas([node[0], node[1]])?);
+        }
+        let quad = source["data"]["quadTransform"].as_bool().unwrap_or(false);
+        Ok(Self { positions: grid, columns, rows, quad })
+    }
+
+    fn map(&self, point: [f64; 2]) -> Result<[f64; 2], String> {
+        warp_point(point, &self.positions, self.columns, self.rows, self.quad)
+    }
+}
+
+/// A rotation immediately below a warp follows the warp's local +y direction.
+/// Only rotations above the warp contribute to the length of a unit.
 #[derive(Clone, Copy)]
-enum Step {
-    Rotation { transform: RotationTransform, warp: Option<([f64; 2], [f64; 2], f64)> },
-    Part,
+struct WarpBasis {
+    center: [f64; 2],
+    down: [f64; 2],
+    unit: f64,
+}
+
+impl WarpBasis {
+    fn read(
+        origin: [f64; 2], unit: f64, mut to_canvas: impl FnMut([f64; 2]) -> Result<[f64; 2], String>,
+    ) -> Result<Self, String> {
+        let center = to_canvas(origin)?;
+        let above = to_canvas([origin[0], origin[1] - WARP_ROTATION_PROBE])?;
+        let down = normalize([center[0] - above[0], center[1] - above[1]])?;
+        Ok(Self { center, down, unit })
+    }
+
+    fn map(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [u, v] = self.down;
+        [self.center[0] + (v * x + u * y) * self.unit, self.center[1] + (v * y - u * x) * self.unit]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -619,162 +596,9 @@ impl RotationTransform {
     }
 }
 
-fn static_primary_form(source: &Value) -> Result<&Value, String> {
-    let forms = source["forms"].as_array().ok_or("deformer reparent requires primary forms")?;
-    let [form] = forms.as_slice() else { return Err("deformer reparent requires one primary form".into()) };
-    string_field(form, "guid", "primary form")?;
-    if form["data"]["type"] != source["data"]["type"]
-        || form["animated"] != false || form["localAnimated"] != false
-        || form["vertexCountMatchesSource"] == false
-    {
-        return Err("deformer reparent requires an unanimated primary form of its source type".into());
-    }
-    if !source["extendedInterpolations"].as_array().is_some_and(Vec::is_empty)
-        || source.get("evaluatedForms").is_some()
-    {
-        return Err("deformer reparent does not support extended or generated forms".into());
-    }
-    let morph = &source["morphTargets"];
-    if !morph.is_null() && !(morph["targets"].as_array().is_some_and(Vec::is_empty)
-        && morph["blendWeightConstraints"].as_array().is_some_and(Vec::is_empty))
-    {
-        return Err("deformer reparent does not support morph targets or constraints".into());
-    }
-    let grid = &source["grid"];
-    if !grid.is_null() {
-        let cells = grid["cells"].as_array().ok_or("deformer reparent requires a static form grid")?;
-        if !grid["axes"].as_array().is_some_and(Vec::is_empty) || cells.len() != 1
-            || cells[0]["formGuid"] != form["guid"]
-            || !cells[0]["indices"].as_array().is_some_and(Vec::is_empty)
-        {
-            return Err("deformer reparent does not support keyed forms".into());
-        }
-    }
-    Ok(form)
-}
-
-struct StaticRotationChain(Vec<RotationTransform>);
-
-impl StaticRotationChain {
-    fn read<'a>(sources: &HashMap<&'a str, &'a Value>, target: &str) -> Result<Self, String> {
-        let mut target = *sources.get_key_value(target).ok_or("deformer reparent target does not resolve")?.0;
-        let mut steps = Vec::new();
-        let mut seen = HashSet::new();
-        let mut scale = 1.0;
-        while target != crate::authoring_hierarchy::ROOT_DEFORMER_GUID {
-            if steps.len() >= MAX_DEFORMER_DEPTH || !seen.insert(target) {
-                return Err("deformer reparent chain is cyclic or too deep".into());
-            }
-            let source = sources.get(target).ok_or("deformer reparent target does not resolve")?;
-            if source["data"]["type"] != "Rotation" {
-                return Err("deformer reparent supports only rotation chains".into());
-            }
-            let form = static_primary_form(source)?;
-            let parent = string_field(source, "targetDeformerGuid", "rotation")?;
-            let coordinate = if parent == crate::authoring_hierarchy::ROOT_DEFORMER_GUID { "Canvas" } else { "DeformerLocal" };
-            if form["coordinateType"] != coordinate || form["opacity"].as_f64() != Some(1.0) {
-                return Err("deformer reparent requires supported rotation coordinates and neutral opacity".into());
-            }
-            if ![&form["data"]["angle"], &form["data"]["scale"], &source["data"]["baseAngle"]]
-                .iter().all(|value| value.as_f64().is_some_and(f64::is_finite))
-                || !form["data"]["reflectX"].is_boolean() || !form["data"]["reflectY"].is_boolean()
-                || form["data"]["origin"].as_array().map(Vec::len) != Some(2)
-            {
-                return Err("deformer reparent requires explicit finite rotation fields".into());
-            }
-            let transform = RotationTransform::read(source, form)?;
-            // Positive scales are the bounded authoring subset, not a claim that negative scales are singular.
-            if transform.reflect_x || transform.reflect_y || transform.scale < 1.0e-6 {
-                return Err("deformer reparent requires unreflected positive rotation scales of at least 1e-6".into());
-            }
-            scale *= transform.scale;
-            if !scale.is_finite() || !(1.0 / scale).is_finite() || !transform.angle.is_finite() {
-                return Err("deformer reparent rotation chain scale is not invertible".into());
-            }
-            steps.push(transform);
-            target = parent;
-        }
-        if steps.is_empty() || scale < 1.0e-6 {
-            return Err("deformer reparent requires a rotation chain with scale at least 1e-6".into());
-        }
-        Ok(Self(steps))
-    }
-
-    fn to_canvas(&self, mut point: [f64; 2]) -> Result<[f64; 2], String> {
-        for step in &self.0 {
-            point = step.map(point);
-            if point.iter().any(|n| !n.is_finite()) {
-                return Err("deformer reparent produced non-finite canvas coordinates".into());
-            }
-        }
-        Ok(point)
-    }
-
-    fn from_canvas(&self, mut point: [f64; 2]) -> Result<[f64; 2], String> {
-        for step in self.0.iter().rev() {
-            point = rotation_offset([point[0] - step.origin[0], point[1] - step.origin[1]],
-                -step.angle, 1.0 / step.scale, false, false);
-            if point.iter().any(|n| !n.is_finite()) {
-                return Err("deformer reparent produced non-finite local coordinates".into());
-            }
-        }
-        Ok(point)
-    }
-}
-
-/// Reexpress one static ArtMesh using the same rotation components and forward mapping as the renderer.
-pub(crate) fn reexpress_rotation_positions(model: &Value, source_guid: &str, target: &str) -> Result<Vec<f64>, String> {
-    let list = model["sources"].as_array().ok_or("deformer reparent requires sources")?;
-    let mut sources = HashMap::new();
-    for source in list {
-        let guid = string_field(source, "guid", "source")?;
-        if sources.insert(guid, source).is_some() {
-            return Err("deformer reparent source GUID is ambiguous".into());
-        }
-    }
-    let mesh = sources.get(source_guid).ok_or("deformer reparent mesh was not found")?;
-    if mesh["data"]["type"] != "ArtMesh" {
-        return Err("deformer reparent requires an ArtMesh".into());
-    }
-    let form = static_primary_form(mesh)?;
-    if form["coordinateType"] != "DeformerLocal" {
-        return Err("deformer reparent requires a DeformerLocal mesh form".into());
-    }
-    if list.iter().any(|source| source["data"]["type"] == "Glue"
-        && ["targetArtMeshAGuid", "targetArtMeshBGuid"].iter().any(|key| source["data"][*key].as_str() == Some(source_guid)))
-    {
-        return Err("deformer reparent does not support a mesh used by Glue".into());
-    }
-    let positions = number_array(&form["data"]["positions"], "deformer reparent positions")?;
-    let original = number_array(&mesh["data"]["positions"], "deformer reparent source positions")?;
-    if positions.len() != original.len() || positions.len() % 2 != 0 {
-        return Err("deformer reparent form positions do not match its source".into());
-    }
-    let old = StaticRotationChain::read(&sources, string_field(mesh, "targetDeformerGuid", "ArtMesh")?)?;
-    let new = StaticRotationChain::read(&sources, target)?;
-    let mut result = Vec::with_capacity(positions.len());
-    for pair in positions.chunks_exact(2) {
-        let canvas = old.to_canvas([pair[0], pair[1]])?;
-        let restored = old.from_canvas(canvas)?;
-        if (0..2).any(|axis| (restored[axis] - pair[axis]).abs() > 1.0e-6) {
-            return Err("deformer reparent loses more than 1e-6 source-local coordinate precision".into());
-        }
-        let point = new.from_canvas(canvas)?;
-        if point.iter().any(|n| !(*n as f32).is_finite()) {
-            return Err("deformer reparent positions exceed native float range".into());
-        }
-        let verified = new.to_canvas(point)?;
-        if (0..2).any(|axis| (verified[axis] - canvas[axis]).abs() > 1.0e-6) {
-            return Err("deformer reparent exceeds 1e-6 canvas coordinate error".into());
-        }
-        let restored = old.from_canvas(verified)?;
-        if (0..2).any(|axis| (restored[axis] - pair[axis]).abs() > 1.0e-6) {
-            return Err("deformer reparent loses more than 1e-6 source-local coordinate precision".into());
-        }
-        result.extend(point);
-    }
-    Ok(result)
-}
+mod inverse_warp;
+mod reparent;
+pub(crate) use reparent::reexpress;
 
 impl NativeScene {
     /// The product of the scales of the rotation deformers at and above `target`. A rotation deformer under a warp
@@ -3278,14 +3102,13 @@ mod tests {
         let expected = [[6.0,22.0],[2.0,14.0]];
         let scene = preview_scene();
         for (iteration, target) in ["new-child", "new-root", "new-child", "old"].into_iter().enumerate() {
-            let positions = reexpress_rotation_positions(&model, "mesh", target).unwrap();
+            model = reexpress(&model, "mesh", target, None).unwrap();
+            let positions = number_array(&model["sources"][0]["forms"][0]["data"]["positions"], "mesh").unwrap();
             if iteration == 0 {
                 for (actual, expected) in positions.iter().zip([-45.25,37.25,-47.25,33.25]) {
                     assert!((actual - expected).abs() < 1.0e-12, "{positions:?}");
                 }
             }
-            model["sources"][0]["targetDeformerGuid"] = json!(target);
-            model["sources"][0]["forms"][0]["data"]["positions"] = json!(positions);
             let sources = model["sources"].as_array().unwrap().iter()
                 .map(|s| (s["guid"].as_str().unwrap().to_owned(), s)).collect::<HashMap<_, _>>();
             for (point, expected) in positions.chunks_exact(2).zip(expected) {
@@ -3296,7 +3119,7 @@ mod tests {
             assert_eq!(model["sources"][0]["forms"][0]["opacity"], json!(0.7));
         }
         let before = original.clone();
-        reexpress_rotation_positions(&original, "mesh", "new-child").unwrap();
+        reexpress(&original, "mesh", "new-child", None).unwrap();
         assert_eq!(original, before);
     }
 
@@ -3315,9 +3138,8 @@ mod tests {
             ("/sources/1/grid/axes",json!([{"parameterGuid":"p"}])),
             ("/sources/1/forms/0/opacity",json!(0.5)),
             ("/sources/1/forms/0/coordinateType",json!("DeformerLocal")),
-            ("/sources/1/forms/0/data/reflectX",json!(true)),
             ("/sources/1/forms/0/data/reflectX",json!("false")),
-            ("/sources/1/forms/0/data/reflectY",json!(true)),
+            ("/sources/1/forms/0/data/reflectY",json!(42)),
             ("/sources/1/forms/0/data/scale",json!(0.0)),
             ("/sources/1/forms/0/data/scale",json!(-1.0)),
             ("/sources/1/forms/0/data/scale",json!(1.0e-7)),
@@ -3333,20 +3155,24 @@ mod tests {
         ] {
             let mut model = base.clone();
             *model.pointer_mut(path).unwrap() = value;
-            assert!(reexpress_rotation_positions(&model,"mesh","new-child").is_err(), "accepted {path}");
+            assert!(reexpress(&model,"mesh","new-child", None).is_err(), "accepted {path}");
         }
         let mut model = base.clone();
         model["sources"][2]["forms"][0]["data"]["scale"] = json!(1.0e-6);
         model["sources"][3]["forms"][0]["data"]["scale"] = json!(1.0e-6);
-        assert!(reexpress_rotation_positions(&model,"mesh","new-child").is_err());
+        assert!(reexpress(&model,"mesh","new-child", None).is_err());
         let mut model = base.clone();
         model["sources"].as_array_mut().unwrap().push(json!({"guid":"glue","data":{"type":"Glue","targetArtMeshAGuid":"mesh"}}));
-        assert!(reexpress_rotation_positions(&model,"mesh","new-child").unwrap_err().contains("Glue"));
+        assert!(reexpress(&model,"mesh","new-child", None).unwrap_err().contains("Glue"));
         let mut model = base.clone();
         let extra = model["sources"][0]["forms"][0].clone();
         model["sources"][0]["forms"].as_array_mut().unwrap().push(extra);
-        assert!(reexpress_rotation_positions(&model,"mesh","new-child").is_err());
-        assert!(reexpress_rotation_positions(&base,"mesh",crate::authoring_hierarchy::ROOT_DEFORMER_GUID).is_err());
+        assert!(reexpress(&model,"mesh","new-child", None).is_err());
+        let detached = reexpress(&base,"mesh",crate::authoring_hierarchy::ROOT_DEFORMER_GUID, None).unwrap();
+        assert_eq!(detached["sources"][0]["forms"][0]["coordinateType"], "Canvas");
+        for (i, n) in [6.0,22.0,2.0,14.0].iter().enumerate() {
+            assert!((detached["sources"][0]["forms"][0]["data"]["positions"][i].as_f64().unwrap() - n).abs() < 1e-6);
+        }
     }
 
     #[test]
@@ -3364,7 +3190,7 @@ mod tests {
         model["sources"][2]["forms"][0]["data"]["origin"] = json!([1.0e20,1.0e20]);
         model["sources"][2]["forms"][0]["data"]["scale"] = json!(1.0);
         let before = model.clone();
-        assert!(reexpress_rotation_positions(&model,"mesh","new-root").unwrap_err().contains("source-local"));
+        assert!(reexpress(&model,"mesh","new-root", None).unwrap_err().contains("source-local"));
         assert_eq!(model,before);
     }
 
@@ -3373,12 +3199,12 @@ mod tests {
         let mut model = static_rotation_reparent_model();
         model["sources"][2]["forms"][0]["data"]["scale"] = json!(2.0e-6);
         model["sources"][3]["forms"][0]["data"]["scale"] = json!(0.5);
-        reexpress_rotation_positions(&model,"mesh","new-child").unwrap();
+        reexpress(&model,"mesh","new-child", None).unwrap();
         // Keep the source axis-aligned so this reaches the destination's native-float range guard.
         model["sources"][1]["data"]["baseAngle"] = json!(0.0);
         model["sources"][1]["forms"][0]["data"]["angle"] = json!(0.0);
         model["sources"][0]["forms"][0]["data"]["positions"][0] = json!(1.0e33);
-        assert!(reexpress_rotation_positions(&model,"mesh","new-child").unwrap_err().contains("native float range"));
+        assert!(reexpress(&model,"mesh","new-child", None).unwrap_err().contains("native float range"));
 
         let mut model = static_rotation_reparent_model();
         let mut rotation = model["sources"][1].clone();
@@ -3396,13 +3222,117 @@ mod tests {
             step["forms"][0]["coordinateType"] = json!(if depth == 0 { "Canvas" } else { "DeformerLocal" });
             model["sources"].as_array_mut().unwrap().push(step);
             if depth == MAX_DEFORMER_DEPTH - 1 {
-                reexpress_rotation_positions(&model,"mesh",&format!("depth-{depth}")).unwrap();
+                reexpress(&model,"mesh",&format!("depth-{depth}"), None).unwrap();
             }
         }
-        assert!(reexpress_rotation_positions(&model,"mesh",&format!("depth-{MAX_DEFORMER_DEPTH}")).unwrap_err().contains("too deep"));
+        assert!(reexpress(&model,"mesh",&format!("depth-{MAX_DEFORMER_DEPTH}"), None).unwrap_err().contains("too deep"));
         let duplicate = model["sources"][1].clone();
         model["sources"].as_array_mut().unwrap().push(duplicate);
-        assert!(reexpress_rotation_positions(&model,"mesh","new-child").unwrap_err().contains("ambiguous"));
+        assert!(reexpress(&model,"mesh","new-child", None).unwrap_err().contains("ambiguous"));
+    }
+
+    fn reparent_grid(source: &mut Value, parameters: &[&str], cells: &[&[usize]]) {
+        let axes = parameters.iter().map(|p| json!({
+            "parameterGuid":p, "keys":[-1.0,1.0], "interpolation":"LINEAR", "extendedInterpolation":"LINEAR"
+        })).collect::<Vec<_>>();
+        let mut forms = Vec::new();
+        let cells = cells.iter().enumerate().map(|(i, indices)| {
+            let mut form = source["forms"][0].clone();
+            form["guid"] = json!(format!("{}-{i}", form["guid"].as_str().unwrap()));
+            forms.push(form);
+            json!({"indices":indices, "formGuid":forms[i]["guid"]})
+        }).collect::<Vec<_>>();
+        source["grid"] = json!({"axes":axes, "cells":cells});
+        source["forms"] = json!(forms);
+    }
+
+    #[test]
+    fn deformer_reparent_matches_parent_keys_by_guid_across_permuted_axes_and_cells() {
+        let mut model = static_rotation_reparent_model();
+        let parent = &mut model["sources"][1];
+        let corners: &[&[usize]] = &[&[1,1], &[0,0], &[1,0], &[0,1]];
+        reparent_grid(parent, &["p","q"], corners);
+        for (i, pair) in corners.iter().enumerate() {
+            parent["forms"][i]["data"]["origin"][0] = json!(10 + 10 * pair[0] + pair[1]);
+        }
+        parent["forms"].as_array_mut().unwrap().reverse();
+        reparent_grid(&mut model["sources"][0], &["q","p"], &[&[0,0], &[0,1], &[1,0], &[1,1]]);
+        let moved = reexpress(&model, "mesh", crate::ROOT_DEFORMER_GUID, None).unwrap();
+        for (i, x) in [6.0,16.0,7.0,17.0].iter().enumerate() {
+            let positions = &moved["sources"][0]["forms"][i]["data"]["positions"];
+            assert!((positions[0].as_f64().unwrap() - x).abs() < 1e-10);
+            assert!((positions[1].as_f64().unwrap() - 22.0).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn deformer_reparent_allows_a_shared_keyed_rotation_and_checks_every_shared_pose() {
+        let mut model = static_rotation_reparent_model();
+        model["sources"][1]["targetDeformerGuid"] = json!("new-root");
+        model["sources"][1]["forms"][0]["coordinateType"] = json!("DeformerLocal");
+        let shared = &mut model["sources"][2];
+        shared["forms"][0]["data"]["reflectY"] = json!(true);
+        shared["forms"][0]["opacity"] = json!(0.4);
+        reparent_grid(shared, &["turn"], &[&[0], &[1]]);
+        shared["forms"][1]["data"]["angle"] = json!(108.0);
+        shared["forms"][1]["data"]["origin"] = json!([-23.0,19.0]);
+        shared["forms"][1]["data"]["scale"] = json!(1.75);
+        // Both branches follow the same outer transform. Inside it the destination maps
+        // (u,v) to (5-4v,-7+4u) and the original points are (6,22) and (2,14).
+        let moved = reexpress(&model, "mesh", "new-child", None).unwrap();
+        let form = &moved["sources"][0]["forms"][0];
+        for (i, n) in [7.25,-0.25,5.25,0.75].iter().enumerate() {
+            assert!((form["data"]["positions"][i].as_f64().unwrap() - n).abs() < 1e-9);
+        }
+        assert_eq!(moved["sources"][2], model["sources"][2]);
+        model["sources"][2]["forms"][1]["data"]["origin"] = json!([1e20,1e20]);
+        assert!(reexpress(&model,"mesh","new-child", None).unwrap_err().contains("source-local"));
+    }
+
+    #[test]
+    fn deformer_reparent_keeps_a_full_turn_between_rotation_keys_under_reflection() {
+        let mut model = static_rotation_reparent_model();
+        reparent_grid(&mut model["sources"][1], &["turn"], &[&[0], &[1]]);
+        model["sources"][1]["forms"][1]["data"]["angle"] = json!(420.0);
+        model["sources"][2]["forms"][0]["data"]["reflectY"] = json!(true);
+        let moved = reexpress(&model, "old", "new-root", None).unwrap();
+        for (i, angle) in [-210.0,-570.0].iter().enumerate() {
+            let data = &moved["sources"][1]["forms"][i]["data"];
+            assert!((data["angle"].as_f64().unwrap() - angle).abs() < 1e-10);
+            assert_eq!(data["reflectY"], true);
+            assert_eq!(data["scale"], 4.0);
+        }
+        let back = reexpress(&moved, "old", crate::ROOT_DEFORMER_GUID, None).unwrap();
+        for (i, angle) in [60.0,420.0].iter().enumerate() {
+            let data = &back["sources"][1]["forms"][i]["data"];
+            assert!((data["angle"].as_f64().unwrap() - angle).abs() < 1e-10);
+            assert_eq!(data["reflectY"], false);
+        }
+    }
+
+    #[test]
+    fn deformer_reparent_compensates_per_key_at_the_first_rotation_below_a_warp() {
+        let mut model = static_rotation_reparent_model();
+        let mut warp = json!({
+            "guid":"warp","targetDeformerGuid":"old","data":{"type":"Warp","columns":1,"rows":1},
+            "extendedInterpolations":[],"morphTargets":null,
+            "forms":[{"guid":"warp-form","coordinateType":"DeformerLocal","animated":false,"localAnimated":false,
+                "opacity":1.0,"data":{"type":"Warp","positions":[0.0,0.0,1.0,0.0,0.0,1.0,1.0,1.0]}}]
+        });
+        let cells: &[&[usize]] = &[&[0], &[1]];
+        reparent_grid(&mut warp, &["scale"], cells);
+        reparent_grid(&mut model["sources"][1], &["scale"], cells);
+        model["sources"][1]["forms"][1]["data"]["scale"] = json!(3.0);
+        model["sources"][3]["targetDeformerGuid"] = json!("warp");
+        model["sources"].as_array_mut().unwrap().push(warp);
+        let before = model.clone();
+        assert!(reexpress(&model, "warp", "new-root", None).unwrap_err().contains("ancestor axis"));
+        assert_eq!(model, before);
+        reparent_grid(&mut model["sources"][3], &["scale"], &[&[1], &[0]]);
+        let moved = reexpress(&model, "warp", "new-root", None).unwrap();
+        let turns = &moved["sources"][3]["forms"];
+        assert_eq!(turns[0]["data"]["scale"], 24.0);
+        assert_eq!(turns[1]["data"]["scale"], 16.0);
     }
 
     #[test]

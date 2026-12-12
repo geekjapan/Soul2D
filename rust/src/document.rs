@@ -210,6 +210,13 @@ impl Document {
         }
     }
 
+    pub(crate) fn native_initial(&self) -> Option<Arc<Value>> {
+        match &self.storage {
+            Storage::Caff { initial, .. } => Some(Arc::clone(initial)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn native_payloads(&self) -> Option<Arc<NativePayloads>> {
         match &self.storage {
             Storage::Caff { payloads, .. } => Some(Arc::clone(payloads)),

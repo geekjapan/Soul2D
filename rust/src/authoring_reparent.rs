@@ -6,6 +6,7 @@
 
 use crate::authoring_edit::XmlPatch;
 use crate::authoring_graph::Graph;
+use crate::authoring_hierarchy::ROOT_DEFORMER_GUID;
 use crate::authoring_values::{self as values, Budget};
 use roxmltree::Node;
 use serde_json::{json, Value};
@@ -33,8 +34,7 @@ fn source_index(sources: &[Value], guid: &str) -> Result<usize, String> {
     Ok(index)
 }
 
-/// Reattach one static ArtMesh to a rotation chain without changing its canvas geometry or Part membership.
-pub(crate) fn reparent_deformer(model: &Value, request: &Value) -> Result<Value, String> {
+pub(crate) fn reparent_deformer(model: &Value, request: &Value, initial: Option<&Value>) -> Result<Value, String> {
     let object = request.as_object().ok_or("deformer reparent request must be an object")?;
     for key in object.keys() {
         if !["op", "sourceGuid", "targetDeformerGuid", "expectedRevision"].contains(&key.as_str()) {
@@ -47,18 +47,21 @@ pub(crate) fn reparent_deformer(model: &Value, request: &Value) -> Result<Value,
     let guid = request["sourceGuid"].as_str().filter(|s| !s.is_empty()).ok_or("sourceGuid must be a string")?;
     let target = request["targetDeformerGuid"].as_str().filter(|s| !s.is_empty()).ok_or("targetDeformerGuid must be a string")?;
     let sources = model["sources"].as_array().ok_or("authoring source model lacks sources")?;
-    let (child, destination) = (source_index(sources, guid)?, source_index(sources, target)?);
-    if sources[child]["data"]["type"] != "ArtMesh" || sources[destination]["data"]["type"] != "Rotation" {
-        return Err("deformer reparent requires an ArtMesh and a Rotation destination".into());
+    let child = source_index(sources, guid)?;
+    if !matches!(sources[child]["data"]["type"].as_str(), Some("ArtMesh" | "Warp" | "Rotation")) {
+        return Err("deformer reparent requires an ArtMesh, Warp or Rotation source".into());
     }
-    if sources[child]["targetDeformerGuid"].as_str() == Some(target) {
+    if target != ROOT_DEFORMER_GUID {
+        let destination = &sources[source_index(sources, target)?];
+        if !matches!(destination["data"]["type"].as_str(), Some("Warp" | "Rotation")) {
+            return Err("deformer reparent requires a Warp, Rotation or canvas destination".into());
+        }
+    }
+    let from = &sources[child]["targetDeformerGuid"];
+    if from == target || (from.is_null() && target == ROOT_DEFORMER_GUID) {
         return Ok(model.clone());
     }
-    let positions = crate::native_scene::reexpress_rotation_positions(model, guid, target)?;
-    let mut result = model.clone();
-    result["sources"][child]["targetDeformerGuid"] = json!(target);
-    result["sources"][child]["forms"][0]["data"]["positions"] = json!(positions);
-    Ok(result)
+    crate::native_scene::reexpress(model, guid, target, initial)
 }
 
 /// The moves from `initial` to `model`, and `model` with them undone. Each Part's child list must be its old list
@@ -366,7 +369,8 @@ pub(crate) mod tests {
             };
             let container = test_container(&original);
             let initial = authoring_scene::read(&container).unwrap();
-            let candidate = reparent_deformer(&initial, &json!({"sourceGuid":"mesh-guid","targetDeformerGuid":"new-child-guid"})).unwrap();
+            let request = json!({"sourceGuid":"mesh-guid","targetDeformerGuid":"new-child-guid"});
+            let candidate = reparent_deformer(&initial, &request, Some(&initial)).unwrap();
             let mesh = candidate["sources"].as_array().unwrap().iter().find(|s| s["guid"] == "mesh-guid").unwrap();
             let positions = mesh["forms"][0]["data"]["positions"].as_array().unwrap();
             for (actual, expected) in positions.iter().zip([-45.25,37.25,-47.25,39.25,-49.25,41.25]) {
@@ -389,8 +393,21 @@ pub(crate) mod tests {
             }
             assert_eq!(mesh["parentPartGuid"], "part-guid");
             assert_eq!(mesh["forms"][0]["opacity"], 0.75);
-            assert_eq!(reparent_deformer(&candidate, &json!({"sourceGuid":"mesh-guid","targetDeformerGuid":"new-child-guid"})).unwrap(), candidate);
+            assert_eq!(reparent_deformer(&candidate, &request, Some(&initial)).unwrap(), candidate);
         }
+    }
+
+    #[test]
+    fn deformer_reparent_refuses_to_change_a_rotation_form_referenced_by_opaque_data() {
+        let xml = ROTATION_XML.replace("<CRotationDeformerForm angle='90'",
+            "<CRotationDeformerForm xs.id='aliased' angle='90'")
+            .replace("</root>", "<Opaque xs.ref='aliased'/></root>");
+        let container = test_container(&xml);
+        let initial = authoring_scene::read(&container).unwrap();
+        let request = json!({"sourceGuid":"new-child-guid","targetDeformerGuid":"old-guid"});
+        let moved = reparent_deformer(&initial, &request, Some(&initial)).unwrap();
+        assert!(rewrite(&container, &initial, &moved).is_err());
+        assert_eq!(container.main_xml(), xml.as_bytes());
     }
 
     #[test]
@@ -419,7 +436,8 @@ pub(crate) mod tests {
         ] {
             let container = test_container(&xml);
             let initial = authoring_scene::read(&container).unwrap_or_else(|error| panic!("{label}: {error}"));
-            let candidate = reparent_deformer(&initial, &json!({"sourceGuid":"mesh-guid","targetDeformerGuid":"new-child-guid"})).unwrap();
+            let request = json!({"sourceGuid":"mesh-guid","targetDeformerGuid":"new-child-guid"});
+            let candidate = reparent_deformer(&initial, &request, Some(&initial)).unwrap();
             assert!(rewrite(&container,&initial,&candidate).is_err(), "accepted {label}");
             assert_eq!(container.main_xml(), xml.as_bytes());
         }
