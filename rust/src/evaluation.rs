@@ -641,7 +641,7 @@ pub(crate) fn link_axis(binding: &Value) -> Option<usize> {
 /// `ParameterParameterBinding.applyToTarget`: a driver parameter forces one axis of its target to the value
 /// its link binding holds at the driver's value. Drivers run in document order until nothing changes, which
 /// settles chains whatever their order.
-fn resolve_links<'a>(
+pub(crate) fn resolve_links<'a>(
     model: &Value,
     values: &'a BTreeMap<u32, [f64; 2]>,
 ) -> Result<std::borrow::Cow<'a, BTreeMap<u32, [f64; 2]>>, String> {

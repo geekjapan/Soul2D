@@ -8937,6 +8937,15 @@ fn requested_class(request: &Value) -> Result<&str, String> {
     }
 }
 
+fn wrap_parameter_x(id: u32, value: f64, min: f64, max: f64) -> Result<f64, String> {
+    let wrapped = min + (value - min).rem_euclid(max - min);
+    if !wrapped.is_finite() {
+        return Err(format!("value for parameter {id} is too large to wrap into its range"));
+    }
+    // Rounding can land exactly on the end that is the same point as the start.
+    Ok(if wrapped >= max { min } else { wrapped })
+}
+
 /// The value to use for a value a caller supplied: inside the range, or an error. On a repeating 1D parameter any
 /// finite X value is accepted and wrapped into `[min, max)`.
 fn checked_parameter_value(model: &Value, id: u32, value: [f64; 2]) -> Result<[f64; 2], String> {
@@ -8954,12 +8963,7 @@ fn checked_parameter_value(model: &Value, id: u32, value: [f64; 2]) -> Result<[f
         .unwrap_or([1.0, 1.0]);
     let mut value = value;
     if evaluation::parameter_repeats(parameter) && max[0] > min[0] {
-        let wrapped = min[0] + (value[0] - min[0]).rem_euclid(max[0] - min[0]);
-        if !wrapped.is_finite() {
-            return Err(format!("value for parameter {id} is too large to wrap into its range"));
-        }
-        // Rounding can land exactly on the end that is the same point as the start.
-        value[0] = if wrapped >= max[0] { min[0] } else { wrapped };
+        value[0] = wrap_parameter_x(id, value[0], min[0], max[0])?;
     }
     if (0..2).any(|axis| value[axis] < min[axis] || value[axis] > max[axis]) {
         return Err(format!("value for parameter {id} is outside its range"));
