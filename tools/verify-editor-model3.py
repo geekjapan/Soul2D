@@ -171,6 +171,40 @@ def check(peer, model, run, report):
     report.update(clock=clocks, paused=after["nativePlayback"]["active"]["clockFrame"], revision=rev)
 
 
+def check_physics(peer, path, run, report):
+    """Step the three Arch-chan groups with fixed controls and compare the visible motion to reset."""
+    original = peer.snapshot()
+    peer.op("live2d_physics_attach", path=str(path))
+    controls = dict(ParamAngleZ=20, ParamAngleY=-20, ParamAngleX=30, ParamEyeBallX=1, ParamEyeBallY=-1)
+    for key, value in controls.items():
+        peer.op("live2d_parameter_set", parameterId=key, value=value)
+    before = peer.snapshot()
+    current = 0
+    samples = report["outputs"] = {}
+
+    def seek(tick):
+        nonlocal current
+        if tick == 0:
+            peer.op("live2d_physics_reset")
+            current = 0
+        while current < tick:
+            peer.op("live2d_physics_step", dt=1 / 60)
+            current += 1
+        snapshot = peer.snapshot()
+        values = snapshot["values"]
+        assert all(values[key] == value for key, value in controls.items())
+        if tick == 0:
+            assert values == before["values"]
+        samples[tick] = [values[name] for name in ("Hair1", "Hair2", "MouseX", "MouseY")]
+        return snapshot["nativePlayback"]["active"]
+
+    check_views(peer, run, report, (0, 5, 12, 0), seek)
+    assert set(samples) == {0, 5, 12}
+    assert all(min(v) != max(v) for v in zip(*samples.values()))
+    after = peer.snapshot()
+    assert all(original[k] == after[k] for k in ("revision", "modified", "history", "model"))
+
+
 def check_inx(peer, project, run, report):
     doc = PEER.state(peer)["document"]
     assert doc["format"] == "inx" and doc["path"] == str(project) and not doc["modified"]
@@ -235,7 +269,7 @@ def editor_session(editor, run, project=None):
                 PEER.HARNESS.stop_owned(proc)
 
 
-def verify(editor, model, run):
+def verify(editor, model, run, physics=None):
     inx = model.suffix.lower() == ".inx"
     if inx:
         folder = run / "standalone"
@@ -252,6 +286,14 @@ def verify(editor, model, run):
                 assert list(folder.iterdir()) == [clip]
             else:
                 check(peer, model, run, report)
+        if physics:
+            directory = run / "physics"
+            directory.mkdir()
+            report["physics"] = dict(sha256=PEER.digest(physics))
+            with editor_session(editor, directory, clip) as peer:
+                peer.op("live2d_model_attach", path=str(model), resourceGuid="res-guid")
+                check_physics(peer, physics, directory, report["physics"])
+            assert report["physics"]["sha256"] == PEER.digest(physics)
         assert report["clip"] == PEER.digest(clip) and report["model"] == PEER.digest(model)
         report["status"] = "PASS"
     finally:
@@ -260,14 +302,20 @@ def verify(editor, model, run):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("desktop comparisons require Python assertions")
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("model", type=Path, help="Local Arch-chan model3.json package or verify-model-animation.py's turn.inx")
     p.add_argument("--editor", type=Path, default=ROOT / "out/rust/debug/soul2d-editor")
+    p.add_argument("--physics", type=Path, help="Also step Arch-chan's physics3 file in a fresh editor")
     p.add_argument("--output", type=Path, help="New directory for the clip, screenshots, MCP transcript and report")
     args = p.parse_args()
+    if args.physics and args.model.suffix.lower() == ".inx":
+        p.error("--physics needs the runtime package")
+    settings = args.physics.resolve() if args.physics else None
     if args.output:
         args.output.mkdir(mode=0o700, parents=True)
-        verify(args.editor.resolve(), args.model.resolve(), args.output.resolve())
+        verify(args.editor.resolve(), args.model.resolve(), args.output.resolve(), settings)
     else:
         with tempfile.TemporaryDirectory(prefix="soul2d-model3-") as directory:
-            verify(args.editor.resolve(), args.model.resolve(), Path(directory))
+            verify(args.editor.resolve(), args.model.resolve(), Path(directory), settings)

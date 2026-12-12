@@ -49,6 +49,67 @@ def texels(png):
     return rgba
 
 
+def compare_physics(args, folder, bounds):
+    """Reattach the archived and exported Arch-chan settings to both readers in fresh sessions."""
+    physics = args.physics.resolve()
+    original = digest(physics)
+    if original != "80c0f805f02d42830c7ea9181e17f83cd719032f5b3feccb76169f558e11280d":
+        raise ValueError("The physics control needs the documented Arch-chan physics3 file")
+    exported = folder / "export.physics3.json"
+    with TOOLS["session"](args.core) as source:
+        source("open", path=str(args.cmo3.resolve()))
+        document = source("live2d.physics3.export", path=str(exported))
+    assert document == json.loads(exported.read_bytes()) == json.loads(physics.read_bytes())
+    assert [document["Meta"][key] for key in
+            ("PhysicsSettingCount", "TotalInputCount", "TotalOutputCount", "VertexCount")] == [3, 5, 4, 7]
+    inputs = dict(ParamAngleZ=20, ParamAngleY=-20, ParamAngleX=30, ParamEyeBallX=1, ParamEyeBallY=-1)
+    outputs = ("Hair1", "Hair2", "MouseX", "MouseY")
+    samples = {}
+    for reader in ("source", "runtime"):
+        for label, path in (("original", physics), ("export", exported)):
+            with TOOLS["session"](args.core) as call:
+                if reader == "source":
+                    before = call("open", path=str(args.cmo3.resolve()))
+                else:
+                    call("open", path=str(folder / "preview.can3"))
+                    before = call("live2d.model.attach", path=str(args.model.resolve()), resourceGuid="res-guid")
+                attached = call("live2d.physics.attach", path=str(path))
+                assert len(attached["nativePhysics"]["groups"]) == 3
+                for key, value in inputs.items():
+                    state = call("live2d.parameter.set", parameterId=key, value=value)
+                trace, images = [], {}
+                for tick in range(31):
+                    if tick:
+                        state = call("live2d.physics.step", dt=1 / 60)
+                    assert all(state["values"][key] == value for key, value in inputs.items())
+                    trace.append([state["values"][name] for name in outputs])
+                    if tick in (0, 5, 12, 30):
+                        image = folder / f"physics-{reader}-{label}-{tick}.png"
+                        images[tick] = TOOLS["render"](call, image, bounds)
+                assert all(min(v) != max(v) for v in zip(*trace))
+                assert len(set(images.values())) == len(images)
+                reset = call("live2d.physics.reset")
+                assert reset["values"] == (attached["values"] | inputs)
+                assert all(reset[k] == before[k] for k in ("revision", "modified", "history"))
+                assert TOOLS["render"](call, folder / f"physics-{reader}-{label}-reset.png", bounds) == images[0]
+                samples[reader, label] = dict(outputs=trace, png=images)
+        assert samples[reader, "original"] == samples[reader, "export"]
+    assert samples["source", "original"]["outputs"] == samples["runtime", "original"]["outputs"]
+    assert digest(physics) == original
+    differences = []
+    for tick in samples["source", "original"]["png"]:
+        a, b = (folder / f"physics-{reader}-original-{tick}.png" for reader in ("source", "runtime"))
+        diff = TOOLS["pixels"](a, b)
+        assert diff["maxOpaque"] <= 1 and max(diff["maxAlpha"], diff["overBlack"], diff["overWhite"]) <= 2
+        motion = [TOOLS["pixels"](folder / f"physics-{reader}-original-0.png", path)["changed"]
+                  for reader, path in (("source", a), ("runtime", b))]
+        assert all((count > 0) == (tick > 0) for count in motion)
+        differences.append(dict(tick=tick, changedFromStart=motion, rgba=diff))
+    return dict(inputs=inputs, outputs=outputs, timeStep=1 / 60, reference=original, exported=digest(exported),
+                comparisons=differences,
+                source=samples["source", "original"], runtime=samples["runtime", "original"])
+
+
 def compare_projection(core, package, sources, rendered, folder, bounds):
     """Hold the atlas fixed and vary only positions, UVs and opacities on static copies."""
     result = []
@@ -198,6 +259,9 @@ def verify(args, folder):
         if args.atlas_control:
             report["atlasControl"] = compare_atlas(args, source, runtime, model["sources"], folder, bounds,
                                                    captured_geometry, report["measurements"])
+        if args.physics:
+            report["physics"] = compare_physics(args, folder, bounds)
+            print("Matched the original and exported physics3 settings, 30 steps and reset in both readers")
         assert digest(authoring) == report["source"] and digest(package) == report["manifest"]
     rows = report["measurements"]
     summary = {key: max(m[key] for m in rows) for key in ["maxDisplacement", "maxOpacity", "maxZSort"]}
@@ -241,10 +305,12 @@ if __name__ == "__main__":
     parser.add_argument("--check-arch", action="store_true", help="Check CC0 Arch-chan geometry, order and render limits")
     parser.add_argument("--atlas-control", action="store_true",
                         help="Isolate the Arch-chan texture, vertex position, UV and opacity differences")
+    parser.add_argument("--physics", type=Path,
+                        help="Compare the original Arch-chan physics3 file and the CMO3 export in both readers")
     parser.add_argument("--output", type=Path, help="New directory to keep measurements, images and clip")
     options = parser.parse_args()
-    if options.atlas_control and not (options.pixels and options.check_arch):
-        parser.error("--atlas-control requires --check-arch and --pixels")
+    if (options.atlas_control or options.physics) and not (options.pixels and options.check_arch):
+        parser.error("--atlas-control and --physics require --check-arch and --pixels")
     if options.output:
         options.output.mkdir(parents=True)
         verify(options, options.output.resolve())

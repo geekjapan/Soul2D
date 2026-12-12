@@ -224,10 +224,11 @@ The desktop check requires Linux, Xvfb, xauth and ImageMagick. It captures only 
 ```sh
 ./tools/build-rust-core.sh --locked --features gui
 model="Live2D/arch chan model0.model3.json"
+physics="Live2D/Arch Chan Model0.physics3.json"
 python3 -I tools/verify-model-pair.py "Live2D/cmo3/Arch Chan Model0.cmo3" "$model" \
-    --check-arch --pixels --atlas-control --output out/paired
+    --check-arch --pixels --atlas-control --physics "$physics" --output out/paired
 xvfb-run -a -s '-screen 0 1600x1000x24' python3 -I tools/verify-editor-model3.py \
-    "$model" --output out/runtime-desktop
+    "$model" --physics "$physics" --output out/runtime-desktop
 ```
 
 The paired check opens the author's CMO3 and attaches the runtime model to a generated animation
@@ -305,3 +306,36 @@ respectively. Median CPU time for the six following renders fell from 3.235 to 0
 (user plus system time from the core process in `/proc`, excluding seek). The four desktop
 viewport hashes also matched across builds. See [import measurements](format-conversion-map.md#measure-an-imported-model)
 for comparisons against editable INX.
+
+### Physics with and without the source project
+
+The optional `--physics` checks above use Arch-chan's original physics3 file. The paired
+check also exports the settings from the CMO3. All parsed JSON fields matched, including
+three groups, five inputs, four outputs and seven vertices. The test starts a fresh process
+for each combination of reader and settings. It holds `ParamAngleZ`, `ParamAngleY`,
+`ParamAngleX`, `ParamEyeBallX` and `ParamEyeBallY` at 20, −20, 30, 1 and −1, respectively.
+It then takes 30 steps of 1/60 second.
+
+All four runs had identical `Hair1`, `Hair2`, `MouseX` and `MouseY` values at the initial
+pose and every step. In each reader, switching settings files preserved all four sampled
+PNG hashes. Reset restored the initial values and image with the five inputs still set.
+At 240 × 480 the two readers produced different images, consistent with the separate
+texture and coordinate checks above.
+
+| Step | Changed from initial CMO3 | Changed from initial runtime | CMO3 vs runtime |
+| ---: | ---: | ---: | ---: |
+| 0 | 0 | 0 | 789 |
+| 5 | 1,195 | 1,195 | 769 |
+| 12 | 1,125 | 1,121 | 778 |
+| 30 | 1,195 | 1,190 | 778 |
+
+Each count covers all 115,200 RGBA pixels. Between readers the largest straight difference
+was 36 channel levels, one on opaque pairs and two when composited over black or white.
+
+The desktop check starts a second editor with only the runtime package and generated
+animation. It attaches the physics file explicitly and checks steps 0, 5 and 12, then
+resets the simulation. Both debug and release editors matched all 35,524 opaque samples
+in four views within one RGB level. The first two transitions changed 264 and 312 screen
+pixels by more than eight levels. Reset reproduced the initial viewport. The four output
+values at each stop matched the core runs. Revision, history and saved data were unchanged.
+These checks cover Soul2D's native preview. Exporting the animated INX still omits this rig.

@@ -78,3 +78,14 @@ Use INX for vertex keys and video output.
 Soul2D projects can store the IDs created for runtime packages. For an imported CAN3, attach a
 matching runtime model to play the existing curves or export an INX. Adding new curves directly
 to such a source requires a CMO3.
+
+### Preview physics
+
+If the model comes with a `.physics3.json` file, attach the model as in step 2 above.
+In **Live2D native preview**, expand **Physics3**, enter the settings file path and
+choose **Attach Physics3**. Set an input used by the model, such as head tilt.
+Click **Step Physics3** several times. Each click advances the simulation by 1/60
+second. **Reset Physics3** clears the simulation and keeps your manual inputs.
+
+The attachment lasts for this session. Keep the settings file with the model and
+reattach it after reopening. The animated INX copy does not include these physics settings.

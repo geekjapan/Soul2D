@@ -172,6 +172,12 @@ The `physics_y_inputs` test checks Y inputs through editing, export and reopenin
 The `physics3_created_strand` test loads the exported file back into Soul2D and checks the
 measured angle against the rendered triangle.
 
+The [Arch-chan physics check](moc3-layout.md#physics-with-and-without-the-source-project)
+also matched all exported JSON fields to the original file. Four combinations of readers
+and settings produced the same four output values throughout 30 steps. The runtime-only
+editor matched 35,524 opaque samples across four views and returned to the initial pose
+on reset. This CC0 example is separate from the licensed corpus test.
+
 ## Import, preview and limits
 
 ### 1 and 14. Handle format and interpolation boundaries
