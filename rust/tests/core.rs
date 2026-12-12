@@ -5401,6 +5401,89 @@ fn add_upper_deformer_form(xml: &mut String, guid: &str, from: &str, to: &str) {
     xml.replace_range(start..end, &both);
 }
 
+#[test]
+fn keyed_warp_bends_and_deformer_reflections_survive_a_native_round_trip() {
+    let dir = temp_dir();
+    let source = dir.join("keyforms.cmo3");
+    let saved = dir.join("edited.cmo3");
+    let mut xml = nested_warp_xml(&native_morph_artmesh_xml("", ""), true);
+    let lower = "1 2 11 2 1 12 16 12";
+    let upper = "2 3 12 3 2 13 17 13";
+    let rotation = "angle='60' originX='10' originY='20' scale='2' isReflectX='false'";
+    add_upper_deformer_form(&mut xml, "warp-form", lower, upper);
+    add_upper_deformer_form(&mut xml, "old-form", rotation,
+        "angle='25' originX='9' originY='15' scale='3' isReflectX='true'");
+    let original = authoring_bytes(&xml);
+    fs::write(&source, &original).unwrap();
+    let mut session = Session::new();
+    let opened = result(&request(&mut session, json!({"op":"open","path":source}))).clone();
+    session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
+    let call = |s: &mut Session, name: &str, args: &Value| s.handle_mcp(&json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}
+    })).unwrap();
+    let mut expected = opened["model"].clone();
+    let source_index = |guid: &str, model: &Value| {
+        model["sources"].as_array().unwrap().iter().position(|item| item["guid"] == guid).unwrap()
+    };
+    let warp = source_index("warp-guid", &expected);
+    let old = source_index("old-guid", &expected);
+    let bend = "live2d_form_path_deform";
+    let reflect = "live2d_form_reflect_motion";
+    let path = json!({"sourceGuid":"warp-guid","formGuid":"upper-warp-form","coordinateType":"DeformerLocal",
+        "indices":[1,2],"path":[[0,0],[20,0]],"target":[[0,4],[20,4]],"resolution":20,
+        "expectedRevision":opened["revision"]});
+    for (key, value) in [("indices", json!([1,4])), ("coordinateType", json!("Canvas"))] {
+        let mut invalid = path.clone();
+        invalid[key] = value;
+        assert_eq!(call(&mut session, bend, &invalid)["result"]["isError"], true);
+        assert_eq!(session.snapshot(), opened);
+    }
+    let reply = call(&mut session, bend, &path);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    expected["sources"][warp]["forms"][1]["data"]["positions"] = json!([2.0,3.0,12.0,7.0,2.0,17.0,17.0,13.0]);
+    let bent = session.snapshot();
+    assert_eq!(bent["model"], expected);
+    let vertical = json!({"sourceGuid":"warp-guid","formGuid":"warp-form","fromFormGuid":"upper-warp-form",
+        "coordinateType":"DeformerLocal","axis":"vertical","center":"space","expectedRevision":bent["revision"]});
+    let reply = call(&mut session, reflect, &vertical);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    // The parent rotation has its local origin at zero. Reverse the rows to keep the lattice winding.
+    expected["sources"][warp]["forms"][0]["data"]["positions"] = json!([2.0,-17.0,17.0,-13.0,2.0,-3.0,12.0,-7.0]);
+    let mirrored = session.snapshot();
+    assert_eq!(mirrored["model"], expected);
+    let mut pivot = json!({"sourceGuid":"old-guid","formGuid":"old-form","fromFormGuid":"upper-old-form",
+        "coordinateType":"Canvas","axis":"horizontal","center":"rotation","rotationGuid":"new-child-guid",
+        "rotationFormGuid":"new-child-form","expectedRevision":mirrored["revision"]});
+    assert_eq!(call(&mut session, reflect, &pivot)["result"]["isError"], true);
+    assert_eq!(session.snapshot(), mirrored);
+    pivot["rotationGuid"] = json!("new-root-guid");
+    pivot["rotationFormGuid"] = json!("new-root-form");
+    let reply = call(&mut session, reflect, &pivot);
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    // The pivot is at x=100. The source angle plus the base is +55; the destination must total -55.
+    let data = &mut expected["sources"][old]["forms"][0]["data"];
+    data["angle"] = json!(-85.0);
+    data["origin"] = json!([191.0,15.0]);
+    data["scale"] = json!(3.0);
+    data["reflectX"] = json!(true);
+    assert_eq!(session.snapshot()["model"], expected);
+    assert_eq!(call(&mut session, reflect, &pivot)["result"]["isError"], true);
+    for model in [&mirrored["model"], &bent["model"], &opened["model"]] {
+        assert_eq!(&result(&request(&mut session, json!({"op":"undo"})))["model"], model);
+    }
+    for model in [&bent["model"], &mirrored["model"], &expected] {
+        assert_eq!(&result(&request(&mut session, json!({"op":"redo"})))["model"], model);
+    }
+    result(&request(&mut session, json!({"op":"save","path":saved})));
+    assert_eq!(fs::read(source).unwrap(), original);
+    let mut reopened = Session::new();
+    assert_eq!(result(&request(&mut reopened, json!({"op":"open","path":saved})))["model"], expected);
+    let edited = soul2d_core::caff::CaffDocument::parse(&fs::read(saved).unwrap()).unwrap();
+    let expected_xml = xml.replace(upper, "2 3 12 7 2 17 17 13").replace(lower, "2 -17 17 -13 2 -3 12 -7")
+        .replace(rotation, "angle='-85' originX='191' originY='15' scale='3' isReflectX='true'");
+    assert_eq!(String::from_utf8(edited.main_xml()).unwrap(), expected_xml);
+}
+
 fn assert_native_points(session: &mut Session, expected: &[[f64; 2]]) {
     let packet = request(session, json!({"op":"render.packet"}));
     let points = result(&packet)["draws"][0]["vertices"].as_array().unwrap();
