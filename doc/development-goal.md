@@ -1,7 +1,7 @@
 # Development goal
 
-Artists should be able to make and animate a model in Soul2D without Cubism
-Pro. A complete workflow starts with artwork, creates editable Parts and
+Artists should be able to make and animate a model in Soul2D without installing
+Cubism Editor or its SDK. A complete workflow starts with artwork, creates editable Parts and
 deformers, binds parameters, previews motion and reopens the saved INX project
 for more editing. Both the desktop UI and automation use the same Rust Session.
 

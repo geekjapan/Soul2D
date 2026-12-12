@@ -6,8 +6,8 @@ Soul2D remains incomplete and is published as source without binary distribution
 
 ## Compatibility target
 
-An artist without Cubism Pro must be able to create, rig, pose, animate,
-save and reopen an editable model using Soul2D alone. INX is the working
+An artist must be able to create, rig, pose, animate, save and reopen an editable
+model using Soul2D alone, without Cubism Editor or its SDK. INX is the working
 project for this workflow. Model compatibility means that the intended
 parts, controls, appearance and motion work together. A workflow that needs
 a Cubism template, an Editor export or a vendor runtime to finish is incomplete.

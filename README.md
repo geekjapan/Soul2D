@@ -26,12 +26,15 @@ replaced each D module and the gaps that remain.
 
 Current work includes INP/INX editing, scene previews, parameter and deformer
 operations, and bounded inspection and editing of CMO3/CAN3 source files.
-The goal is to build, rig, pose, animate and save an editable model in Soul2D
-without Cubism Pro. Use an INX project for this workflow.
+Use an INX project to build, rig, pose, animate and save an editable model
+in Soul2D. You do not need to install Cubism Editor or its SDK.
 [Model compatibility](doc/acceptance-scope.md) concerns how the model looks
 and moves. Cubism project file interchange is outside that goal.
-Try the [standalone modeling tutorial](user-doc/tutorial/en/03-standalone-model.md)
-to turn a layered PSD into an editable puppet and a looping GIF.
+The [standalone modeling tutorial](user-doc/tutorial/en/03-standalone-model.md)
+starts with a layered PSD, individual PNGs or an existing Live2D runtime
+model (`.model3.json`, `.moc3` and textures). For a single flat image,
+[review the proposed Parts](user-doc/tutorial/en/05-illustration.md) before
+rigging. Save the INX and reopen it to keep editing.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 
