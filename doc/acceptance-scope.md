@@ -6,9 +6,22 @@ Soul2D remains incomplete and is published as source without binary distribution
 
 ## Compatibility target
 
-The intended target is Cubism 5.3 Pro across the scoped feature set.
-The [feature ledger](cubism-feature-ledger.md) tracks implementation work.
-A feature family, parser, or sample collection is not an exhaustive inventory.
+Soul2D targets partial Live2D compatibility. The unit of acceptance is a
+modeling or animation task. Cubism Editor 5.3.04 Pro is a reference for
+terminology, file behavior and comparisons. The [feature ledger](cubism-feature-ledger.md)
+helps identify tasks. Full feature, menu, algorithm and pixel parity are
+outside the product goal.
+
+For each supported task, identify the input and the intended change. Verify
+the result in Soul2D, including the visible pose or animation when applicable.
+Check Undo, Redo, save and reopen for persistent edits. An alternative control
+or algorithm can meet the goal when it produces the documented outcome.
+Describe any differences, lossy conversions and unsupported combinations.
+Refuse unsafe edits before changing the document or writing output.
+
+Keep vendor results separate. A task verified in Soul2D can still have
+untested Cubism import, display, editing or export. Only claim each of those
+outcomes after checking it in the named application.
 
 Native authoring, evaluated display, animation, persistence, and conversion
 require separate evidence. Unsupported or unexecuted outcomes are not passes.

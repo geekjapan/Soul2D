@@ -27,15 +27,16 @@ and reopen. Startup, parsing, or an isolated transport check is insufficient.
 | Conversion | Declared format mappings preserve semantics or explicitly refuse unsupported conversion. |
 | Desktop UI | Real input workflows cover editing, playback, persistence, recovery, and lifecycle behavior. |
 | Automation | MCP, an actual ACP client, and an operating skill can complete shared-session workflows. |
-| Compatibility | Scoped native formats and features pass comparisons against pinned legitimate references. |
+| Compatibility | Artists can complete the documented Live2D tasks and identify format limits before editing or export. |
 
 These outcomes are acceptance requirements, not completed-phase declarations.
 Existing implementations and focused tests establish only their observed scope.
 
 ## Live2D compatibility
 
-The intended compatibility target is Cubism 5.3 Pro, subject to the documented
-[acceptance scope](acceptance-scope.md) and exclusions.
+The goal is partial compatibility for practical Live2D modeling and animation.
+The [acceptance scope](acceptance-scope.md) defines how to check workflows
+and document differences from Cubism 5.3 Pro.
 
 CMO3 and CAN3 authoring, runtime assets, and INX conversion require distinct
 checks. Reading a runtime model does not establish native authoring support.

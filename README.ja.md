@@ -25,6 +25,9 @@ Rust の Session が、ドキュメントの状態、リビジョン、undo/redo
 
 現在の作業対象は、INP/INX の編集、シーンのプレビュー、パラメータとデフォーマの操作、
 CMO3/CAN3 ソースファイルの限定的な読み取りと編集です。
+Soul2D は Live2D との[準互換](doc/acceptance-scope.md)を目指します。
+モデルを作り、ポーズを付け、動かして保存できることが目標です。
+ツールの構成や操作方法、補間方法は Cubism Editor と異なる場合があります。
 対応状況は形式と操作ごとに異なります。ソースファイルを読み書きできても、
 他のエディタで正しく描画・再生できることは保証されません。
 
@@ -39,7 +42,6 @@ CAN3 の Outline で Image または Guide トラックと読み取り可能な�
   マウントを確認済み）。Flatpak マニフェストと WiX プロジェクトは `.github/workflows/packaging.yml` でのみビルドされます。
   どちらのパッケージもユーザーのマシンにインストールしたことはなく、署名もしていません。[BUILD.md](BUILD.md) を参照してください。
 - Rust エディタの実操作による検証。macOS での作成・undo・保存・再読み込みの 1 フロー以外は未確認です。
-- Live2D Cubism と同等の編集、描画、アニメーション、物理演算、ポーズ。
 - 表示情報と物理設定以外の Live2D ランタイムデータの書き出し。`live2d.cdi3.export` は `.cdi3.json` を、
   `live2d.physics3.export` は `.physics3.json` を書き出しますが、`.model3.json`、`.pose3.json`、`.exp3.json`、
   `.moc3` は書き出しません。

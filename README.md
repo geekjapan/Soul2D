@@ -26,6 +26,9 @@ replaced each D module and the gaps that remain.
 
 Current work includes INP/INX editing, scene previews, parameter and deformer
 operations, and bounded inspection and editing of CMO3/CAN3 source files.
+Soul2D aims for [partial compatibility](doc/acceptance-scope.md) with Live2D.
+The goal is to let you build, pose, animate and save models in Soul2D.
+Tools, controls and interpolation methods can differ from Cubism Editor.
 Support varies by format and operation. Reading or saving a source file does
 not establish correct rendering or playback in another editor.
 
@@ -41,7 +44,6 @@ The following work remains incomplete:
   are built only by `.github/workflows/packaging.yml`; neither package was installed on a user's machine, and
   nothing is signed. See [BUILD.md](BUILD.md).
 - Live click-through verification of the Rust editor beyond one create/undo/save/reopen flow on macOS.
-- Full Live2D Cubism authoring, rendering, animation, Physics, and Pose parity.
 - Live2D runtime data export beyond the display information and the physics settings: `live2d.cdi3.export` writes
   `.cdi3.json` and `live2d.physics3.export` writes `.physics3.json`, while `.model3.json`, `.pose3.json`, `.exp3.json`
   and `.moc3` are not written.

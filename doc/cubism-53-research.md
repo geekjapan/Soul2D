@@ -2,9 +2,9 @@
 
 Status: **REFERENCE RESEARCH; FULL VENDOR ACCEPTANCE INCOMPLETE**.
 Initial retrieval was on 2026-10-10. Successor documentation was rechecked on 2026-12-12.
-The full target remains Cubism 5.3 Pro, all features. This note is an initial
-source inventory, not proof that Soul2D implements those features or that the
-inventory is exhaustive.
+Cubism 5.3 Pro supplies the reference inventory. The [acceptance scope](acceptance-scope.md)
+defines the project's partial compatibility goal. This research records source
+material and gaps in the evidence.
 
 ## Reference releases selected
 

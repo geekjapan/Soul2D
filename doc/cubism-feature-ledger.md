@@ -2,9 +2,9 @@
 
 Status: **OPEN — enumeration and probe design, not a compatibility verdict**.
 Target: Editor 5.3.04 Pro (2026-09-03); Native R5 is a separate runtime reference.
-This ledger expands the [scope](acceptance-scope.md); it does not replace the
-all-features target with the operations listed here. Manual suboptions, cumulative
-release fixes, capacities, and related-product boundaries still need reconciliation.
+Use this inventory to identify modeling tasks under the
+[partial compatibility policy](acceptance-scope.md). Record how Soul2D
+performs each supported task and which comparisons remain open.
 
 ## Source and coverage rules
 
