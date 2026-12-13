@@ -22,6 +22,45 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
+    def test_parallel_frames_retire_in_order_even_on_failure(self):
+        entered = threading.Event()
+        release = threading.Event()
+        overtook = threading.Event()
+
+        class Actor:
+            def frame(self, command, size):
+                if command["value"] == "slow":
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError()
+                else:
+                    overtook.set()
+                return command["value"]
+
+        app = host.Studio([Actor()], replicas=[[Actor()]])
+
+        def render(value, effect=""):
+            return app.render(dict(size=384, background="alpha", actors=[dict(value=value, effect=effect)]))
+
+        first = threading.Thread(target=render, args=("slow",))
+        second = threading.Thread(target=render, args=("fast",))
+        first.start()
+        self.assertTrue(entered.wait(2))
+        second.start()
+        try:
+            self.assertTrue(overtook.wait(2))
+            self.assertEqual(app.latest[0], 0)
+        finally:
+            release.set()
+            first.join(3)
+            second.join(3)
+        self.assertEqual(app.latest[0], 2)
+        self.assertEqual(json.loads(app.latest[2])["layers"][0]["image"], "fast")
+        with self.assertRaises(ValueError):
+            render("bad", "invalid")
+        render("next")
+        self.assertEqual(app.latest[0], 4)
+
     def test_nested_vmc_bundle(self):
         blend = osc("/VMC/Ext/Blend/Val") + osc(",sf") + osc("Blink_L") + struct.pack(">f", .75)
         head = osc("/VMC/Ext/Bone/Pos") + osc(",sfffffff") + osc("Head")

@@ -13,6 +13,11 @@ Use **Stop Studio** to close that session. To start from a terminal in the repos
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
+For one performer on a multicore machine, try `--studio --workers 4 model.inx`, render size 384
+and a target of 60 fps. Each worker loads a separate copy of the model. Choose 1–4 workers.
+The default is 1 and two performers require 1. More workers can improve throughput at the cost of
+memory and input latency. Check the viewer and reduce the render size if motion lags.
+
 The browser starts with a synthetic performance. Set **Zoom** to 2.7 and **Vertical** to −0.5 for a
 typical full-body portrait. Choose **Animation** for an existing clip, or **Idle** for a neutral pose.
 An expression key leaves clip playback. Check **Parameter mapping** for a model with different names.

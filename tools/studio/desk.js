@@ -227,9 +227,28 @@ async function run() {
     }
     refresh()
     let frames=0,last=now()
+    const pending=[]
+    let next=now(), tail=Promise.resolve(), failure
+    async function display(frame) {
+        if (!running) return
+        if (frame.error) throw frame.error
+        await paint(frame)
+        if (info.camera) await post('camera',stage.getContext('2d').getImageData(0,0,960,540).data)
+        frames++
+        if (now()-last>=1) {
+            $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'
+            last=now()
+            frames=0
+        }
+    }
     while (running) {
         const start=now()
         try {
+            if (failure) {
+                const error=failure
+                failure=null
+                throw error
+            }
             if (info.external) {
                 const packet=await (await post('signals')).json()
                 slots.forEach((slot,i)=>{
@@ -239,15 +258,13 @@ async function run() {
             }
             const t=now()
             const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value}
-            const reply=await post('render',JSON.stringify(body))
-            await paint(await reply.json())
-            if (info.camera) await post('camera',stage.getContext('2d').getImageData(0,0,960,540).data)
-            frames++
-            if (now()-last>=1) {
-                $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'
-                last=now()
-                frames=0
-            }
+            // Limit queued poses and consume them in submission order, including errors.
+            const frame=post('render',JSON.stringify(body)).then(r=>r.json()).catch(error=>({error}))
+            tail=tail.then(()=>frame).then(display).catch(error=>{failure=error})
+            pending.push(tail)
+            const interval=1/Number($('fps').value)
+            next=Math.max(start,next)+interval
+            if (pending.length>=info.workers) await pending.shift()
         } catch (e) {
             if (e instanceof TypeError || e.name==='TimeoutError') {
                 halt()
@@ -257,7 +274,7 @@ async function run() {
             notice(e.message)
             await wait(500)
         }
-        await wait(Math.max(0,1000*(1/Number($('fps').value)-(now()-start))))
+        await wait(Math.max(0,1000*(next-now())))
     }
 }
 run().catch(e=>{document.body.className='desk';$('desk').hidden=false;notice(e.message)})
