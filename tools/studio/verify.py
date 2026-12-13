@@ -121,10 +121,12 @@ def run(page, url, port, args):
         assert left[uid][int(axis)] < poses[-1][0]["values"][uid][int(axis)]
     page.select_option("#source","demo")
     page.click("#presets button[data-action=wink]")
-    page.wait_for_timeout(600)
+    frames(3)
+    # A valid antialiased portrait can have no fully opaque pixels. Require substantial
+    # coverage as well as a transparent background after compositing.
     assert page.evaluate("""()=>{const c=document.querySelector('canvas'),a=c.getContext('2d').getImageData(0,0,960,540).data;
-        let empty=0,opaque=0;for(let i=3;i<a.length;i+=4){if(!a[i])empty++;if(a[i]===255)opaque++}
-        return empty>5000&&opaque>2000}""")
+        let empty=0,covered=0;for(let i=3;i<a.length;i+=4){if(!a[i])empty++;if(a[i]>=200)covered++}
+        return empty>5000&&covered>2000}""")
     with page.expect_popup() as popup:
         page.click("#output")
     viewer = popup.value

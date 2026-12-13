@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const IDENTITY: &str = "soul2dIdentity";
 const GRID_ROLE: &str = "soul2dWarpRole";
+const JOINED: &str = "Split portrait";
 const MAX_MESHES: usize = 256;
 
 /// The editable label, the enclosing humanoid grid, and an optional standard skeletal target.
@@ -310,7 +311,56 @@ fn targets(roles: &[Value]) -> Value {
             .map(|g| g["node"].clone())
             .collect::<Vec<_>>()
     };
-    json!({"faceTurn":filter(&["Face"]),"sway":filter(&["Front Hair","Back Hair","Side Hair L","Side Hair R"])})
+    json!({"faceTurn":filter(&["Face",JOINED]),"sway":filter(&["Front Hair","Back Hair","Side Hair L","Side Hair R",JOINED])})
+}
+
+// Never infer shared coverage from names or bounding boxes. Only a complete set of sibling
+// parts cut from the same flat picture can opt into a common deformation field.
+fn joined_parts(model: &Value, parent: u32, selected: &BTreeSet<u32>) -> Option<Vec<u32>> {
+    let children = nodes::find_node(model, parent)?["children"].as_array()?;
+    let mut ids = Vec::new();
+    for child in children {
+        let id = child["uuid"].as_u64().and_then(crate::valid_id)?;
+        if selected.contains(&id) {
+            let group = child.get("soul2dSplitGroup")?.as_array()?;
+            if group.len() != selected.len() || group.iter().filter_map(|n| n.as_u64().and_then(crate::valid_id))
+                .collect::<BTreeSet<_>>() != *selected {
+                return None;
+            }
+            ids.push(id);
+        }
+    }
+    (ids.len() == selected.len()).then_some(ids)
+}
+
+fn portrait_offsets(grid: &Value, turn: bool, full: bool) -> Result<[Vec<[f64; 2]>; 2], String> {
+    let axis = |field: &str| -> Result<Vec<f64>, String> {
+        serde_json::from_value(grid[field].clone()).map_err(|e| e.to_string())
+    };
+    let xs = axis("grid_axis_x")?;
+    let ys = axis("grid_axis_y")?;
+    if xs.len() < 3 || ys.len() < 3 {
+        return Err("a split portrait needs at least two grid divisions on each axis".into());
+    }
+    let width = xs[xs.len()-1] - xs[0];
+    let height = ys[ys.len()-1] - ys[0];
+    let head = height * if full { 0.36 } else { 0.8 };
+    let mut keys = [Vec::new(), Vec::new()];
+    // Horizontal offsets are constant along a row. Both triangle diagonals then interpolate
+    // the same field, even where one part ends halfway across another part's cell.
+    for y in &ys {
+        let v = ((y - ys[0]) / head).clamp(0., 1.);
+        for _ in &xs {
+            let shift = if turn {
+                0.055 * width.min(head) * (std::f64::consts::PI * v).sin()
+            } else {
+                0.038 * width.min(head) * (1. - v).powi(2)
+            };
+            keys[0].push([-shift, 0.]);
+            keys[1].push([shift, 0.]);
+        }
+    }
+    Ok(keys)
 }
 
 impl Session {
@@ -352,7 +402,7 @@ impl Session {
             }
             if node["type"] == "GridDeformer" {
                 if let Some(role) =
-                    node[GRID_ROLE].as_str().filter(|role| deformers::HUMANOID_ROLES.iter().any(|r| r.0 == *role))
+                    node[GRID_ROLE].as_str().filter(|role| *role == JOINED || deformers::HUMANOID_ROLES.iter().any(|r| r.0 == *role))
                 {
                     grids.push(json!({"node":node["uuid"],"role":role}));
                 }
@@ -419,14 +469,23 @@ impl Session {
                 node["name"] = json!(a.name);
             }
         }
-        let (mut candidate, grids, _) = deformers::generate_humanoid(
+        let full = roles.contains_key("Leg L") || roles.contains_key("Leg R");
+        let portrait = req.controls == Some(true) && roles.contains_key("Face")
+            && ["Front Hair", "Back Hair", "Side Hair L", "Side Hair R"].iter().any(|r| roles.contains_key(*r));
+        let joined = portrait.then(|| joined_parts(&candidate, parent, &seen)).flatten();
+        let shared = joined.is_some();
+        if let Some(ids) = joined {
+            roles = BTreeMap::from([("Body".to_owned(), ids)]);
+        }
+        let (mut candidate, mut grids, _) = deformers::generate_humanoid(
             &candidate,
             parent,
             &roles,
             req.margin.unwrap_or(0.05),
-            req.divisions.unwrap_or(4),
+            req.divisions.unwrap_or(if shared { 12 } else { 4 }),
         )?;
-        for grid in &grids {
+        for grid in &mut grids {
+            if shared { grid["role"] = json!(JOINED); }
             let id = Self::request_id(grid, "node")?;
             nodes::find_node_mut(&mut candidate, id).ok_or("missing generated grid")?[GRID_ROLE] = grid["role"].clone();
         }
@@ -442,7 +501,12 @@ impl Session {
                 }
                 let p = temporary.op_parameter_create(&json!({"name":name,"dimensions":1}))?;
                 let op = json!({"parameter":p["uuid"],"nodes":selected[key],"axis":"x","replaceKeys":true});
-                if key == "faceTurn" {
+                if shared {
+                    let id = Self::request_id(&grids[0], "node")?;
+                    temporary.key_grids_three(&op, Self::request_id(&p, "uuid")?, &[id], |grid| {
+                        Ok((Value::Null, portrait_offsets(grid, key == "faceTurn", full)?))
+                    })?;
+                } else if key == "faceTurn" {
                     temporary.op_deformer_generate_face_turn(&op)?;
                 } else {
                     temporary.op_deformer_generate_sway(&op)?;

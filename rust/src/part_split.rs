@@ -993,7 +993,10 @@ fn image_and_provenance(source: &Source, spec: &PartSpec, mask: &[u8], fill: &pr
         }
     }
     let provenance = fill.paint(source, left, top, tex_w, &mut pixels, spec.extend_under);
-    let precise = needs_review(std::slice::from_ref(spec)) && pixels.chunks_exact(4).any(|p| (1..255).contains(&p[3]));
+    // Hard masks preserve the source alpha. Rounding near-transparent RGB to eight
+    // premultiplied bits would permanently lose the original colour on manual cuts.
+    let precise = (needs_review(std::slice::from_ref(spec)) || mask.iter().all(|&a| a == 0 || a == 255))
+        && pixels.chunks_exact(4).any(|p| (1..255).contains(&p[3]));
     let raw = if precise {
         // At alpha=1 the 16-bit premultiplied channel still has 258 possible values. This retains
         // every original 8-bit straight color at texel centers, even around fine antialiased lines.
@@ -1049,7 +1052,16 @@ fn check_textures(source: &Source, parts: &[PartSpec], masks: &[Vec<u8>], budget
     Ok(())
 }
 
-fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<(Vec<ImageFile>, Vec<Option<Value>>), String> {
+// Only a complete, non-overlapping cut has no backing artwork behind its moving seams.
+fn partitioned(source: &Source, masks: &[Vec<u8>]) -> bool {
+    masks.len() > 1 && (0..source.len()).all(|i| {
+        if source.alpha(i) == 0 { return true; }
+        let mut selected = masks.iter().map(|m| m[i]).filter(|&a| a != 0);
+        selected.next() == Some(255) && selected.next().is_none()
+    })
+}
+
+fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<(Vec<ImageFile>, Vec<Option<Value>>, bool), String> {
     if parts.is_empty() {
         return Err("the plan has no parts".into());
     }
@@ -1060,7 +1072,9 @@ fn render_parts(source: &Source, parts: &[PartSpec]) -> Result<(Vec<ImageFile>, 
     let fills = provider::fills(source, parts, &masks, &mut budget)?;
     let images = parts.iter().zip(&masks).zip(&fills).map(|((spec, mask), fill)|
         image_and_provenance(source, spec, mask, fill)).collect::<Result<Vec<_>, _>>()?;
-    Ok(images.into_iter().unzip())
+    let joined = parts.iter().all(|p| p.extend_under == 0) && partitioned(source, &masks);
+    let (images, provenance) = images.into_iter().unzip();
+    Ok((images, provenance, joined))
 }
 
 fn overlay_png(source: &Source, masks: &[Vec<u8>], only: Option<usize>, budget: &mut WorkBudget,
@@ -1599,7 +1613,7 @@ impl Session {
             }
             Ok(())
         };
-        let ((images, provenance), plan) = match request.get("plan") {
+        let ((images, provenance, joined), plan) = match request.get("plan") {
             None | Some(Value::Null) => {
                 let state = &self.part_split;
                 let source = state.source()?;
@@ -1649,6 +1663,10 @@ impl Session {
         };
         let mut merged = model_import::add_image_parts(&self.document.model, &self.model_textures(), parent, &images)?;
         for (&id, generated) in merged.created.iter().zip(provenance) {
+            if joined {
+                let part = crate::nodes::find_node_mut(&mut merged.model, id).ok_or("missing split Part")?;
+                part["soul2dSplitGroup"] = json!(merged.created);
+            }
             if let Some(info) = generated {
                 let part = crate::nodes::find_node_mut(&mut merged.model, id).ok_or("missing split Part")?;
                 part["soul2dGenerated"] = info;
@@ -1657,7 +1675,39 @@ impl Session {
         let (mut meshed, mut skipped) = (0, Vec::new());
         if let Some(options) = automesh {
             let blobs = crate::app_shell::blobs(&merged.textures);
-            for id in merged.created.clone() {
+            for (&id, image) in merged.created.iter().zip(&images) {
+                if joined && options == json!({"algorithm":"grid"}) {
+                    // Use the same document-space lattice on either side of a cut. Clip it at the
+                    // padded texture edges. Keep custom scales, counts and other algorithms intact.
+                    let step = plan.source.width.max(plan.source.height).div_ceil(24) as i32;
+                    let axis = |center: f64, size: u32, vertical: bool| {
+                        let half = size as i32 / 2;
+                        let mut points = vec![-half];
+                        let mut next = -half + (half - center as i32).rem_euclid(step);
+                        while next < half {
+                            if next > -half { points.push(next); }
+                            next += step;
+                        }
+                        points.push(half);
+                        // Insert every shared row where a neighbour's crop starts or ends.
+                        // Otherwise a small part interpolates a different slope at its edge.
+                        if vertical {
+                            for other in &images {
+                                let dy = (other.trans[1] - center) as i32;
+                                let h = other.height as i32 / 2;
+                                points.extend([dy - h, dy + h].into_iter().filter(|v| v.abs() < half));
+                            }
+                            points.sort_unstable();
+                            points.dedup();
+                        }
+                        points
+                    };
+                    let edit = json!({"id":id,"edits":[{"op":"grid_axes",
+                        "xs":axis(image.trans[0],image.width,false),"ys":axis(image.trans[1],image.height,true)}]});
+                    merged.model = crate::mesh_edit::edit_part(&merged.model, &blobs, &edit)?.0;
+                    meshed += 1;
+                    continue;
+                }
                 let mut mesh_request = options.clone();
                 mesh_request["id"] = json!(id);
                 let result = automesh::generate_for_part(&merged.model, &blobs, &mesh_request)

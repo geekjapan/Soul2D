@@ -48,6 +48,13 @@ meshing, plan replay and the supported front view of a glTF model.
    model to check the rest pose. The fitted grids and controls share one Undo. You can also use the
    [manual modeling workflow](03-standalone-model.md) with local processing turned off.
 
+For a single picture, keep **Extend behind opaque parts** at zero and use the default grid.
+When the selected parts cover the whole picture without overlaps, reviewing the entire set together
+with face and hair controls creates a shared **Split portrait** grid. The controls bend the picture
+across the cuts to keep adjoining pixels together. For independently moving layers, supply the
+hidden artwork or use edge extension and check what is revealed. Reapply the split from the source
+to get shared seams on projects created before this feature.
+
 ## Check the result
 
 Compare the neutral pose with the original at the same size. Then move the limbs and look for

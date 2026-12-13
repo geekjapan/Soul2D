@@ -90,11 +90,8 @@ def pixel_error(a, b):
 def require_quantized_reconstruction(source, rendered):
     assert source[3::4] == rendered[3::4], 'rendered alpha differs'
     for at in range(0, len(source), 4):
-        alpha = source[at + 3]
-        for channel in range(3):
-            stored = source[at + channel] * alpha // 255
-            encoded = rendered[at + channel] * alpha / 255
-            assert abs(encoded - stored) <= alpha / 510 + 1e-5, (at // 4, channel, stored, encoded)
+        if source[at + 3]:
+            assert source[at:at+3] == rendered[at:at+3], (at // 4, source[at:at+4], rendered[at:at+4])
 
 
 def read_image(host, njc, run, label, tail):
@@ -235,9 +232,9 @@ def self_check():
     assert composite([bytes([90, 40, 10, 0])], 1) == bytes(4)
     error = pixel_error(bytes([200, 0, 0, 0]), bytes(4))
     assert error['alphaMax'] == error['premultipliedRgbMax'] == 0
-    require_quantized_reconstruction(bytes([10, 10, 10, 151]), bytes([8, 8, 8, 151]))
+    require_quantized_reconstruction(bytes([10, 10, 10, 1]), bytes([10, 10, 10, 1]))
     try:
-        require_quantized_reconstruction(bytes([255, 0, 0, 255]), bytes([250, 0, 0, 255]))
+        require_quantized_reconstruction(bytes([10, 10, 10, 151]), bytes([8, 8, 8, 151]))
     except AssertionError:
         pass
     else:
@@ -393,12 +390,10 @@ def main():
         assert (w, h, channels) == (width, height, 4)
         result['appliedRenderVsIndependentFlatten'] = pixel_error(flattened, rendered)
         require_quantized_reconstruction(flattened, rendered)
-        result['renderConservation'] = 'ALPHA_EXACT; RGB follows floor(channel*alpha/255) texture storage '
-        result['renderConservation'] += 'and nearest-integer unpremultiplied PNG output, including floating-point ties'
-        result['quantizationEvidence'] = {'textureStorage': 'rust/src/part_split.rs:part_image',
+        result['renderConservation'] = 'ALPHA_EXACT; visible RGB exact at native size with binary masks'
+        result['quantizationEvidence'] = {'textureStorage': 'rust/src/part_split.rs:image_and_provenance',
                                           'pngOutput': 'rust/src/render.rs:render_png_composited',
-                                          'bound': 'At each channel, renderedRGB*alpha/255 must be within alpha/510+1e-5 '
-                                                   'of floor(sourceRGB*alpha/255). Alpha bytes must be identical.'}
+                                          'bound': 'Alpha bytes must match. RGB bytes must match when alpha is nonzero.'}
         result['status'] = 'BASELINE_MEASURED' if method == 'alpha_components' else 'OPERATOR_MEASURED'
     except BaseException:
         result['error'] = traceback.format_exc()

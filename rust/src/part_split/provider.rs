@@ -83,6 +83,56 @@ mod tests {
     }
 
     #[test]
+    fn touching_portrait_parts_stay_covered_at_control_extremes() {
+        let mut session = Session::new();
+        session.set_local_illustration_provider(true);
+        let mut rgba = vec![];
+        for y in 0..120 {
+            for x in 0..120 {
+                rgba.extend(if (x < 60) ^ (y < 64) { [230, 101, 30, 255] } else { [34, 118, 199, 255] });
+            }
+        }
+        rgba[3] = 17;
+        session.part_split.source = Some(Source {
+            path: "portrait".into(), width: 120, height: 120, crc32: crc32fast::hash(&rgba), rgba: rgba.clone(),
+        });
+        session.part_split.touch();
+        for (name, rect) in [("Head", [0,0,60,120]), ("HairFront", [60,0,60,120])] {
+            session.op_split_part_set(&json!({"name":name,"padding":2,"steps":[{"op":"box","rect":rect}]})).unwrap();
+        }
+        let split = session.op_split_apply(&json!({"automesh":{"algorithm":"grid"}})).unwrap();
+        let assignments: Vec<_> = split["created"].as_array().unwrap().iter()
+            .map(|p| json!({"name":p["name"],"node":p["id"]})).collect();
+        let rig = session.op_deformer_accept_recognition(&json!({"op":"deformer.accept_recognition",
+            "provider":NAME,"reviewed":true,"controls":true,"assignments":assignments,
+            "expectedRevision":session.revision})).unwrap();
+        assert_eq!(rig["targets"]["faceTurn"], rig["targets"]["sway"]);
+        let controls = rig["controls"].as_array().unwrap();
+        assert_eq!(controls.len(), 2);
+        for turn in [-1, 0, 1] {
+            for sway in [-1, 0, 1] {
+                let mut values = json!({});
+                for (control, value) in controls.iter().zip([turn, sway]) {
+                    values[control["parameter"].to_string()] = json!([value,0]);
+                }
+                let result = session.handle_request(&json!({"op":"render","width":120,"height":120,
+                    "bounds":[-60,-60,60,60],"values":values}));
+                let image = png(&result["result"]);
+                if turn == 0 && sway == 0 {
+                    assert_eq!(image.as_raw(), &rgba);
+                } else {
+                    assert_ne!(image.as_raw(), &rgba);
+                }
+                for y in 10..110 {
+                    for x in 45..75 {
+                        assert!(image.get_pixel(x, y)[3] >= 128, "hole at {x},{y} for {turn},{sway}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hidden_fill_stays_under_opaque_layers_and_survives_history() {
         let mut session = Session::new();
         session.set_local_illustration_provider(true);
@@ -108,6 +158,7 @@ mod tests {
         let applied = session.op_split_apply(&json!({"expectedRevision":0,"draftRevision":2,"reviewed":true})).unwrap();
         let id = applied["created"][0]["id"].as_u64().unwrap() as u32;
         let node = crate::nodes::find_node(&session.document.model, id).unwrap();
+        assert!(node.get("soul2dSplitGroup").is_none());
         assert_eq!(node["soul2dGenerated"]["pixels"], 6);
         assert_eq!(node["soul2dGenerated"]["reviewRequired"], true);
         assert_eq!(node["soul2dGenerated"]["textureRuns"].as_array().unwrap().len(), 3);
