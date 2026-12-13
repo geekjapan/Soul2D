@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soul2D · VTuber Studio</title>
+<link rel="stylesheet" href="/studio.css">
+<script type="module" src="/desk.js"></script>
+</head>
+<body>
+<main id="desk" hidden>
+<header><strong><i>S</i> Soul2D <span>VTuber Studio</span></strong>
+<div><output id="rate">Starting</output><button id="output">Open output ↗</button>
+<button id="copy">Copy OBS URL</button><button id="quit">Quit</button></div></header>
+<div class="layout">
+<section class="monitor">
+<div id="screen"></div>
+<div class="row"><b>Program</b><select id="background" aria-label="Background">
+<option value="alpha">Transparent</option><option value="green">Green</option>
+<option value="blue">Blue</option><option value="dark">Midnight</option></select>
+<select id="size" aria-label="Render size"><option>256</option><option selected>384</option><option>512</option>
+<option>704</option><option>960</option></select>
+<select id="fps" aria-label="Target FPS"><option>15</option><option selected>30</option><option>60</option></select> fps target
+</div>
+<h2>Performance</h2>
+<div class="row" id="presets"></div>
+<div class="row"><button id="heart">♡ Hearts</button><button id="confetti">✦ Confetti</button>
+<button id="away">Away</button><button id="capture">Record WebM</button></div>
+<p id="notice" role="status"></p>
+<div class="row"><b>Device input</b><label><input type="checkbox" id="webcam"> Camera</label>
+<label><input type="checkbox" id="body"> Shoulders & hands</label>
+<label><input type="checkbox" id="mic"> Microphone</label></div>
+<div class="row"><button id="start" class="accent">Start devices</button><button id="stop">Stop</button>
+<output id="status"></output><meter id="level" min="0" max="1" value="0"></meter></div>
+<p id="availability"></p>
+</section>
+<aside>
+<div class="row"><b>Performer</b><select id="actor" aria-label="Performer"></select></div>
+<label>Source<select id="source"><option value="idle">Idle</option><option value="demo">Demo</option>
+<option value="device">Local devices</option><option value="external">External tracker</option>
+<option value="pad">Gamepad</option><option value="clip">Animation</option></select></label>
+<div class="row" id="transport"><select id="clip" aria-label="Animation"></select><button id="pause">Pause</button></div>
+<div class="row"><button id="calibrate">Set neutral</button><button id="reset">Reset pose</button></div>
+<div id="gauges"></div>
+<h2>Framing</h2>
+<div id="framing"></div>
+<h2>Motion</h2>
+<div id="tuning"></div>
+<div class="row"><label><input type="checkbox" id="blink"> Auto blink</label>
+<label><input type="checkbox" id="spring"> Hair spring</label></div>
+<details><summary>Parameter mapping</summary><div id="bindings"></div></details>
+<div class="row"><button id="save">Save profile</button><button id="load">Load profile</button>
+<input type="file" id="file" accept=".json" hidden></div>
+</aside></div>
+</main>
+<canvas width="960" height="540" id="stage"></canvas>
+</body></html>

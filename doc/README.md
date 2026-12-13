@@ -17,6 +17,8 @@ and are marked (ja).
 
 ## Architecture and decisions
 
+- VTuber Studio [implementation plan](vtuber-studio-plan.md) and [specification](vtuber-studio-spec.md).
+
 - [Architecture](ARCHITECTURE.md): the client and command-bus contract (principles P1 onward).
 - Architecture decision records:
   - [ADR 0001](adr/0001-rust-authoritative-core.md): Rust authoritative core with typed command buses.

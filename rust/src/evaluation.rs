@@ -39,6 +39,17 @@ pub(crate) fn rgb(node: &Value, field: &str) -> Result<[f64; 3], String> {
 }
 
 pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<Value, String> {
+    evaluate_into(model, values, model.clone())
+}
+
+/// Renderers only consume the posed node tree. Keep the (often much larger) binding grids
+/// and animation tracks borrowed from the original model on each live frame.
+pub(crate) fn evaluate_nodes(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Result<Value, String> {
+    let root = model.get("nodes").ok_or("model.nodes is missing")?;
+    evaluate_into(model, values, Value::Object([("nodes".into(), root.clone())].into_iter().collect()))
+}
+
+fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Value) -> Result<Value, String> {
     let linked = resolve_links(model, values)?;
     let values = &*linked;
     if let Some(automation) = model.get("automation").filter(|value| !value.is_null()) {
@@ -49,7 +60,6 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
             return Err("model.automation is unsupported".to_string());
         }
     }
-    let mut output = model.clone();
     crate::stroke::pose(model, &mut output, values)?;
     let mut transforms = HashMap::new();
     let mut offsets: BTreeMap<(u32, String), f64> = BTreeMap::new();
@@ -58,7 +68,7 @@ pub(crate) fn evaluate(model: &Value, values: &BTreeMap<u32, [f64; 2]>) -> Resul
         .ok_or_else(|| "model.nodes is missing".to_string())?;
     collect_transforms(root, &mut transforms)?;
 
-    let parameter_groups = output
+    let parameter_groups = model
         .get("param")
         .and_then(Value::as_array)
         .ok_or_else(|| "model.param must be an array".to_string())?;
@@ -2080,6 +2090,10 @@ mod tests {
         });
         let at = |look: f64| BTreeMap::from([(20, [look, 0.0])]);
         let moved = evaluate(&model, &at(0.5)).unwrap();
+        let rendered = evaluate_nodes(&model, &at(0.5)).unwrap();
+        assert_eq!(rendered["nodes"], moved["nodes"]);
+        assert!(rendered.get("param").is_none());
+        assert_eq!(moved["param"], model["param"]);
         assert_eq!(moved["nodes"]["children"][0]["transform"]["trans"][0], json!(7.5));
         assert_eq!(raster_deformations(&model, &at(0.5)).unwrap()[&4], vec![[6.0, 0.0]]);
         assert_eq!(raster_deformations(&model, &at(-1.0)).unwrap()[&4], vec![[0.0, 0.0]]);

@@ -4982,6 +4982,18 @@ msgid "Create linked animation"
 msgstr "リンク式アニメーションを作成"
 
 #: rust/src/editor_ui.rs
+msgid "VTuber Studio"
+msgstr "VTuber スタジオ"
+
+#: rust/src/editor_ui.rs
+msgid "Stop Studio"
+msgstr "スタジオを停止"
+
+#: rust/src/editor_ui.rs
+msgid "Run a saved INX or INP in a local browser. Requires Python 3."
+msgstr "保存した INX または INP をローカルブラウザーで開きます。Python 3 が必要です。"
+
+#: rust/src/editor_ui.rs
 msgid "Start a separate linked animation. Use Create animation to add a clip to this INX model."
 msgstr "リンク式のアニメーションを別に作成します。現在の INX モデルにクリップを追加するには「アニメーションを作成」を使います。"
 
