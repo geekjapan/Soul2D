@@ -6838,8 +6838,14 @@ impl Session {
 
     fn evaluate_scene(&self, request: &Value,
     ) -> Result<(Value, scene_deform::SceneDeform), String> {
+        self.evaluate_scene_with(request, evaluation::evaluate)
+    }
+
+    fn evaluate_scene_with(&self, request: &Value,
+        evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+    ) -> Result<(Value, scene_deform::SceneDeform), String> {
         let values = self.request_values(request)?;
-        let evaluated = evaluation::evaluate(&self.document.model, &values)?;
+        let evaluated = evaluate(&self.document.model, &values)?;
         let mut deformations = evaluation::raster_deformations(&self.document.model, &values)?;
         evaluation::overlay_preview(&mut deformations, if request.get("values").is_some() {
             &self.preview_deformation
@@ -6939,7 +6945,7 @@ impl Session {
                     .ok_or("solo_cover must be [r, g, b, a], each an integer from 0 to 255")?,
             ),
         };
-        let (evaluated, scene) = self.evaluate_scene(request)?;
+        let (evaluated, scene) = self.evaluate_scene_with(request, evaluation::evaluate_nodes)?;
         let ambient = self.scene_ambient.map(|c| c as f32);
         let textures = self.document.textures();
         let png = match &solo {

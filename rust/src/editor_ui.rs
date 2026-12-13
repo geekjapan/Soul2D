@@ -2910,6 +2910,7 @@ enum HostDrainEffect {
 }
 
 pub struct EditorApp {
+    studio: crate::editor_studio::Studio,
     browser_pending: Option<crate::editor_windows::NativeBrowserRequest>,
     #[cfg(test)]
     browser_transitions_for_test: Vec<crate::editor_agent::ObjectDiscardDocument>,
@@ -3059,6 +3060,7 @@ impl EditorApp {
     fn build(host_rx: Option<Receiver<HostMessage>>, open: Option<String>, config_dir: Result<PathBuf, String>) -> Self {
         let (tools, problems) = ToolsState::load(config_dir);
         let mut app = Self {
+            studio: Default::default(),
             browser_pending: None,
             #[cfg(test)]
             browser_transitions_for_test: Vec::new(),
@@ -9010,6 +9012,24 @@ impl eframe::App for EditorApp {
                 {
                     self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
                         "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
+                }
+                let running = self.studio.running();
+                let saved = self.controller.project_path().filter(|path| {
+                    path.extension().and_then(|s| s.to_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("inx") || s.eq_ignore_ascii_case("inp"))
+                });
+                let label = if running { tr("Stop Studio") } else { tr("VTuber Studio") };
+                if ui.add_enabled(running || (!modified && !draft_dirty && saved.is_some()), egui::Button::new(label))
+                    .on_hover_text(tr("Run a saved INX or INP in a local browser. Requires Python 3."))
+                    .clicked()
+                {
+                    if running {
+                        self.studio.stop();
+                    } else if let Some(path) = saved {
+                        if let Err(error) = self.studio.start(path) {
+                            self.tools.info = format!("VTuber Studio: {error}");
+                        }
+                    }
                 }
             });
         });

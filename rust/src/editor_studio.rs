@@ -1,0 +1,110 @@
+//! Start the isolated Studio host with the web application shipped in this editor.
+//! Only the selected saved path crosses the boundary. The host monitors stdin for editor shutdown.
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+const BOOT: &str = r#"
+import json, sys, types
+files = json.loads(sys.stdin.buffer.readline())
+signals = sys.modules["signals"] = types.ModuleType("signals")
+exec(compile(files.pop("signals.py"), "signals.py", "exec"), signals.__dict__)
+exec(compile(files.pop("host.py"), "host.py", "exec"))
+main({k:v.encode() for k,v in files.items()}, managed=True)
+"#;
+
+fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
+    let core = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+        "soul2d-core.exe"
+    } else {
+        "soul2d-core"
+    });
+    if !core.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Build soul2d-core alongside the editor",
+        ));
+    }
+    let python = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let mut child = Command::new(python)
+        .args(["-I", "-c", BOOT])
+        .arg("--core")
+        .arg(core)
+        .args(args)
+        .stdout(if interactive {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let files = serde_json::json!({
+        "signals.py": include_str!("../../tools/studio/signals.py"),
+        "host.py": include_str!("../../tools/studio/host.py"),
+        "index.html": include_str!("../../tools/studio/index.html"),
+        "studio.css": include_str!("../../tools/studio/studio.css"),
+        "desk.js": include_str!("../../tools/studio/desk.js"),
+        "motion.js": include_str!("../../tools/studio/motion.js"),
+        "stage.js": include_str!("../../tools/studio/stage.js"),
+        "vision.js": include_str!("../../tools/studio/vision.js"),
+        "camera.js": include_str!("../../tools/studio/camera.js"),
+    });
+    if let Err(error) = writeln!(child.stdin.as_mut().unwrap(), "{files}") {
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child)
+}
+
+pub fn run(args: Vec<OsString>) -> io::Result<i32> {
+    let mut child = launch(&args, true)?;
+    // Child::wait closes stdin, which is our lifetime signal.
+    let _guard = child.stdin.take();
+    Ok(child.wait()?.code().unwrap_or(1))
+}
+
+#[derive(Default)]
+pub struct Studio(Option<Child>);
+
+impl Studio {
+    pub fn running(&mut self) -> bool {
+        if let Some(child) = &mut self.0 {
+            if matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            self.0 = None;
+        }
+        false
+    }
+
+    pub fn start(&mut self, model: &Path) -> io::Result<()> {
+        let mut args = Vec::new();
+        if let Some(assets) = std::env::var_os("SOUL2D_STUDIO_ASSETS") {
+            args.push("--assets".into());
+            args.push(assets);
+        }
+        args.push(model.canonicalize()?.into_os_string());
+        self.0 = Some(launch(&args, false)?);
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            drop(child.stdin.take());
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}

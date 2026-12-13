@@ -21,11 +21,19 @@ mod scratch;
 mod editor_test_support;
 mod editor_shell;
 mod editor_stdio;
+mod editor_studio;
 mod editor_ui;
 mod editor_viewport;
 mod editor_windows;
 
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--studio")) {
+        let code = editor_studio::run(std::env::args_os().skip(2).collect()).unwrap_or_else(|error| {
+            eprintln!("VTuber Studio requires Python 3 and the sibling soul2d-core binary. {error}");
+            1
+        });
+        std::process::exit(code);
+    }
     soul2d_core::crashdump::install("soul2d-crashdump");
     let mut mcp = false;
     let mut open: Option<String> = None;

@@ -1,0 +1,231 @@
+"""Run against saved INX fixtures in Chromium with virtual media devices and a loopback sender."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def media(folder, inputs):
+    sound = folder/"voice.wav"
+    with wave.open(str(sound), "wb") as stream:
+        stream.setparams((1, 2, 48000, 0, "NONE", ""))
+        stream.writeframes(b"".join(struct.pack("<h", int(math.sin(i*math.tau*330/48000)*12000))
+                                    for i in range(48000)))
+    args = ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+            "--use-file-for-fake-audio-capture=" + str(sound)]
+    if inputs:
+        file = folder/"frames.y4m"
+        with file.open("wb") as dest:
+            for i, image in enumerate(("portrait.jpg", "pose.jpg", "right_hands.jpg")):
+                frame = subprocess.check_output(["ffmpeg", "-loglevel", "error", "-i", str(inputs/image), "-vf",
+                    "scale=640:480:force_original_aspect_ratio=decrease,pad=640:480:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
+                    "-frames:v", "1", "-f", "yuv4mpegpipe", "-"])
+                header, data = frame.split(b"\n", 1)
+                if i == 0:
+                    dest.write(header+b"\n")
+                for _ in range(30):
+                    dest.write(data)
+        args.append("--use-file-for-fake-video-capture=" + str(file))
+    return args
+
+
+def until(page, expression, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if page.evaluate(expression):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
+
+
+def run(page, url, port, args):
+    errors, poses, signals, rates = [], [], set(), []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    def inspect(req):
+        if req.url.endswith("/render"):
+            poses.append(json.loads(req.post_data)["actors"])
+    page.on("request", inspect)
+    def frames(count):
+        target = len(poses) + count
+        deadline = time.monotonic() + 15
+        while len(poses) < target:
+            assert time.monotonic() < deadline, "Studio stopped submitting frames"
+            page.wait_for_timeout(40)
+
+    page.add_init_script("""window.deviceTracks=[];
+        const get=navigator.mediaDevices?.getUserMedia.bind(navigator.mediaDevices);
+        if(get) navigator.mediaDevices.getUserMedia=async o=>{
+            const stream=await get(o); deviceTracks.push(...stream.getTracks()); return stream;
+        };
+        const base=Worker;
+        window.reads=[];
+        window.Worker=class extends base{
+            constructor(url){super(url);this.addEventListener('message',({data})=>{
+                if(data.matrix)reads.push('face');if(data.pose)reads.push('pose');
+                if(data.hands?.length)reads.push('hands');
+            })}
+        };
+    """)
+    page.goto(url)
+    until(page, "document.querySelector('#rate').textContent.includes('fps')")
+    assert len(poses[-1])==len(args.models)
+    assert page.evaluate("deviceTracks.length")==0
+    assert page.evaluate("""async()=>{
+        const {Motion,bindings,mapPose}=await import('/motion.js')
+        const p=[{name:'Face::Yaw-Pitch',uuid:3,is_vec2:true,min:[-30,-10],max:[20,15],defaults:[0,0]}]
+        const values=mapPose({yaw:-1,pitch:1},bindings(p),p)
+        if(values[3][0]!==-30 || values[3][1]!==15) return false
+        const m=new Motion(),opts={gain:1,smoothing:.04,prediction:.01,spring:true}
+        m.calibrate({yaw:.3})
+        if(m.sample(0,{yaw:.3},opts).yaw!==0)return false
+        const moved=m.sample(.1,{yaw:1},opts)
+        if(moved.yaw<.5||moved.hair1===0)return false
+        for(let i=2;i<=20;i++)m.sample(i*.05,{},opts)
+        return Math.abs(m.state.yaw)<.001 && m.state.eyeL>.999
+    }"""
+    )
+    page.locator("#zoom").evaluate("e=>{e.value=2.7;e.dispatchEvent(new Event('input'))}")
+    page.locator("#offset").evaluate("e=>{e.value=-.5;e.dispatchEvent(new Event('input'))}")
+    with page.expect_download() as profile:
+        page.click("#save")
+    path = profile.value.path()
+    mapping = json.loads(path.read_text())["map"]
+    page.locator("#zoom").evaluate("e=>{e.value=1;e.dispatchEvent(new Event('input'))}")
+    page.set_input_files("#file", path)
+    until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
+    assert float(page.input_value("#zoom")) == 2.7
+    page.evaluate("""()=>{window.stick=-1;navigator.getGamepads=()=>[{axes:[stick,0,0,0],buttons:[]}]}""")
+    page.select_option("#source","pad")
+    frames(6)
+    left = poses[-1][0]["values"]
+    page.evaluate("window.stick=1")
+    frames(6)
+    if mapping.get("yaw"):
+        uid, axis = mapping["yaw"].split(":")
+        assert left[uid][int(axis)] < poses[-1][0]["values"][uid][int(axis)]
+    page.select_option("#source","demo")
+    page.click("#presets button[data-action=wink]")
+    page.wait_for_timeout(600)
+    assert page.evaluate("""()=>{const c=document.querySelector('canvas'),a=c.getContext('2d').getImageData(0,0,960,540).data;
+        let empty=0,opaque=0;for(let i=3;i<a.length;i+=4){if(!a[i])empty++;if(a[i]===255)opaque++}
+        return empty>5000&&opaque>2000}""")
+    with page.expect_popup() as popup:
+        page.click("#output")
+    viewer = popup.value
+    until(viewer, "document.querySelector('#stage').toDataURL().length>12000")
+    assert viewer.locator("#desk").is_hidden()
+    assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
+        Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
+    page.bring_to_front()
+    page.select_option("#background","green")
+    until(viewer, "document.querySelector('canvas').getContext('2d').getImageData(1,1,1,1).data[1]===255")
+    viewer.close()
+    page.select_option("#background","alpha")
+    page.select_option("#source","external")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        packet = json.dumps(dict(actor=0,values={"yaw":1,"jawOpen":.95},action="heart")).encode()
+        for _ in range(8):
+            sender.sendto(packet,("127.0.0.1",port))
+            page.wait_for_timeout(90)
+    assert any(row[0]["effect"]=="heart" for row in poses)
+    if len(args.models)==2:
+        assert all(row[1]["effect"]=="" for row in poses)
+    page.click("#away")
+    frames(2)
+    assert poses[-1][0]["effect"]=="away"
+    page.click("#away")
+    if page.locator("#clip option").count():
+        page.select_option("#source","clip")
+        frames(3)
+        assert poses[-1][0]["frame"] != poses[-2][0]["frame"]
+        page.click("#pause")
+        frames(3)
+        assert poses[-1][0]["frame"]==poses[-2][0]["frame"]
+    page.check("#mic")
+    if args.inputs:
+        page.check("#webcam")
+        page.check("#body")
+    page.click("#start")
+    until(page, "document.getElementById('level').value>.01")
+    if args.inputs:
+        until(page, "['face','pose','hands'].every(k=>reads.includes(k))", timeout=45)
+        signals.update(page.evaluate("reads"))
+        until(page, "document.getElementById('status').textContent.includes('Face live')")
+        page.evaluate("document.getElementById('calibrate').click()")
+        assert page.inner_text("#notice") == "Neutral pose set."
+    if args.output:
+        page.screenshot(path=str(args.output))
+    rates.append(page.inner_text("#rate"))
+    page.click("#stop")
+    assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
+    page.select_option("#source","demo")
+    if page.locator("#capture").is_enabled():
+        page.click("#capture")
+        page.wait_for_timeout(1300)
+        with page.expect_download() as out:
+            page.click("#capture")
+        assert out.value.path().stat().st_size>1024
+    assert not errors,errors
+    print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
+    page.click("#quit")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("models",type=Path,nargs="+")
+    parser.add_argument("--bin",type=Path,default=ROOT/"out/rust/release")
+    parser.add_argument("--assets",type=Path)
+    parser.add_argument("--inputs",type=Path,help="Directory with the three optional MediaPipe test images")
+    parser.add_argument("--output",type=Path)
+    parser.add_argument("--embedded",action="store_true")
+    args = parser.parse_args()
+    if not __debug__ or (args.inputs and not args.assets):
+        parser.error("Enable assertions and provide --assets when using --inputs")
+    before = list(map(digest,args.models))
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1",0))
+        port = sock.getsockname()[1]
+    cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
+           [sys.executable,"-I",Path(__file__).with_name("host.py"),"--core",args.bin/"soul2d-core"])
+    if args.assets:
+        cmd.extend(["--assets",args.assets])
+    cmd.extend(["--osc-port",str(port),"--no-browser",*args.models])
+    with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
+        browser = pw.chromium.launch(args=media(Path(temp),args.inputs))
+        with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=log, text=True) as proc:
+            try:
+                url=proc.stdout.readline().strip()
+                assert url.startswith("http://127.0.0.1:")
+                page=browser.new_page(viewport={"width":1440,"height":1024})
+                page.set_default_timeout(20000)
+                run(page,url,port,args)
+                status = proc.wait(timeout=12)
+                log.seek(0)
+                errors = log.read()
+                assert status == 0 and "Traceback" not in errors and "Fatal Python error" not in errors, errors
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                browser.close()
+    assert before==list(map(digest,args.models))
+
+
+if __name__=="__main__":
+    main()
