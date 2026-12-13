@@ -4312,11 +4312,31 @@ fn project(matrix: Mat4, point: [f64; 2]) -> Result<[f64; 2], String> {
 }
 
 fn edge(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
-    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    // Adjacent triangles traverse their shared edge in opposite directions. Subtract
+    // the same origin in both evaluations, even after a subpixel bone transform.
+    let reverse = a[0] > b[0] || (a[0] == b[0] && a[1] > b[1]);
+    let (a, b) = if reverse { (b, a) } else { (a, b) };
+    let area = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    if reverse { -area } else { area }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subpixel_shared_edges_have_exactly_one_owner() {
+        let a = [107.99999999999999, 263.99999999999994];
+        let b = [121., 277.];
+        for i in 0..13 {
+            let p = [108.5 + f64::from(i), 264.5 + f64::from(i)];
+            let forward = super::edge(a, b, p);
+            let backward = super::edge(b, a, p);
+            assert_eq!(forward, -backward);
+            for sign in [1., -1.] {
+                assert_ne!(super::edge_inside(forward, a, b, sign), super::edge_inside(backward, b, a, sign));
+            }
+        }
+    }
+
     #[test]
     fn overlapping_triangles_skip_shared_edges_and_find_folds() {
         let quad = [[0.0, 0.0], [0.0, 2.0], [2.0, 0.0], [2.0, 2.0], [1.0, 1.0], [3.0, 3.0]];

@@ -202,7 +202,16 @@ pub(super) fn initial_markers(image: &Source, layout: &str) -> Result<Vec<Marker
             }
         };
         match marker.name.as_str() {
-            "Head" => reinforce(head(0., 1.0)),
+            "Head" => {
+                reinforce(head(0., 1.0));
+                // A lock of hair can isolate the forehead marker. Add matching skin
+                // samples below the eyes so the cheeks are not claimed by the eyes.
+                for side in [-0.14, 0.0, 0.14] {
+                    for level in [0.74, 0.78, 0.91] {
+                        reinforce(head(side, level));
+                    }
+                }
+            }
             "Chest" if full => {
                 for side in [-0.28, 0.28] {
                     reinforce(s.point(cx + width * side, torso(0.28)));

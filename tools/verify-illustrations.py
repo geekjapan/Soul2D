@@ -155,6 +155,29 @@ def skeleton(client, parts, render):
     return roll, rest, moved
 
 
+def check_seams(reference, posed):
+    """Follow the horizontal displacement of each scanline, excluding silhouette edges."""
+    w, h, channels, rgba = decode(reference)
+    width, height, count, moved = decode(posed)
+    assert (width, height, count) == (w, h, 4) and channels == 4
+    checked = 0
+    for y in range(h):
+        start = y*w*4 + 3
+        source = rgba[start:start+w*4:4]
+        target = moved[start:start+w*4:4]
+        left = [x for x, a in enumerate(source) if a >= 128]
+        if not left:
+            continue
+        right = [x for x, a in enumerate(target) if a >= 128]
+        assert right, f"row {y} disappeared"
+        shift = round((right[0] + right[-1] - left[0] - left[-1]) / 2)
+        for x in range(2, w-2):
+            if min(source[x-2:x+3]) >= 200 and 0 <= x+shift < w:
+                assert target[x+shift] >= 100, f"hole near {x},{y} after shift {shift}"
+                checked += 1
+    assert checked > 0
+
+
 def recognition(client, ref, dest, parts, render, rest):
     """Blind the name hints and score the proposed and reviewed identity of each source mask."""
     owners = {p["id"]:p["name"] for p in parts}
@@ -212,6 +235,10 @@ def recognition(client, ref, dest, parts, render, rest):
         pose = image(client, "render", dict(render, values={str(c["parameter"]):[1,0]}))
         assert pose != rest and pose not in poses.values()
         poses[c["parameter"]] = pose
+    for turn in (-1, 0, 1):
+        for sway in (-1, 0, 1):
+            values = {str(c["parameter"]): [v, 0] for c, v in zip(controls, [turn, sway])}
+            check_seams(rest, image(client, "render", dict(render, values=values)))
     assert client.call("undo")["model"] == before["model"]
     assert client.call("deformer_recognition_read")["parts"] == []
     assert client.call("redo")["model"] == after["model"]

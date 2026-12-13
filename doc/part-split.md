@@ -75,6 +75,17 @@ IDs with `deformer_recognition_read` or `resource://soul2d/illustration/roles`, 
 The generated INX tree, labels and keys share one history step. Skeleton fitting is a separate workflow
 described in the split Skill.
 
+### Moving a single cut illustration
+
+For a complete disjoint partition with no edge extension, each Part stores the sibling IDs in
+`soul2dSplitGroup`. The default grid uses a common spacing and includes neighbouring crop rows.
+Reviewing all the siblings together with controls and both face and hair targets fits a shared grid.
+Both control targets reference this grid. Their offsets vary by row to keep the same interpolation
+on the two sides of a seam, including when the triangles have different diagonals. The face control
+peaks near the middle of the head and hair sway peaks at the crown. This approximation cannot reveal
+missing artwork. Partial reviews, overlapping masks and extended layers retain per-role grids.
+Explicit mesh settings can change the alignment. Review the final poses when using custom meshes.
+
 ## Model
 
 The draft is held by the editing `Session` outside the document and its undo history, like DepthDraw
@@ -399,11 +410,13 @@ For each artist layer, the score is its best alpha-at-least-128 IoU among these 
 0.0896064 over 18 layers. Matching is nonexclusive: it bounds one-to-one matching of these predictions, not the
 quality another segmentation method could attain. This baseline does not recover the artist's parts.
 
-Applying the plan and CPU rendering preserves alpha exactly. The largest premultiplied RGB error is 1.1844/255
+The original 8-bit baseline preserved alpha exactly. Its largest premultiplied RGB error was 1.1844/255
 (rounded up here), with mean 0.00618/255. Every channel is checked against the existing texture quantization:
 `P = floor(C*A/255)`, followed by nearest-integer unpremultiplied PNG output. Thus
 `abs(R*A/255 - P) <= A/510`, allowing `1e-5` for floating-point ties. The worst pixel and both RGBA values are
-retained. This is a reconstruction check of the chosen input, not a semantic-quality acceptance.
+retained. Current binary-mask cuts store translucent colors at 16-bit precision. The verifier now
+requires exact RGB at every visible pixel as well as exact alpha for native-size reconstruction.
+This check measures reconstruction of the chosen input. Semantic label quality is measured separately.
 
 That historical receipt reports `BASELINE_MEASURED` and `qualityAcceptance: UNSET`. The
 [named front-view protocol](illustration-quality.md) separately tests segmentation and role assignment.
