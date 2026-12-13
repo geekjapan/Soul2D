@@ -31,6 +31,32 @@ program view. Use the same production pipeline for live and emulated inputs. Lea
   The two-actor desk fell to about 3 fps under competing test and recording workloads. Treat
   real-time frame rate, sustained throughput and motion accuracy as open hardware checks.
 
+### Single-model measurements
+
+Tested release commit `23d045c` with Arch-Stage.inx on a shared Linux host with eight logical
+CPUs (AMD EPYC 7763). Headless Chromium 160.0.8195.19 drew a 960 × 540 transparent canvas at a
+30 fps target. Render size below is the side length of the square avatar layer.
+
+| Input | Size (px) | Frames | Mean fps | Median interval (ms) | p95 interval (ms) | Face detections/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Demo | 384 | 538 | 26.86 | 36.6 | 46.1 | — |
+| Face and microphone | 256 | 591 | 29.51 | 33.4 | 40.4 | 23.40 |
+| Face and microphone | 384 | 559 | 27.99 | 34.6 | 43.9 | 27.10 |
+| Face and microphone | 512 | 449 | 22.47 | 44.2 | 53.1 | 25.55 |
+| Face and microphone with shoulders and hands enabled | 384 | 584 | 29.20 | 33.4 | 41.2 | 7.75 |
+
+To repeat, use the [browser test setup](vtuber-studio-spec.md#reproduce) with one model, a
+1440 × 1024 viewport and the same portrait repeated in all three virtual camera slots. Keep
+the synthetic microphone and disable recording. Run the rows in order and then in reverse.
+Allow 2.2 seconds to settle before each 10-second sample. Timestamp each completed stage
+`drawImage` call with `performance.now()` and count worker messages containing a face matrix.
+Pool within-sample intervals across both passes and divide 1,000 by their mean to obtain fps.
+Divide the total face count by 20 seconds.
+
+Enabling the extra detectors reduced face updates even while the canvas refreshed frequently.
+The repeated portrait does not exercise moving hands, live tracking latency or OBS capture.
+Shared CPU load varied between passes.
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,
