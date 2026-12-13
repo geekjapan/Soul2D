@@ -94,7 +94,22 @@ for name in portrait pose right_hands; do
     curl -fSL "https://storage.googleapis.com/mediapipe-assets/$name.jpg" -o "out/tracker-inputs/$name.jpg"
 done
 python3 -I tools/studio/verify.py --embedded --assets out/tracking --inputs out/tracker-inputs first.inx second.inx
+python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback first.inx
 ```
+
+For a single performer, `--workers 1` through `--workers 4` start independent core processes.
+The desk bounds the number of outstanding frames by the worker count. The host retires requests
+in issue order, including failures. The viewer fetches the latest completed pose and can skip
+intermediate frames. Measure throughput and input latency separately. Each worker holds its own
+model and texture cache, so the default remains one. Use the same saved model for every worker.
+
+`--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
+and a 60 fps target before starting the virtual devices. Run once with one worker and once with
+four. `--loopback` takes the captured WebM, supplies the synthetic microphone tone separately,
+and checks video and audio decoding after MPEG-TS transport over loopback TCP.
+This exercises local recording and transport. Physical acceptance still requires checking
+tracking, unplugging and reconnecting each device, OBS transparency and lip sync, a private
+stream to the intended destination, and release of both devices on shutdown.
 
 The [tracking installer](../tools/studio/fetch.py) verifies the distribution archive for
 [@mediapipe/tasks-vision](https://www.npmjs.com/package/@mediapipe/tasks-vision/v/0.10.21) and each

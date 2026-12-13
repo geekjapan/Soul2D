@@ -54,7 +54,37 @@ def until(page, expression, timeout=20):
     raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
 
 
-def run(page, url, port, args):
+def loopback(recording, tone):
+    """Emulate an external encoder and a local receiver. No service credentials or devices."""
+    ffmpeg = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(10)
+        address = "tcp://127.0.0.1:" + str(listener.getsockname()[1])
+        cmd = [*ffmpeg, "-i", recording, "-i", tone, "-t", "1", "-c:v", "mpeg2video",
+               "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", address]
+        with subprocess.Popen(cmd) as sender:
+            try:
+                conn, _ = listener.accept()
+                with conn:
+                    conn.settimeout(10)
+                    data = bytearray()
+                    while chunk := conn.recv(65536):
+                        data.extend(chunk)
+                        assert len(data) < 16*1024*1024
+                assert sender.wait(timeout=10) == 0
+            finally:
+                if sender.poll() is None:
+                    sender.kill()
+    decoded = subprocess.check_output([*ffmpeg, "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0",
+                                       "-map", "0:a:0", "-f", "framemd5", "-"], input=data, timeout=15)
+    for index in (b"0,", b"1,"):
+        assert sum(line.startswith(index) for line in decoded.splitlines()) >= 5
+    print("PASS local transport and decode of video and synthetic audio", flush=True)
+
+
+def run(page, url, port, args, folder):
     errors, poses, signals, rates = [], [], set(), []
     page.on("pageerror", lambda e: errors.append(str(e)))
     def inspect(req):
@@ -135,6 +165,23 @@ def run(page, url, port, args):
     assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
         Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
     page.bring_to_front()
+    if args.benchmark:
+        page.select_option("#fps","60")
+        page.wait_for_timeout(1000)
+        rate = viewer.evaluate("""async()=>{
+            const ctx=document.querySelector('#stage').getContext('2d')
+            const draw=ctx.drawImage
+            let count=0
+            ctx.drawImage=function(...args){draw.apply(this,args);count++}
+            try {
+                const start=performance.now()
+                await new Promise(resolve=>setTimeout(resolve,5000))
+                return count*1000/(performance.now()-start)
+            } finally {ctx.drawImage=draw}
+        }""")
+        print(f"Viewer at size 384 with {args.workers} workers: {rate:.2f} fps", flush=True)
+        assert rate>0
+        page.select_option("#fps","30")
     page.select_option("#background","green")
     until(viewer, "document.querySelector('canvas').getContext('2d').getImageData(1,1,1,1).data[1]===255")
     viewer.close()
@@ -177,12 +224,16 @@ def run(page, url, port, args):
     page.click("#stop")
     assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
     page.select_option("#source","demo")
+    if args.loopback:
+        assert page.locator("#capture").is_enabled()
     if page.locator("#capture").is_enabled():
         page.click("#capture")
         page.wait_for_timeout(1300)
         with page.expect_download() as out:
             page.click("#capture")
         assert out.value.path().stat().st_size>1024
+        if args.loopback:
+            loopback(out.value.path(), folder/"voice.wav")
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
     page.click("#quit")
@@ -196,7 +247,12 @@ def main():
     parser.add_argument("--inputs",type=Path,help="Directory with the three optional MediaPipe test images")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--embedded",action="store_true")
+    parser.add_argument("--workers",type=int,choices=range(1,5),default=1)
+    parser.add_argument("--loopback",action="store_true",help="Check the recording over local TCP with FFmpeg")
+    parser.add_argument("--benchmark",action="store_true",help="Measure a single actor in the separate viewer")
     args = parser.parse_args()
+    if (args.workers > 1 or args.benchmark) and len(args.models) != 1:
+        parser.error("Use a single model with parallel workers or the viewer benchmark")
     if not __debug__ or (args.inputs and not args.assets):
         parser.error("Enable assertions and provide --assets when using --inputs")
     before = list(map(digest,args.models))
@@ -207,7 +263,7 @@ def main():
            [sys.executable,"-I",Path(__file__).with_name("host.py"),"--core",args.bin/"soul2d-core"])
     if args.assets:
         cmd.extend(["--assets",args.assets])
-    cmd.extend(["--osc-port",str(port),"--no-browser",*args.models])
+    cmd.extend(["--workers",str(args.workers),"--osc-port",str(port),"--no-browser",*args.models])
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         browser = pw.chromium.launch(args=media(Path(temp),args.inputs))
         with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
@@ -217,7 +273,7 @@ def main():
                 assert url.startswith("http://127.0.0.1:")
                 page=browser.new_page(viewport={"width":1440,"height":1024})
                 page.set_default_timeout(20000)
-                run(page,url,port,args)
+                run(page,url,port,args,Path(temp))
                 status = proc.wait(timeout=12)
                 log.seek(0)
                 errors = log.read()

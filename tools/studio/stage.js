@@ -64,6 +64,7 @@ export async function view() {
                 await paint(JSON.parse(data.slice(split+1)))
                 seq=data.slice(0,split)
             }
+            if (res.status!==205) continue
         } catch {
             clear()
             await new Promise(resolve=>setTimeout(resolve,500))

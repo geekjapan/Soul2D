@@ -6,6 +6,7 @@ import http.server
 import json
 import math
 import os
+import queue
 from pathlib import Path
 import secrets
 import subprocess
@@ -148,13 +149,18 @@ class VirtualCamera:
 
 
 class Studio:
-    def __init__(self, actors, receiver=None, camera=None):
+    def __init__(self, actors, receiver=None, camera=None, replicas=()):
         self.actors = actors
         self.receiver = receiver
         self.camera = camera
         self.control = secrets.token_urlsafe(32)
         self.program = secrets.token_urlsafe(32)
-        self.lock = threading.Lock()
+        self.pool = queue.Queue()
+        self.workers = 1 + len(replicas)
+        for group in [actors, *replicas]:
+            self.pool.put(group)
+        self.ready = threading.Condition()
+        self.issued = self.completed = 0
         self.latest = (0, 0, b"")
 
     def render(self, req):
@@ -166,17 +172,30 @@ class Studio:
         background = req["background"]
         if background not in ("alpha", "green", "blue", "dark"):
             raise ValueError("Background")
-        with self.lock:
+        with self.ready:
+            self.issued += 1
+            ticket = self.issued
+        group = self.pool.get()
+        data = None
+        try:
             layers = []
-            for actor, command in zip(self.actors, req["actors"]):
+            for actor, command in zip(group, req["actors"]):
                 effect = command.get("effect")
                 if effect not in ("", "heart", "confetti", "away"):
                     raise ValueError("Effect")
                 image = actor.frame(command, size) if effect != "away" else None
                 layers.append(dict(image=image, effect=effect))
             data = json.dumps(dict(layers=layers, background=background)).encode()
-            self.latest = (self.latest[0]+1, time.monotonic(), data)
             return data
+        finally:
+            self.pool.put(group)
+            # A slow frame cannot overwrite a newer pose. Failed requests also retire.
+            with self.ready:
+                self.ready.wait_for(lambda: self.completed == ticket - 1)
+                self.completed = ticket
+                if data is not None:
+                    self.latest = (ticket, time.monotonic(), data)
+                self.ready.notify_all()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -223,7 +242,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(status=413)
             body = self.rfile.read(n)
             if self.path == "/info":
-                info = dict(actors=[a.info for a in app.actors], output=app.program,
+                info = dict(actors=[a.info for a in app.actors], output=app.program, workers=app.workers,
                             vision=bool(self.server.assets), external=bool(app.receiver), camera=bool(app.camera))
                 return self.reply(json.dumps(info).encode())
             if self.path == "/signals" and app.receiver:
@@ -234,7 +253,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 app.camera.send(body)
                 return self.reply(status=204)
             if self.path == "/view":
-                seq, stamp, data = app.latest
+                with app.ready:
+                    if body == str(app.latest[0]).encode():
+                        app.ready.wait_for(lambda: body != str(app.latest[0]).encode(), timeout=.1)
+                    seq, stamp, data = app.latest
                 if time.monotonic()-stamp > 3:
                     return self.reply(status=205)
                 if body == str(seq).encode():
@@ -267,17 +289,22 @@ def main(web=None, managed=False):
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--osc-port", type=int)
     parser.add_argument("--virtual-camera", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     if len(args.models) > 2:
         parser.error("Select one or two performers")
+    if args.workers > 1 and len(args.models) != 1:
+        parser.error("Parallel frames require one performer")
     with contextlib.ExitStack() as stack:
         actors = [stack.enter_context(contextlib.closing(Actor(args.core.resolve(), p))) for p in args.models]
         receiver = stack.enter_context(contextlib.closing(Receiver(args.osc_port))) if args.osc_port else None
         camera = stack.enter_context(contextlib.closing(VirtualCamera())) if args.virtual_camera else None
-        app = Studio(actors, receiver, camera)
+        replicas = [[stack.enter_context(contextlib.closing(Actor(args.core.resolve(), args.models[0])))]
+                    for _ in range(args.workers-1)]
+        app = Studio(actors, receiver, camera, replicas)
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app
         server.web = web or {k: Path(__file__).with_name(k).read_bytes() for k in WEB}

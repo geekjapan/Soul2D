@@ -7,6 +7,28 @@ and runs in Soul2D. You can start with a PNG, TGA, JPEG or a PSD. The PSD import
 visible layers. Keep an editable copy of the original. On an opaque picture the background counts as
 part of the character, so remove it or make a separate background mask first.
 
+## Build a portrait with MCP
+
+For a centered, symmetrical bust with visible shoulders, use an even square transparent PNG
+between 512 and 2048 pixels. The optional helper requires Python 3.10+ and Pillow. Specify the center
+of the eye on the viewer's left (X Y), brow Y and mouth Y in pixels from the top left.
+These example coordinates fit the 1254 px Navi portrait. Choose a new output directory.
+
+```sh
+python3 tools/studio/portrait.py Navi.png take1 --core ./out/rust/release/soul2d-core \
+  --eye 487 548 --brow 444 --mouth 743 --psd --verify
+```
+
+Inspect `masks.png`, `neutral.png`, `wink.png` and `talk.png`. Adjust the coordinates if the lids
+pull in nearby hair. Open `portrait.inx` in Studio for 17 controls, including independent blinks,
+gaze, brows, mouth, torso and hair. The helper mirrors the eye location and estimates rectangular
+cuts. It cannot reconstruct occluded artwork or infer a side view. Review the result before performing.
+
+`--verify` checks individual responses, blink coverage and reopening. `--psd` adds 11 raster
+layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
+the visible pixels. Rig bindings and generated strokes stay in INX. Cubism acceptance is unverified.
+Compile runtime files in Cubism Editor after editing and rigging the layers there.
+
 ## Propose a split
 
 1. Open **Part split review** in the Outline. Enter the image path and click **Open split source**.
