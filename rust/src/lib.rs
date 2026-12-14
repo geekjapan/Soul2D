@@ -9121,6 +9121,24 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8], replace_existing: bool) 
             return Err(format!("could not sync temporary save file: {error}"));
         }
         let publish = if replace_existing {
+            #[cfg(windows)]
+            {
+                // A reader without delete sharing can briefly block replacement. Retry the
+                // same synced file on ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+                let mut result = fs::rename(&temporary, target);
+                for delay in [10, 20, 40, 80, 160, 200, 200, 200, 200, 200] {
+                    let Err(error) = &result else { break };
+                    if !matches!(error.raw_os_error(), Some(5 | 32))
+                        || target.metadata().is_ok_and(|m| m.is_dir() || m.permissions().readonly())
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    result = fs::rename(&temporary, target);
+                }
+                result
+            }
+            #[cfg(not(windows))]
             fs::rename(&temporary, target)
         } else {
             publish_new(&temporary, target, bytes, |from, to| fs::hard_link(from, to))
@@ -9142,6 +9160,8 @@ pub(crate) fn write_atomic(target: &Path, bytes: &[u8], replace_existing: bool) 
                     return Err(format!("could not atomically create export file: {error}"));
                 }
                 last_error = Some(error);
+                #[cfg(windows)]
+                break;
             }
         }
     }
