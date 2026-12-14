@@ -9191,6 +9191,44 @@ mod publish_new_tests {
         crate::test_scratch::scratch(path)
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn atomic_save_waits_for_a_transient_reader_and_preserves_a_locked_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::time::{Duration, SystemTime};
+
+        let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("soul2d-save-lock-{}-{nonce}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = crate::test_scratch::scratch(dir);
+        let target = dir.join("model.inx");
+        fs::write(&target, b"original").unwrap();
+        let check = |expected: &[u8]| {
+            assert_eq!(fs::read(&target).unwrap(), expected);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "temporary file left behind");
+        };
+
+        // Share reads and writes, but deny replacement until this handle closes.
+        let reader = fs::OpenOptions::new().read(true).share_mode(3).open(&target).unwrap();
+        assert!(super::write_atomic(&target, b"blocked", true).is_err());
+        check(b"original");
+
+        let (start, ready) = std::sync::mpsc::sync_channel(0);
+        let release = std::thread::spawn(move || {
+            ready.recv().unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            drop(reader);
+        });
+        start.send(()).unwrap();
+        let result = super::write_atomic(&target, b"updated", true);
+        release.join().unwrap();
+        result.unwrap();
+        check(b"updated");
+
+        assert!(super::write_atomic(&target, b"clobber", false).is_err());
+        check(b"updated");
+    }
+
     #[test]
     fn falls_back_to_exclusive_create_when_hard_links_are_unsupported() {
         let dir = directory();
