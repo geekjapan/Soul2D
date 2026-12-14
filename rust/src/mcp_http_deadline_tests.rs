@@ -198,7 +198,34 @@ fn expired_response_sends_nothing_and_keeps_blocking_reads() {
 }
 
 #[test]
+fn drain_waits_for_delayed_input_and_consumes_it() {
+    let (mut server, mut client) = streams();
+    let (sender, returned) = sync_channel(1);
+    let reader = thread::spawn(move || {
+        drain_input(&mut server, Instant::now() + Duration::from_secs(3));
+        sender.send(server).unwrap();
+    });
+    assert!(matches!(returned.recv_timeout(Duration::from_millis(50)), Err(RecvTimeoutError::Timeout)));
+    client.write_all(b"delayed input").unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let mut server = returned.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(server.read(&mut [0]).unwrap(), 0);
+    reader.join().unwrap();
+}
+
+#[test]
 fn successful_response_drains_delayed_input_before_returning() {
+    // Some Windows loopback transports signal EOF locally on shutdown(Write).
+    // Check the transport independently of the HTTP implementation.
+    let supports_half_close = {
+        let (mut probe, mut peer) = streams();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        probe.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        probe.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        peer.write_all(b"x").unwrap();
+        probe.read(&mut [0]).unwrap() == 1
+    };
     let (mut server, mut client) = streams();
     client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let (sender, returned) = sync_channel(1);
@@ -210,12 +237,14 @@ fn successful_response_drains_delayed_input_before_returning() {
     let read = client.read_to_end(&mut bytes);
     let early = returned.recv_timeout(Duration::from_millis(50));
     let held = matches!(&early, Err(RecvTimeoutError::Timeout));
-    let sent = client.write_all(b"delayed input");
+    if supports_half_close {
+        assert!(held, "response returned before releasing the peer's write half");
+        client.write_all(b"delayed input").unwrap();
+    }
     let shutdown = client.shutdown(Shutdown::Write);
     let result = match early { Ok(result) => Ok(result), Err(_) => returned.recv_timeout(Duration::from_secs(4)) };
     let joined = writer.join();
-    assert!(joined.is_ok() && read.is_ok() && sent.is_ok() && shutdown.is_ok());
-    assert!(held, "response returned before releasing the peer's write half");
+    assert!(joined.is_ok() && read.is_ok() && shutdown.is_ok());
     assert!(result.unwrap().is_ok());
     assert_eq!(bytes, b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
 }

@@ -6989,7 +6989,7 @@ mod tests {
     /// the arm that would be dead, and it cannot see what a prefix arm (`Node_Add_`, ...) would accept.
     #[test]
     fn every_name_the_dispatcher_matches_is_a_declared_tool() {
-        let source = include_str!("mcp.rs");
+        let source = include_str!("mcp.rs").replace("\r\n", "\n");
         let declared = tools();
         let declared: Vec<&str> = declared.iter().filter_map(|tool| tool["name"].as_str()).collect();
         let mut matched = Vec::new();

@@ -214,8 +214,7 @@ fn parse_head(head: &[u8]) -> Result<Request, Reject> {
 /// unauthenticated peer cannot make the host buffer a body. `Err(None)` means the peer vanished or stalled:
 /// drop without a reply.
 fn read_request(
-    stream: &mut TcpStream,
-    deadline: Instant,
+    mut read_more: impl FnMut(&mut Vec<u8>) -> Option<()>,
     gate: &dyn Fn(&Request) -> Result<(), Reject>,
 ) -> Result<Request, Option<Reject>> {
     let mut buf = Vec::new();
@@ -226,7 +225,7 @@ fn read_request(
         if buf.len() > MAX_HEAD_BYTES {
             return Err(Some(reject(431, "header_too_large")));
         }
-        fill(stream, deadline, &mut buf).ok_or(None)?;
+        read_more(&mut buf).ok_or(None)?;
     };
     if end + 4 > MAX_HEAD_BYTES {
         return Err(Some(reject(431, "header_too_large")));
@@ -255,7 +254,7 @@ fn read_request(
     gate(&request).map_err(Some)?;
     buf.drain(..end + 4);
     while buf.len() < length {
-        fill(stream, deadline, &mut buf).ok_or(None)?;
+        read_more(&mut buf).ok_or(None)?;
     }
     buf.truncate(length);
     request.body = buf;
@@ -365,9 +364,13 @@ fn write_response(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)],
     // Half-close, then swallow whatever the client still sends so closing does not reset the reply.
     stream.shutdown(Shutdown::Write)?;
     let deadline = (Instant::now() + DRAIN_BUDGET.min(budget)).min(write_deadline);
+    drain_input(stream, deadline);
+    Ok(())
+}
+
+fn drain_input(stream: &mut TcpStream, deadline: Instant) {
     let mut sink = Vec::new();
     while sink.len() < DRAIN_MAX_BYTES && fill(stream, deadline, &mut sink).is_some() {}
-    Ok(())
 }
 
 /// Serve exactly one request on an accepted connection and close it.
@@ -423,7 +426,7 @@ pub fn handle_connection_deferred(
     let deadline = Instant::now() + budget;
     let local_loopback = stream.local_addr().map_or(true, |addr| addr.ip().is_loopback());
     let gate = |request: &Request| check(request, local_loopback, bearer);
-    match read_request(&mut stream, deadline, &gate) {
+    match read_request(|buf| fill(&mut stream, deadline, buf), &gate) {
         Ok(request) => {
             let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
                 let (status, body) = dispatch(&mut |_| None, &request.body);
@@ -517,6 +520,25 @@ fn fill_random(bytes: &mut [u8]) -> Result<(), String> {
 #[path = "mcp_http_deadline_tests.rs"]
 mod deadline_tests;
 
+// HTTP intermediaries can reject or rewrite these bytes even on loopback.
+#[test]
+fn malformed_framing_is_rejected_before_dispatch() {
+    for (input, status, error) in [
+        ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999999999999999999999999\r\n\r\n", 413, "payload_too_large"),
+        ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n{}", 411, "length_required"),
+        ("POST /mcp\r\n\r\n", 400, "bad_request"),
+        ("POST /mcp HTTP/1.1\r\nno colon here\r\n\r\n", 400, "bad_request"),
+        ("POST /mcp HTTP/1.1\r\nContent-Length: abc\r\n\r\n", 400, "bad_request"),
+    ] {
+        let mut chunks = input.as_bytes().chunks(8);
+        let read = |buf: &mut Vec<u8>| Some(buf.extend_from_slice(chunks.next()?));
+        let Err(Some(rejection)) = read_request(read, &|_| panic!("unexpected gate for {input:?}")) else {
+            panic!("expected rejection for {input:?}");
+        };
+        assert_eq!((rejection.status, rejection.error), (status, error), "{input:?}");
+    }
+}
+
 #[cfg(test)]
 mod reply_delivery_tests {
     use super::*;
@@ -598,7 +620,6 @@ mod reply_delivery_tests {
             let client = std::thread::spawn(move || {
                 let mut socket = TcpStream::connect(address).unwrap();
                 write!(socket, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-                socket.shutdown(Shutdown::Write).unwrap();
                 let mut bytes = String::new(); socket.read_to_string(&mut bytes).unwrap(); bytes
             });
             let (stream, _) = listener.accept().unwrap();

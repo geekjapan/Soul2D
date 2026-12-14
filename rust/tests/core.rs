@@ -18901,6 +18901,7 @@ fn can3_key_structure_refusals_leave_the_whole_document_unchanged() {
 #[test]
 fn can3_key_structure_refuses_shared_or_referenced_storage() {
     let directory = temp_dir();
+    let fixture = CAN3_KEY_EDITOR_XML.replace("\r\n", "\n");
     let source = directory.join("keys.can3");
     let mut session = Session::new();
     let point0 = r#"<CBezierPt>
@@ -18915,23 +18916,23 @@ fn can3_key_structure_refuses_shared_or_referenced_storage() {
             <CBezierCtrlPt xs.n="next"><i xs.n="pos">10</i><d xs.n="posF">10</d><d xs.n="doubleValue">1</d><b xs.n="isPosOptimized">false</b></CBezierCtrlPt>
           </CBezierPt>"#;
     for (xml, op, fields, message) in [
-        (CAN3_KEY_EDITOR_XML.replace(r#"<CMutableSequence xs.n="valueData">"#,
+        (fixture.replace(r#"<CMutableSequence xs.n="valueData">"#,
             r#"<CMutableSequence xs.n="valueData" xs.id="sequence">"#),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "shared"),
-        (CAN3_KEY_EDITOR_XML.replace(point0, r#"<CBezierPt xs.ref="point0"/>"#)
+        (fixture.replace(point0, r#"<CBezierPt xs.ref="point0"/>"#)
             .replace("</shared>",
                 &(point0.replace("<CBezierPt>", r#"<CBezierPt xs.id="point0">"#) + "</shared>")),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "shared"),
-        (CAN3_KEY_EDITOR_XML.replace(r#"<s xs.n="futurePointData">opaque-key-data &amp; 0.12345678901234567890</s>"#,
+        (fixture.replace(r#"<s xs.n="futurePointData">opaque-key-data &amp; 0.12345678901234567890</s>"#,
             r#"<s xs.n="futurePointData" xs.id="opaque">opaque-key-data &amp; 0.12345678901234567890</s>"#),
             "live2d.animation.key.delete", json!({"anchorFrame":0}), "shared"),
-        (CAN3_KEY_EDITOR_XML.replace(r#"<d xs.n="curMax">1.0000</d>"#, r#"<d xs.n="curMax">2.0000</d>"#),
+        (fixture.replace(r#"<d xs.n="curMax">1.0000</d>"#, r#"<d xs.n="curMax">2.0000</d>"#),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "cache differs"),
-        (CAN3_KEY_EDITOR_XML.replace(r#"<d xs.n="curMin">0.0000</d>"#, ""),
+        (fixture.replace(r#"<d xs.n="curMin">0.0000</d>"#, ""),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "curMin"),
-        (CAN3_KEY_EDITOR_XML.replacen(r#"<CCurveType v="LINEAR"/>"#, r#"<CCurveType v="BOUNCE"/>"#, 1),
+        (fixture.replacen(r#"<CCurveType v="LINEAR"/>"#, r#"<CCurveType v="BOUNCE"/>"#, 1),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "type"),
-        (CAN3_KEY_EDITOR_XML.replace(&format!("{point0}\n          {point10}"),
+        (fixture.replace(&format!("{point0}\n          {point10}"),
             &format!("{point10}\n          {point0}")),
             "live2d.animation.key.add", json!({"anchorFrame":5,"value":2}), "increasing"),
     ] {
@@ -19549,12 +19550,13 @@ fn can3_curve_readd_refuses_mismatched_source_metadata() {
 #[test]
 fn can3_curve_shared_key_param_effect_refuses_topology_change() {
     let directory = temp_dir();
+    let fixture = CAN3_CURVE_EDITOR_XML.replace("\r\n", "\n");
     let cmo3 = curve_cmo3(&directory);
     let effect = r#"<CMvKeyParamEffect xs.n="keyParamEffect">
         <CMvTrack_Live2DModel_Source xs.n="track" xs.ref="track"/>
         <carray_list xs.n="attrList" discount="999" count='0002'><CMvAttrF xs.ref="attr"/><CMvAttrF xs.ref="attr-opaque"/></carray_list>
       </CMvKeyParamEffect>"#;
-    let xml = CAN3_CURVE_EDITOR_XML
+    let xml = fixture
         .replace(effect, r#"<CMvKeyParamEffect xs.n="keyParamEffect" xs.ref="shared-effect"/>"#)
         .replace(
             r#"<CMvAttrF xs.id="attr">"#,
@@ -20085,13 +20087,14 @@ fn can3_track_deleted_original_can_be_replaced_before_save() {
 #[test]
 fn can3_track_shared_or_inherited_set_and_nonbare_owner_refuse() {
     let directory = temp_dir();
-    let effect_start = CAN3_CURVE_EDITOR_XML
+    let fixture = CAN3_CURVE_EDITOR_XML.replace("\r\n", "\n");
+    let effect_start = fixture
         .find(r#"<CMvKeyParamEffect xs.n="keyParamEffect">"#).unwrap();
-    let effect_end = CAN3_CURVE_EDITOR_XML[effect_start..]
+    let effect_end = fixture[effect_start..]
         .find("</CMvKeyParamEffect>").unwrap() + effect_start + "</CMvKeyParamEffect>".len();
-    let effect = &CAN3_CURVE_EDITOR_XML[effect_start..effect_end];
+    let effect = &fixture[effect_start..effect_end];
     for (label, variant) in [
-        ("shared-set", CAN3_CURVE_EDITOR_XML
+        ("shared-set", fixture
             .replace(
                 r#"<CTrackSourceSet xs.n="trackSourceSet">
         <carray_list xs.n="_sources" count="2"><CMvTrack_Live2DModel_Source xs.ref="track"/><CMvTrack_Live2DModel_Source xs.ref="track2"/></carray_list>
@@ -20102,15 +20105,15 @@ fn can3_track_shared_or_inherited_set_and_nonbare_owner_refuse() {
                 "</shared>",
                 r#"<CTrackSourceSet xs.id="shared-set"><carray_list xs.n="_sources" count="2"><CMvTrack_Live2DModel_Source xs.ref="track"/><CMvTrack_Live2DModel_Source xs.ref="track2"/></carray_list></CTrackSourceSet></shared>"#,
             )),
-        ("inherited-effect", CAN3_CURVE_EDITOR_XML.replace(
+        ("inherited-effect", fixture.replace(
             effect,
             r#"<CMvKeyParamEffect xs.n="keyParamEffect"><CMvKeyParamEffect xs.n="super" xs.ref="attr"/><CMvTrack_Live2DModel_Source xs.n="track" xs.ref="track"/><carray_list xs.n="attrList" count='1'><CMvAttrF xs.ref="attr"/></carray_list></CMvKeyParamEffect>"#,
         )),
-        ("nonbare-owner", CAN3_CURVE_EDITOR_XML.replace(
+        ("nonbare-owner", fixture.replace(
             r#"<CMvTrack_Live2DModel_Source xs.ref="track"/>"#,
             r#"<CMvTrack_Live2DModel_Source xs.ref="track" extra="1"/>"#,
         )),
-        ("nested-id", CAN3_CURVE_EDITOR_XML.replacen(
+        ("nested-id", fixture.replacen(
             r#"<i xs.n="start">0</i><i xs.n="internalOffset">0</i><i xs.n="duration">120</i>
     </CMvTrack_Live2DModel_Source>"#,
             r#"<i xs.n="start">0</i><i xs.n="internalOffset">0</i><i xs.n="duration">120</i><Nested xs.id="nested"/>

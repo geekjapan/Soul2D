@@ -18374,7 +18374,7 @@ mod shell_flow_tests {
 
     fn object_draft_http_save(mut app: EditorApp,dir: PathBuf,mut harness: Harness) {
         use std::io::{Read,Write};
-        use std::net::{Shutdown,TcpStream};
+        use std::net::TcpStream;
         assert!(app.objects.has_draft());
         let server = mcp_listener::McpServer::start(&McpSettings {
             enabled:true,host:"127.0.0.1".into(),port:0,auth:true,
@@ -18397,7 +18397,7 @@ mod shell_flow_tests {
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
                 write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-draft-token\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-                stream.shutdown(Shutdown::Write).unwrap(); let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
+                let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
             });
             let deadline = Instant::now()+Duration::from_secs(5); let ctx = egui::Context::default();
             while !client.is_finished() { assert!(Instant::now()<deadline,"owned HTTP reply did not finish");app.serve_mcp(&ctx);std::thread::yield_now(); }
@@ -18985,7 +18985,6 @@ mod shell_flow_tests {
             use std::io::{Read, Write};
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
             write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-            stream.shutdown(std::net::Shutdown::Write).unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
             reply
@@ -19012,7 +19011,6 @@ mod shell_flow_tests {
             use std::io::{Read, Write};
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
             write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{refused_body}", refused_body.len()).unwrap();
-            stream.shutdown(std::net::Shutdown::Write).unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
             reply
@@ -21337,7 +21335,7 @@ mod editor_state_tests {
 
     #[test]
     fn object_discard_actual_http_uses_local_delivery_before_shared_reload() {
-        use std::io::{Read,Write};use std::net::{Shutdown,TcpStream};
+        use std::io::{Read,Write};use std::net::TcpStream;
         let (mut app,_) = object_discard_app("object-discard-http",true);
         let before=app.controller.snapshot().clone();
         let server=McpServer::start(&McpSettings {enabled:true,host:"127.0.0.1".into(),port:0,auth:true},Some("owned-object-discard-token".into())).unwrap();
@@ -21347,7 +21345,7 @@ mod editor_state_tests {
             let mut stream=TcpStream::connect(address).unwrap();stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-discard-token\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-            stream.shutdown(Shutdown::Write).unwrap();let mut response=String::new();stream.read_to_string(&mut response).unwrap();response
+            let mut response=String::new();stream.read_to_string(&mut response).unwrap();response
         });
         let ctx=egui::Context::default();let deadline=Instant::now()+Duration::from_secs(5);
         while !client.is_finished() || app.object_discard.pending() {
@@ -21715,7 +21713,7 @@ mod editor_state_tests {
 
     #[test]
     fn panel_discard_actual_http_completes_both_families_only_after_local_delivery() {
-        use std::io::{Read, Write}; use std::net::{Shutdown, TcpStream};
+        use std::io::{Read, Write}; use std::net::TcpStream;
         for forms in [false, true] {
             let (mut app, _) = panel_discard_app(&format!("panel-discard-http-{forms}"), forms, true);
             let snapshot = app.controller.snapshot().clone();
@@ -21729,7 +21727,6 @@ mod editor_state_tests {
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
                 write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-panel-discard-token\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-                stream.shutdown(Shutdown::Write).unwrap();
                 let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
             });
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -23602,7 +23599,7 @@ mod editor_state_tests {
     #[test]
     fn flip_cancel_actual_client_http_delivers_the_matching_admission_and_preserves_sibling_drafts() {
         use std::io::{Read, Write};
-        use std::net::{Shutdown, TcpStream};
+        use std::net::TcpStream;
         let (mut app, mut harness) = flip_cancel_app("flip-cancel-http", true);
         app.timeline_weight_draft = Some(("Other retained input".into(), 0.4));
         let snapshot = app.controller.snapshot().clone();
@@ -23616,7 +23613,6 @@ mod editor_state_tests {
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-flip-client-token\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-            stream.shutdown(Shutdown::Write).unwrap();
             let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
         });
         let mut frame = eframe::Frame::_new_kittest();
@@ -33570,7 +33566,6 @@ mod editor_state_tests {
                 use std::io::{Read, Write};
                 let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
                 write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-                stream.shutdown(std::net::Shutdown::Write).unwrap();
                 let mut reply = String::new();
                 stream.read_to_string(&mut reply).unwrap();
                 reply
