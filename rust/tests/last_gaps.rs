@@ -802,7 +802,7 @@ fn recovery_files_list_newest_first_delete_only_themselves_and_reopen_as_untitle
 
 use soul2d_core::mcp_listener::{self as listener, Auth, McpServer, McpSettings};
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::time::Duration;
 
 #[test]
@@ -845,7 +845,6 @@ fn post(port: u16, token: Option<&str>, body: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let auth = token.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
     write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    stream.shutdown(Shutdown::Write).unwrap();
     let mut out = String::new();
     stream.read_to_string(&mut out).unwrap();
     out
