@@ -105,6 +105,33 @@ Perform each new INX in Studio, first with synthetic gestures and then with virt
 Check webcam and microphone input, a simultaneous local receiver, reconnection and editable takes.
 Keep the physical camera, phone, OBS and remote service tests in the final hardware session.
 
+### Results after portrait and output fixes
+
+The five reviewed projects produced 135 pose previews. After correcting the eyelids, the mean
+displacement along their outer skin edge during a partial blink fell from 19.480 to 0.035 source
+pixels. All 1,592,352 sampled mesh triangles retained their orientation. Some fine hair strands
+and shadows still stretch. An additional costume and glove rig has 45 parts and 57 controls.
+Rebuilding all seven projects from the extracted images, guides and retouch files reproduced
+60 output files byte for byte. The larger input tests size handling only. PSD checks cover the
+layered artwork and its neutral appearance in Soul2D. Cubism acceptance is tracked in #27.
+
+With OBS Studio 32.2.2 Browser Source on a virtual display, a mid-cue blank affected eight of
+182 frames before the viewer change. The transparent and chroma-key checks each passed all
+182 frames afterward. Three more recordings with two performers had no missing faces in the
+measured intervals and retained all 147 sampled Away cards. The software renderer reported
+12.4% and 50.5% rendering lag for the two single-portrait runs. OBS sometimes terminated
+abnormally after closing the file with the browser source still active. Switching to an empty
+scene after stopping the recording let OBS exit cleanly in three runs.
+
+### Edited take export
+
+Using the same 917-frame INX and local FFmpeg build, a 1080p export took 340.45 seconds
+before removing repeated snapshots and 185.80 seconds afterward. These are single runs on
+the shared Linux host. MP4 and decoded video and audio hashes matched. A second take with
+57 lanes and 32,547 keys previously stopped at frame 54 when the model tilted. After locking
+the generated camera, editing one mouth key at frame 285 and reopening the project, all 571
+frames and the audio decoded. Both exports of this corrected take also matched byte for byte.
+
 ## Performance composition
 
 Use a reviewed portrait with mouth width, rounding, cheek, eye and torso controls. Create a sway
@@ -137,6 +164,21 @@ revoke from both desks, reconnect with a new invitation and close each host in t
 unsolicited device start, no recording or broadcast and no changes to source files. Use a loopback
 TURN relay to confirm the negotiated route. Check that old packets delayed across a connection
 interruption cannot restore movement. Keep physical cross-network traversal for the final hardware session.
+
+### Simulated device and guest results
+
+In three runs on Linux, a browser gamepad fixture and local phone and VMC senders drove head,
+eye and mouth values. On input loss, the next sampled neutral pose appeared within 0.24 seconds
+for the gamepad and 0.73 seconds for the local senders. OSC and key presses alternated Away
+and return. A substitute RGB driver sent the 1080p output to a separate FFmpeg process. It decoded
+234, 231 and 237 frames and verified that the output went black after the source closed. Selecting
+an installed virtual camera in another application still needs an OS driver.
+
+Two Studio hosts recorded the same 22-second interval using different local models. The guest
+sent motion only after consent. The host's second model mirrored the head turn, wink and mouth
+movement and returned to idle on pause, packet loss and disconnect. In this loopback sample the
+host reported signal loss about 424 ms after the interruption. This test does not measure
+internet latency. A separate relay-only test verified three connections using a local TURN server.
 
 ## Final hardware session
 

@@ -297,7 +297,9 @@ Check the original project hashes before conversion. Resample the poses at 30 fp
 gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
 boundaries for both performers. Each new INX contains a separate clip with editable linear lanes,
 an optional linked 48 kHz mono WAV and the original model. Use the first framing to add a camera if
-the original has none. Backgrounds, stage effects and framing changes remain in the program video.
+the original has none. Lock this camera to the original root so a body roll cannot tilt the camera
+during export. Preserve cameras supplied by the artist. The exporter requires an axis-aligned,
+unmirrored camera. Backgrounds, stage effects, props and framing changes remain in the program video.
 The MCP tool `animation_take_import` adds one segment as a single undoable edit.
 
 ## Reproduce
@@ -378,6 +380,11 @@ loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the begin
 end. Check their decoded onsets within 80 ms and the track ends within 250 ms. Set `--seconds 3600`
 and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
+It fails after 240 seconds without an increase in the completed frame count. It decodes both
+streams and checks the number of video frames against the export plan. For a performance comparison,
+open the same edited project in each build, time `export_video_start` through the finished status
+and compare the decoded streams with FFmpeg's `streamhash` muxer.
+
 The live tests publish only to a local receiver. Check two captures with distinct backgrounds before
 and after a forced interruption, the simultaneous local recording and the absence of the dummy key
 in logs, profiles, media and Linux process arguments. The listener accepts any stream name.
