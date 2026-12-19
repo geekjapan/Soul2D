@@ -130,7 +130,12 @@ def broadcast(args, context, app, url, key):
             Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
         desk.bring_to_front()
     wait("retrying")
-    desk.select_option("#background", "blue")
+    assert desk.evaluate("""()=>{
+        const background=document.getElementById('background')
+        background.value='blue'
+        background.dispatchEvent(new Event('change'))
+        return !document.getElementById('broadcast').disabled
+    }"""), "A broadcast must remain stoppable during a scene change"
     with verify.receiver(server, second) as proc:
         wait("live", proc, second)
         desk.click("#broadcast")

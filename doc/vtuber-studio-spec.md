@@ -125,6 +125,11 @@ and discards the key even if the browser disappeared. The viewer has no broadcas
 
 ## Recording and editable performances
 
+After a change to the program size, framing, background or performance source, disable new recording
+and broadcast starts until a matching program frame has reached the desk. Preserve the ability to
+stop an active session while the next frame is pending. Run `verify.py --rapid` with the usual model
+arguments and FFmpeg installed to decode twelve recordings after consecutive changes.
+
 The operator selects inputs per performer and controls the program mix with gain and mute.
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
 microphone audio nor the editable journal. A disconnected microphone contributes silence.
