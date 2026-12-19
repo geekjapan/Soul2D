@@ -159,7 +159,7 @@ export function performancePanel(active,action,play,stop,now,libraryChanged) {
         const old=items[index]?.name
         if (index>=0) {
             if (isMix) current().playing=current().playing.filter(x=>x.item.name!==old)
-            else if (old===current().current) action(active(),'neutral')
+            else if (!item && old===current().current) action(active(),'neutral')
             items.splice(index,1)
         }
         if (item) items.splice(index<0?items.length:index,0,item)

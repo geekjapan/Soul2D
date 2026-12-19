@@ -240,6 +240,13 @@ def exercise(page, url, remote, port, args):
         until(page,"document.querySelector('#triggerStatus').textContent.includes('smile')",45)
         wait(lambda a,b:a.get("effect")=="away" and b.get("effect")!="away")
         assert remote("studio_status")["actors"][1]["expression"]=="neutral"
+        reloaded=json.loads(profile.read_text())
+        reloaded["wardrobe"]["links"]["openL"]="away"
+        page.set_input_files("#file",dict(name="held.json",mimeType="application/json",buffer=json.dumps(reloaded).encode()))
+        until(page,"document.querySelector('#profileStatus').textContent==='Profile loaded.'")
+        page.wait_for_timeout(1100)
+        wait(lambda a,b:a.get("effect")=="away" and b.get("effect")!="away")
+        bind(page,"openL","expression/smile")
         page.click("#away")
         wait(lambda a,b:a.get("effect")!="away")
         print("PASS open palm to expression, no unrequested return from Away or change on second performer",flush=True)

@@ -123,7 +123,8 @@ def configure(page, ids):
     assert data["performance"]["mixes"][0]["targets"] == selected
     page.click("#deleteExpression")
     page.click("#deleteMix")
-    page.set_input_files("#file", profile)
+    data["origin"]["yaw"] = .125
+    page.set_input_files("#file", dict(name="tuned.json",mimeType="application/json",buffer=json.dumps(data).encode()))
     until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
     assert page.input_value("#speech") == "vowels"
     assert page.locator("#customPresets button").count() == 1
@@ -166,6 +167,20 @@ def perform(page, remote, args):
     assert remote("studio_status")["actors"][0]["playing"] == []
     page.click("#capture")
     until(page, "!document.querySelector('#editable').disabled")
+    with page.expect_download() as after:
+        page.click("#save")
+    assert json.loads(after.value.path().read_text())["origin"]["yaw"]==.125
+    if args.inputs:
+        until(page, "document.querySelector('#status').textContent.includes('Face live')", 45)
+        page.evaluate("""()=>{
+            const [track]=fixtureStream.getAudioTracks()
+            track.stop()
+            track.dispatchEvent(new Event('ended'))
+        }""")
+        until(page, "document.querySelector('#status').textContent.includes('Mic disconnected · Face live')")
+        until(page, "document.querySelector('#vowel').textContent==='No input'")
+        assert page.evaluate("fixtureStream.getVideoTracks()[0].readyState==='live'")
+        print("PASS saved neutral after device start and face tracking after microphone loss",flush=True)
     page.click("#stop")
     until(page, "document.querySelector('#vowel').textContent==='No input'")
     play("clip", name="Sway")
@@ -238,6 +253,14 @@ def main():
             page = browser.new_page(viewport={"width":1366, "height":768},accept_downloads=True)
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.set_default_timeout(20000)
+            page.add_init_script("""
+                const openDevice=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+                navigator.mediaDevices.getUserMedia=async options=>{
+                    const stream=await openDevice(options)
+                    if (options.audio) window.fixtureStream=stream
+                    return stream
+                }
+            """)
             page.goto(url)
             until(page, "document.querySelector('#stage').dataset.sequence>0")
             page.select_option("#size", str(args.size))

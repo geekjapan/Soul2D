@@ -46,17 +46,23 @@ impl Performer {
         };
         let mut reply = json!({"succeeded":true,"result":{}});
         let (model, geometry) = if let Some(layers) = request.get("layers") {
-            if request.get("values").is_none() {
-                return Err("Studio layers require explicit values".into());
-            }
-            let pose = mix::sample(
+            let live = request["values"]
+                .as_object()
+                .ok_or("Studio layers require explicit values")?;
+            let mut pose = mix::sample(
                 &self.session.document.model,
                 self.session.request_values(request)?,
                 layers,
             )?;
+            let scene =
+                self.session
+                    .pose_scene_with_values(request, evaluate, cache, &pose.values, Some(&pose.forms))?;
+            // Render with all defaults, then journal only live controls and keyed clip targets.
+            pose.targets
+                .extend(live.keys().filter_map(|key| key.parse::<u32>().ok()));
+            pose.values.retain(|id, _| pose.targets.contains(id));
             reply["result"]["values"] = crate::values_json(&pose.values);
-            self.session
-                .pose_scene_with_values(request, evaluate, cache, &pose.values, Some(&pose.forms))?
+            scene
         } else {
             self.session.pose_scene(request, evaluate, cache)?
         };
@@ -257,6 +263,24 @@ mod tests {
             draw["layers"] = layers;
             assert_eq!(actor.run(&draw).0["result"]["values"]["17"], json!([value, -0.5]));
         }
+    }
+
+    #[test]
+    fn a_form_cue_does_not_add_unmapped_parameters_to_the_take() {
+        let (mut actor, mut draw) = animated_actor();
+        draw["values"] = json!({});
+        draw["layers"] = json!([{"clip":"Wave","frame":4,"weight":1,"mode":"replace","nodes":[9]}]);
+        let (reply, posed) = actor.run(&draw);
+        assert_eq!(reply["result"]["values"], json!({}), "{reply}");
+        assert!(!posed.is_empty());
+        draw["layers"][0]["targets"] = json!(["17:0"]);
+        let (reply, _) = actor.run(&draw);
+        assert_eq!(reply["result"]["values"].as_object().unwrap().len(), 1);
+        assert_eq!(reply["result"]["values"]["17"][0], 1.0);
+        draw["values"] = json!({"18":[0.75,0.0]});
+        let (reply, _) = actor.run(&draw);
+        assert_eq!(reply["result"]["values"]["17"][0], 1.0);
+        assert_eq!(reply["result"]["values"]["18"], draw["values"]["18"]);
     }
 
     #[test]
