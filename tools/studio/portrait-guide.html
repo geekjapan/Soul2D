@@ -1167,7 +1167,6 @@ byId("paintTools").onclick = event => {
 brushSize.oninput = () => byId("brushValue").value = brushSize.value+" px";
 
 function normalizeMask() {
-    // The native reader switches to alpha for the entire mask as soon as one pixel is transparent.
     const image = pixels.getImageData(0,0,plate.width,plate.height), rgba = image.data;
     let opaque = true;
     for (let i=3; i<rgba.length; i+=4) {

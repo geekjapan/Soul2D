@@ -13,6 +13,19 @@ use std::path::{Component, Path, PathBuf};
 
 type Point = [f64; 2];
 type Curve = [Point; 3];
+const MAX_GUIDE_BYTES: u64 = 1024 * 1024;
+
+struct GuideFormat;
+
+impl serde_json::ser::Formatter for GuideFormat {
+    fn write_f64<W: ?Sized + Write>(&mut self, out: &mut W, value: f64) -> std::io::Result<()> {
+        if value.fract() == 0.0 {
+            self.write_i64(out, value as i64)
+        } else {
+            serde_json::ser::CompactFormatter.write_f64(out, value)
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,6 +96,16 @@ fn clip_base(layers: &[Layer], index: usize) -> Result<Option<usize>, String> {
 }
 
 impl Guide {
+    fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        self.serialize(&mut serde_json::Serializer::with_formatter(&mut bytes, GuideFormat))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_GUIDE_BYTES {
+            return Err("Reduce the portrait guide to 1 MiB before saving".into());
+        }
+        Ok(bytes)
+    }
+
     fn spacing(&self) -> f64 {
         self.eyes[1].iris[0] - self.eyes[0].iris[0]
     }
@@ -297,6 +320,7 @@ fn publish(
             ));
         }
     }
+    let data = guide.encode()?;
     let psd = psd::encode(guide.size, layers)?;
     fs::create_dir(folder).map_err(|e| format!("Choose a new portrait directory. {e}"))?;
     write(&folder.join("layers.psd"), &psd)?;
@@ -309,7 +333,6 @@ fn publish(
             write(&folder.join(name), &bytes)?;
         }
     }
-    let data = serde_json::to_vec(guide).map_err(|e| e.to_string())?;
     write(&folder.join("guide.json"), &data)?;
     write_plates(folder, guide.size, plates)?;
     let inx = output_path(folder, "portrait.inx")?;
@@ -363,7 +386,7 @@ pub fn generate_with_plates(source: &Path, guide: &Path, output: &Path, names: &
     let folder = guide_path.parent().ok_or("Guide needs a parent directory")?;
     let bytes = crate::read_bounded_file(
         guide_path.to_str().ok_or("Use a UTF-8 guide path")?,
-        1024 * 1024,
+        MAX_GUIDE_BYTES,
         "portrait guide",
     )?;
     let mut guide: Guide = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid portrait guide. {e}"))?;
@@ -397,4 +420,32 @@ pub(crate) fn request(request: &Value) -> Result<Value, String> {
         .map_err(|_| "plateLayers must list layer names")?
         .unwrap_or_default();
     generate_with_plates(&path("path")?, &path("guidePath")?, &path("output")?, &names)
+}
+
+#[test]
+fn dense_guides_keep_fractional_points_and_fit_the_reader_limit() {
+    let eye = json!({"rim":[[90,174],[117,161],[145,178],[117,190]],"iris":[117,176,17,17]});
+    let mut guide: Guide = serde_json::from_value(json!({
+        "version":1,"size":[352,512],"eyes":[eye,eye],
+        "mouth":[[148,256],[176,256],[202,256]],"chin":[175.375,304]
+    }))
+    .unwrap();
+    for i in 0..11 {
+        guide.overlays.push(Overlay {
+            name: format!("Panel{i}"),
+            motion: Motion::Cloth,
+            outline: vec![[100., 330.], [225., 330.], [225., 440.], [100., 440.]],
+            holes: vec![vec![[125., 350.]; 512]; 15],
+            mask_path: None,
+        });
+    }
+    assert!(serde_json::to_vec(&guide).unwrap().len() as u64 > MAX_GUIDE_BYTES);
+    let bytes = guide.encode().unwrap();
+    let reopened: Guide = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(reopened.chin, guide.chin);
+    assert_eq!(reopened.encode().unwrap(), bytes);
+    for overlay in &mut guide.overlays {
+        overlay.holes = vec![vec![[125.125, 350.25]; 512]; 15];
+    }
+    assert!(guide.encode().unwrap_err().contains("1 MiB"));
 }

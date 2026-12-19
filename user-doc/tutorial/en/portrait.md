@@ -9,13 +9,14 @@ An artist or an agent must place the points and trace the overlaps.
 
 ## Mark the face
 
-Run the following from the repository or substitute the path to the installed editor.
+For a source build, run `./tools/build-rust-core.sh --locked --release --features gui` from the repository.
+For an installed copy, substitute its editor path in the commands below.
 
 ```sh
 ./out/rust/release/soul2d-editor --portrait-guide guide.html
 ```
 
-1. Open the HTML file in a desktop browser and choose **Open PNG**. All editing happens locally.
+1. Open the HTML file in a desktop browser and choose **Open portrait PNG**. All editing happens locally.
    Use the wheel to zoom and drag empty space to pan. **Load JSON** restores an earlier guide.
 2. In **Landmarks**, start on the viewer's left. Place the corners and the upper and lower rims
    along the visible opening of each eye. Move the iris center and its two radius handles.
@@ -30,13 +31,15 @@ Run the following from the repository or substitute the path to the installed ed
 
 ## Generate and check a draft
 
+Check the [Studio prerequisites](06-vtuber-studio.md) before running the second command.
+
 ```sh
 ./out/rust/release/soul2d-editor --portrait art.png guide.json draft Head Closed.L
 ./out/rust/release/soul2d-editor --studio draft/portrait.inx
 ```
 
 Choose a new directory for each draft. The optional names after it export up to eight
-full-canvas PNGs for retouching. The model opens in the editor for further changes.
+full-canvas PNGs for retouching. Open `draft/portrait.inx` in the editor for further changes.
 Check the three previews saved from the reopened INX. In Studio try a slow turn, closing one eye
 while talking and looking toward each edge. Inspect eyelashes, the rims of glasses, strands
 crossing the brows, corners of the lips and the neckline.

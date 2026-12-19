@@ -8,13 +8,14 @@
 
 ## 顔の位置を指定する
 
-リポジトリのルートで次のコマンドを実行します。配布版の場合はエディタのパスを置き換えます。
+ソースからビルドする場合は、リポジトリのルートで `./tools/build-rust-core.sh --locked --release --features gui` を実行します。
+配布版を使う場合は、以下のコマンドでエディタのパスを置き換えます。
 
 ```sh
 ./out/rust/release/soul2d-editor --portrait-guide guide.html
 ```
 
-1. HTML ファイルをデスクトップのブラウザーで開き、**Open PNG** で原画を選びます。
+1. HTML ファイルをデスクトップのブラウザーで開き、**Open portrait PNG** で原画を選びます。
    編集は端末内で完結します。ホイールで拡大し、何もない場所をドラッグして移動します。
    以前のガイドは **Load JSON** で読み込めます。
 2. **Landmarks** では画面に向かって左の目から始めます。目頭と目尻、上下のまぶたの内側に点を置き、
@@ -29,13 +30,15 @@
 
 ## モデルを生成して確認する
 
+2 番目のコマンドを実行する前に [Studio の動作条件](06-vtuber-studio.md) を確認します。
+
 ```sh
 ./out/rust/release/soul2d-editor --portrait art.png guide.json draft Head Closed.L
 ./out/rust/release/soul2d-editor --studio draft/portrait.inx
 ```
 
 生成するたびに新しい出力先を指定します。出力先の後ろにレイヤー名を最大 8 個指定すると、
-手直し用にキャンバス全体の PNG を書き出します。モデルはエディタで引き続き編集できます。
+手直し用にキャンバス全体の PNG を書き出します。さらに編集するには `draft/portrait.inx` をエディタで開きます。
 まず INX を開き直して生成された 3 枚のプレビューを確認します。Studio でゆっくり顔を振り、
 片目を閉じながら話し、視線を端まで動かします。まつ毛、眼鏡の縁、眉にかかる毛束、口角と首元を確認します。
 
