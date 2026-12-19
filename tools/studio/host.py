@@ -1,5 +1,6 @@
 """Local presentation host. Only explicitly selected files are opened by the Rust core."""
 import argparse
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
@@ -39,6 +40,8 @@ MAX_PROPS = 8
 MAX_PIXELS = 1024 * 1024
 MAX_PROP_BODY = 4096 + MAX_PROPS * MAX_PIXELS * 4
 MAX_PIPE_REQUEST = 256 * 1024
+FRAME_LIFETIME = 3
+MAX_VIEW_STAMPS = FRAME_LIFETIME * 60 + 4  # Maximum desk rate plus in-flight renders.
 
 
 def number(value, low, high):
@@ -267,6 +270,8 @@ class Studio:
         self.ready = threading.Condition()
         self.issued = self.epoch = 0
         self.latest = (0, 0, b"")
+        self.published_away = set()
+        self.view_stamps = OrderedDict()
 
     def close(self):
         if self.broadcast:
@@ -326,6 +331,7 @@ class Studio:
         effects = [command.get("effect") for command in req["actors"]]
         if any(effect not in ("", "heart", "confetti", "away") for effect in effects):
             raise ValueError("Effect")
+        away = {i for i, effect in enumerate(effects) if effect == "away"}
         with self.ready:
             seq = req.get("seq", self.issued + 1)
             epoch = req.get("epoch", 0)
@@ -341,9 +347,13 @@ class Studio:
             for i, command in enumerate(req["actors"]):
                 self.accept_props(i, command.get("propVersion"))
             assets = self.assets.copy()
-            if epoch > self.epoch:
+            newly_away = away - self.published_away
+            if epoch > self.epoch or newly_away:
                 self.epoch = epoch
-                self.latest = (epoch, 0, b"")
+                # Away also retires earlier workers if the caller kept the same epoch.
+                self.latest = (seq - 1 if newly_away else epoch, 0, b"")
+                if newly_away:
+                    self.view_stamps.clear()
                 self.ready.notify_all()
 
         def layer(i):
@@ -402,6 +412,12 @@ class Studio:
                 if self.recording:
                     self.recording.remember(seq, req["actors"])
                 self.latest = (seq, stamp, data)
+                self.published_away = away
+                # A viewer can skip frames. Remember when each frame was published without retaining pixels.
+                self.view_stamps[str(seq).encode()] = stamp
+                while (len(self.view_stamps) > MAX_VIEW_STAMPS
+                       or stamp - next(iter(self.view_stamps.values())) > FRAME_LIFETIME):
+                    self.view_stamps.popitem(last=False)
                 self.ready.notify_all()
                 return data
         finally:
@@ -510,13 +526,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 app.camera.send(body)
                 return self.reply(status=204)
             if self.path == "/view":
+                def changed():
+                    seq, stamp, _ = app.latest
+                    return body not in app.view_stamps or (stamp and body != str(seq).encode())
+
                 with app.ready:
-                    if body == str(app.latest[0]).encode() and app.latest[1]:
-                        app.ready.wait_for(lambda: body != str(app.latest[0]).encode(), timeout=.1)
+                    if body in app.view_stamps:
+                        remaining = app.view_stamps[body] + FRAME_LIFETIME - time.monotonic()
+                        app.ready.wait_for(changed, timeout=min(.1, remaining))
                     seq, stamp, data = app.latest
-                if not stamp or time.monotonic()-stamp > 3:
+                    if not stamp:
+                        stamp = app.view_stamps.get(body)
+                if not stamp or time.monotonic()-stamp > FRAME_LIFETIME:
                     return self.reply(status=205)
-                if body == str(seq).encode():
+                if not data or body == str(seq).encode():
                     return self.reply(status=204)
                 return self.reply(data, mime="application/octet-stream")
             if self.path == "/quit":
@@ -563,7 +586,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         req = json.loads(body)
         if self.path == "/record/start":
             with app.ready:
-                if not app.latest[1] or time.monotonic()-app.latest[1] > 3:
+                if not app.latest[1] or time.monotonic()-app.latest[1] > FRAME_LIFETIME:
                     raise ValueError("Wait for program output before recording")
                 return dict(recording.start(req["height"], req["audio"]), after=app.issued)
         if self.path == "/record/finish":

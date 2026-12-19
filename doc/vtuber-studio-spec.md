@@ -347,10 +347,23 @@ directory to reverse the shutdown order. To test a loopback-only TURN server, cr
 pass `--relay-port PORT`. This checks the selected candidate on both peers for each connection.
 
 For a single performer, `--workers 1` through `--workers 4` start independent core processes.
-The desk bounds the number of outstanding frames by the worker count. The host retires requests
-in issue order, including failures. The viewer fetches the latest completed pose and can skip
-intermediate frames. Measure throughput and input latency separately. Each worker holds its own
-model and texture cache, so the default remains one. Use the same saved model for every worker.
+The desk bounds the number of outstanding frames by the worker count. The host rejects superseded
+results, including work from earlier scene changes. The viewer fetches the latest completed pose
+and can skip intermediate frames. Measure throughput and input latency separately. Each worker holds
+its own model and texture cache, so the default remains one. Use the same saved model for every worker.
+
+While an expression or input change is rendering, an existing viewer can keep a recent frame it
+already holds (HTTP 204). Do not send the previous picture to a new viewer or start a recording
+until a frame for the new settings has arrived. Clear on loss of access, on a new Away request
+or when the displayed frame reaches the three-second limit (HTTP 205). Repeated changes cannot
+extend this deadline. With two performers, changing the active performer’s expression should
+leave the other performer’s existing Away card on screen.
+
+To check this in OBS, place two instances of the same Browser Source over black and white.
+Use the full program dimensions and crop the same region in each instance. Switch from Idle to
+Demo, trigger a smile, surprise and wink, and switch back. Decode the recording. The two opaque
+face regions should match, while transparent corners show the two backgrounds. Repeat on green
+with a chroma key, then switch OBS scenes during a two-performer show and exercise Away.
 
 `--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with

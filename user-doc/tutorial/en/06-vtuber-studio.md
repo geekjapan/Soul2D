@@ -108,8 +108,10 @@ viewer keeps up. Check **Face** and **Body** for detector updates per second. Th
 completed program frames.
 
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
-Match its width and height to **Program**. Keep the control page running. Select transparent, green,
-blue, or dark backgrounds.
+Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
+Keep the control page running. Choose **Transparent** and check the edges of the hair over a light
+and a dark scene. For a color key, choose **Green** or **Blue** and set the same color in the OBS
+**Chroma Key** filter. Use **Midnight** for a solid dark background.
 The control URL grants control for the session. Keep both URLs private and update OBS after restarting.
 The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
