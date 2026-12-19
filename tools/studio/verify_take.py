@@ -7,11 +7,24 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from portrait import Client
 from takes import parameters, digest, export_take
 
 
+def wait_for_video(call, job):
+    deadline = time.monotonic()+240
+    while True:
+        status = call("export_video_status",job=job)
+        if status["state"]!="running":
+            break
+        assert time.monotonic()<deadline, "Encoder timeout"
+        time.sleep(.15)
+    assert status["state"]=="finished", status
+    return status["framesTotal"]
+
+
 def edit(core, source, clip, output):
+    from portrait import Client
+
     project = output/"mouth-edit.inx"
     video = output/"mouth-edit.mp4"
     with subprocess.Popen([core,"--mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
@@ -37,14 +50,7 @@ def edit(core, source, clip, output):
             assert abs(pose[str(param["uuid"])][0]-key["value"])<1e-5
             result = call("export_video_start",path=str(video),preset="mp4",animation=clip,framerate=30)
             assert not result.get("audioLeftOut")
-            deadline = time.monotonic()+240
-            while True:
-                status = call("export_video_status",job=result["job"])
-                if status["state"]!="running":
-                    break
-                assert time.monotonic()<deadline, "Encoder timeout"
-                time.sleep(.15)
-            assert status["state"]=="finished", status
+            wait_for_video(call, result["job"])
         finally:
             proc.stdin.close()
             if proc.wait(timeout=10):

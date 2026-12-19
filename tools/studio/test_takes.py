@@ -13,6 +13,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import takes
+import verify_take
 
 
 CORE = """
@@ -56,6 +57,25 @@ for line in sys.stdin:
 
 def actor(values=None, effect=""):
     return dict(values=values or {}, zoom=1, offset=0, effect=effect)
+
+
+class TestExportProgress(unittest.TestCase):
+    def wait(self, frames):
+        def status(_, job):
+            done = next(samples)
+            return dict(state="finished" if done==3 else "running", framesDone=done, framesTotal=3)
+
+        samples = iter(frames)
+        with patch.object(verify_take.time, "sleep"), patch.object(verify_take.time, "monotonic",
+                                                                    side_effect=[0, 120, 250, 350]):
+            return verify_take.wait_for_video(status, 1)
+
+    def test_export_can_advance_beyond_four_minutes(self):
+        self.assertEqual(self.wait([1, 2, 3]), 3)
+
+    def test_export_without_progress_still_times_out(self):
+        with self.assertRaisesRegex(AssertionError, "Encoder timeout"):
+            self.wait([0, 0, 0])
 
 
 class TestTakes(unittest.TestCase):
