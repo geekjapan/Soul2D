@@ -22,7 +22,7 @@ export const presets = {
     wink: {eyeL: 0, eyeR: 1, smile: 1, roll: .42, cheek:.8, mouthLeft:.68},
 }
 export const clamp = (x, lo=-1, hi=1) => Math.min(hi, Math.max(lo, x))
-const absolute = new Set(['eyeL','eyeR','mouth','breath','handL','handR','mouthRound','cheek',
+export const absolute = new Set(['eyeL','eyeR','mouth','breath','handL','handR','mouthRound','cheek',
     'vowelA','vowelI','vowelU','vowelE','vowelO',...limbAbsolute])
 const axes = ['yaw','pitch','roll','gazeX','gazeY','bodyX','bodyY','bodyZ']
 const targets = {yaw:['Face::Turn X','Face::Yaw-Pitch'],pitch:['Face::Yaw-Pitch'],roll:['Face::Roll'],
@@ -35,7 +35,7 @@ export function bindings(params) {
     }
     return out
 }
-export function mapPose(pose, mapping, params) {
+export function mapPose(pose, mapping, params, applyPinch=true) {
     const values = {}
     for (const name of Object.keys(channels)) {
         if (!mapping[name] || !Number.isFinite(pose[name])) continue
@@ -44,7 +44,7 @@ export function mapPose(pose, mapping, params) {
         if (!p || (axis!==0 && !(p.is_vec2 && axis===1))) continue
         const lo = p.min[axis], hi = p.max[axis], mid = p.defaults[axis]
         let x = clamp(pose[name])
-        if (/^(thumb|index|hand)[LR]$/.test(name)) {
+        if (applyPinch && /^(thumb|index|hand)[LR]$/.test(name)) {
             const pinch='pinch'+name.at(-1)
             if (mapping[pinch] && Number.isFinite(pose[pinch])) x*=1-clamp(pose[pinch],0,1)
         }
