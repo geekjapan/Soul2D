@@ -65,9 +65,9 @@ export function paint({layers,background,phase,size,width,height,seq}) {
 const hash = new URLSearchParams(location.hash.slice(1))
 export const isView=hash.has('view')
 const token=hash.get(isView?'view':'desk')
-export async function post(path,body='') {
+export async function post(path,body='',timeout=20000) {
     const res=await fetch('/'+path,{method:'POST',headers:{Authorization:'Bearer '+token},body,
-        signal:AbortSignal.timeout(20000)})
+        signal:AbortSignal.timeout(timeout)})
     if (!res.ok) {
         const info=await res.json().catch(()=>({}))
         throw Error(info.error||'Studio access denied. Reopen the original URL.')

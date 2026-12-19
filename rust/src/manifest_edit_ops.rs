@@ -182,6 +182,7 @@ pub const DOCUMENT_EDIT: &[&str] = &[
     "animation_scene_group_set",
     "animation_set",
     "animation_shy_set",
+    "animation_take_import",
     "animation_template_apply",
     "atlas_layout_clear",
     "atlas_layout_set",

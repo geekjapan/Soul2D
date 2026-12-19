@@ -1747,6 +1747,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "physics_step" => "physics.step",
         "physics_reset" => "physics.reset",
         "animation_create" => "animation.create",
+        "animation_take_import" => "animation.take.import",
         "animation_rename" => "animation.rename",
         "animation_delete" => "animation.delete",
         "animation_set" => "animation.set",
@@ -3592,6 +3593,20 @@ flip-pair partners. The clipboard is used up.",
         tool("motion3_reset", "Clear the Motion3 runtime preview and physics without changing document/history. Rejects an active INX animation.", schema(&[], &[])),
         tool("animation_create", "Create an animation in the shared document history.",
             schema(&[("name", string_schema())], &["name"])),
+        tool("animation_take_import", "Import one Studio take as a new editable INX animation in one undo step. \
+            Supply nondecreasing timestamps through durationMs and parameter UUIDs mapped to [x,y], with y=0 for \
+            1D controls. Empty values are valid. Up to 250,000 input axis values per take. Times round to the nearest \
+            frame inside the clip. The last value for each parameter on a frame wins. Returns name, length, keys and lanes.",
+            closed_schema(&[
+                ("name", string_schema()),
+                ("fps", json!({"type":"integer","minimum":1,"maximum":crate::animation::MAX_TAKE_FPS,"default":30})),
+                ("durationMs", json!({"type":"integer","minimum":1,"maximum":crate::animation::MAX_TAKE_DURATION_MS})),
+                ("samples", json!({"type":"array","minItems":1,"maxItems":crate::animation::MAX_TAKE_SAMPLES,
+                    "items":closed_schema(&[
+                        ("ms", json!({"type":"integer","minimum":0,"maximum":crate::animation::MAX_TAKE_DURATION_MS})),
+                        ("values", values_schema()),
+                    ], &["ms", "values"])})),
+            ], &["name", "durationMs", "samples"])),
         tool("animation_rename", "Rename an animation while preserving its lanes and keys.",
             schema(&[("name", string_schema()), ("new_name", string_schema())], &["name", "new_name"])),
         tool("animation_delete", "Delete an animation in one undo.",

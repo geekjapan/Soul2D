@@ -8852,6 +8852,77 @@
       ]
     },
     {
+      "description": "Import one Studio take as a new editable INX animation in one undo step. Supply nondecreasing timestamps through durationMs and parameter UUIDs mapped to [x,y], with y=0 for 1D controls. Empty values are valid. Up to 250,000 input axis values per take. Times round to the nearest frame inside the clip. The last value for each parameter on a frame wins. Returns name, length, keys and lanes.",
+      "effect": "document-edit",
+      "headless_ok": true,
+      "id": "animation_take_import",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "durationMs": {
+            "maximum": 60000,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expectedRevision": {
+            "description": "Refuse the edit if the document revision has changed.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "fps": {
+            "default": 30,
+            "maximum": 60,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "samples": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "ms": {
+                  "maximum": 60000,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "values": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "ms",
+                "values"
+              ],
+              "type": "object"
+            },
+            "maxItems": 7201,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "durationMs",
+          "samples"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Insert the keys of a saved animation template into an INX animation from the integer frame on, in one undo. Each template lane goes to the parameter with the same name and axis; a name two parameters share is refused. Answers {applied, lanes, unmatched, dropped}: the keys written, the parameter UUIDs and axes they went to, the template's parameter names and axes no parameter matches, and the keys past the end of the animation, which are left out. A new lane is Linear and Forced. An apply that changes nothing adds no undo step. A frozen lane refuses the whole apply.",
       "effect": "document-edit",
       "headless_ok": true,

@@ -1161,6 +1161,7 @@ impl Session {
                 | "animation.image.set" | "animation.image.delete" | "animation.image.time" | "animation.group.add" | "animation.group.set"
                 | "animation.group.delete" | "animation.shy.set" | "animation.freeze.set" | "animation.bookmark.set"
                 | "animation.bookmark.delete" | "animation.bookmark.copy" => self.op_animation_edit(request, op),
+            "animation.take.import" => self.op_animation_take_import(request),
             "animation.template.apply" => self.op_animation_template(request),
             "animation.template.list" => self.animation_templates(),
             "animation.controller.add" => self.op_controller_add(request),
@@ -2968,6 +2969,13 @@ impl Session {
         let candidate = animation::apply(&self.document.model, request, op)?;
         self.commit_model(candidate)?;
         Ok(self.snapshot())
+    }
+
+    fn op_animation_take_import(&mut self, request: &Value) -> Result<Value, String> {
+        self.require_inx("animation.take.import")?;
+        let (candidate, report) = animation::import_take(&self.document.model, request)?;
+        self.commit_model(candidate)?;
+        Ok(report)
     }
 
     fn op_animation_audio_add(&mut self, request: &Value) -> Result<Value, String> {
@@ -7970,7 +7978,7 @@ fn guarded_model_edit(op: &str) -> bool {
         | "parameter.create" | "parameter.rename" | "parameter.delete" | "parameter.move" | "parameter.set_axes"
         | "parameter.set_defaults" | "parameter.create_standard" | "parameter.group.create" | "parameter.group.delete"
         | "binding.keypoint" | "binding.set_trs" | "binding.set_deform" | "binding.remove" | "binding.set_interpolation"
-        | "animation.create" | "animation.rename" | "animation.delete" | "animation.set"
+        | "animation.create" | "animation.rename" | "animation.delete" | "animation.set" | "animation.take.import"
         | "animation.key.set" | "animation.key.delete" | "animation.key.delete_all" | "animation.key.add"
         | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
         | "animation.form.key" | "animation.form.delete" | "animation.form.time"
@@ -8963,6 +8971,10 @@ fn wrap_parameter_x(id: u32, value: f64, min: f64, max: f64) -> Result<f64, Stri
 fn checked_parameter_value(model: &Value, id: u32, value: [f64; 2]) -> Result<[f64; 2], String> {
     let parameter =
         find_parameter(model, id).ok_or_else(|| format!("parameter {id} was not found"))?;
+    checked_value_in_range(parameter, id, value)
+}
+
+fn checked_value_in_range(parameter: &Value, id: u32, value: [f64; 2]) -> Result<[f64; 2], String> {
     let min = parameter
         .get("min")
         .map(|value| parse_pair(value, "parameter min"))

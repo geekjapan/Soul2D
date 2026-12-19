@@ -1,6 +1,8 @@
 import {isView,paint,readFrame,stage,post,view} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo,clamp} from './motion.js'
 import {Capture} from './camera.js'
+import {Mixer} from './audio.js'
+import {Recorder,supportsMedia} from './media.js'
 
 const $=id=>document.getElementById(id)
 const notice=message=>$('notice').textContent=message
@@ -15,7 +17,7 @@ const save=(blob,name)=>{
 }
 const ranges={
     zoom:['Zoom',.75,5,1],offset:['Vertical',-1,1,0],gain:['Sensitivity',.25,3,1],
-    smoothing:['Filter (s)',0,.35,.06],prediction:['Lead (s)',0,.08,.015],micGain:['Mic gain',1,50,12],
+    smoothing:['Filter (s)',0,.35,.06],prediction:['Lead (s)',0,.08,.015],micGain:['Lip sensitivity',1,50,12],
 }
 function gamepad() {
     const pad=Array.from(navigator.getGamepads?.()||[]).find(Boolean)
@@ -44,7 +46,7 @@ async function run() {
     $('copy').onclick=()=>navigator.clipboard.writeText(program).then(()=>{
         notice('Copied. Set the OBS Browser Source to '+stage.width+' × '+stage.height+'.')
     }).catch(()=>notice(program))
-    const device=new Capture(s=>$('status').textContent=s)
+    const mixer=new Mixer()
     $('webcam').disabled=$('body').disabled=!info.vision
     $('availability').textContent=(info.vision?'Local tracking available.':'Camera needs local tracking assets.')+
         (info.external?' · Local OSC / JSON enabled.':'')+(info.camera?' · Virtual camera on.':'')
@@ -55,6 +57,37 @@ async function run() {
             clip:Object.keys(model.clips)[0],start:now(),preset:'neutral',away:false,external:{},raw:{}}
     })
     const active=()=>slots[Number($('actor').value)]
+    for (const slot of slots) {
+        slot.inputs={webcam:false,mic:false,body:false,cameraId:'',microphoneId:''}
+        slot.device=new Capture(message=>{
+            slot.status=message
+            if (slot===active()) $('status').textContent=message
+        },mixer)
+    }
+    for (const id of ['webcam','body','mic']) $(id).onchange=()=>active().inputs[id]=$(id).checked
+    for (const id of ['cameraId','microphoneId']) $(id).onchange=()=>active().inputs[id]=$(id).value
+    async function listDevices() {
+        try {
+            const list=await navigator.mediaDevices.enumerateDevices()
+            for (const [id,kind,name] of [['cameraId','videoinput','camera'],['microphoneId','audioinput','microphone']]) {
+                const select=$(id)
+                select.replaceChildren(new Option('Default '+name,''))
+                for (const item of list.filter(i=>i.kind===kind && i.deviceId && i.deviceId!=='default'))
+                    select.add(new Option(item.label||name+' '+select.length,item.deviceId))
+                const chosen=active().inputs[id]
+                if (chosen && !list.some(i=>i.deviceId===chosen)) select.add(new Option('Disconnected '+name,chosen))
+                select.value=chosen
+            }
+        } catch { notice('Device names may require browser permission.') }
+    }
+    $('devices').onclick=listDevices
+    navigator.mediaDevices?.addEventListener('devicechange',listDevices)
+    function adjustMix() {
+        const volume=Number($('volume').value)
+        $('volumeValue').textContent=Math.round(volume*100)+'%'
+        mixer.set(volume,$('mute').checked)
+    }
+    $('mute').onchange=$('volume').oninput=adjustMix
     function setSource(slot,source) {
         invalidate()
         slot.source=source
@@ -89,6 +122,9 @@ async function run() {
     function refresh() {
         const slot=active()
         $('source').value=slot.source
+        for (const id of ['webcam','body','mic']) $(id).checked=slot.inputs[id]
+        for (const id of ['cameraId','microphoneId']) $(id).value=slot.inputs[id]
+        $('status').textContent=slot.status
         $('source').querySelector('[value=external]').disabled=!info.external
         $('source').querySelector('[value=clip]').disabled=!slot.clip
         $('transport').hidden=slot.source!=='clip'
@@ -149,7 +185,7 @@ async function run() {
     }
     for (const key of ['blink','spring']) $(key).onchange=()=>active().options[key]=$(key).checked
     $('calibrate').onclick=()=>{
-        const current=active().source==='device'?device.read():active().raw
+        const current=active().source==='device'?active().device.read():active().raw
         if (!Number.isFinite(current.yaw)) return notice('Wait for a tracked face before setting neutral.')
         active().motion.calibrate(current)
         notice('Neutral pose set.')
@@ -158,9 +194,10 @@ async function run() {
     $('start').onclick=()=>{
         if (!$('webcam').checked&&!$('mic').checked) return notice('Select camera or microphone first.')
         setSource(active(),'device')
-        device.start($('webcam').checked,$('mic').checked,$('body').checked)
+        const {device,inputs}=active()
+        device.start(inputs.webcam,inputs.mic,inputs.body,inputs).then(listDevices)
     }
-    $('stop').onclick=()=>device.stop()
+    $('stop').onclick=()=>active().device.stop()
     $('save').onclick=()=>{
         const {model,map,options,motion}=active()
         save(new Blob([JSON.stringify({version:1,profile:model.profile,map,options,origin:motion.origin},null,2)],
@@ -195,38 +232,42 @@ async function run() {
         } catch { notice('Invalid profile or different model.') }
         e.target.value=''
     }
-    let recorder
-    $('capture').disabled=!window.MediaRecorder || !MediaRecorder.isTypeSupported('video/webm') || !stage.captureStream
-    $('capture').onclick=()=>{
-        if (recorder?.state==='recording') {recorder.stop();return}
-        $('height').disabled=true
-        const chunks=[]
-        let size=0
-        recorder=new MediaRecorder(stage.captureStream(30),{mimeType:'video/webm'})
-        recorder.ondataavailable=e=>{
-            chunks.push(e.data)
-            size+=e.data.size
-            if (size>=128*1024*1024 && recorder.state==='recording') recorder.stop()
-        }
-        recorder.onstop=()=>{
-            recorder.stream.getTracks().forEach(t=>t.stop())
-            save(new Blob(chunks,{type:'video/webm'}),'Soul2D.webm')
-            $('capture').textContent='Record WebM'
-            $('height').disabled=info.camera
-        }
-        recorder.start(1000)
-        $('capture').textContent='Stop recording'
+    let running=true,recordBusy=false
+    function lockOutput() {
+        $('height').disabled=info.camera || recordBusy
     }
-    let running=true
-    function halt() {
+    const recorder=new Recorder(mixer,(state,message)=>{
+        recordBusy=['starting','recording','stopping'].includes(state)
+        $('recordStatus').textContent=message
+        $('capture').textContent=state==='recording'?'Stop recording':'Record WebM'
+        $('capture').classList.toggle('live',state==='recording')
+        $('capture').disabled=!running||['starting','stopping','exporting'].includes(state)
+        $('download').disabled=$('editable').disabled=$('split').disabled=state!=='saved'
+        $('quit').disabled=state==='exporting'
+        lockOutput()
+    })
+    $('recordStatus').textContent=supportsMedia?'Saved under '+info.recordings:'This browser cannot record WebM.'
+    $('capture').disabled=!supportsMedia
+    $('capture').onclick=()=>{
+        if (recorder.state==='recording') return recorder.stop()
+        if (!shown || stage.height!==Number($('height').value)) return notice('Wait for the program frame.')
+        recorder.start()
+    }
+    $('download').onclick=()=>recorder.download().catch(e=>notice(e.message))
+    $('editable').onclick=()=>recorder.export()
+    $('split').onclick=()=>recorder.export(Number($('clipLength').value))
+    async function halt() {
         running=false
-        device.stop()
-        $('start').disabled=true
-        if (recorder?.state==='recording') recorder.stop()
+        $('start').disabled=$('capture').disabled=true
+        const saved=recorder.stop()
+        for (const s of slots) s.device.stop()
+        await saved
+        mixer.close()
     }
     window.addEventListener('pagehide',halt)
-    $('quit').onclick=async()=>{halt();await post('quit');location.replace('about:blank')}
+    $('quit').onclick=async()=>{await halt();await post('quit');location.replace('about:blank')}
     function command(slot,t) {
+        const {device}=slot
         const {zoom,offset}=slot.options
         const effect=slot.away?'away':(t<slot.until?slot.effect:'')
         if (slot.source==='clip') {
@@ -236,7 +277,6 @@ async function run() {
         slot.raw=slot.source==='demo'?demo(t-slot.start):slot.source==='device'?device.read():
             slot.source==='external'?slot.external:slot.source==='pad'?gamepad():{}
         const audio=slot.source==='device'?device.level(slot.options.micGain):undefined
-        if (slot===active()) $('level').value=audio||0
         const pose=slot.motion.sample(t,slot.raw,{...slot.options,audio,preset:slot.preset})
         return {zoom,offset,effect,values:mapPose(pose,slot.map,slot.model.params)}
     }
@@ -248,6 +288,9 @@ async function run() {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
         shown=frame.seq
         paint(frame)
+        recorder.frame(frame.seq)
+        $('level').value=mixer.level()
+        $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
         if (info.camera && !sending) {
             sending=true
             const pixels=stage.getContext('2d').getImageData(0,0,stage.width,stage.height).data
@@ -256,7 +299,7 @@ async function run() {
         frames++
         if (now()-last>=1) {
             $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'
-            const {face,body}=device.stats()
+            const {face,body}=active().device.stats()
             $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
             last=now()
             frames=0

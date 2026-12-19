@@ -1,0 +1,190 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import wave
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import takes
+
+
+CORE = """
+import json, sys
+from pathlib import Path
+for line in sys.stdin:
+    request = json.loads(line)
+    op = request.pop("op")
+    result = {}
+    if op == "open":
+        model = json.loads(Path(request["path"]).read_bytes())
+        result["model"] = model
+    elif op == "animation.take.import":
+        if model.get("reject"):
+            print(json.dumps(dict(succeeded=False, message="private path")), flush=True)
+            continue
+        assert request["name"] not in model["animations"]
+        model["animations"][request["name"]] = request
+    elif op == "animation.audio.add":
+        model["animations"][request["name"]]["audio"] = [request]
+    elif op == "save":
+        with Path(request["path"]).open("x") as output:
+            json.dump(model, output)
+    else:
+        raise AssertionError(op)
+    print(json.dumps(dict(succeeded=True, result=result)), flush=True)
+"""
+
+
+def actor(values=None, effect=""):
+    return dict(values=values or {}, zoom=1, offset=0, effect=effect)
+
+
+class TestTakes(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name).resolve()
+        self.models = [self.folder / "first.inx"]
+        self.model = dict(nodes={"children":[{"type":"Camera"}]},param=[dict(groupUUID=3, children=[
+            dict(uuid=1, defaults=[0.25, 0]), dict(uuid=2, defaults=[0, -0.5], is_vec2=True),
+        ])], animations={"Studio Take": {"length": 7}})
+        self.models[0].write_text(json.dumps(self.model))
+        (self.folder / "program.webm").write_bytes(b"placeholder")
+        spawn = takes.process
+
+        def process(command, label, interactive=False):
+            if interactive:
+                command = [sys.executable, "-I", "-c", CORE]
+            return spawn(command, label, interactive)
+
+        mock = patch.object(takes, "process", process)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def recording(self, duration, rows, audio=False, **overrides):
+        models = [dict(name=p.name, sha256=takes.digest(p)) for p in self.models]
+        info = dict(version=1, fps=30, frames=len(rows), durationMs=duration, width=960, height=540,
+                    audio=audio, models=models)
+        (self.folder / "session.json").write_text(json.dumps(info | overrides))
+        with (self.folder / "poses.jsonl").open("w") as output:
+            for ms, *actors in rows:
+                print(json.dumps(dict(ms=ms, actors=actors)), file=output)
+
+    def export(self):
+        result = takes.export_take(Path("mock-core"), self.models, self.folder)
+        files = [Path(p) for p in result["files"]]
+        for p in files:
+            self.assertTrue(p.is_absolute() and p.is_file())
+            self.assertEqual(p.parent, Path(result["directory"]))
+        return files
+
+    def test_last_pose_wins_and_each_actor_keeps_its_clips_and_defaults(self):
+        other = self.folder / "second.inp"
+        other.write_text(json.dumps(self.model | {"animations": {}}))
+        self.models.append(other)
+        original = [p.read_bytes() for p in self.models]
+        second = actor({"2": [0.5, 0.6]})
+        self.recording(200, [(0, actor({"1": [0.2, 0]}), second),
+                             (9, actor({"1": [0.3, 0]}), second),
+                             (50, actor({"1": [0.4, 0]}), second),
+                             (100, actor({"1": [1, 0]}, "away"), second),
+                             (200, actor(), actor())])
+        first, other = self.export()
+        clips = json.loads(first.read_bytes())["animations"]
+        self.assertEqual(clips["Studio Take"], {"length": 7})
+        samples = clips["Studio Take 2"]["samples"]
+        self.assertEqual([s["ms"] for s in samples], [0, 33, 67, 100, 133, 167])
+        self.assertEqual([s["values"]["1"][0] for s in samples], [0.3, 0.3, 0.4, 0.25, 0.25, 0.25])
+        self.assertEqual(other.suffix, ".inx")
+        samples = json.loads(other.read_bytes())["animations"]["Studio Take"]["samples"]
+        self.assertEqual(samples[3]["values"], second["values"])
+        self.assertEqual(samples[-1]["values"], {"2": [0, -0.5]})
+        again = self.export()
+        self.assertNotEqual(again[0].parent, first.parent)
+        self.assertEqual(first.read_bytes(), again[0].read_bytes())
+        self.assertEqual(original, [p.read_bytes() for p in self.models])
+        self.assertFalse(list(self.folder.rglob("*.wav")))
+
+    def test_minute_split_holds_the_last_pose_and_accepts_static_segments(self):
+        self.recording(120001, [(0, actor({"1": [0.4, 0]})), (120001, actor(effect="away"))])
+        clips = [json.loads(p.read_bytes())["animations"]["Studio Take 2"] for p in self.export()]
+        self.assertEqual([clip["durationMs"] for clip in clips], [60000, 60000, 1])
+        self.assertEqual([len(clip["samples"]) for clip in clips], [1800, 1800, 1])
+        self.assertEqual(clips[1]["samples"][0], dict(ms=0, values={"1": [0.4, 0]}))
+        self.assertEqual(clips[2]["samples"], [dict(ms=0, values={})])
+
+    @patch.object(takes, "MAX_KEYS", 9)
+    def test_axis_budget_splits_on_whole_frames_and_exact_audio_samples(self):
+        self.recording(234, [(0, actor({"1": [0.8, 0], "2": [0.2, -0.1]}))], audio=True)
+        chunks = [b"\x01\x00" * 4800, b"\x02\x00" * 4800, b"\x03\x00" * 1632]
+        audio = contextlib.nullcontext(SimpleNamespace(stdout=io.BytesIO(b"".join(chunks))))
+        with patch.object(takes, "audio_reader", return_value=audio):
+            paths = self.export()
+        self.assertEqual(len(paths), 3)
+        for project, chunk, duration in zip(paths, chunks, [100, 100, 34]):
+            clip = json.loads(project.read_bytes())["animations"]["Studio Take 2"]
+            self.assertEqual(clip["durationMs"], duration)
+            self.assertLessEqual(3 * len(clip["samples"]), 9)
+            track = clip["audio"][0]
+            self.assertEqual(track["frame"], 0)
+            self.assertEqual(Path(track["path"]), project.with_suffix(".wav"))
+            with wave.open(track["path"]) as audio:
+                self.assertEqual(audio.getframerate(), 48000)
+                self.assertEqual(audio.readframes(audio.getnframes()), chunk)
+
+    @patch.object(takes, "MAX_KEYS", 9)
+    def test_two_actors_cut_together_only_when_active_axes_need_it(self):
+        self.models.append(self.models[0])
+        scalar = actor({"1": [0.9, 0.2]})
+        self.recording(300, [(0, scalar, actor()), (200, scalar, actor({"2": [0.1, 0.8]}))])
+        paths = self.export()
+        clips = [json.loads(p.read_bytes())["animations"]["Studio Take 2"] for p in paths]
+        self.assertEqual([clip["durationMs"] for clip in clips], [200, 200, 100, 100])
+        self.assertEqual(clips[0]["samples"][0]["values"], {"1": [0.9, 0]})
+        self.assertEqual(clips[1]["samples"][0]["values"], {})
+        self.assertEqual(clips[3]["samples"][0]["values"], {"2": [0.1, 0.8]})
+
+    def test_damaged_input_and_failed_core_leave_no_export_or_private_error(self):
+        self.recording(30, [(0, actor())])
+        self.models[0].write_bytes(b"changed")
+        with self.assertRaisesRegex(takes.TakeError, "Source model changed"):
+            self.export()
+        self.models[0].write_text(json.dumps(self.model))
+        for rows, options in [([(0, actor())], {"version": 2}), ([(12, actor()), (11, actor())], {}),
+                              ([(101, actor())], {}), ([(0, actor())], {"frames": 2}),
+                              ([(0, actor({"1": [float("nan"), 0]}))], {})]:
+            self.recording(100, rows, **options)
+            with self.assertRaises(takes.TakeError):
+                self.export()
+        self.models[0].write_text(json.dumps(self.model | {"reject": True}))
+        self.recording(100, [(0, actor())], audio=True)
+        audio = contextlib.nullcontext(SimpleNamespace(stdout=io.BytesIO(bytes(9600))))
+        with patch.object(takes, "audio_reader", return_value=audio), self.assertRaises(takes.TakeError) as error:
+            self.export()
+        self.assertNotIn("private path", str(error.exception))
+        self.assertFalse(list(self.folder.glob("takes-*")))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is optional for silent takes")
+    def test_decode_webm_audio_and_reject_an_invalid_stream(self):
+        self.recording(200, [(0, actor())], audio=True)
+        with self.assertRaises(takes.TakeError):
+            self.export()
+        self.assertFalse(list(self.folder.glob("takes-*")))
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "sine=frequency=440:sample_rate=48000:duration=0.2", "-c:a", "libopus",
+                        str(self.folder / "program.webm")], check=True)
+        project, = self.export()
+        with wave.open(str(project.with_suffix(".wav"))) as audio:
+            self.assertEqual(audio.getnframes(), 9600)
+            self.assertTrue(any(audio.readframes(9600)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,5 @@
 import {clamp} from './motion.js'
+import {rms} from './audio.js'
 
 export function signals({matrix:m,blend:b,pose,hands}) {
     const out = {}
@@ -49,6 +50,7 @@ class Detector {
         this.worker=null
         this.ready=false
         this.pending=null
+        this.latest=null
         this.stamp=-Infinity
         this.sample={}
     }
@@ -68,7 +70,6 @@ class Detector {
                 if (data.error) return this.fail(data.error)
                 if (data.ready) {this.ready=true;return}
                 if (data.t!==this.pending) return
-                this.pending=null
                 const now=performance.now()
                 if (now-data.t>=maxAge) this.dropped++
                 else {
@@ -78,13 +79,28 @@ class Detector {
                     this.times=this.times.filter(t=>now-t<1000)
                     this.times.push(now)
                 }
+                this.finish()
                 changed()
             }
             worker.postMessage({init:true,group:this.group})
         } catch(e) { this.fail(e) }
     }
+    finish() {
+        this.pending=null
+        const next=this.latest
+        this.latest=null
+        if (next) this.submit(next.video,next.t)
+    }
     async submit(video,t) {
-        if (!this.ready || this.pending!==null) return
+        if (!this.ready) return
+        if (this.pending!==null) {
+            this.latest={video,t}
+            return
+        }
+        if (video.readyState<2 || performance.now()-t>=maxAge) {
+            this.dropped++
+            return
+        }
         this.pending=t
         const worker=this.worker
         let image
@@ -93,8 +109,8 @@ class Detector {
             if (worker!==this.worker) {image.close();return}
             if (performance.now()-t>=maxAge) {
                 image.close()
-                this.pending=null
                 this.dropped++
+                this.finish()
                 return
             }
             worker.postMessage({image,t},[image])
@@ -113,8 +129,9 @@ class Detector {
 }
 
 export class Capture {
-    constructor(changed) {
+    constructor(changed,mixer) {
         this.changed=changed
+        this.mixer=mixer
         this.version=0
         this.stop()
     }
@@ -131,8 +148,14 @@ export class Capture {
         this.body=new Detector('body')
         this.stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
         if (this.video) this.video.srcObject=null
-        this.context?.close()
-        this.stream=this.video=this.context=this.analyser=this.samples=null
+        this.source?.disconnect()
+        this.analyser?.disconnect()
+        this.wave?.samples.fill(0)
+        if (this.context) {
+            if (this.mixer) this.mixer.release()
+            else this.context.close()
+        }
+        this.stream=this.video=this.context=this.source=this.analyser=this.wave=null
         this.changed('Off')
     }
     async start(video,audio,body,{cameraId,microphoneId}={}) {
@@ -159,13 +182,15 @@ export class Capture {
             this.stream=stream
             stream.getTracks().forEach(track=>track.onended=()=>fail('Device disconnected'))
             if (audio) {
-                this.context=new AudioContext()
+                this.context=this.mixer?.acquire()??new AudioContext()
                 this.analyser=this.context.createAnalyser()
                 this.analyser.fftSize=1024
-                this.samples=new Float32Array(this.analyser.fftSize)
-                this.context.createMediaStreamSource(stream).connect(this.analyser)
+                this.wave={samples:new Float32Array(this.analyser.fftSize),sampleRate:this.context.sampleRate}
+                this.source=this.context.createMediaStreamSource(stream)
+                this.source.connect(this.analyser)
                 await this.context.resume()
                 if (id!==this.version) return
+                this.mixer?.attach(this.analyser)
             }
             if (!video) { this.changed('Mic live'); return }
             this.video=document.createElement('video')
@@ -216,10 +241,13 @@ export class Capture {
         const now=performance.now()
         return {face:this.face.stats(now),body:this.body.stats(now)}
     }
-    level(gain) {
+    waveform() {
         if (!this.analyser || this.context.state!=='running') return undefined
-        this.analyser.getFloatTimeDomainData(this.samples)
-        const rms=Math.sqrt(this.samples.reduce((sum,x)=>sum+x*x,0)/this.samples.length)
-        return clamp((rms-.009)*gain,0,1)
+        this.analyser.getFloatTimeDomainData(this.wave.samples)
+        return this.wave
+    }
+    level(gain) {
+        const wave=this.waveform()
+        return wave?clamp((rms(wave.samples)-.009)*gain,0,1):undefined
     }
 }

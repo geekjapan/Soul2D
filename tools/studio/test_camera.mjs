@@ -38,6 +38,31 @@ function setup({raf=false}={}) {
         }}
 }
 
+test('a busy detector samples only the latest fresh frame as soon as it finishes',async()=>{
+    const {capture,workers,frame}=setup()
+    await capture.start(true,false,false)
+    let copies=0
+    globalThis.createImageBitmap=async()=>{copies++;return {close(){}}}
+    await frame(10)
+    await frame(50)
+    await frame(90)
+    assert.equal(copies,1)
+    workers.face.reply(faceData)
+    await Promise.resolve()
+    assert.deepEqual(workers.face.frames,[10,90])
+    workers.face.reply(faceData)
+    await frame(100,90)
+    assert.equal(copies,2)
+    await frame(130)
+    await frame(170)
+    await frame(620,170)
+    workers.face.reply(faceData)
+    await Promise.resolve()
+    assert.equal(copies,3)
+    assert.deepEqual(capture.read(),{})
+    capture.stop()
+})
+
 test('a slow body detector cannot stall face tracking or extend the life of a pose',async()=>{
     const {capture,workers,options,status,frame}=setup()
     await capture.start(true,false,true,{cameraId:'second'})
@@ -65,7 +90,7 @@ test('a slow body detector cannot stall face tracking or extend the life of a po
     face.reply(faceData)
     await frame(670,600)
     assert.deepEqual(face.frames,[50,200,500,660])
-    assert.deepEqual(body.frames,[50,200])
+    assert.deepEqual(body.frames,[50,200,660])
     await frame(700)
     body.reply(bodyData)
     assert.equal(capture.read().bodyX,.5)
@@ -94,6 +119,28 @@ test('bitmap creation is bounded and Stop releases pending media and ignores lat
     workers.face.reply({error:'old camera'})
     assert.equal(status(),'Off')
     assert.deepEqual(capture.read(),{})
+})
+
+test('an expired bitmap is closed before copying the newest video frame',async()=>{
+    const {capture,frame,workers}=setup()
+    await capture.start(true,false,false)
+    const copies=[]
+    let closed=false
+    globalThis.createImageBitmap=()=>{
+        if (copies.length) assert.ok(closed)
+        return new Promise(resolve=>copies.push(resolve))
+    }
+    await frame(10)
+    await frame(500)
+    assert.equal(copies.length,1)
+    copies[0]({close(){closed=true}})
+    await Promise.resolve()
+    assert.ok(closed)
+    assert.equal(copies.length,2)
+    copies[1]({close(){}})
+    await Promise.resolve()
+    assert.deepEqual(workers.face.frames,[500])
+    capture.stop()
 })
 
 test('animation frame fallback skips duplicates and a failed face worker releases the device',async()=>{

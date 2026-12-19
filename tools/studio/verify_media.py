@@ -1,0 +1,225 @@
+"""Measure the offset of matching flash and tone onsets in a real Studio recording."""
+import argparse
+import array
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import benchmark
+import verify
+
+SOURCE = """
+window.fixture={start:0,events:[],pulses:[]}
+const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
+navigator.mediaDevices.getUserMedia=async options=>{
+    const media=options.video?await original({...options,audio:false}):new MediaStream()
+    if (options.audio) {
+        const ctx=new AudioContext({sampleRate:48000})
+        const dest=ctx.createMediaStreamDestination()
+        const wave=ctx.createOscillator()
+        const gate=ctx.createGain()
+        gate.gain.value=0
+        wave.frequency.value=880
+        wave.connect(gate)
+        gate.connect(dest)
+        wave.start()
+        await ctx.resume()
+        media.addTrack(dest.stream.getAudioTracks()[0])
+        Object.assign(fixture,{ctx,gate})
+    }
+    return media
+}
+"""
+
+MARKERS = """
+pulses=>{
+    fixture.pulses=pulses
+    const button=document.getElementById('capture')
+    const observer=new MutationObserver(()=>{
+        if (button.textContent==='Stop recording') {
+            fixture.start=performance.now()
+            observer.disconnect()
+        }
+    })
+    observer.observe(button,{childList:true})
+    const ctx=document.querySelector('#stage').getContext('2d')
+    const draw=ctx.drawImage
+    let on=false
+    ctx.drawImage=function(...args) {
+        draw.apply(this,args)
+        if (!fixture.start) return
+        const ms=performance.now()-fixture.start
+        const pulse=pulses.some(t=>t<=ms && ms<t+440)
+        if (on!==pulse) {
+            fixture.gate.gain.value=pulse ? .3 : 0
+            if (pulse) fixture.events.push(ms)
+            on=pulse
+        }
+        ctx.fillStyle=on?'white':'black'
+        ctx.fillRect(0,0,48,48)
+    }
+}
+"""
+
+
+def flash_times(path):
+    command = ["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-copyts","-i",path,
+               "-an","-vf","crop=16:16:8:8,format=gray,showinfo","-f","null","-"]
+    times, total, last, on = [], 0, 0, False
+    with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as proc:
+        for line in proc.stderr:
+            match = re.search(r"pts_time:\s*([0-9.e+-]+).*mean:\[(\d+)",line)
+            if match:
+                last = float(match[1])
+                light = int(match[2])>175
+                if light and not on:
+                    times.append(last)
+                total += 1
+                on = light
+        assert proc.wait()==0, "Video decode failed"
+    return times, total, last
+
+
+def tone_times(path):
+    command = ["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-i",path,"-vn",
+               "-af","aresample=48000:async=1:first_pts=0","-ac","1","-f","s16le","-"]
+    times, samples, last = [], 0, -10000
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        while block := proc.stdout.read(960):
+            data = array.array("h", block)
+            if sys.byteorder!="little":
+                data.byteswap()
+            if max(data[::6])>1300:
+                if samples-last>4800:
+                    times.append(samples/48000)
+                last = samples
+            samples += len(data)
+        assert proc.wait()==0, "Audio decode failed"
+    return times,samples/48000
+
+
+def analyze(path):
+    output = subprocess.check_output(["ffprobe","-v","error","-show_entries",
+        "stream=codec_type,codec_name,width,height,sample_rate,start_time","-of","json",path])
+    streams = json.loads(output)["streams"]
+    assert {s["codec_type"] for s in streams}=={"audio","video"}
+    video, count, end = flash_times(path)
+    audio, audio_end = tone_times(path)
+    diffs = [round(1000*(a-v),1) for a,v in zip(audio,video)]
+    return dict(streams=streams, frames=count, video_seconds=end, audio_seconds=round(audio_end,3),
+                flashes=video, tones=audio, audio_minus_video_ms=diffs, bytes=path.stat().st_size)
+
+
+def capture(args, browser, url):
+    pulses = [1000,args.seconds*500,args.seconds*1000-1400]
+    with browser.new_context(viewport={"width":1440,"height":1080}) as context:
+        errors = []
+        context.on("weberror", lambda err: errors.append(str(err.error)))
+        desk = context.new_page()
+        desk.add_init_script(SOURCE)
+        desk.goto(url)
+        verify.until(desk, "document.querySelector('#stage').dataset.sequence>0")
+        desk.select_option("#size", str(args.size))
+        desk.select_option("#background", "dark")
+        desk.check("#mic")
+        if args.inputs:
+            desk.check("#webcam")
+        desk.click("#start")
+        verify.until(desk, "fixture.gate && document.getElementById('mixState').textContent.includes('live')")
+        if args.inputs:
+            verify.until(desk, "document.getElementById('status').textContent.includes('Face live')", 40)
+        desk.evaluate(MARKERS, pulses)
+        with desk.expect_popup() as out:
+            desk.click("#output")
+        viewer = out.value
+        viewer.wait_for_selector("#stage")
+        viewer.evaluate(benchmark.VIEWER, 1)
+        desk.bring_to_front()
+        desk.click("#capture")
+        verify.until(desk, "fixture.start>0 || !document.getElementById('capture').disabled")
+        assert desk.evaluate("fixture.start>0"), desk.inner_text("#recordStatus")
+        runs = []
+        for seconds in range(0, args.seconds,60):
+            before = benchmark.resources()
+            duration, draws = viewer.evaluate("""async ms=>{
+                draws.length=0
+                const start=performance.now()
+                await new Promise(resolve=>setTimeout(resolve,ms))
+                return [performance.now()-start,draws.map(d=>d.t)]
+            }""",min(60000,(args.seconds-seconds)*1000))
+            after = benchmark.resources()
+            assert len(draws)>=2 and desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
+            intervals = [b-a for a,b in zip(draws,draws[1:])]
+            row = dict(seconds=round(duration/1000,2), frames=len(draws), fps=round(len(draws)*1000/duration,2),
+                       p95_ms=benchmark.p95(intervals), max_ms=round(max(intervals),2),
+                       detector=desk.inner_text("#cadence"))
+            if before and after:
+                row["rss_mib"] = after[2]
+                row["load1"] = round(after[3],2)
+            print(row,flush=True)
+            runs.append(row)
+        desk.click("#capture")
+        verify.until(desk, "!document.getElementById('capture').disabled", 30)
+        assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
+        events = desk.evaluate("fixture.events")
+        desk.click("#stop")
+        assert not errors, errors
+        viewer.close()
+        desk.click("#quit")
+        return dict(pulses_ms=events, runs=runs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model",type=Path)
+    parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
+    parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--embedded",action="store_true")
+    parser.add_argument("--seconds",type=int,default=12)
+    parser.add_argument("--height",type=int,choices=(540,1080),default=1080)
+    parser.add_argument("--size",type=int,default=384)
+    parser.add_argument("--workers",type=int,choices=range(1,5),default=4)
+    parser.add_argument("--inputs",type=Path)
+    parser.add_argument("--assets",type=Path)
+    args = parser.parse_args()
+    if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
+        parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")
+    args.output.mkdir(parents=True,exist_ok=False)
+    cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
+           [sys.executable,"-I",HERE/"host.py","--core",args.bin/"soul2d-core"])
+    if args.assets:
+        cmd += ["--assets",args.assets]
+    cmd += ["--height",str(args.height),"--workers",str(args.workers),"--recordings",args.output,
+            "--no-browser",args.model]
+    original = verify.digest(args.model)
+    with tempfile.TemporaryDirectory() as temp, verify.sync_playwright() as pw:
+        flags = verify.media(Path(temp),args.inputs.resolve() if args.inputs else None)
+        with pw.chromium.launch(args=flags) as browser, subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as app:
+            try:
+                url = app.stdout.readline().strip()
+                assert url.startswith("http://127.0.0.1:")
+                report = capture(args,browser,url)
+                assert app.wait(timeout=20)==0
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+    assert verify.digest(args.model)==original
+    program, = args.output.glob("*/program.webm")
+    report.update(analyze(program))
+    (args.output/"sync.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+    print(report["streams"], report["audio_minus_video_ms"],flush=True)
+    video, = [s for s in report["streams"] if s["codec_type"]=="video"]
+    assert video["height"]==args.height and video["width"]==args.height*16//9
+    assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==3
+    assert max(map(abs,report["audio_minus_video_ms"]))<=80
+    assert abs(report["video_seconds"]-report["audio_seconds"])<.25
+    print("PASS start, middle and end within 80 ms",flush=True)
+
+
+if __name__=="__main__":
+    main()

@@ -150,13 +150,17 @@ class TestStudio(unittest.TestCase):
         ops = []
         def call(op, **args):
             ops.append((op,args))
+            if op == "animation.seek":
+                return dict(values={"1":[.25,0]})
             return b"frame"
         a.call = call
         for pair in [[-1,0],[0],True,[float("nan"),0]]:
             with self.assertRaises(ValueError):
                 a.frame(dict(values={"1":pair},zoom=1,offset=0), 256)
         self.assertEqual(ops, [])
-        a.frame(dict(clip="Demo",frame=0,zoom=1,offset=0),256)
+        sampled = dict(clip="Demo",frame=0,zoom=1,offset=0)
+        a.frame(sampled,256)
+        self.assertEqual(sampled["values"], {"1":[.25,0]})
         self.assertNotIn("values",ops[-1][1])
         a.frame(dict(values={"1":[1,0]},zoom=1,offset=0),256)
         self.assertEqual(ops[-2][0], "animation.reset")

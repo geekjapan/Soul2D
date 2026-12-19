@@ -1,0 +1,224 @@
+export const canEncode=!!(globalThis.VideoEncoder && globalThis.VideoFrame &&
+    globalThis.AudioEncoder && globalThis.MediaStreamTrackProcessor)
+
+function uint(n,min=1) {
+    const bytes=[]
+    do {
+        bytes.unshift(n & 255)
+        n=Math.floor(n/256)
+    } while (n || bytes.length<min)
+    return new Uint8Array(bytes)
+}
+
+function element(id,...payload) {
+    const size=payload.reduce((n,b)=>n+b.length,0)
+    let width=1
+    while (size>=2**(7*width)-1) width++
+    const tag=uint(id)
+    const length=uint(2**(width*7)+size,width)
+    const bytes=new Uint8Array(tag.length+width+size)
+    let offset=0
+    for (const block of [tag,length,...payload]) {
+        bytes.set(block,offset)
+        offset+=block.length
+    }
+    return bytes
+}
+
+const number=(id,n)=>element(id,uint(n))
+const string=(id,s)=>element(id,new TextEncoder().encode(s))
+
+export function webmHeader(width,height,channels) {
+    const header=element(0x1a45dfa3,number(0x4286,1),number(0x42f7,1),number(0x42f2,4),
+        number(0x42f3,8),string(0x4282,'webm'),number(0x4287,4),number(0x4285,2))
+    const segment=new Uint8Array([0x18,0x53,0x80,0x67,0x01,255,255,255,255,255,255,255])
+    const info=element(0x1549a966,number(0x2ad7b1,1000000),string(0x4d80,'Soul2D'),string(0x5741,'Soul2D'))
+    const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),string(0x86,'V_VP8'),
+        number(0x23e383,33333333),element(0xe0,number(0xb0,width),number(0xba,height)))]
+    if (channels) {
+        const sampleRate=new Uint8Array(4)
+        new DataView(sampleRate.buffer).setFloat32(0,48000)
+        const opusHead=new Uint8Array([79,112,117,115,72,101,97,100,1,channels,56,1,128,187,0,0,0,0,0])
+        tracks.push(element(0xae,number(0xd7,2),number(0x73c5,2),number(0x83,2),string(0x86,'A_OPUS'),
+            element(0x63a2,opusHead),number(0x56aa,6500000),number(0x56bb,80000000),
+            element(0xe1,element(0xb5,sampleRate),number(0x9f,channels))))
+    }
+    return [header,segment,info,element(0x1654ae6b,...tracks)]
+}
+
+export function cluster(blocks) {
+    const start=blocks[0].ms
+    return element(0x1f43b675,number(0xe7,start),...blocks.map(({ms,track,key,data})=>{
+        const delta=ms-start
+        if (delta<0 || delta>32767) throw Error('Invalid media timestamps')
+        return element(0xa3,new Uint8Array([128+track,delta>>8,delta&255,key?128:0]),data)
+    }))
+}
+
+const rate=48000
+
+export class AudioClock {
+    constructor(origin) {
+        this.origin=origin
+        this.frames=0
+    }
+    encode(encoder,source) {
+        const {numberOfFrames:count,numberOfChannels:channels}=source
+        if (source.sampleRate!==rate) throw Error('The microphone mix must use 48 kHz')
+        const expected=Math.round((source.timestamp-this.origin)*rate/1e6)
+        const delta=expected-this.frames
+        if (Math.abs(delta)>rate) throw Error('Microphone timing interrupted')
+        if (delta<=-count && this.frames===0) return
+        if (delta<=-rate*.03) return
+        if (delta>rate*.03) this.send(encoder,new Float32Array(delta*channels),delta,channels)
+        const adjust=Math.abs(delta)>rate*.005 && Math.abs(delta)<=rate*.03?Math.sign(delta):0
+        if (!adjust) {
+            encoder.encode(source)
+            this.frames+=count
+            return
+        }
+        const length=count+adjust
+        const data=new Float32Array(length*channels)
+        const input=new Float32Array(count)
+        for (let c=0;c<channels;c++) {
+            source.copyTo(input,{planeIndex:c,format:'f32-planar'})
+            for (let i=0;i<length;i++) {
+                const x=i*(count-1)/(length-1)
+                const j=Math.floor(x)
+                data[c*length+i]=input[j]+(input[Math.min(j+1,count-1)]-input[j])*(x-j)
+            }
+        }
+        this.send(encoder,data,length,channels)
+    }
+    send(encoder,data,frames,channels) {
+        const timestamp=this.origin+Math.round(this.frames*1e6/rate)
+        const audio=new AudioData({format:'f32-planar',timestamp,sampleRate:rate,numberOfChannels:channels,
+            numberOfFrames:frames,data})
+        try {
+            encoder.encode(audio)
+            this.frames+=frames
+        } finally {
+            audio.close()
+        }
+    }
+}
+
+export class ProgramEncoder {
+    constructor(stage,track,bitrate) {
+        this.stage=stage
+        this.stream=new MediaStream(track?[track.clone()]:[])
+        this.bitrate=bitrate*1000
+        this.state='inactive'
+    }
+    start(interval) {
+        this.state='recording'
+        const {width,height}=this.stage
+        const [mic]=this.stream.getAudioTracks()
+        const channels=mic?.getSettings().channelCount||2
+        this.header=webmHeader(width,height,mic?channels:0)
+        this.pending=[]
+        this.bytes=0
+        this.interval=interval
+        this.next=interval
+        this.latest=[0,-1,mic?-1:Infinity]
+        this.nextFrame=0
+        this.nextKey=0
+        this.origin=Math.round(performance.now()*1000)
+        try {
+            const error=error=>this.onerror({error})
+            this.video=new VideoEncoder({error,output:chunk=>this.receive(1,chunk)})
+            this.video.configure({codec:'vp8',width,height,framerate:30,bitrate:this.bitrate,
+                latencyMode:'realtime',alpha:'discard'})
+            if (mic) {
+                this.audio=new AudioEncoder({error,output:chunk=>this.receive(2,chunk)})
+                this.audio.configure({codec:'opus',numberOfChannels:channels,sampleRate:48000,bitrate:128000})
+                this.clock=new AudioClock(this.origin)
+                this.reader=new MediaStreamTrackProcessor({track:mic,maxBufferSize:50}).readable.getReader()
+                this.readAudio().catch(error)
+            }
+        } catch (error) {
+            this.close()
+            throw error
+        }
+    }
+    async readAudio() {
+        while (this.state==='recording') {
+            const {done,value}=await this.reader.read()
+            if (done) {
+                if (this.state==='recording') throw Error('Microphone mix stopped')
+                break
+            }
+            try {
+                if (this.audio.encodeQueueSize>100) throw Error('Audio encoder stalled')
+                this.clock.encode(this.audio,value)
+            } finally {
+                value.close()
+            }
+        }
+    }
+    present(last=false) {
+        if (this.state!=='recording') return
+        const timestamp=Math.round(performance.now()*1000)-this.origin
+        if (!last && (this.video.encodeQueueSize>=2 || timestamp<this.nextFrame)) return
+        const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
+        try {
+            const keyFrame=timestamp>=this.nextKey
+            this.video.encode(frame,{keyFrame})
+            this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
+            if (keyFrame) this.nextKey=timestamp+2000000
+        } finally {
+            frame.close()
+        }
+    }
+    receive(track,chunk) {
+        try {
+            const us=chunk.timestamp-(track===2?this.origin:0)
+            const ms=Math.max(0,Math.round(us/1000))
+            if (ms<this.latest[track] || Math.abs(ms-(performance.now()-this.origin/1000))>5000)
+                throw Error('Media encoder lost synchronization')
+            this.latest[track]=ms
+            this.bytes+=chunk.byteLength
+            if (this.pending.length>320 || this.bytes>16*1024*1024) throw Error('Media encoder stalled')
+            const data=new Uint8Array(chunk.byteLength)
+            chunk.copyTo(data)
+            this.pending.push({track,ms,data,key:chunk.type==='key'})
+            const through=Math.min(this.latest[1],this.latest[2])
+            if (through>=this.next) {
+                this.emit(through)
+                this.next=through+this.interval
+            }
+        } catch (error) {
+            this.onerror({error})
+        }
+    }
+    emit(through) {
+        const packets=this.pending.filter(p=>p.ms<=through).sort((a,b)=>a.ms-b.ms)
+        if (!packets.length) return
+        this.pending=this.pending.filter(p=>p.ms>through)
+        this.bytes=this.pending.reduce((total,p)=>total+p.data.length,0)
+        const data=new Blob([...this.header,cluster(packets)],{type:'video/webm'})
+        this.header=[]
+        this.ondataavailable({data})
+    }
+    close() {
+        this.state='inactive'
+        for (const encoder of [this.video,this.audio])
+            if (encoder && encoder.state!=='closed') encoder.close()
+    }
+    async stop() {
+        if (this.state!=='recording') return
+        try {
+            this.present(true)
+            this.state='stopping'
+            await this.reader?.cancel()
+            await Promise.all([this.video.flush(),this.audio?.flush()])
+            this.emit(Infinity)
+        } catch (error) {
+            this.state='stopping'
+            this.onerror({error})
+        } finally {
+            this.close()
+            this.onstop()
+        }
+    }
+}

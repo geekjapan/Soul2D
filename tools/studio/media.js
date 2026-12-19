@@ -1,0 +1,182 @@
+import {post,stage} from './stage.js'
+import {canEncode,ProgramEncoder} from './webm.js'
+
+export const supportsMedia=canEncode || !!(window.MediaRecorder && stage.captureStream && MediaRecorder.isTypeSupported('video/webm'))
+
+export function encoder(mixer,bitrate) {
+    if (canEncode) return new ProgramEncoder(stage,mixer.track(),bitrate)
+    const canvas=document.createElement('canvas')
+    canvas.width=stage.width
+    canvas.height=stage.height
+    const context=canvas.getContext('2d',{alpha:false})
+    const stream=canvas.captureStream(30)
+    try {
+        const track=mixer.track()
+        if (track) stream.addTrack(track.clone())
+        const preferred=track?'video/webm;codecs=vp8,opus':'video/webm;codecs=vp8'
+        const mimeType=MediaRecorder.isTypeSupported(preferred)?preferred:'video/webm'
+        const recorder=new MediaRecorder(stream,{mimeType,videoBitsPerSecond:bitrate*1000,audioBitsPerSecond:128000})
+        recorder.present=()=>context.drawImage(stage,0,0)
+        return recorder
+    } catch (error) {
+        release(stream)
+        throw error
+    }
+}
+export function release(stream) {
+    stream?.getTracks().forEach(t=>t.stop())
+}
+
+const control=async (path,params={},timeout)=>(
+    await post('record/'+path,JSON.stringify(params),timeout)
+).json()
+
+export class Recorder {
+    constructor(mixer,changed) {
+        this.mixer=mixer
+        this.changed=changed
+        this.state='idle'
+    }
+    status(state,message) {
+        this.state=state
+        this.changed(state,message)
+    }
+    async start() {
+        if (this.state!=='idle') return
+        this.status('starting','Opening recording folder…')
+        this.finished=new Promise(resolve=>{this.resolve=resolve})
+        this.stopRequested=false
+        this.bytes=this.queued=this.index=this.pending=0
+        this.frames=[]
+        this.failure=this.session=null
+        this.queue=Promise.resolve()
+        try {
+            const recorder=this.recorder=encoder(this.mixer,stage.height===1080?8000:3500)
+            const audio=recorder.stream.getAudioTracks().length>0
+            this.session=await control('start',{height:stage.height,audio})
+            this.source=audio?'Mic mix':'Video only'
+            recorder.onerror=e=>{
+                if (this.recorder===recorder) this.fail(e.error||Error('Media encoder failed'))
+            }
+            recorder.ondataavailable=e=>{
+                if (this.recorder===recorder) this.upload(e.data)
+            }
+            recorder.onstop=()=>{
+                if (this.recorder===recorder) this.finalize()
+            }
+            this.wait=setTimeout(()=>this.cancelStart('No program frames arrived'),5000)
+            if (this.stopRequested) this.stop()
+        } catch (error) {
+            this.failure=error
+            await this.finalize()
+        }
+    }
+    cancelStart(reason) {
+        clearTimeout(this.wait)
+        this.failure=Error(reason)
+        this.status('stopping',reason)
+        this.finalize()
+    }
+    ms() {
+        return Math.round(performance.now()-this.started)
+    }
+    frame(seq) {
+        if (!this.session || seq<=this.session.after) return
+        if (this.state==='starting') {
+            clearTimeout(this.wait)
+            this.started=performance.now()
+            try {
+                this.recorder.start(500)
+            } catch (error) {
+                return this.cancelStart(error.message)
+            }
+            this.status('recording',this.source+' · Recording')
+        }
+        if (this.state!=='recording') return
+        if (this.frames.length>=240) return this.fail(Error('Encoder stalled'))
+        try {
+            this.frames.push([this.frames.length||this.index?this.ms():0,seq])
+            this.recorder.present()
+        } catch (error) {
+            this.fail(error)
+        }
+    }
+    upload(data) {
+        if (this.failure || (!data.size && !this.frames.length)) return
+        const head={id:this.session.id,index:this.index++,frames:this.frames}
+        this.frames=[]
+        const chunk=new Blob([JSON.stringify(head)+'\n',data])
+        if (this.pending>=6 || this.queued+chunk.size>16*1024*1024)
+            return this.fail(Error('Recording storage is too slow'))
+        this.queued+=chunk.size
+        this.pending++
+        this.queue=this.queue.then(async()=>{
+            if (this.failure) return
+            const result=await (await post('record/chunk',chunk)).json()
+            this.bytes=result.bytes
+            if (this.state==='recording')
+                this.status('recording',this.source+' · '+Math.floor(this.ms()/1000)+' s · '+(this.bytes/1048576).toFixed(1)+' MiB')
+        }).catch(error=>this.fail(error)).finally(()=>{
+            this.pending--
+            this.queued-=chunk.size
+        })
+    }
+    fail(error) {
+        this.failure??=error
+        if (this.state==='recording') this.stop()
+    }
+    stop() {
+        if (this.state==='starting') {
+            this.stopRequested=true
+            if (this.session) this.cancelStart('Recording cancelled')
+        }
+        if (this.state==='recording') {
+            this.duration=Math.max(1,this.ms())
+            this.status('stopping','Saving final frames…')
+            if (this.recorder.state!=='inactive') this.recorder.stop()
+        }
+        return this.finished
+    }
+    async finalize() {
+        release(this.recorder?.stream)
+        this.recorder=null
+        if (this.state==='recording') {
+            this.duration=Math.max(1,this.ms())
+            this.status('stopping','Saving final frames…')
+        }
+        if (this.frames.length) this.upload(new Blob())
+        await this.queue
+        try {
+            if (this.failure) throw this.failure
+            const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index})
+            this.status('saved',saved.frames+' frames · '+saved.directory)
+        } catch (error) {
+            if (this.session) await control('abort',{id:this.session.id}).catch(()=>{})
+            const where=this.session?' · Check partial files in '+this.session.directory:''
+            this.status('failed',error.message+where)
+        } finally {
+            this.state='idle'
+            this.resolve()
+        }
+    }
+    async export(minutes) {
+        if (this.state!=='idle') return
+        this.status('exporting',minutes?'Saving WebM clips…':'Writing new INX projects and audio…')
+        try {
+            const result=await control(minutes?'clips':'export',{minutes},3600000)
+            const output=minutes?result.count+' WebM clip(s)':result.files.length+' INX project(s)'
+            this.status('saved',output+' · '+result.directory)
+        } catch (error) {
+            this.status('saved','Could not export. '+error.message)
+        } finally {
+            this.state='idle'
+        }
+    }
+    async download() {
+        const result=await control('download')
+        const link=document.createElement('a')
+        link.href='/download/'+result.download
+        link.download='Soul2D.webm'
+        link.click()
+    }
+}

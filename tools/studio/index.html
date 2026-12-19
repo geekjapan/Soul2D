@@ -25,14 +25,29 @@
 <h2>Performance</h2>
 <div class="row" id="presets"></div>
 <div class="row"><button id="heart">♡ Hearts</button><button id="confetti">✦ Confetti</button>
-<button id="away">Away</button><button id="capture">Record WebM</button></div>
+<button id="away">Away</button></div>
 <p id="notice" role="status"></p>
 <div class="row"><b>Device input</b><label><input type="checkbox" id="webcam"> Camera</label>
 <label><input type="checkbox" id="body"> Shoulders & hands</label>
 <label><input type="checkbox" id="mic"> Microphone</label></div>
+<div class="row"><select id="cameraId" aria-label="Camera input"><option value="">Default camera</option></select>
+<select id="microphoneId" aria-label="Microphone input"><option value="">Default microphone</option></select>
+<button id="devices">Refresh devices</button></div>
 <div class="row"><button id="start" class="accent">Start devices</button><button id="stop">Stop</button>
-<output id="status"></output><meter id="level" min="0" max="1" value="0"></meter></div>
-<p id="availability"></p><output id="cadence"></output>
+<output id="status"></output><output id="cadence"></output></div>
+<p id="availability"></p>
+<h2>Program audio</h2>
+<div class="row"><label>Mic mix <input type="range" min="0" max="2" step=".05" value="1" id="volume"></label>
+<output id="volumeValue">100%</output><meter id="level" min="0" max="1" value="0"></meter>
+<label><input id="mute" type="checkbox"> Mute mix</label><output id="mixState"></output></div>
+<p>Away keeps microphones live. The output URL carries video only.</p>
+<h2>Recording</h2>
+<div class="row"><button id="capture" disabled>Record WebM</button><button id="download" disabled>Download WebM</button>
+<button id="editable" disabled>Make editable INX</button></div>
+<div class="row"><label>Clip length <select id="clipLength">
+<option>1</option><option selected>5</option><option>15</option><option>30</option></select> min</label>
+<button id="split" disabled>Save WebM clips</button></div>
+<output class="detail" id="recordStatus" role="status"></output>
 </section>
 <aside>
 <div class="row"><b>Performer</b><select id="actor" aria-label="Performer"></select></div>
