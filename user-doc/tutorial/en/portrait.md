@@ -77,6 +77,25 @@ outline includes it. Refine that outline or add a hole before painting the skin 
 4. For a precise foreground boundary choose the overlay mask. A linked mask overrides the outline.
    Soul2D keeps pixels with alpha of at least 128. A fully opaque mask uses the red channel instead.
 
+### Restore fabric under a removable ribbon
+
+1. Include `Body` and `Front.Ribbon` in `plateLayers` when you generate the draft. Replace
+   `Ribbon` with your overlay name. In **Retouch**, open `plates/Body.png` as the **Body** layer.
+2. Choose **Load stencil PNG** and open `plates/Front.Ribbon.png`. The highlight shows where
+   **Paint**, **Erase** and **Clone** can change the layer. **Minimum stencil alpha** starts at 255,
+   so only fully opaque pixels qualify. For a translucent ribbon, set it to the reported peak or
+   lower, then load the stencil again. Turning off **Highlight editable pixels** only hides the tint.
+3. Select **Clone**. Click intact fabric to set the source, then drag over the missing area.
+   The crosshair shows the sample point. You can sample outside the stencil. Alt-click or choose
+   **Set source** to resample. Turn on **Lock alpha** to preserve the layer's transparency.
+4. Undo a stroke if the pattern does not line up. Use **Remove stencil** to work anywhere.
+   Save the corrected PNG and guide, then rebuild. Check both looks in Studio. The stencil is
+   temporary and does not change the overlay mask or become part of the guide.
+
+Use the full-size PNG from Soul2D and a browser with Compression Streams support. For transparent
+layers use non-interlaced 8-bit RGBA. The guide keeps the original colors in untouched pixels, even
+where alpha is zero. It writes a new PNG without the original file's metadata.
+
 ## Automate with MCP
 
 Send `portrait_generate` to the local core. Use absolute paths when the agent runs in a different

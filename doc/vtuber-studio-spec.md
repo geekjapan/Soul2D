@@ -34,6 +34,19 @@ control tables, exercises each eye and the mouth, and renders 27 combined poses.
 images for cut edges, iris clipping, the lip seam and foreground motion. Different pixel hashes alone
 do not establish visual quality.
 
+In the guide, Clone reads from a snapshot of the layer at pointer down. An optional full-size RGBA
+stencil limits edits to pixels with alpha at or above an integer threshold from 1 to 255. Start at
+255. Show the peak alpha when no pixel qualifies. Keep the stencil local to that editing session.
+A cancelled or fully protected stroke leaves the image and history unchanged.
+
+Decode generated non-interlaced RGBA8 plates locally with Compression Streams. Bound the input at
+128 MiB and the decompressed data at the expected scanline count. Check chunk order and checksums.
+Preserve straight RGBA wherever the final preview matches the initial preview, even for fully
+transparent pixels. Save a new PNG without ancillary metadata. Explicitly reject transparent layers
+that require a lossy conversion. Keep the separate mask conversion rules.
+Run `python3 tools/studio/verify_guide.py --editor out/rust/release/soul2d-editor` with Playwright
+Chromium and Pillow to check the exported page, partial alpha, undo, masks and a 4096 px example.
+
 ## Input and motion
 
 - Start in an explicit demonstration or idle state. Support synthetic traces, browser camera/microphone and
