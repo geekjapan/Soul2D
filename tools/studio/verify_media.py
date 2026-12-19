@@ -110,6 +110,7 @@ def analyze(path):
 
 def capture(args, browser, url, destination=None):
     pulses = [1000,args.seconds*500,args.seconds*1000-1400]
+    recording = not destination or args.both
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
         errors = []
         context.on("weberror", lambda err: errors.append(str(err.error)))
@@ -118,6 +119,7 @@ def capture(args, browser, url, destination=None):
         desk.goto(url)
         verify.until(desk, "document.querySelector('#stage').dataset.sequence>0")
         desk.select_option("#size", str(args.size))
+        desk.select_option("#fps", str(args.fps))
         desk.select_option("#background", "dark")
         desk.check("#mic")
         if args.inputs:
@@ -139,7 +141,7 @@ def capture(args, browser, url, destination=None):
             desk.fill("#streamKey", "sync-test")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='live'")
-        else:
+        if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled")
             assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
@@ -157,7 +159,7 @@ def capture(args, browser, url, destination=None):
             assert len(draws)>=2, "Viewer stalled"
             if destination:
                 assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
-            else:
+            if recording:
                 assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
             intervals = [b-a for a,b in zip(draws,draws[1:])]
             row = dict(seconds=round(duration/1000,2), frames=len(draws), fps=round(len(draws)*1000/duration,2),
@@ -170,19 +172,24 @@ def capture(args, browser, url, destination=None):
                 row["load1"] = round(after[3],2)
             print(row,flush=True)
             runs.append(row)
-        if destination:
-            desk.click("#broadcast")
-            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
-        else:
+        if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled", 30)
             assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
+        if args.both:
+            # Only the live receiver may see the fourth marker after the take has been saved.
+            desk.evaluate("fixture.pulses.push(performance.now()-fixture.start+300)")
+            verify.until(desk, "fixture.events.length===4 && performance.now()-fixture.start>fixture.events[3]+1500")
+            assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
+        if destination:
+            desk.click("#broadcast")
+            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
         events = desk.evaluate("fixture.events")
         desk.click("#stop")
         assert not errors, errors
         viewer.close()
         desk.click("#quit")
-        return dict(pulses_ms=events, runs=runs)
+        return dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
 
 
 def main():
@@ -191,7 +198,10 @@ def main():
     parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--embedded",action="store_true")
-    parser.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
+    mode.add_argument("--both",action="store_true",help="Record locally during a loopback RTMP broadcast")
+    parser.add_argument("--fps",type=int,choices=(15,30,60),default=30)
     parser.add_argument("--seconds",type=int,default=12)
     parser.add_argument("--height",type=int,choices=(540,1080),default=1080)
     parser.add_argument("--size",type=int,default=384)
@@ -215,7 +225,7 @@ def main():
             try:
                 url = app.stdout.readline().strip()
                 assert url.startswith("http://127.0.0.1:")
-                if args.broadcast:
+                if args.broadcast or args.both:
                     destination = verify.stream_destination()
                     program = args.output/"received.flv"
                     with verify.receiver(destination,program) as receiver:
@@ -229,15 +239,29 @@ def main():
                 if app.poll() is None:
                     app.terminate()
     assert verify.digest(args.model)==original
-    report.update(analyze(program))
-    (args.output/"sync.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
-    print(report["streams"], report["audio_minus_video_ms"],flush=True)
+    outputs = {"sync.json": program}
+    if args.both:
+        recording, = args.output.glob("*/program.webm")
+        outputs = {"sync.json": recording, "receiver-sync.json": program}
+    results = []
+    for name, path in outputs.items():
+        result = dict(report, file=path.name, **analyze(path))
+        if args.both and path==recording:
+            result["pulses_ms"] = result["pulses_ms"][:3]
+        (args.output/name).write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
+        print(path.name, result["streams"], result["audio_minus_video_ms"],flush=True)
+        results.append(result)
+    for result in results:
+        check(result, args.height, 4 if args.both and result["file"]==program.name else 3)
+    print("PASS start, middle and end within 80 ms",flush=True)
+
+
+def check(report, height, expected):
     video, = [s for s in report["streams"] if s["codec_type"]=="video"]
-    assert video["height"]==args.height and video["width"]==args.height*16//9
-    assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==3
+    assert video["height"]==height and video["width"]==height*16//9
+    assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==expected
     assert max(map(abs,report["audio_minus_video_ms"]))<=80
     assert abs(report["video_seconds"]-report["audio_seconds"])<.25
-    print("PASS start, middle and end within 80 ms",flush=True)
 
 
 if __name__=="__main__":

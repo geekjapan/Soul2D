@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {cluster,webmHeader,ProgramEncoder,AudioClock} from './webm.js'
+import {cluster,webmHeader,ProgramEncoder,AudioClock,waitForVideo} from './webm.js'
 
 test('the microphone follows the stage clock after a missing buffer and slow clock drift',()=>{
     const origin=2000000
@@ -37,24 +37,31 @@ test('WebM tracks match the microphone opt-in and preserve millisecond times pas
 })
 
 function fixture() {
+    const snapshots=[]
     globalThis.MediaStream=class {
         getAudioTracks() {return []}
     }
     globalThis.VideoFrame=class {
-        constructor(stage,options) {Object.assign(this,options)}
+        constructor(stage,options) {Object.assign(this,options);snapshots.push(this)}
         close() {this.closed=true}
     }
     globalThis.VideoEncoder=class {
         constructor({output}) {this.output=output}
         frames=[]
+        encodeQueueSize=0
         configure() {this.state='configured'}
-        encode(frame) {this.frames.push(frame)}
+        encode(frame,{keyFrame}) {frame.keyFrame=keyFrame;this.frames.push(frame)}
         async flush() {
             for (const f of this.frames) this.output(chunk(f.timestamp))
         }
         close() {this.state='closed'}
     }
-    const recorder=new ProgramEncoder({width:960,height:540},null,3500)
+    const stage={width:960,height:540}
+    return {...start(stage),stage,snapshots}
+}
+
+function start(stage) {
+    const recorder=new ProgramEncoder(stage,null,3500)
     const pieces=[],errors=[]
     recorder.ondataavailable=e=>pieces.push(e.data)
     recorder.onstop=()=>pieces.push('done')
@@ -64,6 +71,101 @@ function fixture() {
 }
 
 const chunk=timestamp=>({timestamp,type:'key',byteLength:8,copyTo:dest=>dest.fill(99)})
+
+test('pacing counts submitted frames even after dequeue and releases skipped timestamps',async t=>{
+    let now=800
+    t.mock.method(performance,'now',()=>now)
+    assert.equal(waitForVideo({},4),undefined)
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    assert.equal(waitForVideo(stage,4),undefined)
+    recorder.present(1)
+    assert.equal(waitForVideo(stage,1),undefined)
+    now+=40
+    recorder.present(2)
+    assert.equal(video.encodeQueueSize,0)
+    assert.equal(waitForVideo(stage,0),undefined)
+    let resumed=false
+    const wait=waitForVideo(stage,1).then(()=>resumed=true)
+    await Promise.resolve()
+    assert.equal(resumed,false)
+    video.output(chunk(video.frames[1].timestamp))
+    await Promise.resolve()
+    assert.equal(resumed,true)
+    await wait
+    assert.equal(waitForVideo(stage,4),undefined)
+    await recorder.stop(true)
+})
+
+test('a stalled codec cannot permanently block the desk and the last close frees it',async t=>{
+    const {recorder,stage}=fixture()
+    recorder.present(1)
+    const timer=t.mock.method(globalThis,'setTimeout',()=>0)
+    const timeout=waitForVideo(stage,2)
+    const [resume,ms]=timer.mock.calls[0].arguments
+    assert.equal(ms,100)
+    resume()
+    await timeout
+    const closing=waitForVideo(stage,2)
+    assert.ok(closing instanceof Promise)
+    await recorder.stop(true)
+    await closing
+    assert.equal(waitForVideo(stage,3),undefined)
+})
+
+test('late VP8 output stays inside each session even across a join on the same clock tick',async t=>{
+    let now=12345
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage,errors}=fixture()
+    const {video}=recorder
+    recorder.present(1)
+    const live=start(stage)
+    live.recorder.present(2)
+    video.output(chunk(video.frames[0].timestamp))
+    video.output({...chunk(video.frames[1].timestamp),type:'delta'})
+    assert.equal(live.recorder.pending.length,0)
+    now+=40
+    recorder.present(3)
+    assert.ok(video.frames[2].keyFrame)
+    let finish
+    video.flush=()=>new Promise(resolve=>{finish=resolve})
+    const stopped=recorder.stop()
+    await new Promise(resolve=>setImmediate(resolve))
+    video.output(chunk(video.frames[2].timestamp))
+    now+=40
+    live.recorder.present(4)
+    video.output({...chunk(video.frames[3].timestamp),type:'delta'})
+    finish()
+    await stopped
+    assert.equal(recorder.latest[1],40)
+    assert.equal(video.state,'configured')
+    assert.deepEqual(live.recorder.pending.map(p=>[p.ms,p.key]),[[40,true],[80,false]])
+    assert.deepEqual([...errors,...live.errors],[])
+    live.recorder.close()
+    assert.equal(video.state,'closed')
+})
+
+test('pressure retains one fresh snapshot with its original timestamp and closes it on release',t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,snapshots}=fixture()
+    const {video}=recorder
+    video.encodeQueueSize=2
+    for (let seq=0;seq<5;seq++) {
+        recorder.present(seq)
+        now+=40
+    }
+    assert.equal(snapshots.filter(frame=>!frame.closed).length,1)
+    assert.equal(video.frames.length,0)
+    video.encodeQueueSize=1
+    video.ondequeue()
+    assert.deepEqual(video.frames.map(f=>[f.timestamp,f.keyFrame]),[[4160000,true]])
+    video.encodeQueueSize=2
+    recorder.present(6)
+    recorder.close()
+    assert.ok(snapshots.every(frame=>frame.closed))
+    assert.equal(video.state,'closed')
+})
 
 test('a busy video encoder drops interim frames and drains the final frame before stop',async()=>{
     const {recorder,pieces,errors}=fixture()
@@ -81,11 +183,21 @@ test('a busy video encoder drops interim frames and drains the final frame befor
     assert.ok(Buffer.from(await pieces[0].arrayBuffer()).includes(Buffer.alloc(8,99)))
 })
 
+test('a flush without a decodable first frame fails the take and still closes the encoder',async()=>{
+    const {recorder,pieces,errors}=fixture()
+    const {video}=recorder
+    video.flush=async()=>video.output({...chunk(video.frames[0].timestamp),type:'delta'})
+    await recorder.stop()
+    assert.equal(video.state,'closed')
+    assert.equal(errors.length,1)
+    assert.deepEqual(pieces,['done'])
+})
+
 test('slow tracks hold the next cluster, and an invalid clock fails the program',()=>{
     const {recorder,pieces,errors}=fixture()
     recorder.latest[2]=-1
-    recorder.receive(1,chunk(0))
-    recorder.receive(1,chunk(510000))
+    recorder.receive(1,chunk(recorder.origin))
+    recorder.receive(1,chunk(recorder.origin+510000))
     assert.equal(pieces.length,0)
     recorder.receive(2,chunk(recorder.origin+550000))
     assert.equal(pieces.length,1)

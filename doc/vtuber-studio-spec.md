@@ -254,8 +254,15 @@ microphone audio nor the editable journal. A disconnected microphone contributes
 On Chromium, timestamp video and microphone samples against the same clock. Encode VP8 and Opus
 and drain both encoders before finalizing. The [streaming WebM](https://www.matroska.org/technical/streaming.html)
 has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
-every two seconds. Drop intermediate images if two are queued. A browser lacking the WebCodecs path
-can use MediaRecorder when it supports WebM. Its encoder controls the final frame timing.
+every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
+share one VP8 encoder for the stage. Each output owns its microphone clone, audio encoder, start
+time and WebM container. When two images are queued, keep only the latest waiting snapshot with its
+original capture time. Target 30 fps for video even on a 60 fps desk. When a submitted frame
+awaits encoding and there are at least three frames in rendering or encoding, wait for output
+or up to 100 ms before starting another render. Stop each output independently and exclude
+late frames from an earlier take.
+A VP8 encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
+MediaRecorder instances when it supports WebM. Their encoders control the final frame timing.
 
 Write chunks in sequence to a new directory under the configured recordings root. Allow up to six
 uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
@@ -299,9 +306,15 @@ python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tra
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
+    --both --height 1080 --fps 30 --seconds 3600 --output out/combined-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
     --recording out/recording-check/Studio-* first.inx
 ```
+
+Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
+The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
+Only the receiver must contain a fourth flash and tone after the recording stops.
 
 The guest test uses two Studio instances and two Chromium processes. Use portraits with
 `ParamMouthOpenY` for the second and third models. Repeat with `--host-quits` and a new output

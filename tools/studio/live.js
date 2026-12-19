@@ -115,9 +115,9 @@ export class Broadcast {
             }
         }
     }
-    frame() {
+    frame(seq) {
         try {
-            this.encoder?.present()
+            this.encoder?.present(seq)
         } catch {
             this.session.fail(Error('The program frame could not be encoded.'))
         }

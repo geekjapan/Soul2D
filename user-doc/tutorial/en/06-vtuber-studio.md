@@ -136,8 +136,10 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
-   clears the key. Stopping the microphone alone leaves the broadcast running. A simultaneous
-   local recording has its own stop button and needs extra CPU.
+   clears the key. Stopping the microphone alone leaves the broadcast running.
+5. You can start and stop local recording independently. With WebCodecs, both outputs use the
+   same video encoder at up to 30 fps, even with the desk set to 60 fps. If rendering slows
+   down, try a smaller model size. Check both outputs if the browser reports an encoder error.
 
 The OBS browser source remains available throughout. Close the session with **Quit**.
 

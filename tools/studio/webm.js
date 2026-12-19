@@ -103,6 +103,113 @@ export class AudioClock {
     }
 }
 
+const videos=new WeakMap()
+const videoWindow=3
+const nowUs=()=>Math.round(performance.now()*1000)
+
+// WebCodecs can take frames off the JS queue long before it emits them. Avoid rendering
+// more frames just to overwrite the next snapshot while the codec catches up.
+export function waitForVideo(stage,renders) {
+    const video=videos.get(stage)
+    if (!video || !video.inFlight.length || video.inFlight.length+renders<videoWindow) return
+    return new Promise(resolve=>{
+        const resume=()=>{
+            clearTimeout(timer)
+            video.resume=null
+            resolve()
+        }
+        const timer=setTimeout(resume,100)
+        video.resume=resume
+    })
+}
+
+// Only the VP8 stream belongs to the stage. Each WebM keeps its own clock and audio.
+class StageVideo {
+    constructor(stage,bitrate) {
+        this.stage=stage
+        this.sessions=new Set()
+        this.inFlight=[]
+        this.lastTimestamp=-1
+        const {width,height}=stage
+        const error=error=>{
+            for (const session of this.sessions) session.onerror({error})
+        }
+        this.encoder=new VideoEncoder({error,output:chunk=>{
+            while (this.inFlight[0]<=chunk.timestamp) this.inFlight.shift()
+            this.resume?.()
+            for (const session of this.sessions) {
+                if (chunk.timestamp<session.firstVideo || chunk.timestamp>session.lastVideo) continue
+                if (session.latest[1]<0 && chunk.type!=='key') {
+                    this.nextKey=0
+                    continue
+                }
+                session.receive(1,chunk)
+            }
+        }})
+        try {
+            this.encoder.configure({codec:'vp8',width,height,framerate:30,bitrate,
+                latencyMode:'realtime',alpha:'discard'})
+        } catch (cause) {
+            if (this.encoder.state!=='closed') this.encoder.close()
+            throw cause
+        }
+        this.encoder.ondequeue=()=>{
+            if (!this.waiting || this.encoder.encodeQueueSize>=2) return
+            try {this.submit()} catch (cause) {error(cause)}
+        }
+        videos.set(stage,this)
+    }
+    join(session) {
+        this.sessions.add(session)
+        // A pending frame can predate the join even when the timer has not advanced.
+        session.firstVideo=Math.max(session.origin,this.lastTimestamp+1)
+        session.lastVideo=Infinity
+        this.nextFrame=session.origin
+        this.nextKey=session.firstVideo
+    }
+    leave(session) {
+        if (!this.sessions.delete(session) || this.sessions.size) return
+        videos.delete(this.stage)
+        this.resume?.()
+        this.waiting?.frame.close()
+        this.waiting=null
+        this.encoder.ondequeue=null
+        if (this.encoder.state!=='closed') this.encoder.close()
+    }
+    present(seq,last=false) {
+        if (seq!=null && seq===this.lastSeq) return
+        const timestamp=Math.max(nowUs(),this.lastTimestamp+1)
+        if (!last && timestamp<this.nextFrame) return
+        const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
+        // Keep at most one replacement while both codec slots are occupied.
+        this.waiting?.frame.close()
+        this.waiting={frame,keyFrame:timestamp>=this.nextKey}
+        this.lastSeq=seq
+        this.lastTimestamp=timestamp
+        this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
+        if (!last && this.encoder.encodeQueueSize>=2) return
+        this.submit()
+    }
+    submit() {
+        const {frame,keyFrame}=this.waiting
+        this.waiting=null
+        try {
+            if (keyFrame && frame.timestamp>=this.nextKey) this.nextKey=frame.timestamp+2000000
+            this.inFlight.push(frame.timestamp)
+            if (this.inFlight.length>videoWindow) this.inFlight.shift()
+            this.encoder.encode(frame,{keyFrame})
+        } finally {
+            frame.close()
+        }
+    }
+    finish() {
+        if (this.waiting) this.submit()
+        // Cover a paused stage through the end of the take without stealing the next live frame.
+        if (nowUs()>=this.nextFrame) this.present(undefined,true)
+        return this.lastTimestamp
+    }
+}
+
 export class ProgramEncoder {
     constructor(stage,track,bitrate) {
         this.stage=stage
@@ -112,6 +219,7 @@ export class ProgramEncoder {
     }
     start(interval) {
         this.state='recording'
+        this.origin=nowUs()
         const {width,height}=this.stage
         const [mic]=this.stream.getAudioTracks()
         const channels=mic?.getSettings().channelCount||2
@@ -121,21 +229,18 @@ export class ProgramEncoder {
         this.interval=interval
         this.next=interval
         this.latest=[0,-1,mic?-1:Infinity]
-        this.nextFrame=0
-        this.nextKey=0
-        this.origin=Math.round(performance.now()*1000)
         try {
             const error=error=>this.onerror({error})
-            this.video=new VideoEncoder({error,output:chunk=>this.receive(1,chunk)})
-            this.video.configure({codec:'vp8',width,height,framerate:30,bitrate:this.bitrate,
-                latencyMode:'realtime',alpha:'discard'})
             if (mic) {
                 this.audio=new AudioEncoder({error,output:chunk=>this.receive(2,chunk)})
                 this.audio.configure({codec:'opus',numberOfChannels:channels,sampleRate:48000,bitrate:128000})
                 this.clock=new AudioClock(this.origin)
                 this.reader=new MediaStreamTrackProcessor({track:mic,maxBufferSize:50}).readable.getReader()
-                this.readAudio().catch(error)
             }
+            this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
+            this.source.join(this)
+            this.video=this.source.encoder
+            if (mic) this.readAudio().catch(error)
         } catch (error) {
             this.close()
             throw error
@@ -156,23 +261,12 @@ export class ProgramEncoder {
             }
         }
     }
-    present(last=false) {
-        if (this.state!=='recording') return
-        const timestamp=Math.round(performance.now()*1000)-this.origin
-        if (!last && (this.video.encodeQueueSize>=2 || timestamp<this.nextFrame)) return
-        const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
-        try {
-            const keyFrame=timestamp>=this.nextKey
-            this.video.encode(frame,{keyFrame})
-            this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
-            if (keyFrame) this.nextKey=timestamp+2000000
-        } finally {
-            frame.close()
-        }
+    present(seq) {
+        if (this.state==='recording') this.source.present(seq)
     }
     receive(track,chunk) {
         try {
-            const us=chunk.timestamp-(track===2?this.origin:0)
+            const us=chunk.timestamp-this.origin
             const ms=Math.max(0,Math.round(us/1000))
             if (ms<this.latest[track] || Math.abs(ms-(performance.now()-this.origin/1000))>5000)
                 throw Error('Media encoder lost synchronization')
@@ -203,26 +297,27 @@ export class ProgramEncoder {
     close() {
         this.state='inactive'
         this.reader?.cancel().catch(()=>{})
-        for (const encoder of [this.video,this.audio])
-            if (encoder && encoder.state!=='closed') encoder.close()
+        this.source?.leave(this)
+        if (this.audio && this.audio.state!=='closed') this.audio.close()
     }
     async drain() {
         await this.reader?.cancel()
         await Promise.all([this.video.flush(),this.audio?.flush()])
     }
-    async stop() {
+    async stop(discard=false) {
         if (this.state!=='recording') return
         let timeout
         try {
-            this.present(true)
             this.state='stopping'
+            if (discard) return
+            this.lastVideo=this.source.finish()
             const stalled=new Promise((_,reject)=>{
                 timeout=setTimeout(()=>reject(Error('Media encoder failed to finish')),8000)
             })
             await Promise.race([this.drain(),stalled])
+            if (this.latest[1]<0) throw Error('No video keyframe was encoded')
             this.emit(Infinity)
         } catch (error) {
-            this.state='stopping'
             this.onerror({error})
         } finally {
             clearTimeout(timeout)

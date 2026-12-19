@@ -7,8 +7,11 @@ export function programTrack(mixer) {
     return mixer.inputs?mixer.track():null
 }
 
-export function encoder(track,bitrate) {
-    if (canEncode) return new ProgramEncoder(stage,track,bitrate)
+export function encoder(track,liveBitrate) {
+    // FFmpeg sets the destination bitrate. The shared source must also suit a later recording.
+    const quality=stage.height===1080?8000:3500
+    if (canEncode) return new ProgramEncoder(stage,track,quality)
+    const bitrate=liveBitrate??quality
     const canvas=document.createElement('canvas')
     canvas.width=stage.width
     canvas.height=stage.height
@@ -55,7 +58,7 @@ export class Recorder {
         this.failure=this.session=null
         this.queue=Promise.resolve()
         try {
-            const recorder=this.recorder=encoder(programTrack(this.mixer),stage.height===1080?8000:3500)
+            const recorder=this.recorder=encoder(programTrack(this.mixer))
             const audio=recorder.stream.getAudioTracks().length>0
             this.session=await control('start',{height:stage.height,audio})
             this.source=audio?'Mic mix':'Video only'
@@ -88,9 +91,10 @@ export class Recorder {
         if (!this.session || seq<=this.session.after) return
         if (this.state==='starting') {
             clearTimeout(this.wait)
-            this.started=performance.now()
+            const started=performance.now()
             try {
                 this.recorder.start(500)
+                this.started=canEncode?this.recorder.origin/1000:started
             } catch (error) {
                 return this.cancelStart(error.message)
             }
@@ -100,7 +104,7 @@ export class Recorder {
         if (this.frames.length>=240) return this.fail(Error('Encoder stalled'))
         try {
             this.frames.push([this.frames.length||this.index?this.ms():0,seq])
-            this.recorder.present()
+            this.recorder.present(seq)
         } catch (error) {
             this.fail(error)
         }
@@ -137,7 +141,7 @@ export class Recorder {
         if (this.state==='recording') {
             this.duration=Math.max(1,this.ms())
             this.status('stopping','Saving final frames…')
-            if (this.recorder.state!=='inactive') this.recorder.stop()
+            if (this.recorder.state!=='inactive') this.recorder.stop(!!this.failure)
         }
         return this.finished
     }

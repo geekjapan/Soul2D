@@ -5,19 +5,34 @@ const stage={height:540,width:960,getContext:()=>({})}
 globalThis.location={hash:'#desk=test'}
 globalThis.document={getElementById:()=>stage,createElement:()=>stage}
 globalThis.MediaStream=class {
-    getTracks() {return []}
-    getAudioTracks() {return []}
+    constructor(tracks) {this.tracks=tracks}
+    getTracks() {return this.tracks}
+    getAudioTracks() {return this.tracks}
 }
-globalThis.AudioEncoder=globalThis.MediaStreamTrackProcessor=class {}
-globalThis.VideoEncoder=class {
-    constructor({error,output}) {Object.assign(this,{error,output})}
+globalThis.MediaStreamTrackProcessor=class {
+    readable=new ReadableStream()
+}
+globalThis.AudioEncoder=class {
+    constructor(callbacks) {Object.assign(this,callbacks)}
     configure() {this.state='configured'}
-    encode(frame) {
-        this.output({timestamp:frame.timestamp,type:'key',byteLength:2,copyTo:a=>a.fill(33)})
+    async flush() {}
+    close() {this.state='closed'}
+}
+globalThis.VideoEncoder=class {
+    encodeQueueSize=0
+    constructor({error,output}) {
+        Object.assign(this,{error,output})
+        videos.push(this)
+    }
+    configure(config) {this.state='configured';this.config=config}
+    encode(frame,{keyFrame}) {
+        submissions.push([frame.timestamp,keyFrame])
+        this.output({timestamp:frame.timestamp,type:keyFrame?'key':'delta',byteLength:2,copyTo:a=>a.fill(33)})
     }
     async flush() {}
     close() {this.state='closed'}
 }
+const videos=[],submissions=[]
 let fail=false
 globalThis.VideoFrame=class {
     constructor(stage,{timestamp}) {
@@ -29,15 +44,178 @@ globalThis.VideoFrame=class {
 const {Recorder}=await import('./media.js')
 const {Broadcast}=await import('./live.js')
 
-function fixture() {
+function fixture(mixer={inputs:0},response=()=>({})) {
+    videos.length=submissions.length=0
     const requests=[],states=[]
     globalThis.fetch=async (path,{body})=>{
         const req=JSON.parse(body instanceof Blob?(await body.text()).split('\n')[0]:body)
         requests.push([path,req])
-        return {ok:true,json:async()=>({after:2,id:requests.length,frames:1,directory:'folder',bytes:42})}
+        return {ok:true,json:async()=>({after:2,id:requests.length,frames:1,directory:'folder',bytes:42,...response(path)})}
     }
-    return {requests,states,recorder:new Recorder({track:()=>null},s=>states.push(s))}
+    return {requests,states,recorder:new Recorder(mixer,s=>states.push(s))}
 }
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve))
+
+test('starting a recording on air uses one high quality encode and keeps the live stream running',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,requests}=fixture()
+    const live=new Broadcast({inputs:0},()=>{})
+    live.start('rtmps://studio.invalid/live','test',800)
+    await tick()
+    live.frame(3)
+    now+=40
+    await recorder.start()
+    recorder.frame(4)
+    live.frame(4)
+    const take=recorder.recorder
+    const first=take.pending.map(p=>[p.key,p.ms])
+    now+=40
+    recorder.frame(5)
+    now+=40
+    live.frame(5)
+    const work=submissions.map(([,key])=>key)
+    await recorder.stop()
+    const connected=videos[0].state
+    now+=40
+    live.frame(6)
+    await live.stop()
+    assert.equal(videos.length,1)
+    assert.equal(videos[0].config.bitrate,3500000)
+    assert.deepEqual(work,[true,true,false])
+    assert.deepEqual(first,[[true,0]])
+    assert.equal(connected,'configured')
+    assert.equal(live.session,null)
+    assert.equal(videos[0].state,'closed')
+    assert.equal(requests[0][1].bitrate,800)
+    assert.deepEqual(requests.find(([path])=>path==='/record/chunk')[1].frames,[[0,4],[40,5]])
+    assert.equal(requests.at(-2)[0],'/record/finish')
+})
+
+test('broadcast reconnect starts a fresh WebM on a key and leaves the recording clock alone',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    t.mock.timers.enable({apis:['setTimeout']})
+    const mixer={inputs:0}
+    const {recorder,requests,states}=fixture(mixer,path=>path==='/live/chunk'?{state:'lost'}:{})
+    await recorder.start()
+    recorder.frame(3)
+    const live=new Broadcast(mixer,()=>{})
+    now+=40
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    const old=live.encoder
+    recorder.frame(4)
+    now+=310
+    recorder.frame(5)
+    await tick()
+    assert.equal(old.state,'inactive')
+    assert.equal(videos[0].state,'configured')
+    now+=1000
+    t.mock.timers.tick(1000)
+    await tick()
+    old.onerror()
+    recorder.frame(6)
+    assert.deepEqual(live.encoder.pending.map(p=>[p.ms,p.key]),[[0,true]])
+    assert.ok(requests.some(([path])=>path==='/live/retry'))
+    await live.stop()
+    assert.equal(videos[0].state,'configured')
+    await recorder.stop()
+    assert.equal(states.at(-1),'saved')
+    assert.equal(videos.length,1)
+    assert.equal(videos[0].state,'closed')
+    assert.deepEqual(requests.filter(([p])=>p==='/record/chunk').flatMap(([,r])=>r.frames),
+        [[0,3],[40,4],[350,5],[1350,6]])
+})
+
+test('a recording microphone failure releases its own clone while live audio and video continue',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const tracks=[]
+    const mixer={inputs:1,track:()=>({clone(){
+        const track={getSettings:()=>({channelCount:2}),stop(){this.stopped=true}}
+        tracks.push(track)
+        return track
+    }})}
+    const {recorder,states}=fixture(mixer)
+    const live=new Broadcast(mixer,()=>{})
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    live.frame(3)
+    now+=80
+    await recorder.start()
+    recorder.frame(4)
+    const take=recorder.recorder
+    const audio={timestamp:now*1000,type:'key',byteLength:2,copyTo:a=>a.fill(99)}
+    take.audio.output(audio)
+    live.encoder.audio.output(audio)
+    assert.equal(take.latest[2],0)
+    assert.equal(live.encoder.latest[2],80)
+    let flushes=0
+    videos[0].flush=async()=>{flushes++}
+    take.audio.error(Error('Audio failure'))
+    await recorder.finished
+    assert.equal(states.at(-1),'failed')
+    assert.equal(take.audio.state,'closed')
+    assert.equal(live.encoder.audio.state,'configured')
+    assert.deepEqual(tracks.map(track=>!!track.stopped),[false,true])
+    now+=40
+    live.frame(5)
+    assert.equal(live.encoder.latest[1],120)
+    await live.stop()
+    assert.equal(videos[0].state,'closed')
+    assert.ok(tracks.every(track=>track.stopped))
+    assert.equal(flushes,0)
+})
+
+test('failed mic setup does not displace the next live frame or request a key',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    t.mock.method(AudioEncoder.prototype,'configure',()=>{throw Error('No Opus')})
+    const mixer={inputs:1,track:()=>({clone:()=>({getSettings:()=>({}),stop(){}})})}
+    const {recorder,states}=fixture(mixer)
+    const live=new Broadcast({inputs:0},()=>{})
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    live.frame(3)
+    now+=10
+    await recorder.start()
+    recorder.frame(4)
+    await recorder.finished
+    live.frame(4)
+    now+=24
+    live.frame(5)
+    await live.stop()
+    assert.equal(states.at(-1),'failed')
+    assert.deepEqual(submissions,[[4000000,true],[4034000,false]])
+})
+
+test('saving retains queued capture times and covers a long pause without displacing live frames',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder}=fixture()
+    await recorder.start()
+    const live=new Broadcast({inputs:0},()=>{})
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    recorder.frame(3)
+    live.frame(3)
+    const video=videos[0]
+    video.encodeQueueSize=2
+    now+=40
+    recorder.frame(4)
+    live.frame(4)
+    now+=320
+    const take=recorder.recorder
+    await recorder.stop()
+    video.encodeQueueSize=0
+    now+=34
+    live.frame(5)
+    await live.stop()
+    assert.equal(take.latest[1],360)
+    assert.deepEqual(submissions.map(([us])=>us),[4000000,4040000,4360000,4394000])
+})
 
 test('failed first frame closes encoders and late callbacks cannot abort the next take',async()=>{
     const {recorder,requests,states}=fixture()
@@ -63,6 +241,22 @@ test('failed first frame closes encoders and late callbacks cannot abort the nex
     assert.deepEqual(requests[3][1].frames,[[0,4]])
 })
 
+test('a configure failure closes the partial encoder and a fresh take can still start',async t=>{
+    const {recorder,states}=fixture()
+    t.mock.method(VideoEncoder.prototype,'configure',()=>{throw Error('No codec')},{times:1})
+    await recorder.start()
+    recorder.frame(3)
+    await recorder.finished
+    assert.equal(states.at(-1),'failed')
+    assert.equal(videos[0].state,'closed')
+    await recorder.start()
+    recorder.frame(4)
+    videos[0].error(Error('Late failure'))
+    await recorder.stop()
+    assert.equal(states.at(-1),'saved')
+    assert.equal(videos[1].state,'closed')
+})
+
 test('closing while waiting for a frame cancels exactly once',async()=>{
     const {recorder,requests}=fixture()
     const opening=recorder.start()
@@ -79,7 +273,7 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
     const live=new Broadcast(mixer,state=>states.push(state))
     live.start('rtmps://studio.invalid/live','test',2000)
     mixer.inputs=1
-    await new Promise(resolve=>setImmediate(resolve))
+    await tick()
     assert.equal(requests[0][1].audio,false)
     assert.equal(live.encoder.pending.length,0)
     live.frame()
