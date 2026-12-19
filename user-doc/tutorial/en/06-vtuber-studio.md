@@ -169,10 +169,15 @@ early if their recorder falls behind. Test a short recording before a live sessi
 
 Studio records visible parameter values at presentation time. It makes separate projects for each
 performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera
-changes, backgrounds, and stage effects. The INX keeps the original cameras or adds one at the
-initial framing. Mixed parameter values become editable keys. Per-vertex clip offsets appear in the
-video and remain in their source animation. Studio does not bake these offsets into the new take.
-The original projects stay unchanged.
+changes, backgrounds, and stage effects. Mixed parameter values become editable keys. Per-vertex
+clip offsets appear in the video and remain in their source animation. Studio does not bake them
+into the new take. The original projects stay unchanged.
+
+If the model has no camera, Studio creates **Studio program** at the initial framing. It locks the
+camera to the original root transform so body movement stays in the shot. Studio keeps any cameras
+you have already set up. If a camera in an older take follows the portrait as it tilts, select
+**Studio program** in the node tree and turn on **Lock to Root Node** in the inspector. Export
+still needs an upright, unmirrored camera.
 
 ## External controls and two performers
 
