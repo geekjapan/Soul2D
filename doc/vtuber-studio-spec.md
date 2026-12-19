@@ -190,9 +190,43 @@ away flags and available performance names. The client sees at most 64 clip name
 96 printable characters without path separators. `studio_play` takes a 1-based `actor`, an `action`
 and, for `expression`, `mix` or `clip`, an exact `name` from status. Other actions are `stop`, `away`,
 `return`, `heart`, `confetti` and `cue1`–`cue16`. Unassigned shortcut numbers do nothing.
+On the guest slot, `stop` clears the host's expression and clips while keeping remote movement active.
 The response acknowledges queueing. Read status to confirm the reported performance state.
 Accept at most 16 pending actions, discard them after a two-second desk outage and recheck names
 at dispatch. The MCP remote cannot start devices, open files, export takes, record or broadcast.
+
+## Remote guest
+
+Require deliberate setup on both desks. The host opens two performers and creates a single-use
+invitation for performer 2. The guest prepares a reply and the host accepts it. The guest must then
+choose to share movement from performer 1. Switching to the remote input stops the host's second
+performer's devices. The host's first performer, capture and broadcast stay local. The guest cannot
+use the connection to issue commands or trigger gestures on the host. Keep all existing HTTP servers
+on loopback. Do not contact a network service at startup.
+
+Exchange a complete offer and reply through a private, trusted channel. These temporary codes
+contain WebRTC pairing information and can reveal network addresses. Check response type,
+invitation identity and a five-minute deadline. Each side may explicitly configure a STUN or TURN
+server for its own connection. Only offer relay-only mode with TURN. Exclude settings from copied
+codes and profile saves. No network traversal service is configured by default.
+
+Use one [WebRTC data channel](https://developer.mozilla.org/en-US/docs/Web/API/RTCPeerConnection/createDataChannel)
+with unordered delivery and zero retransmissions. Reject media offers, extra channels, malformed
+data, expired invitations and replies to a different invitation. The host sends only a six-byte
+timing message every 100 ms. Include the version, message type and increasing 32-bit identifier.
+Keep at most five issue times on the host and clear them during an interruption. The guest echoes
+the most recent identifier with a version, pause flag and sequence number in a ten-byte header.
+A motion packet also carries 62 signed 16-bit values for 134 bytes total. Sort channel names in ASCII
+order. Normalize mapped parameter values after expressions. Keep each model's local clip layers,
+wardrobe, devices, audio, identifiers and paths out of the packet. Send at most 30 samples per
+second and discard superseded samples under backpressure. Unmapped channels use neutral values.
+
+Revert to idle 450 ms after the echoed identifier was issued, on guest pause, on full clip playback
+or on Away. Discard late packets even if their sequence number is new. Clocks need no synchronization
+for pose freshness. Both systems need correct wall clocks for invitation expiry.
+Keep the receiver local during interruption. Allow a short recovery window, then require a fresh
+invitation. Both sides can end the connection. Revoke codes, detach callbacks and drop queued
+motion on disconnect, Quit and page exit.
 
 ## Direct broadcast
 
@@ -263,6 +297,8 @@ python3 -I tools/studio/verify_performance.py --bin out/rust/release --assets ou
     --inputs out/tracker-inputs --output out/performance-check reviewed/portrait.inx
 python3 -I tools/studio/verify_wardrobe.py --bin out/rust/release --assets out/tracking \
     --inputs out/tracker-inputs --output out/wardrobe-check with-gloves/portrait.inx
+python3 -I tools/studio/verify_guest.py --bin out/rust/release --output out/guest-check \
+    first.inx with-gloves/portrait.inx reviewed/portrait.inx
 python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
     --inputs out/tracker-inputs --output out/live-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
@@ -271,6 +307,12 @@ python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --input
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
     --recording out/recording-check/Studio-* first.inx
 ```
+
+The guest test uses two Studio instances and two Chromium processes. Use portraits with
+`ParamMouthOpenY` for the second and third models. Repeat with `--host-quits` and a new output
+directory to reverse the shutdown order. To test a loopback-only TURN server, create a
+`studio-test` user on that test server, set `SOUL2D_TEST_TURN_PASSWORD` for the test process and
+pass `--relay-port PORT`. This checks the selected candidate on both peers for each connection.
 
 For a single performer, `--workers 1` through `--workers 4` start independent core processes.
 The desk bounds the number of outstanding frames by the worker count. The host retires requests

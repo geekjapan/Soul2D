@@ -126,6 +126,18 @@ Use `--headed` on X11 with xdotool and a window manager to check the foreground 
 and after OSC, UDP JSON and MCP actions. Verify the output pixels. Exercise an open-palm gesture
 with a local camera fixture. Keep real finger accuracy and rapid turns for the hardware session.
 
+## Remote guest checks
+
+Start two independent hosts and browser contexts. Keep their models and recordings in separate
+directories. Invite, reply, accept and start sharing. Prove that the guest can move only the
+second performer. Compare parameter values and output pixels. Inspect the on-wire application
+data for its fixed schema. Reject a different invitation's reply, expired and reused codes,
+malformed messages and stale or repeated samples. Pause and resume, interrupt the channel,
+revoke from both desks, reconnect with a new invitation and close each host in turn. Confirm no
+unsolicited device start, no recording or broadcast and no changes to source files. Use a loopback
+TURN relay to confirm the negotiated route. Check that old packets delayed across a connection
+interruption cannot restore movement. Keep physical cross-network traversal for the final hardware session.
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,
@@ -142,3 +154,5 @@ avatar and frame time. For each case retain only consented output. Mark unsuppor
    a scene change. Verify virtual camera selection in a second application and cleanup after exit.
 5. Compare a live performance with a recording on each target OS. Confirm privacy, model integrity and
    absence of unintended persistent storage. Report remaining platform-specific issues separately.
+6. Place a guest on a different network. Test direct and relayed connections, swap applications and
+   interrupt the network. Check the live program, caller consent, fresh invitations and device release.

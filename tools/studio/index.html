@@ -66,10 +66,50 @@
 <div class="row"><b>Performer</b><select id="actor" aria-label="Performer"></select></div>
 <label>Source<select id="source"><option value="idle">Idle</option><option value="demo">Demo</option>
 <option value="device">Local devices</option><option value="external">External tracker</option>
-<option value="pad">Gamepad</option><option value="clip">Animation</option></select></label>
+<option value="pad">Gamepad</option><option value="clip">Animation</option>
+<option value="remote" disabled hidden>Remote guest</option></select></label>
 <div class="row" id="transport"><select id="clip" aria-label="Animation"></select><button id="pause">Pause</button></div>
 <div class="row"><button id="calibrate">Set neutral</button><button id="reset">Reset pose</button></div>
 <div id="gauges"></div>
+<details class="tools" id="guestPanel">
+<summary>Remote guest <output id="peerBadge">Off</output></summary>
+<p id="peerStatus" role="status"></p>
+<div id="peerSetup">
+<p>Exchange codes privately with someone you trust. Codes expire after five minutes and can reveal
+network addresses. Only movement is shared. Both desks need their own models.</p>
+<details id="icePanel">
+<summary>Connection settings</summary>
+<p>Leave blank for direct connections. A server you enter here will receive a connection request.</p>
+<label>ICE server<input id="iceServer" placeholder="turn:host:3478" maxlength="384" autocomplete="off" spellcheck="false"></label>
+<label>TURN user<input id="iceUser" maxlength="256" autocomplete="off" spellcheck="false"></label>
+<label>Password<input id="icePassword" type="password" maxlength="512" autocomplete="new-password"></label>
+<label><input id="relay" type="checkbox"> Relay only via TURN</label>
+</details>
+<div id="hostSetup">
+<button class="accent" id="invite">Invite to performer 2</button>
+<p>Accepting a reply replaces performer 2's input and stops that performer's local devices.</p>
+</div>
+<p id="hostHelp">To host a guest, open Studio with two models.</p>
+</div>
+<div id="peerOutgoing" hidden>
+<label for="peerCode" id="codeLabel">Your code</label>
+<textarea id="peerCode" rows="3" readonly autocomplete="off" spellcheck="false"></textarea>
+<button id="copyPeer">Copy code</button>
+<output class="detail" id="copyStatus" role="status"></output>
+</div>
+<div id="peerIncoming">
+<label for="peerInput" id="inputLabel">Join with an invitation</label>
+<textarea id="peerInput" rows="3" maxlength="32768" autocomplete="off" placeholder="Paste the code" spellcheck="false"></textarea>
+<p id="acceptHelp" hidden>Connecting stops performer 2's local camera and microphone, even during a broadcast.</p>
+<div class="row"><button id="join">Prepare reply as performer 1</button>
+<button class="accent" id="accept" hidden>Accept reply</button></div>
+</div>
+<p id="shareHelp" hidden>The host can record or broadcast your movement and expressions.
+Only mapped controls on performer 1 are sent. Audio, camera images and files stay here.</p>
+<div class="row" id="peerButtons" hidden><button id="share" class="accent" hidden>Share movement</button>
+<button id="leave">Disconnect</button></div>
+<output id="peerError" class="detail" role="alert"></output>
+</details>
 <h2>Framing</h2>
 <div id="framing"></div>
 <h2>Motion</h2>

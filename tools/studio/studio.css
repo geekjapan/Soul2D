@@ -58,6 +58,13 @@ p {color:#98aaca}
 #placement output {width:52px;text-align:right;font-variant-numeric:tabular-nums}
 #linked button {display:block;text-align:left;margin-top:6px}
 #limbs {overflow-wrap:anywhere}
+#guestPanel textarea {display:block;width:100%;resize:vertical;font:12px/1.5 ui-monospace,monospace;
+    background:#0d1420;color:#edf4fa;border:1px solid #35465d;border-radius:7px;padding:8px;margin:8px 0}
+#peerBadge {float:right;font-size:13px;font-weight:600}
+#peerError,#peerBadge[data-state=interrupted] {color:#ffd69c}
+#peerBadge[data-state=sharing] {color:#ffaca5}
+#guestPanel #icePanel summary {font-size:14px;border:0;padding-top:0}
+#peerStatus {color:#d4e4f8;overflow-wrap:anywhere}
 @media(min-width:891px){aside {position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto;scrollbar-color:#35465d #121e2e}}
 @media(min-width:891px) and (max-height:850px){
     header {padding-block:10px}

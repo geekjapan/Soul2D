@@ -187,11 +187,37 @@ With the control page focused and outside an input, keys **1–5** select neutra
 wink. **6–8** trigger hearts, confetti and away. A Stream Deck can send these keys or use local events.
 Use **Quit** to end the session. Closing a browser tab alone does not stop the host.
 
+## Invite a remote guest
+
+Each person opens their own Studio in a WebRTC browser. The host runs
+`soul2d-editor --studio first.inx second.inx`. The guest runs `soul2d-editor --studio guest.inx`.
+The host needs a local copy of the model to show as performer 2. Different models can share
+movement if you map the same controls on both sides.
+
+1. Open **Remote guest** on both desks. Leave **Connection settings** empty for a direct connection.
+   Across networks you may need a STUN server or a TURN relay. Enter the server you trust, for
+   example `turn:host:3478`, on each desk. TURN also needs a username and password.
+   Use **Relay only via TURN** on both desks to require a relay. Studio does not save these settings.
+2. The host clicks **Invite to performer 2** and sends **Copy code** privately to the guest.
+   Codes can reveal [network addresses](https://www.rfc-editor.org/rfc/rfc8828.html). Exchange them
+   only with a trusted person. Keep the desk URL private and out of recordings.
+3. The guest pastes the invitation, clicks **Prepare reply as performer 1** and sends the reply
+   back privately. The host pastes it and clicks **Accept reply** within five minutes of inviting.
+   Connecting stops performer 2's local devices, including that performer's microphone.
+4. The guest checks the host's plans to record or broadcast, then clicks **Share movement**.
+   Check **2 · Live** on the host. Only mapped movement and expressions are sent. Camera images,
+   audio, models, outfits, props and clip layers stay local. Arrange a separate voice connection.
+5. Use **Pause sharing** for a break. **Away** or full clip playback also pauses movement.
+   After 450 ms without a fresh pose the receiving model returns to idle. A temporary interruption
+   allows up to 15 seconds to reconnect. Use **Revoke invitation** or **Disconnect** to end the
+   connection. Start again with a fresh invitation. Local devices stay off until you restart them.
+
 ## Control playback from an agent
 
 Launch `soul2d-editor --studio --mcp model.inx` as a local stdio MCP server. Keep the desk open.
 Call `studio_status` to discover the active performers and available names. Use `studio_play` with
 `{"actor":1,"action":"mix","name":"Wave"}` to trigger a saved cue. Performer numbers start at 1.
 Use `expression` or `clip` for a named look or full clip. Use `stop` without a name to return to idle.
+For a remote guest, `stop` clears the host's local playback and keeps receiving guest movement.
 The agent can check recording and broadcast state. Only the operator can start devices or transmission.
 Closing the MCP connection ends Studio.
