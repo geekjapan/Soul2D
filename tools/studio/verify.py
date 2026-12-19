@@ -334,7 +334,10 @@ def run(page, url, port, args, folder):
             until(page, "document.getElementById('recordStatus').textContent.includes('WebM clip(s)')")
             assert len(list(take.glob("clips-*/clip-*.webm")))==1
         if args.take:
-            page.click("#editable")
+            assert page.evaluate("""()=>{
+                document.getElementById('editable').click()
+                return document.getElementById('capture').disabled
+            }"""), "Recording must stay locked while exporting"
             until(page, "document.getElementById('recordStatus').textContent.includes('INX project(s)')",60)
             assert len(list(take.glob("takes-*/*.inx")))==len(args.models)
     page.click("#stop")

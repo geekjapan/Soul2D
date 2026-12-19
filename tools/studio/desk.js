@@ -241,7 +241,8 @@ async function run() {
     function lockOutput() {
         $('height').disabled=info.camera || recordBusy || liveBusy
         const startingBlocked=!supportsMedia || !programReady()
-        $('capture').disabled=!running || (recordBusy ? recordState!=='recording' : startingBlocked)
+        $('capture').disabled=!running || recordState==='exporting' ||
+            (recordBusy ? recordState!=='recording' : startingBlocked)
         $('broadcast').disabled=!running || (liveBusy ? $('liveStatus').dataset.state==='stopping' : startingBlocked)
     }
     function showBroadcast(state,message) {
