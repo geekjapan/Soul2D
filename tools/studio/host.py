@@ -596,7 +596,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with app.ready:
                 if not app.latest[1] or time.monotonic()-app.latest[1] > FRAME_LIFETIME:
                     raise ValueError("Wait for program output before recording")
-                return dict(recording.start(req["height"], req["audio"]), after=app.issued)
+            session = recording.start(req["height"], req["audio"])
+            with app.ready:
+                return dict(session, after=app.issued)
         if self.path == "/record/finish":
             return recording.finish(req)
         if self.path == "/record/abort":
