@@ -8,11 +8,12 @@ use std::process::{Child, Command, Stdio};
 const BOOT: &str = r#"
 import json, sys, types
 files = json.loads(sys.stdin.buffer.readline())
-for name in ("signals", "takes", "recording"):
+for name in ("signals", "takes", "recording", "broadcast"):
     module = sys.modules[name] = types.ModuleType(name)
     exec(compile(files.pop(name+".py"), name+".py", "exec"), module.__dict__)
 exec(compile(files.pop("host.py"), "host.py", "exec"))
-main({k:v.encode() for k,v in files.items()}, managed=True)
+sender = files.pop("publish.py")
+main({k:v.encode() for k,v in files.items()}, managed=True, sender=sender)
 "#;
 
 fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
@@ -48,6 +49,8 @@ fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
         "signals.py": include_str!("../../tools/studio/signals.py"),
         "takes.py": include_str!("../../tools/studio/takes.py"),
         "recording.py": include_str!("../../tools/studio/recording.py"),
+        "broadcast.py": include_str!("../../tools/studio/broadcast.py"),
+        "publish.py": include_str!("../../tools/studio/publish.py"),
         "host.py": include_str!("../../tools/studio/host.py"),
         "index.html": include_str!("../../tools/studio/index.html"),
         "studio.css": include_str!("../../tools/studio/studio.css"),
@@ -59,6 +62,7 @@ fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
         "audio.js": include_str!("../../tools/studio/audio.js"),
         "media.js": include_str!("../../tools/studio/media.js"),
         "webm.js": include_str!("../../tools/studio/webm.js"),
+        "live.js": include_str!("../../tools/studio/live.js"),
     });
     if let Err(error) = writeln!(child.stdin.as_mut().unwrap(), "{files}") {
         let _ = child.wait();

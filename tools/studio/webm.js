@@ -202,21 +202,30 @@ export class ProgramEncoder {
     }
     close() {
         this.state='inactive'
+        this.reader?.cancel().catch(()=>{})
         for (const encoder of [this.video,this.audio])
             if (encoder && encoder.state!=='closed') encoder.close()
     }
+    async drain() {
+        await this.reader?.cancel()
+        await Promise.all([this.video.flush(),this.audio?.flush()])
+    }
     async stop() {
         if (this.state!=='recording') return
+        let timeout
         try {
             this.present(true)
             this.state='stopping'
-            await this.reader?.cancel()
-            await Promise.all([this.video.flush(),this.audio?.flush()])
+            const stalled=new Promise((_,reject)=>{
+                timeout=setTimeout(()=>reject(Error('Media encoder failed to finish')),8000)
+            })
+            await Promise.race([this.drain(),stalled])
             this.emit(Infinity)
         } catch (error) {
             this.state='stopping'
             this.onerror({error})
         } finally {
+            clearTimeout(timeout)
             this.close()
             this.onstop()
         }

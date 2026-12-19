@@ -27,6 +27,7 @@ globalThis.VideoFrame=class {
     close() {}
 }
 const {Recorder}=await import('./media.js')
+const {Broadcast}=await import('./live.js')
 
 function fixture() {
     const requests=[],states=[]
@@ -69,4 +70,31 @@ test('closing while waiting for a frame cancels exactly once',async()=>{
     recorder.frame(4)
     assert.deepEqual(requests.map(([p])=>p),['/record/start','/record/abort'])
     assert.equal(recorder.state,'idle')
+})
+
+test('a silent standby mixer cannot add a microphone after broadcast starts',async()=>{
+    const {requests}=fixture()
+    const states=[]
+    const mixer={inputs:0,track:()=>({clone(){throw Error('Microphone not enabled')}})}
+    const live=new Broadcast(mixer,state=>states.push(state))
+    live.start('rtmps://studio.invalid/live','test',2000)
+    mixer.inputs=1
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(requests[0][1].audio,false)
+    assert.equal(live.encoder.pending.length,0)
+    live.frame()
+    assert.equal(live.encoder.pending.length,1)
+    live.encoder.video.flush=()=>{throw Error('Live stop must not wait for queued frames')}
+    await live.stop()
+    assert.deepEqual(states,['connecting','stopping','idle'])
+    assert.deepEqual(requests.map(([p])=>p),['/live/start','/live/stop'])
+})
+
+test('cancelling a new live connection still closes its server session',async()=>{
+    const {requests}=fixture()
+    const live=new Broadcast({inputs:0},()=>{})
+    live.start('rtmps://studio.invalid/live','test',2000)
+    await live.stop()
+    assert.equal(live.session,null)
+    assert.deepEqual(requests.map(([p])=>p),['/live/start','/live/stop'])
 })

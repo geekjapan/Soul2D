@@ -74,6 +74,26 @@ Choose a solid background. The camera repeats the latest RGB frame at 30 fps. Us
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx
 ```
 
+## Broadcast directly
+
+Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders, plus
+matching shared libraries for libavformat 59–62 and libavutil. For RTMPS, use a GnuTLS build
+and the system trust store. Studio rejects OpenSSL and external librtmp builds for RTMPS.
+
+1. Select a solid background and check the program resolution. Start the microphones that should
+   be heard. A broadcast started with no active microphone stays video-only. **Away** leaves
+   audio live. Use **Mute mix** for silence.
+2. Open **Direct broadcast**. Paste the server address, for example `rtmps://host/live`, and
+   the provider's stream key in separate fields. Use RTMPS to protect the key and program in
+   transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
+3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
+   The rate measures data leaving the sender. Only the receiver can confirm playback.
+4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
+   clears the key. Stopping the microphone alone leaves the broadcast running. A simultaneous
+   local recording has its own stop button and needs extra CPU.
+
+The OBS browser source remains available throughout. Close the session with **Quit**.
+
 ## Record and edit a take
 
 For synchronized audio, use a recent Chromium browser and choose a solid background. WebM uses

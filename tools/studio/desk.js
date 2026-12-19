@@ -3,6 +3,7 @@ import {Motion,channels,bindings,mapPose,presets,demo,clamp} from './motion.js'
 import {Capture} from './camera.js'
 import {Mixer} from './audio.js'
 import {Recorder,supportsMedia} from './media.js'
+import {Broadcast} from './live.js'
 
 const $=id=>document.getElementById(id)
 const notice=message=>$('notice').textContent=message
@@ -232,9 +233,28 @@ async function run() {
         } catch { notice('Invalid profile or different model.') }
         e.target.value=''
     }
-    let running=true,recordBusy=false
+    let running=true,recordBusy=false,liveBusy=false
     function lockOutput() {
-        $('height').disabled=info.camera || recordBusy
+        $('height').disabled=info.camera || recordBusy || liveBusy
+    }
+    const broadcast=new Broadcast(mixer,(state,message)=>{
+        liveBusy=!['idle','failed'].includes(state)
+        $('liveStatus').dataset.state=state
+        $('liveStatus').textContent=message
+        $('broadcast').disabled=!running || state==='stopping'
+        $('broadcast').classList.toggle('live',liveBusy)
+        $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
+        for (const id of ['server','streamKey','bitrate']) $(id).disabled=liveBusy
+        lockOutput()
+    })
+    $('broadcast').disabled=!supportsMedia
+    $('broadcast').onclick=()=>{
+        if (liveBusy) return broadcast.stop()
+        if (!shown || stage.height!==Number($('height').value)) return notice('Wait for the program frame.')
+        const server=$('server').value.trim(),key=$('streamKey').value
+        if (!server || !key) return notice('Enter your stream server and key.')
+        $('streamKey').value=$('server').value=''
+        broadcast.start(server,key,Number($('bitrate').value))
     }
     const recorder=new Recorder(mixer,(state,message)=>{
         recordBusy=['starting','recording','stopping'].includes(state)
@@ -258,8 +278,9 @@ async function run() {
     $('split').onclick=()=>recorder.export(Number($('clipLength').value))
     async function halt() {
         running=false
-        $('start').disabled=$('capture').disabled=true
-        const saved=recorder.stop()
+        $('start').disabled=$('capture').disabled=$('broadcast').disabled=true
+        $('streamKey').value=''
+        const saved=Promise.all([recorder.stop(),broadcast.stop()])
         for (const s of slots) s.device.stop()
         await saved
         mixer.close()
@@ -289,6 +310,7 @@ async function run() {
         shown=frame.seq
         paint(frame)
         recorder.frame(frame.seq)
+        broadcast.frame()
         $('level').value=mixer.level()
         $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
         if (info.camera && !sending) {

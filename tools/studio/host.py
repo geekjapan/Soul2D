@@ -21,9 +21,10 @@ if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from signals import Receiver
 from recording import MAX_CHUNK, Recording
+from broadcast import MAX_MEDIA, Broadcast
 
 WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js",
-       "audio.js", "media.js", "webm.js")
+       "audio.js", "media.js", "webm.js", "live.js")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript", "mjs": "text/javascript",
          "css": "text/css", "wasm": "application/wasm", "task": "application/octet-stream"}
 VISION = {"vision_bundle.mjs", "face_landmarker.task", "hand_landmarker.task", "pose_landmarker_lite.task"}
@@ -166,12 +167,13 @@ class VirtualCamera:
 
 
 class Studio:
-    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None):
+    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None):
         self.actors = actors
         self.receiver = receiver
         self.camera = camera
         self.height = height
         self.recording = recording
+        self.broadcast = Broadcast(sender) if sender else None
         self.control = secrets.token_urlsafe(32)
         self.program = secrets.token_urlsafe(32)
         self.pool = queue.Queue(1 + len(replicas))
@@ -184,6 +186,8 @@ class Studio:
         self.latest = (0, 0, b"")
 
     def close(self):
+        if self.broadcast:
+            self.broadcast.close()
         if self.recording:
             self.recording.abort()
         if self.second:
@@ -307,6 +311,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             limit = PROGRAM[app.height]*app.height*4 if self.path == "/camera" else 65536
             if self.path == "/record/chunk":
                 limit = MAX_CHUNK
+            if self.path == "/live/chunk":
+                limit = MAX_MEDIA+256
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 <= n <= limit:
                 return self.reply(status=413)
@@ -323,6 +329,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(json.dumps(app.receiver.read()).encode())
             if self.path.startswith("/record/") and app.recording:
                 result = self.record(app, body)
+                return self.reply(json.dumps(result).encode())
+            if self.path.startswith("/live/") and app.broadcast:
+                result = self.live(app.broadcast,body)
                 return self.reply(json.dumps(result).encode())
             if self.path == "/render":
                 frame = app.render(json.loads(body))
@@ -352,6 +361,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
         except OSError:
             return self.reply(b'{"error":"Check recording folder permissions and disk space."}', 500)
+
+    def live(self, broadcast, body):
+        if self.path == "/live/chunk":
+            return broadcast.append(body)
+        try:
+            request = json.loads(body)
+            if not isinstance(request, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid broadcast request.") from None
+        if self.path == "/live/start":
+            return broadcast.start(request)
+        if self.path == "/live/retry":
+            return broadcast.retry(request)
+        if self.path == "/live/stop":
+            return broadcast.stop(request)
+        raise ValueError("Unknown broadcast operation.")
 
     def record(self, app, body):
         recording = app.recording
@@ -393,7 +419,7 @@ class Server(http.server.ThreadingHTTPServer):
         return conn, addr
 
 
-def main(web=None, managed=False):
+def main(web=None, managed=False, sender=None):
     parser = argparse.ArgumentParser(prog="Soul2D Studio", description=__doc__)
     parser.add_argument("models", type=Path, nargs="+")
     parser.add_argument("--core", type=Path, required=True)
@@ -419,7 +445,9 @@ def main(web=None, managed=False):
         replicas = [[stack.enter_context(contextlib.closing(Actor(args.core.resolve(), args.models[0])))]
                     for _ in range(args.workers-1)]
         recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
-        app = stack.enter_context(contextlib.closing(Studio(actors, receiver, camera, replicas, args.height, recording)))
+        sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
+        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender)
+        app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app
         server.web = web or {k: Path(__file__).with_name(k).read_bytes() for k in WEB}

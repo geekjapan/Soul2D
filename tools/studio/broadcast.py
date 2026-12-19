@@ -1,0 +1,239 @@
+import ipaddress
+import json
+import queue
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
+from recording import WEBM
+
+MAX_MEDIA = 4 * 1024 * 1024
+DEADLINE = 12
+
+
+def settings(data):
+    try:
+        server, key = data["server"], data["key"]
+        if not all(isinstance(s, str) and re.fullmatch(r"[!-~]{1,1024}", s) for s in (server, key)):
+            raise ValueError
+        url = urlsplit(server)
+        if (url.scheme not in ("rtmp", "rtmps") or not url.hostname or url.username is not None
+                or url.query or url.fragment or url.port == 0 or "\\" in server or "#" in key
+                or key.startswith("/") or not re.fullmatch(r"/[A-Za-z0-9._~/-]+", url.path)):
+            raise ValueError
+        if ":" in url.hostname:
+            ipaddress.IPv6Address(url.hostname)
+        elif not re.fullmatch(r"[A-Za-z0-9.-]+", url.hostname):
+            raise ValueError
+        if not url.path.strip("/") or any(p in (".","..") for p in url.path.split("/")):
+            raise ValueError
+        bitrate, height, audio = data["bitrate"], data["height"], data["audio"]
+        if type(bitrate) is not int or not 400 <= bitrate <= 16000:
+            raise ValueError
+        if type(height) is not int or height not in (540,1080) or type(audio) is not bool:
+            raise ValueError
+        return dict(server=server.rstrip("/"), key=key, bitrate=bitrate, height=height, audio=audio)
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("Check the RTMP(S) server, stream key and bitrate.") from None
+
+
+def command(ffmpeg, height, bitrate, audio):
+    rate = str(bitrate)+"k"
+    args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
+            "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
+            "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
+            "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
+            "-c:v", "libx264", "-threads", "3", "-preset", "ultrafast", "-tune", "zerolatency",
+            "-g", "60", "-sc_threshold", "0", "-b:v", rate, "-maxrate", rate,
+            "-bufsize", str(bitrate*2)+"k"]
+    if audio:
+        args.extend(["-map", "0:a:0", "-af", "aresample=48000:async=250:first_pts=0",
+                     "-c:a", "aac", "-b:a", "128k", "-ar", "48000"])
+    return [*args, "-flush_packets", "1", "-flvflags", "no_duration_filesize", "-f", "flv", "pipe:1"]
+
+
+def reap(process, timeout):
+    if process is None:
+        return
+    try:
+        process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+class Connection:
+    def __init__(self, source, config):
+        exe = shutil.which("ffmpeg")
+        if not exe:
+            raise ValueError("Install FFmpeg with H.264 and AAC support to broadcast.")
+        self.encoder = self.sender = None
+        self.progress = self.sample = time.monotonic()
+        self.sent = self.previous = self.kbps = self.index = 0
+        self.prefix = bytearray()
+        self.pending = queue.Queue(5)
+        self.stopped = threading.Event()
+        self.failed = threading.Event()
+        self.threads = []
+        try:
+            self.sender = subprocess.Popen([sys.executable, "-I", "-c", source],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            address = {k:config[k] for k in ("server", "key")}
+            self.sender.stdin.write(json.dumps(address).encode()+b"\n")
+            self.sender.stdin.flush()
+            self.encoder = subprocess.Popen(command(exe,config["height"],config["bitrate"],config["audio"]),
+                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL)
+            self.sender.stdin.close()
+            for method in (self.feed,self.measure):
+                worker = threading.Thread(target=method,daemon=True)
+                worker.start()
+                self.threads.append(worker)
+        except OSError:
+            self.close()
+            raise ValueError("Could not start the streaming encoder.") from None
+
+    def feed(self):
+        try:
+            with self.encoder.stdin as stream:
+                while not self.stopped.is_set():
+                    block = self.pending.get()
+                    if block is None:
+                        return
+                    stream.write(block)
+                    stream.flush()
+        except OSError:
+            self.failed.set()
+
+    def measure(self):
+        with self.sender.stdout as stream:
+            for line in stream:
+                if not line.strip().isdigit():
+                    break
+                now = time.monotonic()
+                current = int(line)
+                if current <= self.sent:
+                    continue
+                self.progress = now
+                self.sent = current
+                if now-self.sample >= 1:
+                    self.kbps = round((self.sent-self.previous)*.008/(now-self.sample))
+                    self.sample, self.previous = now, self.sent
+        self.failed.set()
+
+    def send(self, index, data):
+        if type(index) is not int or index != self.index or not 0 < len(data) <= MAX_MEDIA:
+            raise ValueError("Unexpected live program chunk.")
+        if len(self.prefix)<len(WEBM):
+            self.prefix.extend(data[:len(WEBM)-len(self.prefix)])
+            if not WEBM.startswith(self.prefix):
+                raise ValueError("Live input must start with WebM.")
+        if self.sender.poll()==3:
+            raise ValueError("RTMPS requires FFmpeg with verified hostnames. Use a GnuTLS build.")
+        if self.sender.poll()==2:
+            raise ValueError("RTMP support unavailable. Check the FFmpeg shared libraries.")
+        if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
+                or time.monotonic()-self.progress>DEADLINE or self.pending.full()):
+            return dict(state="lost")
+        self.pending.put_nowait(data)
+        self.index += 1
+        stalled = time.monotonic()-self.progress>2
+        state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
+        return dict(state=state, bytes=self.sent, kbps=0 if stalled else self.kbps)
+
+    def close(self):
+        self.stopped.set()
+        if not self.pending.full():
+            self.pending.put_nowait(None)
+        reap(self.encoder,.65)
+        reap(self.sender,.65)
+        for worker in self.threads:
+            worker.join(.5)
+        for pipe in (self.encoder and self.encoder.stdin, self.sender and self.sender.stdin,
+                     self.sender and self.sender.stdout):
+            if pipe:
+                pipe.close()
+
+
+class Broadcast:
+    def __init__(self, source):
+        self.source = source
+        self.lock = threading.Lock()
+        self.connection = self.config = self.token = None
+        self.closed = False
+
+    def start(self, request):
+        config = settings(request)
+        with self.lock:
+            if self.closed or self.config:
+                raise ValueError("Another broadcast is active.")
+            self.connection = Connection(self.source,config)
+            self.config = config
+            self.token = secrets.token_urlsafe(24)
+            self.attempt = 0
+            self.updated = time.monotonic()
+            self.done = threading.Event()
+            threading.Thread(target=self.watch, args=(self.done,), daemon=True).start()
+            return dict(id=self.token, attempt=0)
+
+    def watch(self, done):
+        while not done.wait(1):
+            with self.lock:
+                if self.done is done and time.monotonic()-self.updated>DEADLINE:
+                    self.end()
+
+    def require(self, request):
+        if (not self.config or not isinstance(request,dict) or request.get("id")!=self.token
+                or type(request.get("attempt")) is not int or request["attempt"]!=self.attempt):
+            raise ValueError("No matching live session.")
+
+    def append(self, body):
+        split = body.find(b"\n",0,256)
+        if split<=0:
+            raise ValueError("Missing live program header.")
+        header = json.loads(body[:split])
+        with self.lock:
+            self.require(header)
+            if not self.connection:
+                return dict(state="lost")
+            self.updated = time.monotonic()
+            status = self.connection.send(header["index"],body[split+1:])
+            if status["state"]=="lost":
+                self.connection.close()
+                self.connection = None
+            return status
+
+    def retry(self, request):
+        with self.lock:
+            self.require(request)
+            if self.connection:
+                self.connection.close()
+                self.connection = None
+            self.connection = Connection(self.source, self.config)
+            self.updated = time.monotonic()
+            self.attempt += 1
+            return dict(id=self.token,attempt=self.attempt)
+
+    def end(self):
+        if self.config:
+            self.done.set()
+            self.config = self.token = None
+            if self.connection:
+                self.connection.close()
+                self.connection = None
+
+    def stop(self, request):
+        with self.lock:
+            if self.token and request.get("id")!=self.token:
+                raise ValueError("No matching live session.")
+            self.end()
+            return dict(state="idle")
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.end()

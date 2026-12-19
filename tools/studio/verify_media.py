@@ -2,6 +2,7 @@
 import argparse
 import array
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -39,14 +40,6 @@ navigator.mediaDevices.getUserMedia=async options=>{
 MARKERS = """
 pulses=>{
     fixture.pulses=pulses
-    const button=document.getElementById('capture')
-    const observer=new MutationObserver(()=>{
-        if (button.textContent==='Stop recording') {
-            fixture.start=performance.now()
-            observer.disconnect()
-        }
-    })
-    observer.observe(button,{childList:true})
     const ctx=document.querySelector('#stage').getContext('2d')
     const draw=ctx.drawImage
     let on=false
@@ -115,7 +108,7 @@ def analyze(path):
                 flashes=video, tones=audio, audio_minus_video_ms=diffs, bytes=path.stat().st_size)
 
 
-def capture(args, browser, url):
+def capture(args, browser, url, destination=None):
     pulses = [1000,args.seconds*500,args.seconds*1000-1400]
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
         errors = []
@@ -140,9 +133,17 @@ def capture(args, browser, url):
         viewer.wait_for_selector("#stage")
         viewer.evaluate(benchmark.VIEWER, 1)
         desk.bring_to_front()
-        desk.click("#capture")
-        verify.until(desk, "fixture.start>0 || !document.getElementById('capture').disabled")
-        assert desk.evaluate("fixture.start>0"), desk.inner_text("#recordStatus")
+        if destination:
+            desk.evaluate("document.getElementById('livePanel').open=true")
+            desk.fill("#server", destination)
+            desk.fill("#streamKey", "sync-test")
+            desk.click("#broadcast")
+            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='live'")
+        else:
+            desk.click("#capture")
+            verify.until(desk, "!document.getElementById('capture').disabled")
+            assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
+        desk.evaluate("fixture.start=performance.now()")
         runs = []
         for seconds in range(0, args.seconds,60):
             before = benchmark.resources()
@@ -153,19 +154,29 @@ def capture(args, browser, url):
                 return [performance.now()-start,draws.map(d=>d.t)]
             }""",min(60000,(args.seconds-seconds)*1000))
             after = benchmark.resources()
-            assert len(draws)>=2 and desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
+            assert len(draws)>=2, "Viewer stalled"
+            if destination:
+                assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
+            else:
+                assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
             intervals = [b-a for a,b in zip(draws,draws[1:])]
             row = dict(seconds=round(duration/1000,2), frames=len(draws), fps=round(len(draws)*1000/duration,2),
                        p95_ms=benchmark.p95(intervals), max_ms=round(max(intervals),2),
                        detector=desk.inner_text("#cadence"))
             if before and after:
+                ticks = sum(t-before[1].get(pid, 0) for pid,t in after[1].items())
+                row["cpu_percent"] = round(100*ticks/os.sysconf("SC_CLK_TCK")/(after[0]-before[0]),1)
                 row["rss_mib"] = after[2]
                 row["load1"] = round(after[3],2)
             print(row,flush=True)
             runs.append(row)
-        desk.click("#capture")
-        verify.until(desk, "!document.getElementById('capture').disabled", 30)
-        assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
+        if destination:
+            desk.click("#broadcast")
+            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
+        else:
+            desk.click("#capture")
+            verify.until(desk, "!document.getElementById('capture').disabled", 30)
+            assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
         events = desk.evaluate("fixture.events")
         desk.click("#stop")
         assert not errors, errors
@@ -180,6 +191,7 @@ def main():
     parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--embedded",action="store_true")
+    parser.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
     parser.add_argument("--seconds",type=int,default=12)
     parser.add_argument("--height",type=int,choices=(540,1080),default=1080)
     parser.add_argument("--size",type=int,default=384)
@@ -203,13 +215,20 @@ def main():
             try:
                 url = app.stdout.readline().strip()
                 assert url.startswith("http://127.0.0.1:")
-                report = capture(args,browser,url)
+                if args.broadcast:
+                    destination = verify.stream_destination()
+                    program = args.output/"received.flv"
+                    with verify.receiver(destination,program) as receiver:
+                        report = capture(args,browser,url,destination)
+                        assert receiver.wait(timeout=10)==0
+                else:
+                    report = capture(args,browser,url)
+                    program, = args.output.glob("*/program.webm")
                 assert app.wait(timeout=20)==0
             finally:
                 if app.poll() is None:
                     app.terminate()
     assert verify.digest(args.model)==original
-    program, = args.output.glob("*/program.webm")
     report.update(analyze(program))
     (args.output/"sync.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
     print(report["streams"], report["audio_minus_video_ms"],flush=True)

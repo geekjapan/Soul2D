@@ -86,6 +86,23 @@ Stop the helper with Ctrl+C and stop transmission on the phone.
 python3 -I tools/studio/phone.py 192.168.1.7 --osc-port 39540 --actor 0
 ```
 
+## Direct broadcast
+
+The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
+400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
+An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
+FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
+The output cadence can include duplicate frames. The sender uses a separate Python process with
+the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
+through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
+
+Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
+Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
+the measured transfer rate and flag two seconds without progress. When delivery fails, discard the
+old upload queue and request a new container and connection. Retry after 1, 2, 4, 8 and 8 seconds.
+Stop revokes all attempts for the session. Twelve seconds without uploads releases both processes
+and discards the key even if the browser disappeared. The viewer has no broadcast capability.
+
 ## Recording and editable performances
 
 The operator selects inputs per performer and controls the program mix with gain and mute.
@@ -129,6 +146,9 @@ for name in portrait pose right_hands; do
 done
 python3 -I tools/studio/verify.py --embedded --assets out/tracking --inputs out/tracker-inputs first.inx second.inx
 python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback --take first.inx
+python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
+    --inputs out/tracker-inputs --output out/live-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
@@ -148,6 +168,9 @@ loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the begin
 end. Check their decoded onsets within 80 ms and the track ends within 250 ms. Set `--seconds 3600`
 and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
+The live tests publish only to a local receiver. Check two captures with distinct backgrounds before
+and after a forced interruption, the simultaneous local recording and the absence of the dummy key
+in logs, profiles, media and Linux process arguments. The listener accepts any stream name.
 This exercises local recording and transport. Physical acceptance still requires checking
 tracking, unplugging and reconnecting each device, OBS transparency and lip sync, a private
 stream to the intended destination, and release of both devices on shutdown.

@@ -3,15 +3,19 @@ import {canEncode,ProgramEncoder} from './webm.js'
 
 export const supportsMedia=canEncode || !!(window.MediaRecorder && stage.captureStream && MediaRecorder.isTypeSupported('video/webm'))
 
-export function encoder(mixer,bitrate) {
-    if (canEncode) return new ProgramEncoder(stage,mixer.track(),bitrate)
+export function programTrack(mixer) {
+    return mixer.inputs?mixer.track():null
+}
+
+export function encoder(track,bitrate) {
+    if (canEncode) return new ProgramEncoder(stage,track,bitrate)
     const canvas=document.createElement('canvas')
     canvas.width=stage.width
     canvas.height=stage.height
     const context=canvas.getContext('2d',{alpha:false})
+    context.globalCompositeOperation='copy'
     const stream=canvas.captureStream(30)
     try {
-        const track=mixer.track()
         if (track) stream.addTrack(track.clone())
         const preferred=track?'video/webm;codecs=vp8,opus':'video/webm;codecs=vp8'
         const mimeType=MediaRecorder.isTypeSupported(preferred)?preferred:'video/webm'
@@ -51,7 +55,7 @@ export class Recorder {
         this.failure=this.session=null
         this.queue=Promise.resolve()
         try {
-            const recorder=this.recorder=encoder(this.mixer,stage.height===1080?8000:3500)
+            const recorder=this.recorder=encoder(programTrack(this.mixer),stage.height===1080?8000:3500)
             const audio=recorder.stream.getAudioTracks().length>0
             this.session=await control('start',{height:stage.height,audio})
             this.source=audio?'Mic mix':'Video only'

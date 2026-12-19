@@ -57,6 +57,41 @@ Enabling the extra detectors reduced face updates even while the canvas refreshe
 The repeated portrait does not exercise moving hands, live tracking latency or OBS capture.
 Shared CPU load varied between passes.
 
+## Production checks (Linux x86_64, 2026-12-19)
+
+The first three changes cover program rendering and tracking (#35), editable recordings (#36) and
+opt-in RTMP or RTMPS broadcasting (#37). For the comparison below, run
+[`benchmark.py`](../tools/studio/benchmark.py) with `--embedded --baseline-bin OLD --bin NEW`,
+`--repeat 5 --seconds 12 --height 1080 --size 384 --workers 4 --fps 60`, local tracking assets and
+test inputs. Use a single portrait. Alternate the baseline at f32cc06 with the new build. Both use
+the same 384 px avatar layer. The new program scales that layer to twice the output width and height.
+
+| Inputs | Program | Viewer fps | p95 gap, ms | Face Hz | Body Hz | CPU % | RSS MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Face and mic | 540p baseline | 39.25 | 48.9 | 24.32 | — | 491 | 2934 |
+| Face and mic | 1080p | 41.08 | 42.2 | 22.91 | — | 435 | 2611 |
+| Face, body, hands and mic | 540p baseline | 41.92 | 44.3 | 4.16 | 4.16 | 549 | 3199 |
+| Face, body, hands and mic | 1080p | 39.39 | 42.0 | 22.23 | 4.67 | 506 | 2875 |
+
+Each cell is the median across five runs. Count completed viewer draws, including all layers. Measure
+detector callbacks separately. The baseline ran all enabled detectors in one worker. The new split
+keeps face tracking responsive with body and hand tracking. Face-only updates were slower here.
+Sum CPU across descendants with one core at 100%. Summed end-of-run RSS can count shared pages twice.
+The shared machine used software graphics, Chromium 160, virtual media devices and no concurrent
+recording or broadcast. The browser, host load, hardware and model affect these results.
+
+In separate runs, a 512 px layer reached 35.17 viewer fps with face and microphone over 60 seconds.
+Rendering at 1080 px reached 17.05 fps over 20 seconds. At 384 px with a 1080p program, the median
+time from sending local UDP to a visible halfway mouth transition was 101 ms with one worker and
+121 ms with four over 16 transitions per setting. This includes filtering and the browser draw.
+Test both throughput and responsiveness when selecting worker count.
+
+For the same portrait, a 150-second 1080p recording with a virtual camera and microphone produced
+three decoded audio offsets of +14, −50 and +65 ms relative to the program flashes. The viewer ran
+at 21–22 fps during that recording. A separate local 1080p RTMP test recovered after a forced
+interruption. Decoding both captures confirmed the avatar and microphone and the change of background.
+See the [reproduction commands](vtuber-studio-spec.md#reproduce).
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,
@@ -65,7 +100,8 @@ avatar and frame time. For each case retain only consented output. Mark unsuppor
 1. Use a webcam under bright and dim lighting. Calibrate, look left/right, wink each eye, nod, leave the frame
    and return. Cover the lens, deny permission, disconnect and reconnect. Check device indicators after Stop.
 2. Test quiet speech, loud speech, background noise and mute. Compare mouth timing with simultaneous camera
-   tracking. Check latency, jitter, dropouts and a sustained 30-minute run at 30 and 60 fps targets.
+   tracking. Check latency, jitter, dropouts and a sustained 60-minute run with a private destination.
+   Test both 30 and 60 fps targets. Compare the receiver with the local recording at three timestamps.
 3. Test supported phone bridge channels, hands, shoulders, a game controller, keyboard and Stream Deck.
    Interrupt the sender and confirm the model recovers without stale gestures.
 4. Capture a transparent browser source over white and black in OBS, check chroma key, two avatars and

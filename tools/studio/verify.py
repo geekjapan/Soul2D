@@ -1,6 +1,7 @@
 """Run against saved INX fixtures in Chromium with virtual media devices and a loopback sender."""
 import argparse
 import array
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -53,6 +54,29 @@ def until(page, expression, timeout=20):
             return
         page.wait_for_timeout(100)
     raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
+
+
+def stream_destination():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"rtmp://127.0.0.1:{sock.getsockname()[1]}/live"
+
+
+@contextmanager
+def receiver(server, path):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-listen", "1", "-timeout", "35",
+           "-analyzeduration", "500000", "-i", server, "-map", "0:v:0", "-map", "0:a:0",
+           "-c", "copy", "-flush_packets", "1", path]
+    with subprocess.Popen(cmd, stderr=subprocess.DEVNULL) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
 
 
 def loopback(recording):
