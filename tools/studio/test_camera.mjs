@@ -156,6 +156,72 @@ test('animation frame fallback skips duplicates and a failed face worker release
     assert.equal(status(),'camera failed')
 })
 
+test('an advancing playback clock cannot refresh a stalled camera image',async()=>{
+    const {capture,workers,frame,status,track,scheduled}=setup({raf:true})
+    await capture.start(true,false,false)
+    const quality={totalVideoFrames:6,droppedVideoFrames:5}
+    capture.video.getVideoPlaybackQuality=()=>quality
+    let copies=0
+    globalThis.createImageBitmap=async()=>{copies++;return {close(){}}}
+    await frame(10)
+    workers.face.reply(faceData)
+    await frame(30)
+    await frame(470)
+    assert.equal(copies,1)
+    assert.deepEqual(capture.read(),{})
+    assert.equal(status(),'Face lost')
+    quality.totalVideoFrames++
+    quality.droppedVideoFrames++
+    await frame(500)
+    workers.face.reply(faceData)
+    assert.deepEqual(workers.face.frames,[10,500])
+    assert.equal(capture.read().mouth,.8)
+    capture.stop()
+    assert.ok(!scheduled() && track.ended && workers.face.closed)
+    await capture.start(true,false,false)
+    await frame(550)
+    assert.deepEqual(workers.face.frames,[550])
+    capture.stop()
+})
+
+test('a busy detector checks the live image when copying its queued sample',async()=>{
+    const {capture,workers,frame}=setup()
+    await capture.start(true,false,true)
+    let count=1
+    capture.video.getVideoPlaybackQuality=()=>({totalVideoFrames:count})
+    const {face,body}=workers
+    await frame(10)
+    face.reply(faceData)
+    count++
+    await frame(20)
+    face.reply(faceData)
+    count++
+    body.reply(bodyData)
+    await Promise.resolve()
+    body.reply(bodyData)
+    await frame(30)
+    assert.deepEqual(face.frames,[10,20,30])
+    assert.deepEqual(body.frames,[10,20])
+    count++
+    await frame(40)
+    assert.deepEqual(body.frames,[10,20,40])
+    capture.stop()
+})
+
+test('zero or unavailable frame counts leave the animation frame fallback usable',async()=>{
+    const {capture,workers,frame}=setup({raf:true})
+    await capture.start(true,false,false)
+    capture.video.getVideoPlaybackQuality=()=>({totalVideoFrames:0,droppedVideoFrames:0})
+    await frame(10)
+    workers.face.reply(faceData)
+    await frame(30)
+    workers.face.reply(faceData)
+    capture.video.getVideoPlaybackQuality=()=>{throw Error('unavailable')}
+    await frame(50)
+    assert.deepEqual(workers.face.frames,[10,30,50])
+    capture.stop()
+})
+
 test('losing the microphone keeps the camera and tracking live and releases the mixer once',async()=>{
     const {capture,workers,track,stream,frame,status,scheduled}=setup()
     const mic={kind:'audio',stop(){}}
