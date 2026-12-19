@@ -95,9 +95,10 @@ export class PerformanceMix {
         }
         if (!item) return false
         const fade=name==='neutral' ? this.fading.at(-1)?.item.fade??item.fade : item.fade
-        const previous=this.weights(t).filter(x=>x.item.name!==name && x.weight>0)
-        const old=this.fading.find(x=>x.item.name===name)
-        this.fading=previous.map(x=>({item:x.item,from:x.weight,to:0}))
+        const previous=this.weights(t)
+        // Saving over a live expression creates new targets, even if its name did not change.
+        const old=previous.find(x=>Object.hasOwn(presets,name)?x.item.name===name:x.item===item)
+        this.fading=previous.filter(x=>x!==old && x.weight>0).map(x=>({item:x.item,from:x.weight,to:0}))
         this.fading.push({item,from:old?.weight??0,to:1})
         this.changed=t
         this.duration=fade
@@ -206,7 +207,7 @@ export function restore(slot,p) {
     const occupied=new Set(Object.keys(channels).map(key=>p.map[key]).filter(Boolean))
     for (const key of Object.keys(channels)) {
         if (!Object.hasOwn(p.map,key)) {
-            if (occupied.has(map[key])) delete map[key]
+            if (occupied.has(map[key])) map[key]=''
             continue
         }
         const value=p.map[key]

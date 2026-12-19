@@ -41,7 +41,9 @@ python3 -I tools/studio/fetch.py out/tracking
 Select **Camera**, **Microphone**, or both. Add **Body & fingers** if needed. Press **Start devices**
 and allow the browser prompt. Click **Refresh devices** to see device names after permission.
 Select the camera and microphone for this performer and press **Start devices** to switch inputs.
-Face straight ahead and press **Set neutral**. Raise **Filter** for noisy
+Face straight ahead and press **Set neutral**. Your neutral pose stays in effect when you switch
+sources or restart devices. **Reset pose** clears it. If the microphone disconnects, the camera
+continues tracking your face and takes over mouth movement. Raise **Filter** for noisy
 input or lower it for less lag. **Lead** predicts small changes. Turn off **Auto blink** to use only tracked blinks.
 A missing face relaxes toward idle. **Stop** releases the local devices. **Away** covers a performer but
 keeps devices active. Camera images stay in the browser. A recording includes the live microphone mix.

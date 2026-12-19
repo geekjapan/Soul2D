@@ -136,6 +136,11 @@ export class Capture {
         this.body=new Detector('body')
         this.stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
         if (this.video) this.video.srcObject=null
+        this.stream=this.video=null
+        this.stopAudio()
+        this.changed('Off')
+    }
+    stopAudio() {
         this.source?.disconnect()
         this.analyser?.disconnect()
         this.wave?.samples.fill(0)
@@ -143,8 +148,7 @@ export class Capture {
             if (this.mixer) this.mixer.release()
             else this.context.close()
         }
-        this.stream=this.video=this.context=this.source=this.analyser=this.wave=null
-        this.changed('Off')
+        this.context=this.source=this.analyser=this.wave=null
     }
     async start(video,audio,body,{cameraId,microphoneId}={}) {
         this.stop()
@@ -168,7 +172,14 @@ export class Capture {
                 return
             }
             this.stream=stream
-            stream.getTracks().forEach(track=>track.onended=()=>fail('Device disconnected'))
+            let lostMic=false
+            for (const track of stream.getTracks()) track.onended=()=>{
+                if (id!==this.version) return
+                if (track.kind!=='audio' || !video) return fail('Device disconnected')
+                this.stopAudio()
+                lostMic=true
+                this.changed('Mic disconnected')
+            }
             if (audio) {
                 this.context=this.mixer?.acquire()??new AudioContext()
                 this.analyser=this.context.createAnalyser()
@@ -178,7 +189,7 @@ export class Capture {
                 this.source.connect(this.analyser)
                 await this.context.resume()
                 if (id!==this.version) return
-                this.mixer?.attach(this.analyser)
+                if (!lostMic) this.mixer?.attach(this.analyser)
             }
             if (!video) { this.changed('Mic live'); return }
             this.video=document.createElement('video')
@@ -193,7 +204,7 @@ export class Capture {
                 const face=this.face.read(performance.now())
                 const label=!this.face.ready?'Loading local tracker':Number.isFinite(face.yaw)?'Face live':'Face lost'
                 const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
-                const message=(audio?'Mic · ':'')+label+warning
+                const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+warning
                 if (message!==status) this.changed(status=message)
             }
             report()

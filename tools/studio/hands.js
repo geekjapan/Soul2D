@@ -129,7 +129,7 @@ export class Gesture {
         this.hands={}
         this.last=this.next=-Infinity
     }
-    sample(t,raw) {
+    sample(t,raw,links) {
         if (!Number.isFinite(t) || t<=this.last) return null
         const stale=t-this.last>=.45
         this.last=t
@@ -144,7 +144,8 @@ export class Gesture {
             }
             if (name===hand.held || t-hand.since<.18) continue
             hand.held=null
-            if (name && t>=this.next) {
+            if (name && links && !links[name]) hand.held=name
+            else if (name && t>=this.next) {
                 edge=hand.held=name
                 this.next=t+.5
             }
