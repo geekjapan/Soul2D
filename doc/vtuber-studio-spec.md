@@ -65,6 +65,8 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
 - Calibrate at a neutral pose. Apply time-based filtering and bounded prediction. Treat stale data as loss,
   relax to idle and reacquire. An active microphone can drive mouth opening independently of face loss.
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
+- Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
+  one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.
 - Use idle breathing, automatic blinking and damped secondary movement. Distinguish procedural signals from
   authored physics. Keep per-model settings local. Each model can follow a different source.
 - A keyboard or external event can select a preset or clear it. Accept only known channels and actions.

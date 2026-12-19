@@ -132,6 +132,8 @@ export class Capture {
     }
     stop() {
         this.version++
+        clearTimeout(this.faceExpiry)
+        this.faceExpiry=null
         if (this.frameId!=null) {
             if (this.video?.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.frameId)
             else cancelAnimationFrame(this.frameId)
@@ -208,8 +210,17 @@ export class Capture {
             let last=-1,acquired=-Infinity,status=''
             const report=()=>{
                 if (id!==this.version) return
-                const face=this.face.read(performance.now())
-                const label=!this.face.ready?'Loading local tracker':Number.isFinite(face.yaw)?'Face live':'Face lost'
+                const now=performance.now()
+                const live=Number.isFinite(this.face.read(now).yaw)
+                // A stalled camera may never deliver another frame callback.
+                if (live && this.faceExpiry==null) {
+                    this.faceExpiry=setTimeout(()=>{
+                        if (id!==this.version) return
+                        this.faceExpiry=null
+                        report()
+                    },Math.ceil(maxAge-(now-this.face.stamp)))
+                }
+                const label=!this.face.ready?'Loading local tracker':live?'Face live':'Face lost'
                 const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
                 const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+warning
                 if (message!==status) this.changed(status=message)

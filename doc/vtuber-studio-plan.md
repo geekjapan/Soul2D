@@ -112,6 +112,18 @@ fallback trials processed 80 and 200 distinct inputs respectively. A ten-second 
 60 fps trial processed 539 face images and 97 body and hand images without a repeated timestamp.
 These are processing counts on virtual input. They do not measure tracking accuracy.
 
+### Camera status during a stall (#73)
+
+Keep a canvas capture track open in Chromium and stop requesting frames after tracking starts.
+At b1251d2 the pose expired but the desk kept showing **Face live** during four stalls on the
+native video callback path. No more callbacks were available to refresh the label.
+
+Repeat with and without a microphone, on both the native and animation frame paths. Pause
+twice for about 0.9 s per case, interrupt the microphone before the second pause, then stop
+and restart capture. The correction showed **Face lost** 450.0–453.4 ms after the last sample
+across eight pauses. Each recovered on new pictures. The microphone warning persisted when
+appropriate, and the stopped desk remained **Off**.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

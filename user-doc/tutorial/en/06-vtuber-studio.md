@@ -107,7 +107,9 @@ layer. A 384 px layer scales up on a 1080p canvas. Raise **Model** to 1080 for f
 viewer keeps up. Check **Face** and **Body** for detector updates per second. The fps display counts
 completed program frames. On browsers that report camera frame counts, each detector skips a repeated
 frame. If the camera freezes, the pose expires even when the video clock keeps running. On other
-browsers, repeated images can inflate the detector rate.
+browsers, repeated images can inflate the detector rate. **Face lost** appears when the most recent
+face sample is 450 ms old. Tracking resumes automatically when a face is detected again. Check the microphone
+separately if you still see **Mic disconnected**.
 
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
