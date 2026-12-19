@@ -115,21 +115,41 @@ export class AudioClock {
 
 const videos=new WeakMap()
 const videoWindow=3
+const queueSlots=2
 const nowUs=()=>Math.round(performance.now()*1000)
 
-// WebCodecs can take frames off the JS queue long before it emits them. Avoid rendering
-// more frames just to overwrite the next snapshot while the codec catches up.
+// Reserve queue slots for renders on the way. WebCodecs can dequeue frames long before
+// emitting them, so also bound the number still awaiting output.
 export function waitForVideo(stage,renders) {
     const video=videos.get(stage)
-    if (!video || !video.inFlight.length || video.inFlight.length+renders<videoWindow) return
+    if (!video) return
+    const busy=pending=>{
+        const queued=video.encoder.encodeQueueSize+(video.waiting?1:0)
+        return (queued>0 && queued+pending>=queueSlots) ||
+            (video.inFlight.length>0 && video.inFlight.length+pending>=videoWindow)
+    }
+    if (!busy(renders)) return
     return new Promise(resolve=>{
         const resume=()=>{
-            clearTimeout(timer)
+            clearTimeout(renderTimeout)
+            clearTimeout(deadline)
             video.resume=null
             resolve()
         }
-        const timer=setTimeout(resume,100)
-        video.resume=resume
+        // Renders already on the way can fill the codec before the short timeout expires.
+        const renderTimeout=busy(0)?null:setTimeout(()=>{
+            if (!busy(0)) resume()
+        },100)
+        const deadline=setTimeout(resume,250)
+        let lastRender
+        video.resume=seq=>{
+            // Recording and live output can both report the same skipped render.
+            if (seq!=null && seq!==lastRender && renders>0) {
+                lastRender=seq
+                renders--
+            }
+            if (!video.sessions.size || !busy(renders)) resume()
+        }
     })
 }
 
@@ -144,9 +164,12 @@ class StageVideo {
         const error=error=>{
             for (const session of this.sessions) session.onerror({error})
         }
+        const ready=()=>{
+            try {this.submit()} catch (cause) {error(cause)}
+            this.resume?.()
+        }
         this.encoder=new VideoEncoder({error,output:chunk=>{
             while (this.inFlight[0]<=chunk.timestamp) this.inFlight.shift()
-            this.resume?.()
             for (const session of this.sessions) {
                 if (chunk.timestamp<session.firstVideo || chunk.timestamp>session.lastVideo) continue
                 if (session.latest[1]<0 && chunk.type!=='key') {
@@ -155,6 +178,7 @@ class StageVideo {
                 }
                 session.receive(1,chunk)
             }
+            ready()
         }})
         try {
             this.encoder.configure({codec:'vp8',width,height,framerate:30,bitrate,
@@ -163,10 +187,7 @@ class StageVideo {
             if (this.encoder.state!=='closed') this.encoder.close()
             throw cause
         }
-        this.encoder.ondequeue=()=>{
-            if (!this.waiting || this.encoder.encodeQueueSize>=2) return
-            try {this.submit()} catch (cause) {error(cause)}
-        }
+        this.encoder.ondequeue=ready
         videos.set(stage,this)
     }
     join(session) {
@@ -189,19 +210,28 @@ class StageVideo {
     present(seq,last=false) {
         if (seq!=null && seq===this.lastSeq) return
         const timestamp=Math.max(nowUs(),this.lastTimestamp+1)
-        if (!last && timestamp<this.nextFrame) return
+        if (!last && timestamp<this.nextFrame) return this.resume?.(seq)
+        // A slot can open before the dequeue notification reaches the desk.
+        this.submit()
         const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
-        // Keep at most one replacement while both codec slots are occupied.
+        // Keep the newest picture when the desk resumes before the codec.
         this.waiting?.frame.close()
         this.waiting={frame,keyFrame:timestamp>=this.nextKey}
         this.lastSeq=seq
         this.lastTimestamp=timestamp
         this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
-        if (!last && this.encoder.encodeQueueSize>=2) return
-        this.submit()
+        this.submit(last)
+        this.resume?.(seq)
     }
-    submit() {
+    submit(force=false) {
+        if (!this.waiting) return
         const {frame,keyFrame}=this.waiting
+        if (!force) {
+            const queued=this.encoder.encodeQueueSize
+            if (queued>=queueSlots) return
+            // If the codec silently dropped the whole window, try one frame per second.
+            if (this.inFlight.length>=videoWindow && (queued || frame.timestamp-this.inFlight.at(-1)<1000000)) return
+        }
         this.waiting=null
         try {
             if (keyFrame && frame.timestamp>=this.nextKey) this.nextKey=frame.timestamp+2000000
@@ -213,7 +243,7 @@ class StageVideo {
         }
     }
     finish() {
-        if (this.waiting) this.submit()
+        this.submit(true)
         // Cover a paused stage through the end of the take without stealing the next live frame.
         if (nowUs()>=this.nextFrame) this.present(undefined,true)
         return this.lastTimestamp
