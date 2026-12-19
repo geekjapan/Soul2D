@@ -153,6 +153,11 @@ For synchronized audio, use a recent Chromium browser and choose a solid backgro
 opaque video. Use the OBS browser source for transparency. Other browsers may stop the video
 early if their recorder falls behind. Test a short recording before a live session.
 
+At 1080p, Studio uses VP9 when the browser confirms support before encoding starts. Otherwise
+it uses VP8 with WebCodecs. A recording and a broadcast that overlap keep the same codec until
+both stop. If your video player cannot open a VP9 recording, try a current browser or record at
+540p for VP8.
+
 1. Start the microphones you want to record. Check the mix and choose the program resolution.
 2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
    A microphone you disconnect leaves silence until you reconnect it. If you start a video-only

@@ -18,7 +18,9 @@ globalThis.AudioEncoder=class {
     async flush() {}
     close() {this.state='closed'}
 }
+const support=Promise.withResolvers(),probes=[]
 globalThis.VideoEncoder=class {
+    static isConfigSupported(config) {probes.push(config);return support.promise}
     encodeQueueSize=0
     constructor({error,output}) {
         Object.assign(this,{error,output})
@@ -49,7 +51,7 @@ function fixture(mixer={inputs:0},response=()=>({})) {
     const requests=[],states=[]
     globalThis.fetch=async (path,{body})=>{
         const req=JSON.parse(body instanceof Blob?(await body.text()).split('\n')[0]:body)
-        requests.push([path,req])
+        requests.push([path,req,body])
         return {ok:true,json:async()=>({after:2,id:requests.length,frames:1,directory:'folder',bytes:42,...response(path)})}
     }
     return {requests,states,recorder:new Recorder(mixer,s=>states.push(s))}
@@ -93,14 +95,21 @@ test('starting a recording on air uses one high quality encode and keeps the liv
     assert.equal(requests.at(-2)[0],'/record/finish')
 })
 
-test('broadcast reconnect starts a fresh WebM on a key and leaves the recording clock alone',async t=>{
+test('a late VP9 check preserves the recording clock and codec across live joins and retries',async t=>{
     let now=4000
     t.mock.method(performance,'now',()=>now)
     t.mock.timers.enable({apis:['setTimeout']})
+    Object.assign(stage,{width:1920,height:1080})
+    t.after(()=>Object.assign(stage,{width:960,height:540}))
     const mixer={inputs:0}
-    const {recorder,requests,states}=fixture(mixer,path=>path==='/live/chunk'?{state:'lost'}:{})
+    let liveChunks=0
+    const {recorder,requests,states}=fixture(mixer,path=>{
+        if (path==='/live/chunk') return {state:++liveChunks===1?'lost':'live'}
+    })
     await recorder.start()
     recorder.frame(3)
+    assert.equal(videos[0].config.codec,'vp8')
+    support.resolve({supported:true})
     const live=new Broadcast(mixer,()=>{})
     now+=40
     live.start('rtmps://studio.invalid/live','test',3200)
@@ -119,6 +128,9 @@ test('broadcast reconnect starts a fresh WebM on a key and leaves the recording 
     recorder.frame(6)
     assert.deepEqual(live.encoder.pending.map(p=>[p.ms,p.key]),[[0,true]])
     assert.ok(requests.some(([path])=>path==='/live/retry'))
+    now+=310
+    recorder.frame(7)
+    await tick()
     await live.stop()
     assert.equal(videos[0].state,'configured')
     await recorder.stop()
@@ -126,7 +138,27 @@ test('broadcast reconnect starts a fresh WebM on a key and leaves the recording 
     assert.equal(videos.length,1)
     assert.equal(videos[0].state,'closed')
     assert.deepEqual(requests.filter(([p])=>p==='/record/chunk').flatMap(([,r])=>r.frames),
-        [[0,3],[40,4],[350,5],[1350,6]])
+        [[0,3],[40,4],[350,5],[1350,6],[1660,7]])
+
+    const firstChunks=requests.filter(([path,req])=>path.endsWith('/chunk') && req.index===0)
+    assert.deepEqual(firstChunks.map(([path])=>path).sort(),['/live/chunk','/live/chunk','/record/chunk'])
+    for (const [,,body] of firstChunks) {
+        const bytes=Buffer.from(await body.arrayBuffer())
+        assert.ok(bytes.includes('V_VP8'))
+        assert.ok(!bytes.includes('V_VP9'))
+    }
+
+    await recorder.start()
+    recorder.frame(8)
+    await recorder.stop()
+    assert.deepEqual(probes,[{codec:'vp09.00.41.08',width:1920,height:1080,framerate:30,bitrate:8000000,
+        latencyMode:'realtime',alpha:'discard'}])
+    assert.deepEqual(videos[1].config,probes[0])
+    const [,,body]=requests.findLast(([path])=>path==='/record/chunk')
+    const bytes=Buffer.from(await body.arrayBuffer())
+    assert.ok(bytes.includes('V_VP9'))
+    assert.ok(bytes.includes(Buffer.from([0x63,0xa2,0x89,1,1,0,2,1,41,3,1,8])))
+    assert.ok(!bytes.includes('V_VP8'))
 })
 
 test('a recording microphone failure releases its own clone while live audio and video continue',async t=>{

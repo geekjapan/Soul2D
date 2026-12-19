@@ -1,6 +1,19 @@
 export const canEncode=!!(globalThis.VideoEncoder && globalThis.VideoFrame &&
     globalThis.AudioEncoder && globalThis.MediaStreamTrackProcessor)
 
+const realtime={framerate:30,latencyMode:'realtime',alpha:'discard'}
+const vp9Codec='vp09.00.41.08'
+let supportedVp9
+
+export async function probeVp9(kbps) {
+    const config={...realtime,codec:vp9Codec,width:1920,height:1080,bitrate:kbps*1000}
+    try {
+        if ((await VideoEncoder.isConfigSupported(config)).supported) supportedVp9=config
+    } catch {
+        // Keep VP8 when the browser cannot check this configuration.
+    }
+}
+
 function uint(n,min=1) {
     const bytes=[]
     do {
@@ -28,12 +41,15 @@ function element(id,...payload) {
 const number=(id,n)=>element(id,uint(n))
 const string=(id,s)=>element(id,new TextEncoder().encode(s))
 
-export function webmHeader(width,height,channels) {
+export function webmHeader({width,height,codec},channels) {
     const header=element(0x1a45dfa3,number(0x4286,1),number(0x42f7,1),number(0x42f2,4),
         number(0x42f3,8),string(0x4282,'webm'),number(0x4287,4),number(0x4285,2))
     const segment=new Uint8Array([0x18,0x53,0x80,0x67,0x01,255,255,255,255,255,255,255])
     const info=element(0x1549a966,number(0x2ad7b1,1000000),string(0x4d80,'Soul2D'),string(0x5741,'Soul2D'))
-    const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),string(0x86,'V_VP8'),
+    // VP9 CodecPrivate stores profile, level and bit depth as id/length/value triples.
+    const video=codec===vp9Codec?
+        [string(0x86,'V_VP9'),element(0x63a2,new Uint8Array([1,1,0,2,1,41,3,1,8]))]:[string(0x86,'V_VP8')]
+    const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),...video,
         number(0x23e383,33333333),element(0xe0,number(0xb0,width),number(0xba,height)))]
     if (channels) {
         const sampleRate=new Uint8Array(4)
@@ -153,7 +169,7 @@ export function waitForVideo(stage,renders) {
     })
 }
 
-// Only the VP8 stream belongs to the stage. Each WebM keeps its own clock and audio.
+// Only the video stream belongs to the stage. Each WebM keeps its own clock and audio.
 class StageVideo {
     constructor(stage,bitrate) {
         this.stage=stage
@@ -161,6 +177,8 @@ class StageVideo {
         this.inFlight=[]
         this.lastTimestamp=-1
         const {width,height}=stage
+        this.config=supportedVp9 && width===supportedVp9.width && height===supportedVp9.height &&
+            bitrate===supportedVp9.bitrate?supportedVp9:{...realtime,codec:'vp8',width,height,bitrate}
         const error=error=>{
             for (const session of this.sessions) session.onerror({error})
         }
@@ -181,8 +199,7 @@ class StageVideo {
             ready()
         }})
         try {
-            this.encoder.configure({codec:'vp8',width,height,framerate:30,bitrate,
-                latencyMode:'realtime',alpha:'discard'})
+            this.encoder.configure(this.config)
         } catch (cause) {
             if (this.encoder.state!=='closed') this.encoder.close()
             throw cause
@@ -260,10 +277,8 @@ export class ProgramEncoder {
     start(interval) {
         this.state='recording'
         this.origin=nowUs()
-        const {width,height}=this.stage
         const [mic]=this.stream.getAudioTracks()
         const channels=mic?.getSettings().channelCount||2
-        this.header=webmHeader(width,height,mic?channels:0)
         this.pending=[]
         this.bytes=0
         this.interval=interval
@@ -279,6 +294,7 @@ export class ProgramEncoder {
             }
             this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
             this.source.join(this)
+            this.header=webmHeader(this.source.config,mic?channels:0)
             this.video=this.source.encoder
             const reader=this.reader
             if (reader) {

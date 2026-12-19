@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {cluster,webmHeader,ProgramEncoder,AudioClock,waitForVideo} from './webm.js'
+import {cluster,webmHeader,ProgramEncoder,AudioClock,waitForVideo,probeVp9} from './webm.js'
 
 globalThis.AudioData=class {
     constructor(data) {Object.assign(this,data)}
@@ -62,11 +62,12 @@ test('the microphone follows the stage clock after a missing buffer and slow clo
 })
 
 test('WebM tracks match the microphone opt-in and preserve millisecond times past one hour',()=>{
-    const mute=Buffer.concat(webmHeader(1920,1080,0))
+    const mute=Buffer.concat(webmHeader({width:1920,height:1080,codec:'vp8'},0))
     assert.equal(mute.readUInt32BE(),0x1a45dfa3)
     assert.ok(mute.includes('V_VP8'))
     assert.ok(!mute.includes('A_OPUS'))
-    assert.ok(Buffer.concat(webmHeader(960,540,2)).includes('OpusHead'))
+    assert.ok(!mute.includes(Buffer.from([0x63,0xa2])))
+    assert.ok(Buffer.concat(webmHeader({width:960,height:540,codec:'vp8'},2)).includes('OpusHead'))
     const header={track:1,ms:3600000,key:true,data:new Uint8Array(127)}
     const bytes=Buffer.from(cluster([header,{...header,track:2,ms:3600123}]))
     assert.equal(bytes.readUInt32BE(),0x1f43b675)
@@ -75,7 +76,7 @@ test('WebM tracks match the microphone opt-in and preserve millisecond times pas
     assert.throws(()=>cluster([header,{...header,ms:0}]),/timestamps/)
 })
 
-function fixture() {
+function installCodecs() {
     const snapshots=[]
     globalThis.MediaStream=class {
         getAudioTracks() {return []}
@@ -88,19 +89,24 @@ function fixture() {
         constructor({output}) {this.output=output}
         frames=[]
         encodeQueueSize=0
-        configure() {this.state='configured'}
+        configure(config) {this.state='configured';this.config=config}
         encode(frame,{keyFrame}) {frame.keyFrame=keyFrame;this.frames.push(frame)}
         async flush() {
             for (const f of this.frames) this.output(chunk(f.timestamp))
         }
         close() {this.state='closed'}
     }
+    return snapshots
+}
+
+function fixture() {
+    const snapshots=installCodecs()
     const stage={width:960,height:540}
     return {...start(stage),stage,snapshots}
 }
 
-function start(stage) {
-    const recorder=new ProgramEncoder(stage,null,3500)
+function start(stage,bitrate=3500) {
+    const recorder=new ProgramEncoder(stage,null,bitrate)
     const pieces=[],errors=[]
     recorder.ondataavailable=e=>pieces.push(e.data)
     recorder.onstop=()=>pieces.push('done')
@@ -110,6 +116,28 @@ function start(stage) {
 }
 
 const chunk=timestamp=>({timestamp,type:'key',byteLength:8,copyTo:dest=>dest.fill(99)})
+
+test('VP9 requires a positive support check for the exact stage and bitrate',async()=>{
+    installCodecs()
+    const hd={width:1920,height:1080}
+    function codec(stage,bitrate) {
+        const {recorder}=start(stage,bitrate)
+        recorder.close()
+        return recorder.video.config.codec
+    }
+    for (const check of [undefined,async()=>({supported:false}),async()=>{throw Error('Unavailable')}]) {
+        VideoEncoder.isConfigSupported=check
+        await probeVp9(8000)
+        assert.equal(codec(hd,8000),'vp8')
+    }
+    VideoEncoder.isConfigSupported=async()=>({supported:true})
+    await probeVp9(8000)
+    assert.equal(codec({width:960,height:540},3500),'vp8')
+    assert.equal(codec({...hd,height:540},8000),'vp8')
+    assert.equal(codec({...hd,width:1440},8000),'vp8')
+    assert.equal(codec(hd,3500),'vp8')
+    assert.equal(codec(hd,8000),'vp09.00.41.08')
+})
 
 test('pacing counts submitted frames even after dequeue and releases skipped timestamps',async t=>{
     let now=800

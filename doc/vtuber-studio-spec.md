@@ -275,17 +275,23 @@ The operator selects inputs per performer and controls the program mix with gain
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
 microphone audio nor the editable journal. A disconnected microphone contributes silence.
 
-On Chromium, timestamp video and microphone samples against the same clock. Encode VP8 and Opus
-and drain both encoders before finalizing. The [streaming WebM](https://www.matroska.org/technical/streaming.html)
+On Chromium, timestamp video and microphone samples against the same clock. On the operator
+page, check [WebCodecs support](https://www.w3.org/TR/webcodecs/#dom-videoencoder-isconfigsupported)
+for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 1920 × 1080,
+30 fps and 8 Mbps. Use VP9 for a new 1080p encoder only after a positive result. Keep VP8 at
+540p and when the check is pending, unavailable or unsuccessful. Each [WebM track](https://www.webmproject.org/docs/container/)
+must describe the active encoder, including when the second output joins after the check completes.
+Encode microphone audio with Opus. Drain both encoders before finalizing.
+The [streaming WebM](https://www.matroska.org/technical/streaming.html)
 has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
 every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
-share one VP8 encoder for the stage. Each output owns its microphone clone, audio encoder, start
+share one video encoder for the stage. Each output owns its microphone clone, audio encoder, start
 time and WebM container. When two images are queued, keep only the latest waiting snapshot with its
 original capture time. Target 30 fps for video even on a 60 fps desk. When a submitted frame
 awaits encoding and there are at least three frames in rendering or encoding, wait for output
 or up to 100 ms before starting another render. Stop each output independently and exclude
 late frames from an earlier take.
-A VP8 encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
+A shared video encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
 MediaRecorder instances when it supports WebM. Their encoders control the final frame timing.
 
 Write chunks in sequence to a new directory under the configured recordings root. Allow up to six
