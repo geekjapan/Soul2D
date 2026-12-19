@@ -46,6 +46,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '22'
+      - name: Check Studio input and presentation
+        if: runner.os == 'Linux'
+        run: |
+          node --test tools/studio/test_*.mjs
+          python -I -m unittest discover -s tools/studio -p 'test_*.py'
       - name: Set up stable Rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update

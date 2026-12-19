@@ -1,42 +1,65 @@
 export const stage=document.getElementById('stage')
 const ctx=stage.getContext('2d')
+const scratch=document.createElement('canvas')
+const layer=scratch.getContext('2d')
 const colors={green:'#00ff00',blue:'#0000ff',dark:'#0d1420'}
 export const clear=()=>ctx.clearRect(0,0,stage.width,stage.height)
 
-export async function paint({layers,background}) {
-    const images=await Promise.all(layers.map(async layer=>{
-        if (!layer.image) return null
-        const image=new Image()
-        image.src='data:image/png;base64,'+layer.image
-        await image.decode()
-        return image
-    }))
-    const w=stage.width,h=stage.height
+export async function readFrame(res) {
+    if (res.status===204) return null
+    const data=new Uint8Array(await res.arrayBuffer())
+    const split=data.subarray(0,1024).indexOf(10)
+    if (split<0) throw Error('Missing frame header')
+    const header=JSON.parse(new TextDecoder().decode(data.subarray(0,split)))
+    const stride=header.size**2*4
+    let pos=split+1
+    const layers=header.effects.map(effect=>{
+        if (effect==='away') return {effect}
+        const pixels=new Uint8ClampedArray(data.buffer,pos,stride)
+        pos+=stride
+        return {effect,pixels}
+    })
+    if (pos!==data.length) throw Error('Unexpected frame length')
+    return {...header,layers}
+}
+
+export function paint({layers,background,phase,size,width,height,seq}) {
+    if (stage.height!==height) { stage.width=width; stage.height=height }
+    if (scratch.width!==size) { scratch.width=size; scratch.height=size }
+    const w=960,h=540
+    const scale=height/h
     clear()
+    ctx.save()
+    ctx.scale(scale,scale)
     if (colors[background]) {
         ctx.fillStyle=colors[background]
         ctx.fillRect(0,0,w,h)
     }
-    for (const [i,layer] of layers.entries()) {
+    for (const [i,{effect,pixels}] of layers.entries()) {
         const x=(i+.5)*w/layers.length
-        if (images[i]) ctx.drawImage(images[i],x-h/2,0,h,h)
-        if (layer.effect==='away') {
+        if (pixels) {
+            layer.putImageData(new ImageData(pixels,size,size),0,0)
+            ctx.drawImage(scratch,x-h/2,0,h,h)
+        }
+        if (effect==='away') {
             ctx.fillStyle='#0f213a'
             ctx.fillRect(x-146,h/2-48,292,96)
             ctx.fillStyle='white'
             ctx.font='bold 32px system-ui'
             ctx.textAlign='center'
             ctx.fillText('Be right back',x,h/2+10)
-        } else if (layer.effect) {
-            const heart=layer.effect==='heart'
+        } else if (effect) {
+            const heart=effect==='heart'
             for (let j=0;j<24;j++) {
-                const y=(performance.now()*.18+j*179)%h
+                const y=(phase*.18+j*179)%h
                 ctx.fillStyle=['#fc79a7','#71ecca','#f6c568'][heart?0:j%3]
                 ctx.font='bold 28px system-ui'
                 ctx.fillText(heart?'♥':'◆',x+Math.sin(j*12.34+y/240)*210,heart?h-y:y)
             }
         }
     }
+    ctx.restore()
+    stage.dataset.sequence=seq
 }
 
 const hash = new URLSearchParams(location.hash.slice(1))
@@ -59,10 +82,9 @@ export async function view() {
             const res=await post('view',seq)
             if (res.status===205) {clear();seq=''}
             if (res.status===200) {
-                const data=await res.text()
-                const split=data.indexOf('\n')
-                await paint(JSON.parse(data.slice(split+1)))
-                seq=data.slice(0,split)
+                const frame=await readFrame(res)
+                paint(frame)
+                seq=String(frame.seq)
             }
             if (res.status!==205) continue
         } catch {

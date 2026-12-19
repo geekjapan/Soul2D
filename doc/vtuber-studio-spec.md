@@ -43,8 +43,16 @@ name alone cannot prove visible motion. Hardware sign-off follows the final matr
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
 receive separate random capabilities in URL fragments. POST requests use the corresponding Bearer value.
 Only the operator can retrieve the model control schema, send poses or end the session. The viewer can
-only poll the most recent rendered PNG layers and display instructions. It clears the canvas when frames
+only poll the most recent rendered RGBA layers and display instructions. It clears the canvas when frames
 are over three seconds old. No URL accepts a model path. Keep the operator tab open during capture.
+
+The local `--studio-pipe` process writes one JSON reply per request. A successful render appends
+`result.bytes` bytes of straight RGBA. The host publishes a separate JSON line with `seq`, `width`,
+`height`, `size`, `background`, `effects`, and `phase`. One square RGBA layer follows for each visible
+performer. An away card has no pixels. The host and desk discard superseded frames. A source or framing
+change advances the minimum accepted sequence. Face and body tracking each allow one outstanding frame.
+Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program output independently of
+the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object

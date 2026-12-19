@@ -112,6 +112,7 @@ mod gltf_rig;
 mod skeleton;
 mod standard_params;
 mod stroke;
+pub mod studio;
 #[cfg(test)]
 mod conversion3d_tests;
 #[cfg(test)]
@@ -6844,9 +6845,16 @@ impl Session {
     fn evaluate_scene_with(&self, request: &Value,
         evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
     ) -> Result<(Value, scene_deform::SceneDeform), String> {
+        self.pose_scene(request, evaluate, None)
+    }
+
+    fn pose_scene(&self, request: &Value,
+        evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+        cache: Option<&mut evaluation::DeformCache>,
+    ) -> Result<(Value, scene_deform::SceneDeform), String> {
         let values = self.request_values(request)?;
         let evaluated = evaluate(&self.document.model, &values)?;
-        let mut deformations = evaluation::raster_deformations(&self.document.model, &values)?;
+        let mut deformations = evaluation::raster_deformations_cached(&self.document.model, &values, cache)?;
         evaluation::overlay_preview(&mut deformations, if request.get("values").is_some() {
             &self.preview_deformation
         } else {

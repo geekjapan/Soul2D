@@ -281,12 +281,50 @@ fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Va
     Ok(output)
 }
 
+#[derive(Default)]
+pub(crate) struct DeformCache {
+    cells: HashMap<(u32, usize, usize, usize), Box<[[f64; 2]]>>,
+    offset_count: usize,
+}
+
+impl DeformCache {
+    const MAX_OFFSETS: usize = 16 * 1024 * 1024 / std::mem::size_of::<[f64; 2]>();
+    const MAX_CELLS: usize = 16_384;
+
+    fn sample(
+        &mut self,
+        key: (u32, usize, usize, usize),
+        read: impl FnOnce() -> Result<Vec<[f64; 2]>, String>,
+    ) -> Result<Vec<[f64; 2]>, String> {
+        if let Some(offsets) = self.cells.get(&key) {
+            return Ok(offsets.to_vec());
+        }
+        let offsets = read()?;
+        if !offsets.is_empty()
+            && self.cells.len() < Self::MAX_CELLS
+            && offsets.len() <= Self::MAX_OFFSETS - self.offset_count
+        {
+            self.offset_count += offsets.len();
+            self.cells.insert(key, offsets.as_slice().into());
+        }
+        Ok(offsets)
+    }
+}
+
 /// Offsets for the headless raster. The bracket matches TRS evaluation.
 /// `Nearest`, `Linear`, and `Cubic` follow `ParameterBindingImpl.interpolate`.
 /// Empty cells contribute nothing. Cells whose lengths differ fail closed.
 pub(crate) fn raster_deformations(
     model: &Value,
     values: &BTreeMap<u32, [f64; 2]>,
+) -> Result<BTreeMap<u32, Vec<[f64; 2]>>, String> {
+    raster_deformations_cached(model, values, None)
+}
+
+pub(crate) fn raster_deformations_cached(
+    model: &Value,
+    values: &BTreeMap<u32, [f64; 2]>,
+    mut cache: Option<&mut DeformCache>,
 ) -> Result<BTreeMap<u32, Vec<[f64; 2]>>, String> {
     let linked = resolve_links(model, values)?;
     let values = &*linked;
@@ -299,6 +337,7 @@ pub(crate) fn raster_deformations(
         collect_parameters(parameter, &mut parameters)?;
     }
     let mut combined = BTreeMap::new();
+    let mut global_deform_binding_index = 0;
     for parameter in &parameters {
         let id = required_u32(parameter, "uuid", "parameter")?;
         let defaults = vec2_field(parameter, "defaults", [0.0, 0.0])?;
@@ -327,8 +366,17 @@ pub(crate) fn raster_deformations(
             if binding.get("param_name").and_then(Value::as_str) != Some("deform") {
                 continue;
             }
+            global_deform_binding_index += 1;
             let node_id = required_u32(binding, "node", &format!("parameter {id} binding"))?;
-            let mut offsets = interpolate_deform(binding, &axes, is_vec2, cell_x, cell_y, id, parameter_repeats(parameter))?;
+            let mut offsets = interpolate_deform(
+                binding,
+                &axes,
+                cell_x,
+                cell_y,
+                (id, global_deform_binding_index),
+                parameter_repeats(parameter),
+                cache.as_deref_mut(),
+            )?;
             if offsets.is_empty() {
                 continue;
             }
@@ -1650,12 +1698,13 @@ fn number(value: f64, path: &str) -> Result<Value, String> {
 fn interpolate_deform(
     binding: &Value,
     axes: &[Vec<f64>; 2],
-    is_vec2: bool,
     cell_x: AxisCell,
     cell_y: Option<AxisCell>,
-    parameter_id: u32,
+    (parameter_id, binding_index): (u32, usize),
     repeat: bool,
+    mut cache: Option<&mut DeformCache>,
 ) -> Result<Vec<[f64; 2]>, String> {
+    let is_vec2 = cell_y.is_some();
     let mode = binding
         .get("interpolate_mode")
         .and_then(Value::as_str)
@@ -1667,7 +1716,7 @@ fn interpolate_deform(
     let mut flags_loaded = false;
     let mut flags = None;
     let mut derived: HashMap<(usize, usize), Vec<[f64; 2]>> = HashMap::new();
-    let mut sample = |x: usize, y: usize| -> Result<Vec<[f64; 2]>, String> {
+    let mut read = |x: usize, y: usize| -> Result<Vec<[f64; 2]>, String> {
         let column = columns.get(x).and_then(Value::as_array).ok_or_else(|| {
             format!("parameter {parameter_id} deform value is missing")
         })?;
@@ -1706,6 +1755,10 @@ fn interpolate_deform(
             }
         }
         parse_offset_cell(cell, parameter_id)
+    };
+    let mut sample = |x, y| match cache.as_deref_mut() {
+        Some(cache) => cache.sample((parameter_id, binding_index, x, y), || read(x, y)),
+        None => read(x, y),
     };
     let y_at = |cell: AxisCell, high: bool| cell.left + usize::from(high);
     // An exact key is `offset == 0` on its cell, or `offset == 1` at the last
@@ -2555,6 +2608,44 @@ mod tests {
     }
 
     #[test]
+    fn cached_deformations_keep_binding_offsets_separate_and_apply_live_weights() {
+        let mut model = deform_model("Linear");
+        let bindings = model["param"][0]["bindings"].as_array_mut().unwrap();
+        bindings[0]["weightLimits"] = json!([{"parameter": 9, "points": [[0.0, 0.0], [1.0, 1.0]]}]);
+        bindings.push(json!({
+            "node": 2, "param_name": "deform", "interpolate_mode": "Nearest",
+            "values": [[[[1.0, 4.0]]], [[[2.0, 8.0]]], [[[3.0, 12.0]]], [[[4.0]]]]
+        }));
+        let mut cache = DeformCache::default();
+        let mut sample = |x| {
+            let values = BTreeMap::from([(9, [x, 0.0])]);
+            let actual = raster_deformations_cached(&model, &values, Some(&mut cache));
+            assert_eq!(actual, raster_deformations(&model, &values));
+            actual
+        };
+        assert_eq!(sample(0.5).unwrap()[&2], [[4.0, 12.0]]);
+        assert_eq!(sample(0.75).unwrap()[&2], [[6.0, 12.0]]);
+        assert!(sample(1.0).is_err());
+        assert_eq!(sample(0.5).unwrap()[&2], [[4.0, 12.0]]);
+    }
+
+    #[test]
+    fn deform_cache_limits_both_offsets_and_cell_count_without_dropping_samples() {
+        let mut cache = DeformCache::default();
+        let large = DeformCache::MAX_OFFSETS + 1;
+        let offsets = cache.sample((9, 1, 0, 0), || Ok(vec![[0.0; 2]; large])).unwrap();
+        assert_eq!(offsets.len(), large);
+        assert!(cache.cells.is_empty());
+        for binding in 0..=DeformCache::MAX_CELLS {
+            let point = [binding as f64, 1.0];
+            assert_eq!(cache.sample((10, binding, 0, 0), || Ok(vec![point])).unwrap(), [point]);
+        }
+        assert_eq!(cache.cells.len(), DeformCache::MAX_CELLS);
+        assert_eq!(cache.offset_count, DeformCache::MAX_CELLS);
+        assert_eq!(cache.sample((10, 0, 0, 0), || panic!("cached cell was read again")).unwrap(), [[0.0, 1.0]]);
+    }
+
+    #[test]
     fn large_sparse_deform_raster_reconstructs_deferred_cells_read_only() {
         let axis_count = MAX_AXIS_POINTS;
         let axis = (0..axis_count)
@@ -2634,11 +2725,12 @@ mod tests {
         });
         let before = model.clone();
         let eager = eager_deform_cache(&model, true);
+        let mut cache = DeformCache::default();
         for value in [[0.2, 0.4], [0.6, 0.7]] {
-            assert_eq!(
-                raster_deformations(&model, &BTreeMap::from([(9, value)])).unwrap(),
-                raster_deformations(&eager, &BTreeMap::from([(9, value)])).unwrap()
-            );
+            let pose = BTreeMap::from([(9, value)]);
+            let expected = raster_deformations(&eager, &pose).unwrap();
+            assert_eq!(raster_deformations(&model, &pose).unwrap(), expected);
+            assert_eq!(raster_deformations_cached(&model, &pose, Some(&mut cache)).unwrap(), expected);
         }
         assert_eq!(model, before);
 

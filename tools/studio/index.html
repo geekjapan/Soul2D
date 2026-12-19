@@ -18,9 +18,9 @@
 <div class="row"><b>Program</b><select id="background" aria-label="Background">
 <option value="alpha">Transparent</option><option value="green">Green</option>
 <option value="blue">Blue</option><option value="dark">Midnight</option></select>
-<select id="size" aria-label="Render size"><option>256</option><option selected>384</option><option>512</option>
-<option>704</option><option>960</option></select>
-<select id="fps" aria-label="Target FPS"><option>15</option><option selected>30</option><option>60</option></select> fps target
+<select id="height" aria-label="Program resolution"></select>
+<label>Model <select id="size" aria-label="Render size"></select> px</label>
+<label>Target <select id="fps" aria-label="Target FPS"><option>15</option><option selected>30</option><option>60</option></select> fps</label>
 </div>
 <h2>Performance</h2>
 <div class="row" id="presets"></div>
@@ -32,7 +32,7 @@
 <label><input type="checkbox" id="mic"> Microphone</label></div>
 <div class="row"><button id="start" class="accent">Start devices</button><button id="stop">Stop</button>
 <output id="status"></output><meter id="level" min="0" max="1" value="0"></meter></div>
-<p id="availability"></p>
+<p id="availability"></p><output id="cadence"></output>
 </section>
 <aside>
 <div class="row"><b>Performer</b><select id="actor" aria-label="Performer"></select></div>

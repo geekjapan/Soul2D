@@ -22,7 +22,7 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
-    def test_parallel_frames_retire_in_order_even_on_failure(self):
+    def test_slow_frames_never_delay_or_replace_newer_poses(self):
         entered = threading.Event()
         release = threading.Event()
         overtook = threading.Event()
@@ -35,7 +35,7 @@ class TestStudio(unittest.TestCase):
                         raise TimeoutError()
                 else:
                     overtook.set()
-                return command["value"]
+                return command["value"].encode()
 
         app = host.Studio([Actor()], replicas=[[Actor()]])
 
@@ -49,17 +49,57 @@ class TestStudio(unittest.TestCase):
         second.start()
         try:
             self.assertTrue(overtook.wait(2))
-            self.assertEqual(app.latest[0], 0)
+            second.join(2)
+            self.assertEqual(app.latest[0], 2)
         finally:
             release.set()
             first.join(3)
             second.join(3)
         self.assertEqual(app.latest[0], 2)
-        self.assertEqual(json.loads(app.latest[2])["layers"][0]["image"], "fast")
+        header, pixels = app.latest[2].split(b"\n", 1)
+        self.assertEqual(json.loads(header)["seq"], 2)
+        self.assertEqual(pixels, b"fast")
         with self.assertRaises(ValueError):
             render("bad", "invalid")
         render("next")
-        self.assertEqual(app.latest[0], 4)
+        self.assertEqual(app.latest[0], 3)
+
+    def test_program_size_privacy_and_stale_frames(self):
+        class Actor:
+            def frame(self, command, size):
+                return b"rgba"*(size*size)
+        app = host.Studio([Actor()])
+        cmd = dict(size=256, height=1080, background="green", actors=[dict(effect="", values={"1": [0, 0]})])
+        data = app.render(dict(cmd, seq=8, epoch=4))
+        header, raw = data.split(b"\n", 1)
+        public = json.loads(header)
+        self.assertEqual((public["width"], public["height"], public["size"]), (1920, 1080, 256))
+        self.assertEqual(set(public), {"seq","width","height","size","background","effects","phase"})
+        self.assertEqual(len(raw), 4 * 256**2)
+        for args in [dict(height=1200), dict(size=1081), dict(seq=True), dict(epoch=10,seq=9)]:
+            with self.assertRaises(ValueError):
+                app.render(dict(cmd, **args))
+        away = app.render(dict(cmd, actors=[dict(effect="away")], seq=10, epoch=9))
+        self.assertEqual(away.split(b"\n", 1)[1], b"")
+        self.assertIsNone(app.render(dict(cmd, seq=11, epoch=4)))
+        self.assertEqual(app.latest[2], away)
+
+    def test_two_actors_render_in_parallel_and_release_both_after_failure(self):
+        shared = threading.Barrier(2, timeout=3)
+        class Actor:
+            def frame(self, command, size):
+                shared.wait()
+                if command["fail"]:
+                    raise ValueError("Expected failure")
+                return command["image"]
+        app = host.Studio([Actor(),Actor()])
+        self.addCleanup(app.close)
+        cmd = dict(size=256,background="alpha",
+                   actors=[dict(effect="",image=b"A",fail=True),dict(effect="",image=b"B",fail=False)])
+        with self.assertRaisesRegex(ValueError, "Expected failure"):
+            app.render(cmd)
+        cmd["actors"][0]["fail"] = False
+        self.assertEqual(app.render(cmd).split(b"\n", 1)[1], b"AB")
 
     def test_nested_vmc_bundle(self):
         blend = osc("/VMC/Ext/Blend/Val") + osc(",sf") + osc("Blink_L") + struct.pack(">f", .75)
@@ -110,7 +150,7 @@ class TestStudio(unittest.TestCase):
         ops = []
         def call(op, **args):
             ops.append((op,args))
-            return dict(png="frame")
+            return b"frame"
         a.call = call
         for pair in [[-1,0],[0],True,[float("nan"),0]]:
             with self.assertRaises(ValueError):
@@ -131,21 +171,24 @@ class TestStudio(unittest.TestCase):
             def __init__(self, **opts):
                 self.opts = opts
             def send(self, array):
-                if list(array[0,0]) == [112,32,55] and array.shape == (540,960,3):
+                if list(array[0,0]) == [112,32,55] and array.shape == (self.opts["height"], self.opts["width"], 3):
                     sent.set()
             def sleep_until_next_frame(self):
                 time.sleep(.01)
             def close(self):
                 closed.set()
-        camera = host.VirtualCamera(Sink)
-        try:
-            camera.send(bytes([112,32,55,255])*(960*540))
-            self.assertTrue(sent.wait(1))
-            with self.assertRaises(ValueError):
-                camera.send(b"short")
-        finally:
-            camera.close()
-        self.assertTrue(closed.is_set())
+        for height, width in [(540,960), (1080,1920)]:
+            sent.clear()
+            closed.clear()
+            camera = host.VirtualCamera(Sink, height)
+            try:
+                camera.send(bytes([112,32,55,255])*(width*height))
+                self.assertTrue(sent.wait(1))
+                with self.assertRaises(ValueError):
+                    camera.send(b"short")
+            finally:
+                camera.close()
+            self.assertTrue(closed.is_set())
 
 
 if __name__ == "__main__":

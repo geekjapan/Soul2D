@@ -1,4 +1,4 @@
-import {isView,paint,stage,post,view} from './stage.js'
+import {isView,paint,readFrame,stage,post,view} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo,clamp} from './motion.js'
 import {Capture} from './camera.js'
 
@@ -31,21 +31,32 @@ async function run() {
     $('desk').hidden=false
     $('screen').append(stage)
     const info=await (await post('info')).json()
+    let seq=info.seq,epoch=seq,shown=seq
+    function invalidate() { epoch=seq }
+    for (const [h,w] of Object.entries(info.program)) $('height').add(new Option(w+' × '+h,h))
+    for (const s of info.sizes) $('size').add(new Option(s,s))
+    $('height').value=info.height
+    $('height').disabled=info.camera
+    $('size').value=384
+    for (const id of ['height','size','background']) $(id).onchange=invalidate
     const program=location.origin+'/#view='+info.output
     $('output').onclick=()=>window.open(program,'_blank','noopener')
-    $('copy').onclick=()=>navigator.clipboard.writeText(program).then(()=>notice('Copied. Use a 960 × 540 OBS Browser Source.')).catch(()=>notice(program))
+    $('copy').onclick=()=>navigator.clipboard.writeText(program).then(()=>{
+        notice('Copied. Set the OBS Browser Source to '+stage.width+' × '+stage.height+'.')
+    }).catch(()=>notice(program))
     const device=new Capture(s=>$('status').textContent=s)
     $('webcam').disabled=$('body').disabled=!info.vision
     $('availability').textContent=(info.vision?'Local tracking available.':'Camera needs local tracking assets.')+
         (info.external?' · Local OSC / JSON enabled.':'')+(info.camera?' · Virtual camera on.':'')
     const slots=info.actors.map((model,i)=>{
-        $('actor').add(new Option(model.name,i))
+        $('actor').add(new Option(info.actors.length>1?(i+1)+' · '+model.name:model.name,i))
         return {model,source:i?'idle':'demo',motion:new Motion(),map:bindings(model.params),
             options:{...Object.fromEntries(Object.entries(ranges).map(([k,v])=>[k,v[3]])),blink:true,spring:true},
             clip:Object.keys(model.clips)[0],start:now(),preset:'neutral',away:false,external:{},raw:{}}
     })
     const active=()=>slots[Number($('actor').value)]
     function setSource(slot,source) {
+        invalidate()
         slot.source=source
         slot.start=now()
         slot.paused=null
@@ -62,6 +73,7 @@ async function run() {
         Object.assign(input,{id:key,type:'range',min,max,step:.005})
         value.id=key+'Value'
         input.oninput=()=>{value.textContent=input.value;active().options[key]=Number(input.value)}
+        if (key==='zoom' || key==='offset') input.onchange=invalidate
         label.append(title,input,value)
         $((key==='zoom'||key==='offset')?'framing':'tuning').append(label)
     }
@@ -102,6 +114,7 @@ async function run() {
         $('gauges').textContent=Object.values(slot.map).filter(Boolean).length+' / '+Object.keys(channels).length+' channels mapped'
     }
     function action(slot,key) {
+        invalidate()
         if (key==='away') slot.away=!slot.away
         else if (key==='heart'||key==='confetti') {slot.effect=key;slot.until=now()+2.4}
         else if (Object.hasOwn(presets,key)) {
@@ -186,6 +199,7 @@ async function run() {
     $('capture').disabled=!window.MediaRecorder || !MediaRecorder.isTypeSupported('video/webm') || !stage.captureStream
     $('capture').onclick=()=>{
         if (recorder?.state==='recording') {recorder.stop();return}
+        $('height').disabled=true
         const chunks=[]
         let size=0
         recorder=new MediaRecorder(stage.captureStream(30),{mimeType:'video/webm'})
@@ -198,6 +212,7 @@ async function run() {
             recorder.stream.getTracks().forEach(t=>t.stop())
             save(new Blob(chunks,{type:'video/webm'}),'Soul2D.webm')
             $('capture').textContent='Record WebM'
+            $('height').disabled=info.camera
         }
         recorder.start(1000)
         $('capture').textContent='Stop recording'
@@ -227,20 +242,37 @@ async function run() {
     }
     refresh()
     let frames=0,last=now()
-    const pending=[]
-    let next=now(), tail=Promise.resolve(), failure
+    const pending=new Set()
+    let next=now(),failure,sending=false
     async function display(frame) {
-        if (!running) return
-        if (frame.error) throw frame.error
-        await paint(frame)
-        if (info.camera) await post('camera',stage.getContext('2d').getImageData(0,0,960,540).data)
+        if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
+        shown=frame.seq
+        paint(frame)
+        if (info.camera && !sending) {
+            sending=true
+            const pixels=stage.getContext('2d').getImageData(0,0,stage.width,stage.height).data
+            post('camera',pixels).catch(e=>{failure=e}).finally(()=>{sending=false})
+        }
         frames++
         if (now()-last>=1) {
             $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'
+            const {face,body}=device.stats()
+            $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
             last=now()
             frames=0
         }
     }
+    async function pollSignals() {
+        while (running) {
+            const packet=await (await post('signals')).json()
+            slots.forEach((slot,i)=>{
+                slot.external=packet[i].values
+                if (packet[i].action) action(slot,packet[i].action)
+            })
+            await wait(16)
+        }
+    }
+    if (info.external) pollSignals().catch(e=>{failure=e})
     while (running) {
         const start=now()
         try {
@@ -249,22 +281,15 @@ async function run() {
                 failure=null
                 throw error
             }
-            if (info.external) {
-                const packet=await (await post('signals')).json()
-                slots.forEach((slot,i)=>{
-                    slot.external=packet[i].values
-                    if (packet[i].action) action(slot,packet[i].action)
-                })
-            }
             const t=now()
-            const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value}
-            // Limit queued poses and consume them in submission order, including errors.
-            const frame=post('render',JSON.stringify(body)).then(r=>r.json()).catch(error=>({error}))
-            tail=tail.then(()=>frame).then(display).catch(error=>{failure=error})
-            pending.push(tail)
+            const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value,
+                seq:++seq,epoch,height:Number($('height').value)}
+            const task=post('render',JSON.stringify(body)).then(readFrame).then(display)
+                .catch(error=>{failure=error}).finally(()=>pending.delete(task))
+            pending.add(task)
             const interval=1/Number($('fps').value)
             next=Math.max(start,next)+interval
-            if (pending.length>=info.workers) await pending.shift()
+            if (pending.size>=info.workers) await Promise.race(pending)
         } catch (e) {
             if (e instanceof TypeError || e.name==='TimeoutError') {
                 halt()
@@ -274,7 +299,8 @@ async function run() {
             notice(e.message)
             await wait(500)
         }
-        await wait(Math.max(0,1000*(next-now())))
+        const delay=1000*(next-now())
+        if (delay>0) await wait(delay)
     }
 }
 run().catch(e=>{document.body.className='desk';$('desk').hidden=false;notice(e.message)})

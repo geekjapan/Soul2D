@@ -147,12 +147,20 @@ impl InxPreview {
         &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform, sections: &Arc<InxSections>,
         size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
     ) -> Result<Vec<u8>, String> {
+        let pixels = self.render_rgba(evaluated, geometry, sections, size, bounds, ambient)?;
+        encode_png(size[0], size[1], pixels)
+    }
+
+    pub(crate) fn render_rgba(
+        &mut self, evaluated: &Value, geometry: &crate::scene_deform::SceneDeform, sections: &Arc<InxSections>,
+        size: [u32; 2], bounds: [f64; 4], ambient: [f32; 3],
+    ) -> Result<Vec<u8>, String> {
         let owner = Arc::downgrade(sections);
         if !self.owner.ptr_eq(&owner) {
             self.cache = PreviewCache::default();
             self.owner = owner;
         }
-        render_png_composited(evaluated, geometry, &sections.textures, size[0], size[1], bounds, ambient,
+        render_rgba_composited(evaluated, geometry, &sections.textures, size[0], size[1], bounds, ambient,
             false, None, Some(&mut self.cache))
     }
 }
@@ -807,6 +815,23 @@ fn render_png_composited(
     ambient: [f32; 3],
     psd_clip_stacks: bool,
     solo: Option<(&HashSet<u64>, Option<[u8; 4]>)>,
+    cache: Option<&mut PreviewCache>,
+) -> Result<Vec<u8>, String> {
+    let pixels = render_rgba_composited(evaluated, geometry, textures, width, height, bounds, ambient,
+        psd_clip_stacks, solo, cache)?;
+    encode_png(width, height, pixels)
+}
+
+fn render_rgba_composited(
+    evaluated: &Value,
+    geometry: &crate::scene_deform::SceneDeform,
+    textures: &[TextureBlob],
+    width: u32,
+    height: u32,
+    bounds: [f64; 4],
+    ambient: [f32; 3],
+    psd_clip_stacks: bool,
+    solo: Option<(&HashSet<u64>, Option<[u8; 4]>)>,
     mut cache: Option<&mut PreviewCache>,
 ) -> Result<Vec<u8>, String> {
     fn clipped_nodes(node: &Value, inherited: bool, out: &mut HashSet<u64>) -> Result<(), String> {
@@ -892,33 +917,21 @@ fn render_png_composited(
     if let Some(cache) = cache {
         cache.keep(context.decoded_textures, context.mip_chains, MAX_PREVIEW_TEXTURE_BYTES);
     }
-    // The canvas is premultiplied, so scaling rgb scales the straight colour and leaves alpha alone.
-    for pixel in canvas.chunks_exact_mut(4) {
-        for (channel, light) in pixel.iter_mut().zip(ambient) {
-            *channel *= light;
-        }
-    }
-
     let mut bytes = Vec::with_capacity(canvas.len());
     for pixel in canvas.chunks_exact(4) {
         let alpha = pixel[3].clamp(0.0, 1.0);
         let alpha_byte = (alpha * 255.0).round() as u8;
-        let unpremultiply = |component: f32| {
-            // Subpixel interpolation can leave a tiny positive value in a transparent texel.
-            // Do not amplify its rounding noise into RGB when the output alpha is zero.
-            if alpha_byte == 0 {
-                0
-            } else {
-                ((component / alpha).clamp(0.0, 1.0) * 255.0).round() as u8
-            }
-        };
-        bytes.extend_from_slice(&[
-            unpremultiply(pixel[0]),
-            unpremultiply(pixel[1]),
-            unpremultiply(pixel[2]),
-            alpha_byte,
-        ]);
+        if alpha_byte == 0 {
+            bytes.extend_from_slice(&[0; 4]);
+            continue;
+        }
+        let channel = |i: usize| ((pixel[i] * ambient[i] / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+        bytes.extend_from_slice(&[channel(0), channel(1), channel(2), alpha_byte]);
     }
+    Ok(bytes)
+}
+
+fn encode_png(width: u32, height: u32, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let image = RgbaImage::from_raw(width, height, bytes)
         .ok_or_else(|| "could not create output image".to_string())?;
     let mut output = Cursor::new(Vec::new());
@@ -3312,6 +3325,11 @@ fn composite_source(pixel: [f32; 4], material: Material) -> [f32; 4] {
     material_color(pixel, material)
 }
 
+#[inline]
+fn screen_tint(channel: f32, tint: f32) -> f32 {
+    1.0 - (1.0 - channel) * (1.0 - tint)
+}
+
 fn material_color(pixel: [f32; 4], material: Material) -> [f32; 4] {
     let alpha = pixel[3];
     let rgb: [f32; 3] = if material.native_tint {
@@ -3323,7 +3341,7 @@ fn material_color(pixel: [f32; 4], material: Material) -> [f32; 4] {
         })
     } else {
         std::array::from_fn(|index| {
-            (1.0 - (1.0 - pixel[index]) * (1.0 - material.screen_tint[index] * alpha))
+            screen_tint(pixel[index], material.screen_tint[index] * alpha)
                 * material.tint[index]
                 * material.opacity
         })
@@ -3860,13 +3878,16 @@ fn raster_triangle(
         RasterTarget::Color { uvs, texture, mips, .. } if !mips.is_empty() => texture_lod(vertices, *uvs, texture),
         _ => 0.0,
     };
+    let plain = matches!(&target, RasterTarget::Color { colors: None, material, .. }
+        if matches!(material.blend, BlendMode::Normal) && !material.clip_to_destination && !material.native_tint
+            && material.opacity == 1.0 && material.tint == [1.0; 3] && material.screen_tint == [0.0; 3]);
+    let sign = if area > 0.0 { 1.0 } else { -1.0 };
     for y in y0..=y1 {
         for x in x0..=x1 {
             let point = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             let e0 = edge(vertices[1], vertices[2], point);
             let e1 = edge(vertices[2], vertices[0], point);
             let e2 = edge(vertices[0], vertices[1], point);
-            let sign = if area > 0.0 { 1.0 } else { -1.0 };
             if !edge_inside(e0, vertices[1], vertices[2], sign)
                 || !edge_inside(e1, vertices[2], vertices[0], sign)
                 || !edge_inside(e2, vertices[0], vertices[1], sign)
@@ -3898,7 +3919,15 @@ fn raster_triangle(
                     } else {
                         sample_lod(texture, mips, uv[0], uv[1], lod)
                     };
-                    let src = material_color(stroke_color(source, colors, weights, uv), *material);
+                    let src = if plain {
+                        if source == [0.0; 4] {
+                            continue;
+                        }
+                        let [r, g, b, a] = source;
+                        [screen_tint(r, 0.0), screen_tint(g, 0.0), screen_tint(b, 0.0), a]
+                    } else {
+                        material_color(stroke_color(source, colors, weights, uv), *material)
+                    };
                     let offset = pixel * 4;
                     let destination = [
                         canvas[offset],
@@ -3906,11 +3935,12 @@ fn raster_triangle(
                         canvas[offset + 2],
                         canvas[offset + 3],
                     ];
-                    canvas[offset..offset + 4].copy_from_slice(&blend_material(
-                        destination,
-                        src,
-                        *material,
-                    ));
+                    let blended = if plain {
+                        blend_over(destination, src)
+                    } else {
+                        blend_material(destination, src, *material)
+                    };
+                    canvas[offset..offset + 4].copy_from_slice(&blended);
                 }
                 RasterTarget::Stencil {
                     stencil,
@@ -3950,11 +3980,7 @@ fn raster_triangle(
                         canvas[offset + 2],
                         canvas[offset + 3],
                     ];
-                    canvas[offset..offset + 4].copy_from_slice(&blend_pixel(
-                        destination,
-                        source,
-                        BlendMode::Normal,
-                    ));
+                    canvas[offset..offset + 4].copy_from_slice(&blend_over(destination, source));
                 }
             }
         }
@@ -3979,16 +4005,18 @@ fn blend_material(destination: [f32; 4], source: [f32; 4], material: Material) -
     result
 }
 
+#[inline]
+fn blend_over(destination: [f32; 4], source: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|i| (source[i] + destination[i] * (1.0 - source[3])).clamp(0.0, 1.0))
+}
+
 fn blend_pixel(destination: [f32; 4], source: [f32; 4], mode: BlendMode) -> [f32; 4] {
     if let Some(mode) = mode.formula() { return mode.blend(destination, source); }
     let (rgb, alpha): ([f32; 3], f32) = match mode {
         BlendMode::Cubism53(_) | BlendMode::LinearBurn | BlendMode::LinearLight | BlendMode::Hue | BlendMode::Color => {
             unreachable!()
         }
-        BlendMode::Normal => (
-            std::array::from_fn(|i| source[i] + destination[i] * (1.0 - source[3])),
-            source[3] + destination[3] * (1.0 - source[3]),
-        ),
+        BlendMode::Normal => return blend_over(destination, source),
         BlendMode::LinearDodge => (
             std::array::from_fn(|i| source[i] + destination[i] * (1.0 - source[i])),
             source[3] + destination[3] * (1.0 - source[3]),
@@ -4052,10 +4080,7 @@ fn blend_pixel(destination: [f32; 4], source: [f32; 4], mode: BlendMode) -> [f32
         | BlendMode::ColorBurn
         | BlendMode::HardLight
         | BlendMode::SoftLight
-        | BlendMode::Difference => (
-            std::array::from_fn(|i| source[i] + destination[i] * (1.0 - source[3])),
-            source[3] + destination[3] * (1.0 - source[3]),
-        ),
+        | BlendMode::Difference => return blend_over(destination, source),
     };
     [
         rgb[0].clamp(0.0, 1.0),
@@ -4111,22 +4136,47 @@ fn is_top_left(a: [f64; 2], b: [f64; 2], sign: f64) -> bool {
 }
 
 fn sample(texture: &CpuTexture, u: f64, v: f64) -> [f32; 4] {
-    if !u.is_finite() || !v.is_finite() || !(-1.0..=2.0).contains(&u) || !(-1.0..=2.0).contains(&v)
-    {
-        return [0.0; 4];
-    }
     let x = u * f64::from(texture.width) - 0.5;
     let y = v * f64::from(texture.height) - 0.5;
+    if x >= 0.0 && y >= 0.0 && x < f64::from(texture.width) - 1.0 && y < f64::from(texture.height) - 1.0 {
+        let x0 = x as u32;
+        let y0 = y as u32;
+        let stride = texture.width as usize * 4;
+        let offset = y0 as usize * stride + x0 as usize * 4;
+        let tx = (x - f64::from(x0)) as f32;
+        let ty = (y - f64::from(y0)) as f32;
+        return match &texture.rgba16 {
+            Some(high) => sample_rows(high, offset, stride, tx, ty, 65535.0),
+            None => sample_rows(&texture.rgba, offset, stride, tx, ty, 255.0),
+        };
+    }
+    if !(-1.0..=2.0).contains(&u) || !(-1.0..=2.0).contains(&v) {
+        return [0.0; 4];
+    }
     let x0 = x.floor() as i64;
     let y0 = y.floor() as i64;
-    let x1 = x0 + 1;
-    let y1 = y0 + 1;
-    let tx = (x - x.floor()) as f32;
-    let ty = (y - y.floor()) as f32;
     let p00 = texel(texture, x0, y0);
-    let p10 = texel(texture, x1, y0);
-    let p01 = texel(texture, x0, y1);
-    let p11 = texel(texture, x1, y1);
+    let p10 = texel(texture, x0 + 1, y0);
+    let p01 = texel(texture, x0, y0 + 1);
+    let p11 = texel(texture, x0 + 1, y0 + 1);
+    bilinear(p00, p10, p01, p11, (x - x.floor()) as f32, (y - y.floor()) as f32)
+}
+
+#[inline]
+fn sample_rows<T: Copy + Default + PartialEq + Into<f32>>(
+    data: &[T], offset: usize, stride: usize, tx: f32, ty: f32, scale: f32,
+) -> [f32; 4] {
+    let top = &data[offset..offset + 8];
+    let bottom = &data[offset + stride..offset + stride + 8];
+    if top == [T::default(); 8] && bottom == [T::default(); 8] {
+        return [0.0; 4];
+    }
+    let pixel = |row: &[T], start: usize| std::array::from_fn(|i| row[start + i].into() / scale);
+    bilinear(pixel(top, 0), pixel(top, 4), pixel(bottom, 0), pixel(bottom, 4), tx, ty)
+}
+
+#[inline]
+fn bilinear(p00: [f32; 4], p10: [f32; 4], p01: [f32; 4], p11: [f32; 4], tx: f32, ty: f32) -> [f32; 4] {
     std::array::from_fn(|component| {
         let top = p00[component] * (1.0 - tx) + p10[component] * tx;
         let bottom = p01[component] * (1.0 - tx) + p11[component] * tx;
@@ -4231,11 +4281,7 @@ fn sample_layer(layer: &[f32], width: u32, height: u32, u: f64, v: f64) -> [f32;
     let p10 = texel(x0 + 1, y0);
     let p01 = texel(x0, y0 + 1);
     let p11 = texel(x0 + 1, y0 + 1);
-    std::array::from_fn(|component| {
-        let top = p00[component] * (1.0 - tx) + p10[component] * tx;
-        let bottom = p01[component] * (1.0 - tx) + p11[component] * tx;
-        top * (1.0 - ty) + bottom * ty
-    })
+    bilinear(p00, p10, p01, p11, tx, ty)
 }
 
 fn texel(texture: &CpuTexture, x: i64, y: i64) -> [f32; 4] {
@@ -4622,6 +4668,38 @@ mod tests {
         };
         assert_eq!(sample(&texture, 0.0, 0.5), [0.5, 0.0, 0.0, 0.5]);
         assert_eq!(sample(&texture, f64::MAX, 0.5), [0.0; 4]);
+    }
+
+    #[test]
+    fn rgba16_keeps_low_alpha_colours_across_the_texture_and_border() {
+        let image = image::ImageBuffer::from_raw(2, 2, vec![
+            101u16, 0, 0, 514, 0, 299, 0, 514,
+            0, 0, 393, 514, 0, 0, 0, 0,
+        ]).unwrap();
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba16(image).write_to(&mut bytes, ImageFormat::Png).unwrap();
+        let textures = [TextureBlob { tag: 0, data: bytes.into_inner() }];
+        let view = scene(render_part(2, json!(0), 0));
+        let png = render_png(&view, &textures, 4, 4, [0.0, 0.0, 8.0, 8.0]).unwrap();
+        assert_eq!(pixel(&png, 0, 0), [50, 0, 0, 1]);
+        assert_eq!(pixel(&png, 3, 0), [0, 148, 0, 1]);
+        assert_eq!(pixel(&png, 0, 3), [0, 0, 195, 1]);
+        assert_eq!(pixel(&png, 3, 3), [0; 4]);
+        assert_eq!(pixel(&png, 1, 1), [30, 30, 39, 2]);
+        assert_eq!(pixel(&png, 2, 1), [12, 103, 15, 2]);
+    }
+
+    #[test]
+    fn transparent_texels_preserve_normal_colour_but_erase_destination_in() {
+        let textures = [red_texture([1, 0, 0, 2]), red_texture([0; 4])];
+        let draw = |mode| {
+            let mut front = render_part(3, json!(1), 0);
+            front["blend_mode"] = json!(mode);
+            let view = scene_with(vec![render_part(2, json!(0), 1), front]);
+            render_png(&view, &textures, 4, 4, [0.0, 0.0, 8.0, 8.0]).unwrap()
+        };
+        assert_eq!(pixel(&draw("Normal"), 1, 1), [127, 0, 0, 2]);
+        assert_eq!(pixel(&draw("DestinationIn"), 1, 1), [0; 4]);
     }
 
     #[test]

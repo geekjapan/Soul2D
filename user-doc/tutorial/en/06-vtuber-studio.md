@@ -13,8 +13,8 @@ Use **Stop Studio** to close that session. To start from a terminal in the repos
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
-For one performer on a multicore machine, try `--studio --workers 4 model.inx`, render size 384
-and a target of 60 fps. Each worker loads a separate copy of the model. Choose 1–4 workers.
+For one performer on a multicore machine, try `--studio --workers 4 --height 1080 model.inx`.
+Start at 384 px per model and 30 fps. Each worker loads a separate copy of the model. Choose 1 to 4 workers.
 The default is 1 and two performers require 1. More workers can improve throughput at the cost of
 memory and input latency. Check the viewer and reduce the render size if motion lags.
 
@@ -47,8 +47,14 @@ keeps devices active. Input images and microphone samples stay in the local brow
 
 ## Output
 
-Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source
-at 960 × 540. Keep the control page running. Select transparent, green, blue or dark backgrounds.
+Choose 960 × 540 or 1920 × 1080 under **Program**. **Model** sets the resolution of each square avatar
+layer. A 384 px layer scales up on a 1080p canvas. Raise **Model** to 1080 for full resolution if the
+viewer keeps up. Check **Face** and **Body** for detector updates per second. The fps display counts
+completed program frames.
+
+Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
+Match its width and height to **Program**. Keep the control page running. Select transparent, green,
+blue, or dark backgrounds.
 The control URL grants control for the session. Keep both URLs private and update OBS after restarting.
 **Record WebM** saves the composed canvas without audio in supported browsers. The recording stops
 automatically around 128 MiB. The fps control is a target. Use smaller render sizes for slower machines.
@@ -56,7 +62,8 @@ Browser throttling of background tabs can affect live output.
 
 For a virtual camera, install NumPy and pyvirtualcam into the launching Python environment and configure
 an OS camera backend such as v4l2loopback or OBS Virtual Camera. Run the host directly with that Python.
-Choose a solid background. The device receives RGB at 960 × 540 and repeats the latest frame at 30 fps.
+Choose a solid background. The camera repeats the latest RGB frame at 30 fps. Use `--height 1080` for
+1920 × 1080 or omit it for 960 × 540. Restart Studio to change the camera resolution.
 
 ```sh
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx

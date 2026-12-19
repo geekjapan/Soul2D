@@ -34,6 +34,84 @@ export function signals({matrix:m,blend:b,pose,hands}) {
     return Object.fromEntries(Object.entries(out).filter(([,v])=>Number.isFinite(v)))
 }
 
+const maxAge=450
+
+class Detector {
+    constructor(group) {
+        this.group=group
+        this.frames=this.dropped=0
+        this.times=[]
+        this.warning=''
+        this.stop()
+    }
+    stop() {
+        this.worker?.terminate()
+        this.worker=null
+        this.ready=false
+        this.pending=null
+        this.stamp=-Infinity
+        this.sample={}
+    }
+    start(changed,failed) {
+        this.fail=error=>{
+            this.stop()
+            this.warning=String(error)
+            failed(error)
+        }
+        try {
+            const worker=this.worker=new Worker('/vision.js')
+            worker.onerror=worker.onmessageerror=e=>{
+                if (worker===this.worker) this.fail(e.message||'Tracker worker failed')
+            }
+            worker.onmessage=({data})=>{
+                if (worker!==this.worker) return
+                if (data.error) return this.fail(data.error)
+                if (data.ready) {this.ready=true;return}
+                if (data.t!==this.pending) return
+                this.pending=null
+                const now=performance.now()
+                if (now-data.t>=maxAge) this.dropped++
+                else {
+                    this.sample=signals(data)
+                    this.stamp=data.t
+                    this.frames++
+                    this.times=this.times.filter(t=>now-t<1000)
+                    this.times.push(now)
+                }
+                changed()
+            }
+            worker.postMessage({init:true,group:this.group})
+        } catch(e) { this.fail(e) }
+    }
+    async submit(video,t) {
+        if (!this.ready || this.pending!==null) return
+        this.pending=t
+        const worker=this.worker
+        let image
+        try {
+            image=await createImageBitmap(video)
+            if (worker!==this.worker) {image.close();return}
+            if (performance.now()-t>=maxAge) {
+                image.close()
+                this.pending=null
+                this.dropped++
+                return
+            }
+            worker.postMessage({image,t},[image])
+        } catch(e) {
+            image?.close()
+            if (worker===this.worker) this.fail(e)
+        }
+    }
+    read(now) {
+        return now-this.stamp<maxAge ? this.sample : {}
+    }
+    stats(now) {
+        return {frames:this.frames,hz:this.times.filter(t=>now-t<1000).length,
+            ageMs:Number.isFinite(this.stamp)?now-this.stamp:null,dropped:this.dropped,warning:this.warning}
+    }
+}
+
 export class Capture {
     constructor(changed) {
         this.changed=changed
@@ -42,17 +120,22 @@ export class Capture {
     }
     stop() {
         this.version++
-        cancelAnimationFrame(this.raf)
-        this.worker?.terminate()
-        this.stream?.getTracks().forEach(t=>t.stop())
+        if (this.frameId!=null) {
+            if (this.video?.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.frameId)
+            else cancelAnimationFrame(this.frameId)
+            this.frameId=null
+        }
+        this.face?.stop()
+        this.body?.stop()
+        this.face=new Detector('face')
+        this.body=new Detector('body')
+        this.stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
         if (this.video) this.video.srcObject=null
         this.context?.close()
-        this.stream=this.video=this.context=this.worker=this.analyser=null
-        this.sample={}
-        this.stamp=-Infinity
+        this.stream=this.video=this.context=this.analyser=this.samples=null
         this.changed('Off')
     }
-    async start(video,audio,body) {
+    async start(video,audio,body,{cameraId,microphoneId}={}) {
         this.stop()
         const id=this.version
         const fail=e=>{
@@ -64,8 +147,10 @@ export class Capture {
         this.changed('Waiting for permission')
         try {
             const stream=await navigator.mediaDevices.getUserMedia({
-                video:video?{width:{ideal:640},height:{ideal:480},facingMode:'user'}:false,
-                audio:audio?{echoCancellation:true,noiseSuppression:true}:false,
+                video:video?{width:{ideal:640},height:{ideal:480},
+                    ...(cameraId?{deviceId:{exact:cameraId}}:{facingMode:'user'})}:false,
+                audio:audio?{echoCancellation:true,noiseSuppression:true,
+                    ...(microphoneId?{deviceId:{exact:microphoneId}}:{})}:false,
             })
             if (id!==this.version) {
                 stream.getTracks().forEach(t=>t.stop())
@@ -89,38 +174,47 @@ export class Capture {
             this.video.srcObject=stream
             await this.video.play()
             if (id!==this.version) return
-            this.changed('Loading local tracker')
-            const worker=this.worker=new Worker('/vision.js')
-            worker.onerror=e=>fail(e.message)
-            let last=-1
-            const tick=async()=>{
-                if (this.version!==id) return
-                if (this.video.currentTime===last || this.video.readyState<2) {
-                    this.raf=requestAnimationFrame(tick)
-                    return
-                }
-                last=this.video.currentTime
-                try {
-                    const image=await createImageBitmap(this.video)
-                    if (this.version!==id) { image.close(); return }
-                    worker.postMessage({image,t:performance.now()},[image])
-                } catch(e) { fail(e) }
-            }
-            worker.onmessage=({data})=>{
+            let last=-1,acquired=-Infinity,status=''
+            const report=()=>{
                 if (id!==this.version) return
-                if (data.error) { fail(data.error); return }
-                if (!data.ready) {
-                    this.sample=signals(data)
-                    this.stamp=performance.now()
-                    this.changed((audio?'Mic · ':'')+(data.matrix?'Face live':'Face lost'))
-                }
-                this.raf=requestAnimationFrame(tick)
+                const face=this.face.read(performance.now())
+                const label=!this.face.ready?'Loading local tracker':Number.isFinite(face.yaw)?'Face live':'Face lost'
+                const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
+                const message=(audio?'Mic · ':'')+label+warning
+                if (message!==status) this.changed(status=message)
             }
-            worker.postMessage({init:true,body})
+            report()
+            this.face.start(report,fail)
+            if (id!==this.version) return
+            if (body) this.body.start(report,report)
+            const schedule=()=>{
+                this.frameId=this.video.requestVideoFrameCallback?.(tick)??requestAnimationFrame(tick)
+            }
+            const tick=(_,metadata)=>{
+                if (id!==this.version) return
+                schedule()
+                if (this.video.readyState<2 || (!metadata && this.video.currentTime===last)) return
+                last=this.video.currentTime
+                const now=performance.now()
+                const stamp=metadata?.captureTime??metadata?.presentationTime
+                const t=Number.isFinite(stamp)?Math.min(now,stamp):now
+                // MediaPipe requires increasing timestamps even after a result expires.
+                if (t<=acquired) return
+                acquired=t
+                this.face.submit(this.video,t)
+                if (body) this.body.submit(this.video,t)
+                report()
+            }
+            schedule()
         } catch(e) { fail(e) }
     }
     read() {
-        return performance.now()-this.stamp<450 ? this.sample : {}
+        const now=performance.now()
+        return {...this.face.read(now),...this.body.read(now)}
+    }
+    stats() {
+        const now=performance.now()
+        return {face:this.face.stats(now),body:this.body.stats(now)}
     }
     level(gain) {
         if (!this.analyser || this.context.state!=='running') return undefined

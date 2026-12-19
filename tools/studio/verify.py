@@ -140,6 +140,8 @@ def run(page, url, port, args, folder):
     page.set_input_files("#file", path)
     until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
     assert float(page.input_value("#zoom")) == 2.7
+    for name, value in (("zoom", 1), ("offset", 0)):
+        page.locator("#"+name).evaluate("(e, v)=>{e.value=v;e.dispatchEvent(new Event('input'))}", value)
     page.evaluate("""()=>{window.stick=-1;navigator.getGamepads=()=>[{axes:[stick,0,0,0],buttons:[]}]}""")
     page.select_option("#source","pad")
     frames(6)
@@ -165,6 +167,17 @@ def run(page, url, port, args, folder):
     assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
         Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
     page.bring_to_front()
+    for height in (1080, 540):
+        page.select_option("#height", str(height))
+        for target in (page, viewer):
+            until(target, f"""(()=>{{const c=document.getElementById('stage')
+                if (c.height!=={height} || c.width!=={height*16//9}) return false
+                const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data
+                for(let i=3;i<data.length;i+=64) if (data[i]>32) return true
+                return false}})()""")
+    page.select_option("#size","1080")
+    frames(2)
+    page.select_option("#size","384")
     if args.benchmark:
         page.select_option("#fps","60")
         page.wait_for_timeout(1000)
