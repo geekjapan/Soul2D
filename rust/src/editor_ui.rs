@@ -30060,7 +30060,10 @@ mod editor_state_tests {
                     break;
                 }
                 if early.is_some() || Instant::now() >= deadline {
-                    return Err(format!("Quit must reach human lifecycle review; early result: {early:?}"));
+                    return Err(format!(
+                        "Quit must reach human lifecycle review. Peer started={}, sent={}, agent={:?}, quit={}, early={early:?}",
+                        instance.join("results/001.started").exists(), instance.join("results/001.sent").exists(),
+                        app.agent.state(), app.remote_quit.state()["state"]));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
