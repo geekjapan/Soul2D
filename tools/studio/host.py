@@ -26,6 +26,7 @@ from control import Remote
 
 WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js",
        "performance.js", "performance_ui.js", "visemes.js", "hands.js", "wardrobe.js", "wardrobe_ui.js",
+       "peer.js", "remote_motion.js", "guest.js",
        "audio.js", "media.js", "webm.js", "live.js")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript", "mjs": "text/javascript",
          "css": "text/css", "wasm": "application/wasm", "task": "application/octet-stream"}

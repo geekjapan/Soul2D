@@ -13,7 +13,7 @@ MAX_LINE = 65536
 TOOLS = [
     dict(name="studio_status", description="Check the connection and available actions for each actor in desk order.",
          inputSchema=dict(type="object", properties={}, additionalProperties=False)),
-    dict(name="studio_play", description="Queue an action for one actor. Stop resets the actor to idle.",
+    dict(name="studio_play", description="Queue an action. Stop resets local playback and keeps remote input connected.",
          inputSchema=dict(type="object", required=["actor", "action"], additionalProperties=False, properties={
              "actor": dict(type="integer", enum=[1, 2]),
              "action": dict(type="string", enum=ACTIONS),

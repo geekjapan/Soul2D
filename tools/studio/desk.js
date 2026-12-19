@@ -4,6 +4,7 @@ import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
 import {Wardrobe,cues,keys,saveProfile,loadProfile} from './wardrobe.js'
 import {wardrobePanel} from './wardrobe_ui.js'
+import {guestPanel} from './guest.js'
 import {performancePanel} from './performance_ui.js'
 import {Capture} from './camera.js'
 import {Mixer} from './audio.js'
@@ -154,6 +155,9 @@ async function run() {
     function refresh() {
         const slot=active()
         $('source').value=slot.source
+        const remote=slot.source==='remote'
+        $('source').disabled=$('calibrate').disabled=remote
+        $('start').disabled=remote || !running
         for (const id of ['webcam','body','mic']) $(id).checked=slot.inputs[id]
         for (const id of ['cameraId','microphoneId']) $(id).value=slot.inputs[id]
         $('status').textContent=slot.status
@@ -224,7 +228,11 @@ async function run() {
         active().motion.calibrate(current)
         notice('Neutral pose set.')
     }
-    $('reset').onclick=()=>{setSource(active(),'idle');active().away=false;active().effect='';refresh()}
+    function resetPose(slot) {
+        slot.effect=''
+        setSource(slot,slot.source==='remote'?'remote':'idle')
+    }
+    $('reset').onclick=()=>{resetPose(active());active().away=false;refresh()}
     $('start').onclick=()=>{
         if (!$('webcam').checked&&!$('mic').checked) return notice('Select camera or microphone first.')
         setSource(active(),'device')
@@ -315,8 +323,10 @@ async function run() {
     $('download').onclick=()=>recorder.download().catch(e=>notice(e.message))
     $('editable').onclick=()=>recorder.export()
     $('split').onclick=()=>recorder.export(Number($('clipLength').value))
+    const guest=guestPanel(slots,setSource)
     async function halt() {
         running=false
+        guest.shutdown()
         $('start').disabled=$('capture').disabled=$('broadcast').disabled=true
         $('streamKey').value=''
         const saved=Promise.all([recorder.stop(),broadcast.stop()])
@@ -331,6 +341,7 @@ async function run() {
         const {zoom,offset}=slot.options
         const effect=()=>slot.away?'away':(t<slot.until?slot.effect:'')
         if (slot.source==='clip') {
+            guest.send(slot,null)
             const clip=slot.model.clips[slot.clip]
             return {zoom,offset,effect:effect(),...slot.wardrobe.project(),clip:slot.clip,
                 frame:((slot.paused??(t-slot.start))/clip.dt)%clip.length}
@@ -343,8 +354,13 @@ async function run() {
         }
         const mix=slot.performance
         const lip=mix.microphone(slot.source==='device'?device:null,slot.options.micGain)
-        const pose=slot.motion.sample(t,slot.raw,{...slot.options,...lip,strands:mix.strands})
-        const values=mix.apply(mapPose(pose,slot.map,slot.model.params),t)
+        let values=guest.receive(slot)
+        if (!values) {
+            const pose=slot.motion.sample(t,slot.raw,{...slot.options,...lip,strands:mix.strands})
+            values=mapPose(pose,slot.map,slot.model.params)
+        }
+        mix.apply(values,t)
+        guest.send(slot,values)
         const layers=mix.layers(t)
         return {zoom,offset,effect:effect(),...slot.wardrobe.project(),values,layers:layers.length?layers:undefined}
     }
@@ -379,6 +395,7 @@ async function run() {
         recorder.frame(frame.seq)
         broadcast.frame()
         panel.tick()
+        guest.tick()
         $('level').value=mixer.level()
         $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
         if (info.camera && !sending) {
@@ -410,16 +427,14 @@ async function run() {
     if (info.external) pollSignals().catch(e=>{failure=e})
     function control({actor,action:key,name}) {
         const slot=slots[actor-1]
-        if (key==='clip' && Object.hasOwn(slot.model.clips,name)) {
+        if (key==='clip' && slot.source!=='remote' && Object.hasOwn(slot.model.clips,name)) {
             slot.clip=name
             setSource(slot,'clip')
         } else if (cues.includes(key)) wardrobe.trigger(slot,key)
         else if (key==='mix') play(slot,name)
         else if (key==='expression') action(slot,name)
-        else if (key==='stop') {
-            slot.effect=''
-            setSource(slot,'idle')
-        } else if (key==='away' || key==='return') {
+        else if (key==='stop') resetPose(slot)
+        else if (key==='away' || key==='return') {
             if (slot.away!==(key==='away')) action(slot,'away')
         } else if (key==='heart' || key==='confetti') action(slot,key)
     }
@@ -427,7 +442,8 @@ async function run() {
         while (running) {
             const actors=slots.map(({source,away,model,performance:p})=>({
                 source,away,expression:p.current,expressions:p.names(),mixes:p.mixes.map(x=>x.name),
-                clips:Object.keys(model.clips).filter(x=>/^[^\p{C}\p{Z}\/\\]{1,96}$/u.test(x.replaceAll(' ','_'))).slice(0,64),
+                clips:source==='remote'?[]:Object.keys(model.clips)
+                    .filter(x=>/^[^\p{C}\p{Z}\/\\]{1,96}$/u.test(x.replaceAll(' ','_'))).slice(0,64),
                 playing:p.playing.map(x=>x.item.name),
             }))
             const state={actors,height:stage.height,record:recordBusy,broadcast:liveBusy}
