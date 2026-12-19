@@ -231,6 +231,7 @@ async function run() {
             if (!Object.values(p.origin).every(x=>Number.isFinite(x)&&Math.abs(x)<=1)) throw Error()
             Object.assign(slot,{options,map})
             slot.motion.calibrate(p.origin)
+            invalidate()
             refresh()
             notice('Profile loaded.')
         } catch { notice('Invalid profile or different model.') }
