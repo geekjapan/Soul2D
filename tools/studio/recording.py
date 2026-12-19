@@ -49,21 +49,24 @@ class Recording:
         self.core = core
         self.sources = [dict(name=p.name, sha256=digest(p)) for p in models]
         self.lock = threading.RLock()
+        # Session transitions take both locks in this order. Publishing a pose must not wait for disk I/O.
+        self.pose_lock = threading.Lock()
         self.recent = OrderedDict()
-        self.active = self.exporting = False
+        self.active = self.exporting = self.oversized = False
         self.key = self.download = None
         self.saved = None
         self.failure = ""
 
     def remember(self, seq, actors):
-        with self.lock:
-            if not self.active:
+        with self.pose_lock:
+            if not self.active or self.oversized:
                 return
             poses = [dict(values=a.get("values", {}), zoom=a["zoom"], offset=a["offset"],
                           effect=a["effect"]) for a in actors]
             data = json.dumps(poses, separators=(",", ":"), allow_nan=False).encode()
             if len(data) > MAX_POSE:
-                self.abort("Pose too large for an editable recording")
+                # Let the next authenticated recording request close the files, never the render thread.
+                self.oversized = True
                 return
             self.recent[seq] = data
             if len(self.recent) > MAX_PENDING:
@@ -93,12 +96,19 @@ class Recording:
             self.index = self.size = 0
             self.last_seq = self.last_ms = -1
             self.failure = ""
-            self.active = True
+            with self.pose_lock:
+                self.oversized = False
+                self.active = True
             return dict(id=self.key, directory=str(self.folder))
 
     def require(self, header):
         if not isinstance(header, dict) or header.get("id") != self.key or not self.active:
             raise ValueError(self.failure or "No matching recording")
+        with self.pose_lock:
+            oversized = self.oversized
+        if oversized:
+            self.abort("Pose too large for an editable recording")
+            raise ValueError(self.failure)
 
     def append(self, body):
         split = body.find(b"\n", 0, 16384)
@@ -118,15 +128,16 @@ class Recording:
                 raise ValueError("Too many frames in one recording chunk")
             rows = []
             previous, last = self.last_seq, self.last_ms
-            for ms, seq in stamps:
-                last = integer(ms, max(last,0), self.elapsed_limit())
-                previous = integer(seq, previous+1, 2**53-1)
-                if seq not in self.recent:
-                    raise ValueError("Recording fell behind. Stop and reduce the target frame rate.")
-                rows.append(b'{"ms":%d,"actors":'%ms + self.recent[seq] + b'}\n')
+            with self.pose_lock:
+                for ms, seq in stamps:
+                    last = integer(ms, max(last,0), self.elapsed_limit())
+                    previous = integer(seq, previous+1, 2**53-1)
+                    if seq not in self.recent:
+                        raise ValueError("Recording fell behind. Stop and reduce the target frame rate.")
+                    rows.append((ms, self.recent[seq]))
             try:
                 self.video.write(data)
-                self.journal.writelines(rows)
+                self.journal.writelines(b'{"ms":%d,"actors":'%ms + pose + b'}\n' for ms, pose in rows)
                 self.video.flush()
                 self.journal.flush()
             except OSError:
@@ -161,8 +172,9 @@ class Recording:
                 self.abort("Cannot finalize recording. Check the recording folder.")
                 raise ValueError(self.failure) from None
             self.saved = self.folder
-            self.recent.clear()
-            self.active = False
+            with self.pose_lock:
+                self.recent.clear()
+                self.active = False
             self.download = None
             return dict(directory=str(self.saved), bytes=self.size, frames=self.info["frames"])
 
@@ -198,8 +210,9 @@ class Recording:
         with self.lock:
             if self.active:
                 self.failure = message
-                self.active = False
-                self.recent.clear()
+                with self.pose_lock:
+                    self.active = False
+                    self.recent.clear()
                 for stream in (self.video, self.journal):
                     try:
                         stream.close()

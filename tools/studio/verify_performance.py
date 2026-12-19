@@ -162,10 +162,26 @@ def perform(page, remote, args):
         return samples
     }""")
     assert set("AIUEO") | {"silence"} <= set(history), sorted(set(history))
+    renders = {}
+    def observe(request):
+        if request.url.endswith("/render"):
+            command = request.post_data_json
+            renders[command["seq"]] = command["actors"][0]
+
+    page.on("request", observe)
     page.click("#cues button.active")
     page.wait_for_timeout(1700)
-    assert remote("studio_status")["actors"][0]["playing"] == []
+    actor = remote("studio_status")["actors"][0]
+    assert actor["source"] == "device" and actor["playing"] == []
+    # Other renders can be in flight. Match the frame on stage when the stop click arrives.
+    page.locator("#capture").evaluate("""button=>button.addEventListener('click',()=>{
+        button.dataset.lastSequence=document.querySelector('#stage').dataset.sequence
+    },{once:true,capture:true})""")
     page.click("#capture")
+    page.remove_listener("request", observe)
+    seq = int(page.get_attribute("#capture", "data-last-sequence"))
+    last = renders[seq]
+    assert not last.get("clip") and not last.get("layers"), seq
     until(page, "!document.querySelector('#editable').disabled")
     with page.expect_download() as after:
         page.click("#save")
@@ -190,9 +206,10 @@ def perform(page, remote, args):
     page.click("#editable")
     until(page, "!document.querySelector('#editable').disabled", 120)
     print(json.dumps({"observations":{k:history.count(k) for k in set(history)}}),flush=True)
+    return last["values"]
 
 
-def check_take(args, ids):
+def check_take(args, ids, live_values):
     recording, = args.output.glob("Studio-*")
     info = json.loads((recording/"session.json").read_text())
     rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_text().splitlines()]
@@ -205,7 +222,9 @@ def check_take(args, ids):
     peaks = {k:limits(k) for k in ("BodyAngleX","EyeLOpen","MouthOpenY","MouthWidth","MouthRound","Cheek")}
     print(json.dumps({"poseFrames": len(rows), "ranges": peaks}), flush=True)
     assert min(positions("BodyAngleX")) < -6 and max(positions("BodyAngleX")) > 6
-    assert abs(positions("BodyAngleX")[-1]) < .1
+    assert rows[-1] == live_values, "Final pose differs from the live controls at recording stop"
+    if not args.inputs:
+        assert abs(positions("BodyAngleX")[-1]) < .1
     assert min(positions("MouthOpenY")) < .15 and max(positions("MouthOpenY")) > .4
     assert min(positions("MouthWidth")) < -.15 and max(positions("MouthWidth")) > .15
     assert max(positions("MouthRound")) > .5 and max(positions("EyeLOpen")) > .8
@@ -266,10 +285,10 @@ def main():
             page.select_option("#size", str(args.size))
             page.select_option("#background","dark")
             configure(page,ids)
-            perform(page,remote,args)
+            live_values = perform(page,remote,args)
             page.click("#quit")
             assert not errors, errors
-    check_take(args,ids)
+    check_take(args,ids,live_values)
     assert digest(args.model) == before and digest(project) == original
 
 

@@ -1,8 +1,8 @@
 //! Image and video export, ported from `io/imageexport.d`, `io/pngheader.d`, `io/videoexport.d`,
 //! `windows/imgexport.d`, `windows/videoexport.d` and the `ExportPNG/TGA/JPEG/Video` commands.
 //!
-//! Everything goes through `Session::handle_request` (`render`, `scene.evaluate`, `animation.seek`,
-//! `animation.reset`), so exporting never touches document history, `modified` or `revision`.
+//! Export uses the session's preview and render operations and reads the camera from the posed scene.
+//! It never touches document history, `modified` or `revision`.
 //! JPEG stills use the encoder below (the `image` build has PNG and TGA only). Not available here: BMP
 //! output, the post-processing pass, and rotated or mirrored cameras (the `render` op takes
 //! axis-aligned bounds).
@@ -245,9 +245,9 @@ fn no_postprocessing(requested: bool) -> Result<(), String> {
 // ---------------------------------------------------------------- session access
 
 fn call(session: &mut Session, request: Value) -> Result<Value, String> {
-    let response = session.handle_request(&request);
+    let mut response = session.handle_request(&request);
     if response["succeeded"] == true {
-        Ok(response["result"].clone())
+        Ok(response["result"].take())
     } else {
         Err(response["message"].as_str().unwrap_or("request failed").to_owned())
     }
@@ -287,9 +287,8 @@ pub struct CameraFrame {
 
 /// Resolves the camera (first one when `name` is `None` or empty) at the session's current pose.
 pub fn camera_frame(session: &mut Session, name: Option<&str>) -> Result<CameraFrame, String> {
-    let snapshot = session.snapshot();
     let mut cameras = Vec::new();
-    collect_cameras(&snapshot["model"]["nodes"], &mut cameras);
+    collect_cameras(&session.document.model["nodes"], &mut cameras);
     if cameras.is_empty() {
         return Err("No cameras available in the active puppet".into());
     }
@@ -311,9 +310,10 @@ pub fn camera_frame(session: &mut Session, name: Option<&str>) -> Result<CameraF
     if u64::from(width) * u64::from(height) > RENDER_PIXEL_CAP {
         return Err("export dimensions exceed the render pixel limit".into());
     }
-    let scene = call(session, json!({"op": "scene.evaluate"}))?;
-    let m = &scene["worldMatrices"][id.to_string()];
-    let at = |row: usize, col: usize| m[row][col].as_f64().filter(|v| v.is_finite());
+    let _gpu_scope = crate::gpu_deform::activate_probe(session.gpu_probe);
+    let (_, scene) = session.evaluate_scene_with(&Value::Null, crate::evaluation::evaluate_nodes)?;
+    let matrix = u32::try_from(id).ok().and_then(|id| scene.world_matrices.get(&id));
+    let at = |row: usize, col: usize| matrix.map(|m| m[row][col]).filter(|v| v.is_finite());
     let (m00, m01, m10, m11, tx, ty) =
         match (at(0, 0), at(0, 1), at(1, 0), at(1, 1), at(0, 3), at(1, 3)) {
             (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) => (a, b, c, d, e, f),
@@ -984,27 +984,30 @@ fn render_video_frames_planned(
     session: &mut Session, options: &VideoExportOptions, plan: &VideoPlan,
     sink: &mut dyn FnMut(usize, &RgbaImage) -> Result<(), String>,
 ) -> Result<(), String> {
-    let before = session.snapshot()["animation"].clone();
+    let seek = |name: &str, frame: f64| json!({"op": "animation.seek", "name": name, "frame": frame, "compact": true});
+    let restore = match session.animation_preview.as_ref().map(|preview| &preview.timeline) {
+        Some(crate::PreviewTimeline::Animation { name, frame }) => seek(name, *frame),
+        _ => json!({"op": "animation.reset"}),
+    };
     let animated_images = session.document.model["animations"][&plan.animation]["images"]
         .as_array().into_iter().flatten().any(|image| image.get("sequence").is_some() || image.get("motion").is_some());
     let static_scene = (!animated_images).then(|| clip_scene(&session.document.model, &plan.animation, true).0);
     let run: Result<(), String> = (|| {
         for (index, pose) in plan.plan.poses.iter().enumerate() {
-            match pose {
+            let frame = match pose {
                 Some(frame) => {
                     let frame = if options.snap_to_framerate { frame.floor() } else { *frame };
-                    call(session, json!({
-                        "op": "animation.seek", "name": plan.animation, "frame": f64::from(frame),
-                    }))?;
+                    let preview = call(session, seek(&plan.animation, f64::from(frame)))?;
+                    preview["animation"]["frame"].as_f64().unwrap_or(0.0)
                 }
                 None => {
                     call(session, json!({"op": "animation.reset"}))?;
+                    0.0
                 }
-            }
+            };
             let camera = camera_frame(session, options.camera.as_deref())?;
             let resolved;
             let scene = if let Some(scene) = &static_scene { scene } else {
-                let frame = session.snapshot()["animation"]["frame"].as_f64().unwrap_or(0.0);
                 resolved = clip_scene_at(&session.document.model, &plan.animation, frame, true, false).0;
                 &resolved
             };
@@ -1013,10 +1016,7 @@ fn render_video_frames_planned(
         }
         Ok(())
     })();
-    let restored = match (before["name"].as_str(), before["frame"].as_f64()) {
-        (Some(name), Some(frame)) => call(session, json!({"op": "animation.seek", "name": name, "frame": frame})),
-        _ => call(session, json!({"op": "animation.reset"})),
-    };
+    let restored = call(session, restore);
     run?;
     restored?;
     Ok(())

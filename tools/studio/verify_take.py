@@ -7,11 +7,30 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from portrait import Client
 from takes import parameters, digest, export_take
 
 
+def wait_for_video(call, job):
+    last_progress = time.monotonic()
+    done = 0
+    while True:
+        status = call("export_video_status", job=job)
+        if status["state"] != "running":
+            break
+        now = time.monotonic()
+        if status["framesDone"] > done:
+            done = status["framesDone"]
+            last_progress = now
+        assert now - last_progress < 240, f"Encoder timeout at frame {done}"
+        time.sleep(.15)
+    assert status["state"] == "finished", status
+    assert status["framesDone"] == status["framesTotal"] > 0, status
+    return status["framesTotal"]
+
+
 def edit(core, source, clip, output):
+    from portrait import Client
+
     project = output/"mouth-edit.inx"
     video = output/"mouth-edit.mp4"
     with subprocess.Popen([core,"--mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
@@ -37,14 +56,7 @@ def edit(core, source, clip, output):
             assert abs(pose[str(param["uuid"])][0]-key["value"])<1e-5
             result = call("export_video_start",path=str(video),preset="mp4",animation=clip,framerate=30)
             assert not result.get("audioLeftOut")
-            deadline = time.monotonic()+240
-            while True:
-                status = call("export_video_status",job=result["job"])
-                if status["state"]!="running":
-                    break
-                assert time.monotonic()<deadline, "Encoder timeout"
-                time.sleep(.15)
-            assert status["state"]=="finished", status
+            frames = wait_for_video(call, result["job"])
         finally:
             proc.stdin.close()
             if proc.wait(timeout=10):
@@ -52,8 +64,11 @@ def edit(core, source, clip, output):
     metadata = json.loads(subprocess.check_output(["ffprobe","-loglevel","error","-show_entries",
         "stream=codec_type,codec_name,width,height,duration","-of","json",video]))
     assert {s["codec_type"] for s in metadata["streams"]}=={"video","audio"}
-    subprocess.run(["ffmpeg","-v","error","-xerror","-i",video,"-map","0:v","-map","0:a","-f","null","-"],check=True)
-    return dict(clip=clip,lanes=len(animation["lanes"]),keys=sum(len(l["keyframes"]) for l in animation["lanes"]),
+    decoded = subprocess.check_output(["ffmpeg","-nostdin","-v","error","-xerror","-i",video,
+        "-map","0:v","-map","0:a","-progress","pipe:1","-f","null","-"],text=True)
+    final = dict(line.split("=",1) for line in decoded.splitlines() if "=" in line)
+    assert final["progress"]=="end" and int(final["frame"])==frames, final
+    return dict(clip=clip,frames=frames,lanes=len(animation["lanes"]),keys=sum(len(l["keyframes"]) for l in animation["lanes"]),
                 frame=key["frame"],before=old,after=key["value"],streams=metadata["streams"])
 
 

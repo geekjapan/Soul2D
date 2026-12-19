@@ -92,6 +92,80 @@ at 21–22 fps during that recording. A separate local 1080p RTMP test recovered
 interruption. Decoding both captures confirmed the avatar and microphone and the change of background.
 See the [reproduction commands](vtuber-studio-spec.md#reproduce).
 
+### Camera frame reuse (#72)
+
+With a 25 fps virtual camera, disabling `requestVideoFrameCallback` on the desk selected the
+animation frame fallback. The video clock advanced even when the image stayed the same. In two
+eight-second trials at 3424690, face detection processed 436 and 441 images with only 201 distinct
+camera timestamps in each trial. On a 10 fps input it repeated 368 samples in each trial.
+
+Read `VideoFrame.timestamp` just before `createImageBitmap(video)` in the test harness and match each
+request to its worker response. Use the same 640 × 480 input with only the Y4M rate field changed.
+Check the fallback at 10 and 25 fps, then re-enable camera callbacks at 60 fps with the face worker
+alone and with the body worker. Count each timestamp once per worker. Also check loss and recovery
+when a live video clock advances without new frames.
+
+The corrected detectors sample the browser's total frame count independently when copying the image.
+Chromium 160 marked frames as dropped on the detached camera element even as the input advanced.
+Subtracting the dropped count left the tracker stuck after one sample. With the total alone, the
+fallback trials processed 80 and 200 distinct inputs respectively. A ten-second simultaneous
+60 fps trial processed 539 face images and 97 body and hand images without a repeated timestamp.
+These are processing counts on virtual input. They do not measure tracking accuracy.
+
+### Camera status during a stall (#73)
+
+Keep a canvas capture track open in Chromium and stop requesting frames after tracking starts.
+At b1251d2 the pose expired but the desk kept showing **Face live** during four stalls on the
+native video callback path. No more callbacks were available to refresh the label.
+
+Repeat with and without a microphone, on both the native and animation frame paths. Pause
+twice for about 0.9 s per case, interrupt the microphone before the second pause, then stop
+and restart capture. The correction showed **Face lost** 450.0–453.4 ms after the last sample
+across eight pauses. Each recovered on new pictures. The microphone warning persisted when
+appropriate, and the stopped desk remained **Off**.
+
+### Slow live encoders (#69)
+
+With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023
+drew 4.27 frames per second. The local recording had all 12 markers. The receiver decoded 13 flashes
+and 12 tones, missing the final tone after the recording stopped. Reducing the layer to 384 px on
+the same CPUs preserved all 12 local and 13 receiver markers. Both trials used four workers, virtual
+camera input, a test tone, a 1080p30 program and a loopback receiver. Use `verify_media.py` with
+`--both --height 1080 --fps 30 --seconds 15 --markers 12 --workers 4` and vary `--size`.
+
+With low-delay decoding the 1080 px retest also drew 4.27 fps. All 12 local and 13 receiver
+markers were present, with peak absolute offsets of 19.854 ms and 21.333 ms. This is one run.
+An overloaded host can still miss a marker or lose the connection. In a separate 384 px run,
+pausing only the test transcoder raised the backlog warning in 1.02 seconds. It cleared on
+recovery without interrupting the local recording.
+
+In a separate pipe test, feed the same 4 fps VP9 and Opus data to FFmpeg, leave its input open
+and inspect the last emitted FLV packets. Across five alternating pairs, the gap from the latest
+audio input timestamp (3.494 s) to the latest audio output fell from 252 to 17 ms with low-delay
+decoding. The video gap fell from 246 to 46 ms. These are media timestamp gaps inside the
+transcoder. Network and player buffering add delay. The warning measures the host input queue,
+so check the receiver before stopping even when the warning is clear.
+
+### Slow recording storage (#70 and #71)
+
+Exercise the Python host and the release renderer in Chromium with a loopback RTMP receiver.
+Use Navi-light, 1080p30, a 384 px layer, four workers, virtual camera input and the sync tone.
+Inject one wait per trial and inspect stage publication, the viewer, the journal and both decoded
+videos. Repeat with the same wait after moving pose capture off the file lock.
+
+| Operation held | Duration | Before | After |
+| --- | ---: | --- | --- |
+| Open the recording folder | 1.45 s | Zero frames published during the wait | 44 published. Away also passed a separate concurrent request test. |
+| Flush the WebM file after two seconds | 1.45 s | 1,482.5 ms viewer gap, 9/10 local and 10/11 received markers | 41.0 ms maximum gap, 10/10 and 11/11 markers |
+| Sync the final file with independent pose capture enabled | 22.5 s | The browser timed out. The take appeared on disk without a download button. | Save confirmed in 22.57 s. The downloaded WebM matched the file and all 248 pose timestamps were in order. |
+
+For the flush trial use `verify_media.py --both --seconds 12 --markers 10`. Repeat without
+`--both` for the local-only case. The local-only test also recovered its missing marker. The
+delays above were injected at the file operations. A separate 26-second run at 660407d on busy
+storage missed a pulse without instrumentation. Its cause was not independently established.
+Sustained slow storage can still exceed the upload or pose limits. Check capacity and write speed
+on the intended recording volume.
+
 ## Portrait checks
 
 Use a reviewed guide for each image. Test frontal portraits, an oblique face, glasses, braids and
@@ -104,6 +178,33 @@ a size check. Keep the original artwork and corrected guide together.
 Perform each new INX in Studio, first with synthetic gestures and then with virtual devices.
 Check webcam and microphone input, a simultaneous local receiver, reconnection and editable takes.
 Keep the physical camera, phone, OBS and remote service tests in the final hardware session.
+
+### Results after portrait and output fixes
+
+The five reviewed projects produced 135 pose previews. After correcting the eyelids, the mean
+displacement along their outer skin edge during a partial blink fell from 19.480 to 0.035 source
+pixels. All 1,592,352 sampled mesh triangles retained their orientation. Some fine hair strands
+and shadows still stretch. An additional costume and glove rig has 45 parts and 57 controls.
+Rebuilding all seven projects from the extracted images, guides and retouch files reproduced
+60 output files byte for byte. The larger input tests size handling only. PSD checks cover the
+layered artwork and its neutral appearance in Soul2D. Cubism acceptance is tracked in #27.
+
+With OBS Studio 32.2.2 Browser Source on a virtual display, a mid-cue blank affected eight of
+182 frames before the viewer change. The transparent and chroma-key checks each passed all
+182 frames afterward. Three more recordings with two performers had no missing faces in the
+measured intervals and retained all 147 sampled Away cards. The software renderer reported
+12.4% and 50.5% rendering lag for the two single-portrait runs. OBS sometimes terminated
+abnormally after closing the file with the browser source still active. Switching to an empty
+scene after stopping the recording let OBS exit cleanly in three runs.
+
+### Edited take export
+
+Using the same 917-frame INX and local FFmpeg build, a 1080p export took 340.45 seconds
+before removing repeated snapshots and 185.80 seconds afterward. These are single runs on
+the shared Linux host. MP4 and decoded video and audio hashes matched. A second take with
+57 lanes and 32,547 keys previously stopped at frame 54 when the model tilted. After locking
+the generated camera, editing one mouth key at frame 285 and reopening the project, all 571
+frames and the audio decoded. Both exports of this corrected take also matched byte for byte.
 
 ## Performance composition
 
@@ -137,6 +238,21 @@ revoke from both desks, reconnect with a new invitation and close each host in t
 unsolicited device start, no recording or broadcast and no changes to source files. Use a loopback
 TURN relay to confirm the negotiated route. Check that old packets delayed across a connection
 interruption cannot restore movement. Keep physical cross-network traversal for the final hardware session.
+
+### Simulated device and guest results
+
+In three runs on Linux, a browser gamepad fixture and local phone and VMC senders drove head,
+eye and mouth values. On input loss, the next sampled neutral pose appeared within 0.24 seconds
+for the gamepad and 0.73 seconds for the local senders. OSC and key presses alternated Away
+and return. A substitute RGB driver sent the 1080p output to a separate FFmpeg process. It decoded
+234, 231 and 237 frames and verified that the output went black after the source closed. Selecting
+an installed virtual camera in another application still needs an OS driver.
+
+Two Studio hosts recorded the same 22-second interval using different local models. The guest
+sent motion only after consent. The host's second model mirrored the head turn, wink and mouth
+movement and returned to idle on pause, packet loss and disconnect. In this loopback sample the
+host reported signal loss about 424 ms after the interruption. This test does not measure
+internet latency. A separate relay-only test verified three connections using a local TURN server.
 
 ## Final hardware session
 

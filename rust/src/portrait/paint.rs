@@ -297,22 +297,122 @@ pub(super) fn shut_y(eye: &Eye, x: f64) -> f64 {
     l[1] + (r[1] - l[1]) * u + height * (0.12 + 0.18 * 4.0 * u * (1.0 - u))
 }
 
+fn lift_eye(base: &mut RgbaImage, eye: &Eye, area: Area, outward: f64) -> RgbaImage {
+    let [l, t, r, b] = eye.rim;
+    let [ix, iy, rx, ry] = eye.iris;
+    let width = r[0] - l[0];
+    let height = b[1] - t[1];
+    let mid = (l[0] + r[0]) * 0.5;
+    let slope = (r[1] - l[1]) / width;
+    let axis = |x: f64| l[1] + slope * (x - l[0]);
+    let above = (axis(t[0]) - t[1]).max(0.25 * width) + (0.28 * width).max(0.55 * height);
+    let below = (b[1] - axis(b[0]) + 0.35 * height).max(0.34 * width);
+
+    // A lash, frame or wisp on the cut edge must not bleed into the entire eyelid.
+    // Estimate a gradient from four small patches, discounting outliers relative to the cheek.
+    let Some(tone) = skin_sample(base, [mid, b[1] + width * 0.24], width)
+        .or_else(|| skin_sample(base, [mid, t[1] - width * 0.3], width))
+    else {
+        return lift(base, area, None, |[x, y]| {
+            (l[0]..=r[0]).contains(&x)
+                && (curve([l, t, r], x) - height * 0.5..=curve([l, b, r], x) + height * 0.25).contains(&y)
+        });
+    };
+    let contrast = |a: Rgba<u8>, b: Rgba<u8>| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap() as f64;
+    let sample = |x: f64, y: f64| {
+        let patch = skin_sample(base, [x, y], width * 0.65).unwrap_or(tone);
+        blend(tone, patch, 1.0 / (1.0 + (contrast(tone, patch) / 38.0).powi(4)))
+    };
+    let corners = [mid - 0.3 * width, mid + 0.3 * width]
+        .map(|x| [sample(x, axis(x) - above), sample(x, axis(x) + below + 0.04 * width)]);
+    let mut cut = RgbaImage::new(area.width, area.height);
+    for x in 0..area.width {
+        let px = area.point(x, 0)[0];
+        let u = (px - mid) / width;
+        // A rounded envelope follows the tilted eye, including the fan beyond the outer corner.
+        // The top edge tilts less than the corner line, leaving room for the inner lashes.
+        let outer = u * outward > 0.0;
+        let radius = if outer {
+            0.79
+        } else {
+            0.61 + 0.22 * slope.abs().min(0.6)
+        };
+        if u.abs() >= radius {
+            continue;
+        }
+        let d = (u / radius).powi(2);
+        let span = (1.0 - d * d).sqrt();
+        let arch = if outer { (1.0 - d).sqrt() } else { span };
+        let mut top = axis(px) - (above + 0.5 * slope * (px - mid)) * arch;
+        if let Some(brow) = eye.brow {
+            top = top.max(curve(brow, px) + width * 0.11);
+        }
+        let mut bottom = axis(px) + below * span;
+        if u.abs() <= 0.50 {
+            top = top.min(curve([l, t, r], px) - width * 0.09);
+            bottom = bottom.max(curve([l, b, r], px) + width * 0.06);
+            let dx = (px - ix) / rx;
+            if dx.abs() < 1.0 {
+                let radius = ry * (1.0 - dx * dx).sqrt();
+                top = top.min(iy - radius);
+                bottom = bottom.max(iy + radius);
+            }
+        }
+        if bottom <= top {
+            continue;
+        }
+        let across = (u + 0.5).clamp(0.0, 1.0);
+        let upper = blend(corners[0][0], corners[1][0], across);
+        let lower = blend(corners[0][1], corners[1][1], across);
+        // Softly preserve hair framing the eye. Sample small patches beyond the lash tips.
+        // A lone strand above an eye must not leave a vertical stripe across a closed lid.
+        let margin = u * outward;
+        let (outer_top, outer_bottom, outside) = if margin > 0.37 {
+            let sample = |y| skin_sample(base, [px, y], width * 0.24).unwrap_or(tone);
+            let a = sample(top.min(axis(px) - 0.35 * width) - 0.06 * width);
+            let b = sample(bottom.max(axis(px) + 0.35 * width) + 0.06 * width);
+            let agreement = 1.0 / (1.0 + (contrast(a, b) / 76.0).powi(4));
+            (a, b, ((margin - 0.37) / 0.18).min(1.0) * agreement)
+        } else {
+            (upper, lower, 0.0)
+        };
+        for y in 0..area.height {
+            let py = area.point(x, y)[1];
+            let edge = (py - top).min(bottom - py);
+            if edge < 0.0 {
+                continue;
+            }
+            let pixel = base.get_pixel_mut(area.left + x, area.top + y);
+            cut.put_pixel(x, y, *pixel);
+            if pixel[3] < MIN_COVER_ALPHA {
+                *pixel = CLEAR;
+                continue;
+            }
+            let v = (py - top) / (bottom - top);
+            let mut skin = blend(upper, lower, v);
+            if outside > 0.0 {
+                let adjacent = blend(outer_top, outer_bottom, ((v - 0.16) / 0.68).clamp(0.0, 1.0));
+                skin = blend(skin, adjacent, outside);
+            }
+            skin[3] = pixel[3];
+            // Feather the boundary on skin, but fully remove contrasting lash tips there.
+            let strength = (edge / (0.12 * width)).max(contrast(*pixel, skin) / 55.0);
+            *pixel = blend(*pixel, skin, strength.min(1.0));
+        }
+    }
+    cut
+}
+
 fn eye_parts(base: &mut RgbaImage, eye: &Eye, suffix: &str, parts: &mut Vec<Layer>) -> Result<(), String> {
     let [l, t, r, b] = eye.rim;
     let [ix, iy, rx, ry] = eye.iris;
     let width = r[0] - l[0];
     let height = b[1] - t[1];
     let size = [base.width(), base.height()];
-    let area = Area::around(size, &eye.rim, width * 0.38, height * 1.04);
+    let area = Area::around(size, &eye.rim, width * 0.38, (height * 1.04).max(width * 0.55));
     let mid = (r[0] + l[0]) * 0.5;
-    let skin = skin_sample(base, [mid, b[1] + width * 0.31], width);
-    let cut = lift(base, area, skin, |[x, y]| {
-        let u = (x - mid) / (width * 0.78);
-        let upper = curve([l, t, r], x);
-        let lower = curve([l, b, r], x);
-        let along = (1.0 - u * u).max(0.0).sqrt();
-        u.abs() < 1.0 && y >= upper - height * 0.72 * along && y <= lower + height * 0.4 * along
-    });
+    let direction = if suffix == "L" { -1.0 } else { 1.0 };
+    let cut = lift_eye(base, eye, area, direction);
     let mut layers: [_; 4] = std::array::from_fn(|_| RgbaImage::new(area.width, area.height));
     let mut ink = Rgba([56, 31, 42, 255]);
     for (x, y, p) in cut.enumerate_pixels() {
@@ -369,7 +469,6 @@ fn eye_parts(base: &mut RgbaImage, eye: &Eye, suffix: &str, parts: &mut Vec<Laye
     }
     let closed = area.layer(&format!("Closed.{suffix}"), false, |[x, y]| {
         let u = (x - mid) / (width * 0.59);
-        let direction = if suffix == "L" { -1.0 } else { 1.0 };
         let line = shut_y(eye, x);
         let wing = (u * direction - 0.52).max(0.0);
         let thickness = width * (0.029 + 0.023 * u * direction).max(0.013) * (1.0 - u.powi(4)).max(0.0);

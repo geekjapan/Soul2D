@@ -9,6 +9,7 @@ import {performancePanel} from './performance_ui.js'
 import {Capture} from './camera.js'
 import {Mixer} from './audio.js'
 import {Recorder,supportsMedia} from './media.js'
+import {waitForVideo} from './webm.js'
 import {Broadcast} from './live.js'
 
 const $=id=>document.getElementById(id)
@@ -396,7 +397,7 @@ async function run() {
         }
         if (first) lockOutput()
         recorder.frame(frame.seq)
-        broadcast.frame()
+        broadcast.frame(frame.seq)
         panel.tick()
         guest.tick()
         $('level').value=mixer.level()
@@ -457,6 +458,9 @@ async function run() {
     }
     if (info.mcp) pollControl().catch(e=>{failure=e})
     while (running) {
+        const busy=waitForVideo(stage,pending.size)
+        if (busy) await busy
+        if (!running) break
         const start=now()
         try {
             if (failure) {

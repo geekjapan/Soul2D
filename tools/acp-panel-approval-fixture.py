@@ -13,7 +13,6 @@ import tempfile
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location('acp_fixture', Path(__file__).with_name('acp-protocol-fixture.py'))
@@ -55,13 +54,17 @@ def main():
 
     def rpc(command, receipt, endpoint, headers):
         request = command['request']
+        # Contact only the loopback listener validated in session/new. A system
+        # proxy or redirect must never receive the test peer's bearer token.
+        url = urllib.parse.urlparse(endpoint)
+        peer = http.client.HTTPConnection(url.hostname, url.port, timeout=150)
         try:
+            receipt.with_suffix('.started').touch()
+            peer.request('POST', url.path or '/', body=json.dumps(request).encode(),
+                         headers={'Content-Type': 'application/json', **headers})
+            receipt.with_suffix('.sent').touch()
             if command.get('reset_after_review'):
                 assert os.name == 'posix', 'reset fixture requires Unix socket linger layout'
-                url = urllib.parse.urlparse(endpoint)
-                peer = http.client.HTTPConnection(url.hostname, url.port, timeout=150)
-                peer.request('POST', url.path or '/', body=json.dumps(request).encode(),
-                             headers={'Content-Type': 'application/json', **headers})
                 gate = receipt.with_suffix('.reset')
                 deadline = time.monotonic() + 30
                 while not gate.exists():
@@ -71,9 +74,7 @@ def main():
                 peer.close()
                 write(receipt, {'request': request, 'resetSent': True})
                 return
-            peer = urllib.request.Request(endpoint, data=json.dumps(request).encode(),
-                                          headers={'Content-Type': 'application/json', **headers}, method='POST')
-            with urllib.request.urlopen(peer, timeout=150) as reply:
+            with peer.getresponse() as reply:
                 body = reply.read()
                 length = reply.headers.get('Content-Length')
                 if reply.status == 204:
@@ -85,6 +86,8 @@ def main():
             write(receipt, {'request': request, **result})
         except Exception as error:
             write(receipt, {'request': request, 'error': str(error)})
+        finally:
+            peer.close()
 
     while True:
         try:

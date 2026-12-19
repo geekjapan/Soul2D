@@ -105,11 +105,17 @@ to `/studio/0/cue1`. Use 0 or 1 for the performer. For MCP use `studio_play` wit
 Choose 960 × 540 or 1920 × 1080 under **Program**. **Model** sets the resolution of each square avatar
 layer. A 384 px layer scales up on a 1080p canvas. Raise **Model** to 1080 for full resolution if the
 viewer keeps up. Check **Face** and **Body** for detector updates per second. The fps display counts
-completed program frames.
+completed program frames. On browsers that report camera frame counts, each detector skips a repeated
+frame. If the camera freezes, the pose expires even when the video clock keeps running. On other
+browsers, repeated images can inflate the detector rate. **Face lost** appears when the most recent
+face sample is 450 ms old. Tracking resumes automatically when a face is detected again. Check the microphone
+separately if you still see **Mic disconnected**.
 
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
-Match its width and height to **Program**. Keep the control page running. Select transparent, green,
-blue, or dark backgrounds.
+Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
+Keep the control page running. Choose **Transparent** and check the edges of the hair over a light
+and a dark scene. For a color key, choose **Green** or **Blue** and set the same color in the OBS
+**Chroma Key** filter. Use **Midnight** for a solid dark background.
 The control URL grants control for the session. Keep both URLs private and update OBS after restarting.
 The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
@@ -137,9 +143,16 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
+   **Falling behind** means program data is waiting for the sender. Reduce **Model** to 384 px
+   and check the connection. This keeps the program resolution. If the warning persists, try
+   540p before the next broadcast.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
-   clears the key. Stopping the microphone alone leaves the broadcast running. A simultaneous
-   local recording has its own stop button and needs extra CPU.
+   clears the key. Unsent audio and pictures can be cut off. At a planned ending, keep the
+   closing scene on screen and check that the last words reached the destination before you stop.
+   Stopping the microphone alone leaves the broadcast running.
+5. You can start and stop local recording independently. With WebCodecs, both outputs use the
+   same video encoder at up to 30 fps, even with the desk set to 60 fps. If rendering slows
+   down, try a smaller model size. Check both outputs if the browser reports an encoder error.
 
 The OBS browser source remains available throughout. Close the session with **Quit**.
 
@@ -149,12 +162,24 @@ For synchronized audio, use a recent Chromium browser and choose a solid backgro
 opaque video. Use the OBS browser source for transparency. Other browsers may stop the video
 early if their recorder falls behind. Test a short recording before a live session.
 
+At 1080p, Studio uses VP9 when the browser confirms support before encoding starts. Otherwise
+it uses VP8 with WebCodecs. A recording and a broadcast that overlap keep the same codec until
+both stop. If your video player cannot open a VP9 recording, try a current browser or record at
+540p for VP8.
+
+For one microphone, use a 48 kHz input when available. Studio can keep the microphone’s
+capture times with WebCodecs. With multiple microphones or other sample rates, Studio uses
+the browser mix. Check a short recording for lip sync after changing devices. Wait until
+the meter responds before starting a take that needs sound.
+
 1. Start the microphones you want to record. Check the mix and choose the program resolution.
 2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
    A microphone you disconnect leaves silence until you reconnect it. If you start a video-only
    recording, stop it before you add a microphone.
-3. Click **Stop recording**. Wait for the saved frame count and folder. Use **Download WebM** for
-   another copy. Studio saves each recording under `~/Videos/Soul2D`. Use `--recordings PATH` to
+3. Click **Stop recording**. Keep Studio open until you see the saved frame count and folder.
+   Studio waits up to a minute for final confirmation. You can stop the broadcast separately
+   while it saves. Use **Download WebM** for another copy.
+   Studio saves each recording under `~/Videos/Soul2D`. Use `--recordings PATH` to
    change the parent folder at launch. Interrupted writes leave partial files in that folder.
    To make shorter copies, choose a clip length and click **Save WebM clips**. FFmpeg splits at
    video keyframes and saves the exact cut times in `times.csv`. Allow space for a second copy.
@@ -165,10 +190,15 @@ early if their recorder falls behind. Test a short recording before a live sessi
 
 Studio records visible parameter values at presentation time. It makes separate projects for each
 performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera
-changes, backgrounds, and stage effects. The INX keeps the original cameras or adds one at the
-initial framing. Mixed parameter values become editable keys. Per-vertex clip offsets appear in the
-video and remain in their source animation. Studio does not bake these offsets into the new take.
-The original projects stay unchanged.
+changes, backgrounds, and stage effects. Mixed parameter values become editable keys. Per-vertex
+clip offsets appear in the video and remain in their source animation. Studio does not bake them
+into the new take. The original projects stay unchanged.
+
+If the model has no camera, Studio creates **Studio program** at the initial framing. It locks the
+camera to the original root transform so body movement stays in the shot. Studio keeps any cameras
+you have already set up. If a camera in an older take follows the portrait as it tilts, select
+**Studio program** in the node tree and turn on **Lock to Root Node** in the inspector. Export
+still needs an upright, unmirrored camera.
 
 ## External controls and two performers
 
