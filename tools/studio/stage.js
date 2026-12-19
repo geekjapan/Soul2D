@@ -3,7 +3,10 @@ const ctx=stage.getContext('2d')
 const scratch=document.createElement('canvas')
 const layer=scratch.getContext('2d')
 const colors={green:'#00ff00',blue:'#0000ff',dark:'#0d1420'}
-export const clear=()=>ctx.clearRect(0,0,stage.width,stage.height)
+export function clear() {
+    ctx.clearRect(0,0,stage.width,stage.height)
+    layer.clearRect(0,0,scratch.width,scratch.height)
+}
 
 export async function readFrame(res) {
     if (res.status===204) return null
@@ -76,19 +79,37 @@ export async function post(path,body='',timeout=20000) {
     return res
 }
 
+function hideAway(frame,mask) {
+    let changed=false
+    for (const [i,{pixels}] of frame.layers.entries()) {
+        if (!pixels || !(mask & (1<<i))) continue
+        // Both layers can share one response buffer. Erase the hidden pixels before dropping the view.
+        pixels.fill(0)
+        frame.layers[i]={effect:'away'}
+        changed=true
+    }
+    if (changed) paint(frame)
+}
+
 export async function view() {
-    let seq=''
+    let frame
     while (true) {
         try {
-            const res=await post('view',seq)
-            if (res.status===205) {clear();seq=''}
+            const res=await post('view',frame?String(frame.seq):'')
             if (res.status===200) {
-                const frame=await readFrame(res)
+                frame=await readFrame(res)
                 paint(frame)
-                seq=String(frame.seq)
             }
             if (res.status!==205) continue
+            const mask=Number(res.headers.get('X-Studio-Away'))
+            if (frame && Number.isInteger(mask) && mask>0 && mask<2**frame.layers.length) {
+                hideAway(frame,mask)
+            } else {
+                frame=null
+                clear()
+            }
         } catch {
+            frame=null
             clear()
             await new Promise(resolve=>setTimeout(resolve,500))
         }

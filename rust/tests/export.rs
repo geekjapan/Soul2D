@@ -548,6 +548,31 @@ fn frame_sequence_writes_numbered_pngs_following_the_animation() {
     assert_eq!(after["animation"], Value::Null, "no preview before means no preview after");
 }
 
+#[test]
+fn an_animated_camera_follows_the_quad_on_each_exported_frame() {
+    let mut session = open_fixture(true);
+    // Give Main the same x translation as the quad at all four corners of Slide's binding grid.
+    for y in 0..2 {
+        for x in 0..2 {
+            op_ok(&mut session, json!({
+                "op": "binding.set_trs", "parameter": 17, "nodes": [6], "key": [x, y], "translation": [6 * x, 0]
+            }));
+        }
+    }
+    op_ok(&mut session, json!({"op": "animation.seek", "name": "Idle", "frame": 1.5}));
+    let camera = camera_frame(&mut session, Some("Main")).unwrap();
+    assert_eq!(camera.bounds, [1.5, 0.0, 9.5, 8.0]);
+
+    let options = VideoExportOptions { transparency: true, ..Default::default() };
+    let mut lefts = Vec::new();
+    render_video_frames(&mut session, &options, &mut |_, image| {
+        lefts.push((0..8).find(|x| image.get_pixel(*x, 4)[3] != 0).unwrap());
+        Ok(())
+    }).unwrap();
+    assert_eq!(lefts, [2, 2, 2, 2]);
+    assert_eq!(camera_frame(&mut session, None).unwrap(), camera);
+}
+
 /// Image tracks (ANI04) behind and in front of the model, and the model placed by its group, in exported frames.
 #[test]
 fn image_tracks_and_groups_compose_with_the_model_in_exported_frames() {

@@ -73,7 +73,8 @@ footer strong { color:var(--mint); font-weight:600; min-width:0; overflow-wrap:a
 #stage { position:relative; overflow:hidden; touch-action:none; user-select:none; cursor:grab }
 #stage:active { cursor:grabbing }
 #stage.drawing { cursor:crosshair }
-#art,#geometry,#plate { position:absolute; left:0; top:0 }
+#art,#geometry,#plate,#stencil { position:absolute; left:0; top:0 }
+#stencil { pointer-events:none; transform-origin:top left; opacity:.24 }
 #art,#plate {
     pointer-events:none; transform-origin:top left; box-shadow:0 0 0 1px #596886,0 10px 40px #0004;
     background:repeating-conic-gradient(#2c394c 0 25%,#202d40 0 50%) 50% / 24px 24px;
@@ -83,11 +84,20 @@ footer strong { color:var(--mint); font-weight:600; min-width:0; overflow-wrap:a
 #stage.underlay { background:#0d1420 }
 #stage.underlay #art { opacity:.45 }
 #stage.underlay #plate { background:transparent }
-#brushCursor {
+#brushCursor,#cloneCursor {
     position:absolute; pointer-events:none; transform:translate(-50%,-50%); border:1px solid white; border-radius:50%;
     box-shadow:0 0 0 1px #000b,inset 0 0 0 1px #000b;
 }
-#paintTools button { flex:1 1 auto; padding:6px 5px }
+#cloneCursor { width:17px; height:17px; border:2px solid var(--mint) }
+#cloneCursor::before,#cloneCursor::after {
+    position:absolute; content:""; background:var(--mint); box-shadow:0 0 1px black;
+}
+#cloneCursor::before { left:-5px; right:-5px; height:1px; top:50% }
+#cloneCursor::after { top:-5px; bottom:-5px; width:1px; left:50% }
+#paintTools { gap:4px }
+#paintTools button { flex:1 1 auto; padding:6px 4px }
+#colorTools button { padding-inline:5px }
+#stencilAlpha { width:72px }
 #paintColor { height:34px; padding:2px; flex:1 }
 #paintPanel small,#paintPanel p { overflow-wrap:anywhere }
 #plateLink { color:var(--mint) }
@@ -226,6 +236,8 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
             <div id="stage">
                 <img id="art" alt="Portrait" draggable="false">
                 <canvas id="plate" hidden aria-label="Layer correction"></canvas>
+                <canvas id="stencil" hidden aria-hidden="true"></canvas>
+                <div id="cloneCursor" hidden></div>
                 <div id="brushCursor" hidden></div>
                 <svg id="geometry" aria-label="Edit portrait landmarks, overlay polygons and wrists"></svg>
             </div>
@@ -254,15 +266,32 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
                     <section>
                         <div id="paintTools" class="row">
                             <button data-tool="paint">Paint</button><button data-tool="erase">Erase</button>
+                            <button data-tool="clone">Clone</button>
                             <button data-tool="pick" title="Eyedropper">Pick color</button><button data-tool="pan">Pan</button>
+                        </div>
+                        <div id="cloneTools" class="row" hidden>
+                            <button id="setSource">Set source</button>
+                            <small id="cloneHelp" class="grow" aria-live="polite"></small>
                         </div>
                         <label class="row">Brush size
                             <input id="brushSize" type="range" min="1" max="128" value="14" class="grow">
                             <output id="brushValue">14 px</output>
                         </label>
                         <div id="colorTools" class="stack">
-                            <label class="row">Paint color<input id="paintColor" type="color" value="#eba899"></label>
-                            <label class="row"><input id="lockAlpha" type="checkbox"> Lock alpha while painting</label>
+                            <label id="paintSwatch" class="row">Paint color<input id="paintColor" type="color" value="#eba899"></label>
+                            <label class="row"><input id="lockAlpha" type="checkbox"> Lock alpha for Paint and Clone</label>
+                            <label class="row">Minimum stencil alpha
+                                <input id="stencilAlpha" type="number" min="1" max="255" value="255" step="1">
+                            </label>
+                            <div class="row">
+                                <button id="openStencil" class="grow">Load stencil PNG</button>
+                                <button id="removeStencil" hidden>Remove stencil</button>
+                                <input id="stencilFile" type="file" accept="image/png,.png" hidden>
+                            </div>
+                            <small id="stencilHelp"></small>
+                            <label id="previewStencil" class="row" hidden>
+                                <input id="showStencil" type="checkbox"> Highlight editable pixels
+                            </label>
                         </div>
                         <small id="maskHelp">White includes pixels in the overlay. Erase to exclude them.</small>
                         <label class="row"><input id="underlay" type="checkbox"> Show original underneath</label>
@@ -382,6 +411,11 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
         In Retouch, choose the layer and open its file in the new directory's plates folder. For an overlay mask,
         open its full-size PNG. Save PNG and link, then save the JSON beside it.</p>
     <code>soul2d-editor --portrait SOURCE.png GUIDE.json DRAFT Head Closed.L</code>
+    <p><b>Clone.</b> Click a source on the layer, then drag where you want to copy. Each stroke starts at
+        the same source. Use Set source or Alt-click to choose a new one.</p>
+    <p><b>Load stencil PNG.</b> Choose another full-size RGBA layer. Paint, Erase and Clone can change
+        only pixels meeting the minimum alpha, initially 255. For a partially transparent layer, lower the
+        minimum before loading it. You can sample anywhere. The stencil stays out of your files.</p>
 </dialog>
 <script>
 "use strict";
@@ -564,14 +598,21 @@ window.onbeforeunload = event => {
         event.returnValue = true;
     }
 };
-async function decodePng(file) {
-    const bytes = new Uint8Array(await file.slice(0,24).arrayBuffer());
-    if (![137,80,78,71,13,10,26,10].every((b,i) => bytes[i]===b) || bytes.length<24)
+const pngSignature = new Uint8Array([137,80,78,71,13,10,26,10]);
+async function decodePng(file, purpose = "portrait") {
+    const bytes = new Uint8Array(await file.slice(0,29).arrayBuffer());
+    if (!pngSignature.every((b,i) => bytes[i]===b) || bytes.length<29)
         throw Error("Choose a PNG image.");
+    if (purpose==="stencil" && bytes[25]!==6) throw Error("Choose a full-size RGBA layer PNG for the stencil.");
     const header = new DataView(bytes.buffer);
     const w = header.getUint32(16), h = header.getUint32(20);
     if (Math.max(w,h)<512 || Math.max(w,h)>4096 || Math.min(w,h)<256)
         throw Error("Choose a PNG with a long side of 512 to 4096 px and a short side of at least 256 px.");
+    if (purpose==="layer" && bytes[24]===8 && bytes[25]===6 && bytes[28]===0) {
+        if (!window.DecompressionStream || !window.CompressionStream)
+            throw Error("Use a browser with Compression Streams to edit RGBA layers without changing their colors.");
+        return decodeLayer(file,w,h);
+    }
     const image = new Image();
     image.src = await new Promise((resolve,reject) => {
         const reader = new FileReader();
@@ -633,6 +674,12 @@ async function openFile(file, json) {
 byId("start").onclick = byId("open").onclick = () => byId("png").click();
 byId("load").onclick = () => byId("json").click();
 byId("openPlate").onclick = () => byId("plateFile").click();
+byId("openStencil").onclick = () => byId("stencilFile").click();
+byId("stencilFile").onchange = event => {
+    const file = event.target.files[0];
+    if (file) openPlate(file,true);
+    event.target.value = "";
+};
 for (const input of [byId("png"),byId("json"),byId("plateFile")]) {
     input.onchange = () => {
         openFile(input.files[0], input.id==="json");
@@ -778,7 +825,8 @@ function draw() {
     byId("zoom").value = Math.round(view.scale * 100) + "%";
     byId("art").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.scale})`;
     if (paint) {
-        plate.style.transform = byId("art").style.transform;
+        plate.style.transform = stencil.style.transform = byId("art").style.transform;
+        if (paint.tool==="clone" && paint.source) showSource(paint.source);
         return;
     }
     let svg = "";
@@ -1173,7 +1221,7 @@ stage.onpointerup = stage.onpointercancel = event => {
     if (!drag || !stage.hasPointerCapture(event.pointerId)) return;
     const action = drag;
     drag = null;
-    if (action.stroke) return finishStroke(action.stroke);
+    if (action.stroke) return finishStroke(action,event.type==="pointercancel");
     if (action.item && (action.moved || action.added)) record(action.before);
     if (action.place && !action.moved && event.type==="pointerup") {
         const points = draft.points;
@@ -1220,6 +1268,7 @@ window.onkeydown = event => {
 };
 
 const plate = byId("plate"), target = byId("paintTarget");
+const stencil = byId("stencil");
 const pixels = plate.getContext("2d",{willReadFrequently:true});
 const brushSize = byId("brushSize"), color = byId("paintColor");
 byId("retouch").onclick = () => {
@@ -1237,6 +1286,7 @@ byId("retouch").onclick = () => {
     for (const [i,item] of guide.overlays.entries()) target.add(new Option("Mask · "+item.name,"mask:"+i));
     paint = {tool:"paint", past:[], future:[], view:{...view}};
     byId("lockAlpha").checked = false;
+    byId("stencilAlpha").value = 255;
     target.onchange();
 };
 target.onchange = () => {
@@ -1259,6 +1309,9 @@ function leavePaint() {
     view = paint.view;
     paint = null;
     plate.width = plate.height = 0;
+    stencil.width = stencil.height = 0;
+    stencil.hidden = true;
+    visible("cloneCursor",false);
     visible("brushCursor",false);
     return true;
 }
@@ -1273,18 +1326,45 @@ function renderPaint() {
     visible("openPlate",!loaded);
     visible("brushPanel",loaded);
     visible("colorTools",!mask);
+    visible("paintSwatch",paint.tool!=="clone");
     visible("maskHelp",!!mask);
     visible("brushCursor",false);
+    visible("cloneCursor",paint.tool==="clone" && !!paint.source);
+    visible("cloneTools",paint.tool==="clone");
+    visible("setSource",!!paint.source);
+    byId("cloneHelp").textContent = paint.source ? "Drag to copy. Alt-click to pick a new source."
+        : "Click the layer to set the source, then drag to copy.";
+    byId("openStencil").disabled = !!paint.busy;
+    byId("removeStencil").disabled = !!paint.busy;
+    byId("stencilAlpha").disabled = !!paint.busy || !!paint.stencil;
+    visible("removeStencil",!!paint.stencil);
+    visible("previewStencil",!!paint.stencil);
+    visible("stencil",!!paint.stencil && byId("showStencil").checked);
+    byId("stencilHelp").textContent = paint.stencil
+        ? `Editing where ${paint.stencil.name} has alpha ≥ ${paint.stencil.minimum}. Remove to adjust.`
+        : "Optional. Protect areas below the minimum alpha of another layer.";
     byId("savePlate").disabled = !!paint.busy;
     for (const b of byId("paintTools").children) {
         b.setAttribute("aria-pressed",b.dataset.tool===paint.tool);
-        b.hidden = b.dataset.tool==="pick" && !!mask;
+        b.hidden = !!mask && ["pick","clone"].includes(b.dataset.tool);
     }
     byId("selected").textContent = (mask ? "Mask · " : "Retouch · ")+name+(paint.changed ? " · Unsaved" : "");
     byId("hint").textContent = "Scroll to zoom · Hold Space and drag to pan";
     draw();
 }
 byId("underlay").onchange = render;
+byId("showStencil").onchange = render;
+byId("setSource").onclick = () => {
+    paint.source = null;
+    render();
+};
+byId("removeStencil").onclick = () => {
+    if (drag) return;
+    paint.stencil = null;
+    stencil.width = stencil.height = 0;
+    visible("notice",false);
+    render();
+};
 byId("paintTools").onclick = event => {
     if (event.target.dataset.tool) {
         paint.tool = event.target.dataset.tool;
@@ -1306,24 +1386,193 @@ function normalizeMask() {
     pixels.putImageData(image,0,0);
 }
 function fileInUse(name) {
-    const files = [paint.file,byId("source").textContent,...Object.values(guide.paints || {}),
+    const files = [paint.file,paint.stencil?.name,byId("source").textContent,...Object.values(guide.paints || {}),
         ...guide.overlays.map(o=>o.maskPath)];
     return files.some(file => typeof file==="string" && file.toLowerCase()===name.toLowerCase());
 }
-async function openPlate(file) {
-    if (paint.busy) return;
-    if (paint.file) return notify("Return to the guide before opening another layer.",true);
+
+// A canvas premultiplies colors by alpha. Keep the straight RGBA bytes of generated plates
+// separately so even RGB under zero alpha survives a local edit.
+const pngCrcTable = Uint32Array.from({length:256},(_,n) => {
+    for (let i=0; i<8; i++) n = (n>>>1) ^ (n&1 ? 0xedb88320 : 0);
+    return n;
+});
+function pngCrc(bytes) {
+    let crc = -1;
+    for (let i=0; i<bytes.length; i++) crc = (crc>>>8) ^ pngCrcTable[(crc^bytes[i])&255];
+    return ~crc>>>0;
+}
+function paeth(left,up,corner) {
+    const a = Math.abs(up-corner), b = Math.abs(left-corner), c = Math.abs(left+up-2*corner);
+    return a<=b && a<=c ? left : b<=c ? up : corner;
+}
+function layerData(bytes) {
+    const invalid = Error("Choose a complete, valid RGBA layer PNG.");
+    const view = new DataView(bytes.buffer);
+    let length = 0, palette = false, dataStarted = false, dataEnded = false;
+    for (let p=8; p+12<=bytes.length;) {
+        const size = view.getUint32(p), end = p+8+size;
+        if (end+4>bytes.length || pngCrc(bytes.subarray(p+4,end))!==view.getUint32(end)) throw invalid;
+        const type = String.fromCharCode(...bytes.subarray(p+4,p+8));
+        if (p===8) {
+            if (type!=="IHDR" || size!==13 || bytes[26] || bytes[27]) throw invalid;
+        } else if (type==="PLTE") {
+            if (palette || dataStarted || !size || size>768 || size%3) throw invalid;
+            palette = true;
+        } else if (type==="IDAT") {
+            if (dataEnded) throw invalid;
+            dataStarted = true;
+            // Join split IDAT chunks in the input buffer.
+            bytes.copyWithin(length,p+8,end);
+            length += size;
+        } else if (type==="IEND") {
+            if (!length || size || end+4!==bytes.length) throw invalid;
+            return bytes.subarray(0,length);
+        } else {
+            if (!/^[a-z][a-zA-Z][A-Z][a-zA-Z]$/.test(type) || ["tRNS","acTL","fcTL","fdAT"].includes(type))
+                throw invalid;
+            if (dataStarted) dataEnded = true;
+        }
+        p = end+4;
+    }
+    throw invalid;
+}
+async function decodeLayer(file,w,h) {
+    if (file.size>128*1024*1024) throw Error("Choose a layer PNG of at most 128 MiB.");
+    const bytes = layerData(new Uint8Array(await file.arrayBuffer()));
+    const invalid = Error("Choose a layer PNG with valid RGBA scanlines.");
+    const stride = 4*w, rows = new Uint8Array((stride+1)*h);
+    let read = 0, written = 0;
+    // Bound each inflate step as well as the total output, even for a hostile stream.
+    await new ReadableStream({
+        pull(controller) {
+            const end = Math.min(bytes.length,read+4096);
+            controller.enqueue(bytes.subarray(read,end));
+            read = end;
+            if (read===bytes.length) controller.close();
+        }
+    }).pipeThrough(new DecompressionStream("deflate")).pipeTo(new WritableStream({
+        write(part) {
+            if (written+part.length>rows.length) throw invalid;
+            rows.set(part,written);
+            written += part.length;
+        }
+    }));
+    if (written!==rows.length) throw invalid;
+    // Undo the PNG filters while removing each row's filter byte in place.
+    for (let y=0; y<h; y++) {
+        const start = y*stride, filter = rows[start+y];
+        if (filter>4) throw invalid;
+        for (let i=start; i<start+stride; i++) {
+            const left = i>=start+4 ? rows[i-4] : 0, up = y ? rows[i-stride] : 0;
+            const corner = y && i>=start+4 ? rows[i-stride-4] : 0;
+            const predict = filter===0 ? 0 : filter===1 ? left : filter===2 ? up :
+                filter===3 ? (left+up)>>1 : paeth(left,up,corner);
+            rows[i] = rows[i+y+1]+predict;
+        }
+    }
+    return new ImageData(new Uint8ClampedArray(rows.buffer,0,stride*h),w,h);
+}
+function pngChunk(type,data = new Uint8Array()) {
+    const chunk = new Uint8Array(data.length+12), view = new DataView(chunk.buffer);
+    view.setUint32(0,data.length);
+    for (let i=0; i<4; i++) chunk[4+i] = type.charCodeAt(i);
+    chunk.set(data,8);
+    view.setUint32(data.length+8,pngCrc(chunk.subarray(4,-4)));
+    return chunk;
+}
+async function encodeLayer(image) {
+    const {width:w,height:h} = image, stride = w*4;
+    const original = new Uint32Array(image.data.buffer,0,w*h);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = 32;
+    const scratch = canvas.getContext("2d",{willReadFrequently:true});
+    const header = new Uint8Array(13), view = new DataView(header.buffer);
+    view.setUint32(0,w);
+    view.setUint32(4,h);
+    header.set([8,6],8);
+    const parts = [pngSignature,pngChunk("IHDR",header)];
+    let y = 0;
+    await new ReadableStream({
+        pull(controller) {
+            // Compare like-for-like canvas pixels in strips. Use straight input bytes for every match.
+            const count = Math.min(canvas.height,h-y);
+            scratch.putImageData(image,0,-y,0,y,w,count);
+            const before = new Uint32Array(scratch.getImageData(0,0,w,count).data.buffer);
+            const rgba = pixels.getImageData(0,y,w,count).data, after = new Uint32Array(rgba.buffer);
+            for (let i=0; i<after.length; i++) if (before[i]===after[i]) after[i] = original[y*w+i];
+            const rows = new Uint8Array((stride+1)*count);
+            for (let r=0; r<count; r++) {
+                const p = r*stride;
+                rows[p+r] = 1; // Sub
+                for (let i=0; i<stride; i++) rows[p+r+1+i] = rgba[p+i]-(i<4 ? 0 : rgba[p+i-4]);
+            }
+            controller.enqueue(rows);
+            y += count;
+            if (y===h) controller.close();
+        }
+    }).pipeThrough(new CompressionStream("deflate")).pipeTo(new WritableStream({
+        write(data) { parts.push(pngChunk("IDAT",data)); }
+    }));
+    parts.push(pngChunk("IEND"));
+    return new Blob(parts,{type:"image/png"});
+}
+function loadStencil(image,name) {
+    const minimum = byId("stencilAlpha").valueAsNumber;
+    if (!Number.isInteger(minimum) || minimum<1 || minimum>255) throw Error("Use a minimum alpha from 1 to 255.");
+    const canvas = document.createElement("canvas");
+    canvas.width = plate.width;
+    canvas.height = plate.height;
+    const ink = canvas.getContext("2d",{willReadFrequently:true});
+    ink.drawImage(image,0,0);
+    const mask = ink.getImageData(0,0,canvas.width,canvas.height), rgba = mask.data;
+    let peak = 0;
+    for (let i=3; i<rgba.length; i+=4) {
+        peak = Math.max(peak,rgba[i]);
+        rgba[i] = rgba[i]>=minimum ? 255 : 0;
+    }
+    if (!peak) throw Error("Choose a stencil with visible pixels.");
+    if (peak<minimum) throw Error(`Highest alpha is ${peak}. Set the minimum to ${peak} or less and reload the stencil.`);
+    stencil.width = canvas.width;
+    stencil.height = canvas.height;
+    const preview = stencil.getContext("2d");
+    preview.putImageData(mask,0,0);
+    preview.globalCompositeOperation = "source-in";
+    preview.fillStyle = "#76e6bd";
+    preview.fillRect(0,0,stencil.width,stencil.height);
+    paint.stencil = {name,minimum};
+    byId("showStencil").checked = true;
+}
+async function openPlate(file, asStencil = false) {
+    if (paint.busy || drag) return;
+    if (asStencil && (!paint.file || paint.target.mask)) return;
+    if (paint.file && !asStencil) return notify("Return to the guide before opening another layer.",true);
     paint.busy = true;
     render();
     try {
-        const image = await decodePng(file);
+        const {mask,name} = paint.target;
+        const image = await decodePng(file,asStencil ? "stencil" : mask ? "mask" : "layer");
         const [w,h] = guide.size;
-        if (image.naturalWidth!==w || image.naturalHeight!==h)
+        if (image.width!==w || image.height!==h)
             throw Error(`Open a full-size ${w} × ${h} px PNG. Cropped layers cannot align to the portrait.`);
+        visible("notice",false);
+        if (asStencil) return loadStencil(image,file.name);
         plate.width = w;
         plate.height = h;
-        pixels.drawImage(image,0,0);
-        const {mask,name} = paint.target;
+        if (image instanceof ImageData) {
+            pixels.putImageData(image,0,0);
+            paint.original = image;
+        } else {
+            pixels.drawImage(image,0,0);
+            if (!mask) {
+                const rgba = pixels.getImageData(0,0,w,h).data;
+                for (let i=3; i<rgba.length; i+=4) {
+                    if (rgba[i]!==255)
+                        throw Error("Use a non-interlaced 8-bit RGBA PNG to preserve transparent layer colors.");
+                }
+            }
+        }
         if (mask) normalizeMask();
         paint.file = file.name;
         const stem = name+(mask ? ".mask" : ".corrected");
@@ -1331,7 +1580,6 @@ async function openPlate(file) {
         while (fileInUse(output)) output = `${stem}.${suffix++}.png`;
         byId("paintFileName").value = output;
         byId("paintIntro").textContent = "Editing a copy of "+file.name;
-        visible("notice",false);
     } catch (error) {
         notify(error.message,true);
     } finally {
@@ -1339,7 +1587,7 @@ async function openPlate(file) {
         render();
     }
 }
-byId("savePlate").onclick = () => {
+byId("savePlate").onclick = async () => {
     if (!paint.file || drag || paint.busy) return;
     const output = byId("paintFileName").value.trim();
     if (!/^[a-z][a-z0-9._-]*\.png$/i.test(output) || fileInUse(output))
@@ -1347,29 +1595,38 @@ byId("savePlate").onclick = () => {
     const {mask,name} = paint.target;
     paint.busy = true;
     render();
-    plate.toBlob(blob => {
-        paint.busy = false;
-        if (!blob) {
-            render();
-            return notify("The browser could not encode the PNG. Your edits are still here.",true);
+    let blob;
+    try {
+        blob = paint.original ? await encodeLayer(paint.original) : await new Promise(resolve=>plate.toBlob(resolve));
+    } catch {
+        blob = null;
+    }
+    paint.busy = false;
+    if (!blob) {
+        render();
+        return notify("The browser could not encode the PNG. Your edits are still here.",true);
+    }
+    download(blob,output);
+    paint.changed = false;
+    leavePaint();
+    edit(() => {
+        if (mask) mask.maskPath = output;
+        else {
+            guide.paints ??= {};
+            guide.paints[name] = output;
         }
-        download(blob,output);
-        paint.changed = false;
-        leavePaint();
-        edit(() => {
-            if (mask) mask.maskPath = output;
-            else {
-                guide.paints ??= {};
-                guide.paints[name] = output;
-            }
-        });
-        notify(`Linked ${output}. Save JSON and keep both files together.`);
-    },"image/png");
+    });
+    notify(`Linked ${output}. Save JSON and keep both files together.`);
 };
 
+function showSource([x,y]) {
+    const [left,top] = screen([x+.5,y+.5]), cursor = byId("cloneCursor");
+    cursor.style.left = left+"px";
+    cursor.style.top = top+"px";
+}
 function showBrush([x,y]) {
     const cursor = byId("brushCursor");
-    cursor.hidden = space || !["paint","erase"].includes(paint.tool);
+    cursor.hidden = space || !["paint","erase","clone"].includes(paint.tool);
     cursor.style.left = x+"px";
     cursor.style.top = y+"px";
     cursor.style.width = cursor.style.height = Math.max(2,brushSize.valueAsNumber*view.scale)+"px";
@@ -1378,6 +1635,12 @@ stage.onpointerleave = () => visible("brushCursor",false);
 function startStroke(event,start) {
     const [x,y] = onPortrait(start);
     if (x<0 || x>=plate.width || y<0 || y>=plate.height) return;
+    if (paint.tool==="clone" && (!paint.source || event.altKey)) {
+        paint.source = [Math.floor(x),Math.floor(y)];
+        visible("notice",false);
+        render();
+        return;
+    }
     if (paint.tool==="pick") {
         const rgba = pixels.getImageData(Math.floor(x),Math.floor(y),1,1).data;
         if (!rgba[3]) return notify("Pick a visible pixel on the layer.",true);
@@ -1389,39 +1652,109 @@ function startStroke(event,start) {
     }
     stage.setPointerCapture(event.pointerId);
     const erase = paint.tool==="erase", lock = !paint.target.mask && byId("lockAlpha").checked;
+    drag = {stroke:{tiles:new Map(), bytes:0, changed:!!paint.changed}};
+    pixels.save();
     pixels.globalCompositeOperation = erase ? "destination-out" : lock ? "source-atop" : "source-over";
     pixels.lineWidth = brushSize.valueAsNumber;
-    pixels.strokeStyle = pixels.fillStyle = paint.target.mask ? "#ffffff" : color.value;
+    if (paint.tool==="clone") drag.offset = [Math.floor(x)-paint.source[0],Math.floor(y)-paint.source[1]];
     pixels.lineCap = "round";
-    drag = {stroke:{tiles:new Map(), bytes:0, changed:!!paint.changed}};
+    if (drag.offset) {
+        // CanvasPattern freezes the source before any overlapping destination pixels change.
+        const pattern = pixels.createPattern(plate,"no-repeat");
+        pattern.setTransform(new DOMMatrix().translate(...drag.offset));
+        drag.ink = pattern;
+    } else {
+        drag.ink = paint.target.mask || erase ? "#ffffff" : color.value;
+    }
+    if (paint.stencil || drag.offset) {
+        drag.coverage = new Map();
+        drag.stamp = brushTile();
+    } else {
+        pixels.strokeStyle = pixels.fillStyle = drag.ink;
+    }
     strokeTo([x,y]);
 }
+function brushTile() {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    return canvas.getContext("2d");
+}
+function brushSegment(context,x,y) {
+    context.beginPath();
+    if (drag.last) {
+        context.moveTo(...drag.last);
+        context.lineTo(x,y);
+        context.stroke();
+    } else {
+        context.arc(x,y,pixels.lineWidth/2,0,Math.PI*2);
+        context.fill();
+    }
+}
+function stampTile(tile,x,y) {
+    // Accumulate coverage only. Reapply the source once to the original tile, even during preview.
+    const {stamp,coverage} = drag;
+    if (!coverage.has(tile)) {
+        const mask = brushTile();
+        mask.translate(-tile.x,-tile.y);
+        mask.lineWidth = pixels.lineWidth;
+        mask.lineCap = "round";
+        coverage.set(tile,mask);
+    }
+    const mask = coverage.get(tile);
+    brushSegment(mask,x,y);
+    stamp.globalCompositeOperation = "copy";
+    stamp.drawImage(mask.canvas,0,0);
+    stamp.save();
+    stamp.translate(-tile.x,-tile.y);
+    stamp.globalCompositeOperation = "source-in";
+    stamp.fillStyle = drag.ink;
+    stamp.fillRect(tile.x,tile.y,128,128);
+    if (paint.stencil) {
+        stamp.globalCompositeOperation = "destination-in";
+        stamp.drawImage(stencil,0,0);
+    }
+    stamp.restore();
+    pixels.putImageData(tile.data,tile.x,tile.y);
+    pixels.drawImage(stamp.canvas,tile.x,tile.y);
+}
 function strokeTo([x,y]) {
+    if (drag.offset) showSource([Math.floor(x)-drag.offset[0],Math.floor(y)-drag.offset[1]]);
     const [px,py] = drag.last || [x,y], pad = pixels.lineWidth/2+2;
     const left = Math.max(0, Math.floor((Math.min(px,x)-pad)/128)*128);
     const top = Math.max(0, Math.floor((Math.min(py,y)-pad)/128)*128);
     for (let j=top; j<Math.min(plate.height,Math.max(py,y)+pad); j+=128) {
         for (let i=left; i<Math.min(plate.width,Math.max(px,x)+pad); i+=128) {
             const key = j*plate.width+i;
-            if (drag.stroke.tiles.has(key)) continue;
-            const data = pixels.getImageData(i,j,Math.min(128,plate.width-i),Math.min(128,plate.height-j));
-            drag.stroke.tiles.set(key,{x:i,y:j,data});
-            drag.stroke.bytes += data.data.byteLength;
+            if (!drag.stroke.tiles.has(key)) {
+                const data = pixels.getImageData(i,j,Math.min(128,plate.width-i),Math.min(128,plate.height-j));
+                drag.stroke.tiles.set(key,{x:i,y:j,data});
+                drag.stroke.bytes += data.data.byteLength;
+            }
+            if (drag.coverage) stampTile(drag.stroke.tiles.get(key),x,y);
         }
     }
-    pixels.beginPath();
-    if (drag.last) {
-        pixels.moveTo(px,py);
-        pixels.lineTo(x,y);
-        pixels.stroke();
-    } else {
-        pixels.arc(x,y,pixels.lineWidth/2,0,Math.PI*2);
-        pixels.fill();
-    }
+    if (!drag.coverage) brushSegment(pixels,x,y);
     drag.last = [x,y];
     paint.changed = true;
 }
-function finishStroke(stroke) {
+function finishStroke({stroke,coverage},cancelled) {
+    pixels.restore();
+    if (cancelled) {
+        for (const {x,y,data} of stroke.tiles.values()) pixels.putImageData(data,x,y);
+        paint.changed = stroke.changed;
+        return render();
+    }
+    if (coverage) {
+        const changed = Array.from(stroke.tiles.values()).some(({x,y,data}) => {
+            const after = pixels.getImageData(x,y,data.width,data.height).data;
+            for (let i=0; i<after.length; i++) if (after[i]!==data.data[i]) return true;
+            return false;
+        });
+        if (!changed) {
+            paint.changed = stroke.changed;
+            return render();
+        }
+    }
     paint.future.length = 0;
     paint.past.push(stroke);
     let bytes = paint.past.reduce((total,s)=>total+s.bytes,0);

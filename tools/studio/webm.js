@@ -1,5 +1,20 @@
+import {trackReader} from './audio.js'
+
 export const canEncode=!!(globalThis.VideoEncoder && globalThis.VideoFrame &&
     globalThis.AudioEncoder && globalThis.MediaStreamTrackProcessor)
+
+const realtime={framerate:30,latencyMode:'realtime',alpha:'discard'}
+const vp9Codec='vp09.00.41.08'
+let supportedVp9
+
+export async function probeVp9(kbps) {
+    const config={...realtime,codec:vp9Codec,width:1920,height:1080,bitrate:kbps*1000}
+    try {
+        if ((await VideoEncoder.isConfigSupported(config)).supported) supportedVp9=config
+    } catch {
+        // Keep VP8 when the browser cannot check this configuration.
+    }
+}
 
 function uint(n,min=1) {
     const bytes=[]
@@ -28,12 +43,15 @@ function element(id,...payload) {
 const number=(id,n)=>element(id,uint(n))
 const string=(id,s)=>element(id,new TextEncoder().encode(s))
 
-export function webmHeader(width,height,channels) {
+export function webmHeader({width,height,codec},channels) {
     const header=element(0x1a45dfa3,number(0x4286,1),number(0x42f7,1),number(0x42f2,4),
         number(0x42f3,8),string(0x4282,'webm'),number(0x4287,4),number(0x4285,2))
     const segment=new Uint8Array([0x18,0x53,0x80,0x67,0x01,255,255,255,255,255,255,255])
     const info=element(0x1549a966,number(0x2ad7b1,1000000),string(0x4d80,'Soul2D'),string(0x5741,'Soul2D'))
-    const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),string(0x86,'V_VP8'),
+    // VP9 CodecPrivate stores profile, level and bit depth as id/length/value triples.
+    const video=codec===vp9Codec?
+        [string(0x86,'V_VP9'),element(0x63a2,new Uint8Array([1,1,0,2,1,41,3,1,8]))]:[string(0x86,'V_VP8')]
+    const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),...video,
         number(0x23e383,33333333),element(0xe0,number(0xb0,width),number(0xba,height)))]
     if (channels) {
         const sampleRate=new Uint8Array(4)
@@ -65,13 +83,23 @@ export class AudioClock {
     encode(encoder,source) {
         const {numberOfFrames:count,numberOfChannels:channels}=source
         if (source.sampleRate!==rate) throw Error('The microphone mix must use 48 kHz')
-        const expected=Math.round((source.timestamp-this.origin)*rate/1e6)
-        const delta=expected-this.frames
+        const expected=(source.timestamp-this.origin)*rate/1e6
+        const delta=Math.round(expected)-this.frames
         if (Math.abs(delta)>rate) throw Error('Microphone timing interrupted')
-        if (delta<=-count && this.frames===0) return
+        if (this.frames===0 && expected<0) {
+            const frameOffset=Math.ceil(-expected)
+            if (frameOffset>=count) return
+            const length=count-frameOffset
+            const data=new Float32Array(length*channels)
+            for (let c=0;c<channels;c++) {
+                source.copyTo(data.subarray(c*length,(c+1)*length),{planeIndex:c,format:'f32-planar',frameOffset})
+            }
+            return this.send(encoder,data,length,channels)
+        }
         if (delta<=-rate*.03) return
-        if (delta>rate*.03) this.send(encoder,new Float32Array(delta*channels),delta,channels)
-        const adjust=Math.abs(delta)>rate*.005 && Math.abs(delta)<=rate*.03?Math.sign(delta):0
+        const fill=delta>rate*.03 || (this.frames===0 && delta>0)
+        if (fill) this.send(encoder,new Float32Array(delta*channels),delta,channels)
+        const adjust=!fill && Math.abs(delta)>rate*.005?Math.sign(delta):0
         if (!adjust) {
             encoder.encode(source)
             this.frames+=count
@@ -103,8 +131,147 @@ export class AudioClock {
     }
 }
 
+const videos=new WeakMap()
+const videoWindow=3
+const queueSlots=2
+const nowUs=()=>Math.round(performance.now()*1000)
+
+// Reserve queue slots for renders on the way. WebCodecs can dequeue frames long before
+// emitting them, so also bound the number still awaiting output.
+export function waitForVideo(stage,renders) {
+    const video=videos.get(stage)
+    if (!video) return
+    const busy=pending=>{
+        const queued=video.encoder.encodeQueueSize+(video.waiting?1:0)
+        return (queued>0 && queued+pending>=queueSlots) ||
+            (video.inFlight.length>0 && video.inFlight.length+pending>=videoWindow)
+    }
+    if (!busy(renders)) return
+    return new Promise(resolve=>{
+        const resume=()=>{
+            clearTimeout(renderTimeout)
+            clearTimeout(deadline)
+            video.resume=null
+            resolve()
+        }
+        // Renders already on the way can fill the codec before the short timeout expires.
+        const renderTimeout=busy(0)?null:setTimeout(()=>{
+            if (!busy(0)) resume()
+        },100)
+        const deadline=setTimeout(resume,250)
+        let lastRender
+        video.resume=seq=>{
+            // Recording and live output can both report the same skipped render.
+            if (seq!=null && seq!==lastRender && renders>0) {
+                lastRender=seq
+                renders--
+            }
+            if (!video.sessions.size || !busy(renders)) resume()
+        }
+    })
+}
+
+// Only the video stream belongs to the stage. Each WebM keeps its own clock and audio.
+class StageVideo {
+    constructor(stage,bitrate) {
+        this.stage=stage
+        this.sessions=new Set()
+        this.inFlight=[]
+        this.lastTimestamp=-1
+        const {width,height}=stage
+        this.config=supportedVp9 && width===supportedVp9.width && height===supportedVp9.height &&
+            bitrate===supportedVp9.bitrate?supportedVp9:{...realtime,codec:'vp8',width,height,bitrate}
+        const error=error=>{
+            for (const session of this.sessions) session.onerror({error})
+        }
+        const ready=()=>{
+            try {this.submit()} catch (cause) {error(cause)}
+            this.resume?.()
+        }
+        this.encoder=new VideoEncoder({error,output:chunk=>{
+            while (this.inFlight[0]<=chunk.timestamp) this.inFlight.shift()
+            for (const session of this.sessions) {
+                if (chunk.timestamp<session.firstVideo || chunk.timestamp>session.lastVideo) continue
+                if (session.latest[1]<0 && chunk.type!=='key') {
+                    this.nextKey=0
+                    continue
+                }
+                session.receive(1,chunk)
+            }
+            ready()
+        }})
+        try {
+            this.encoder.configure(this.config)
+        } catch (cause) {
+            if (this.encoder.state!=='closed') this.encoder.close()
+            throw cause
+        }
+        this.encoder.ondequeue=ready
+        videos.set(stage,this)
+    }
+    join(session) {
+        this.sessions.add(session)
+        // A pending frame can predate the join even when the timer has not advanced.
+        session.firstVideo=Math.max(session.origin,this.lastTimestamp+1)
+        session.lastVideo=Infinity
+        this.nextFrame=session.origin
+        this.nextKey=session.firstVideo
+    }
+    leave(session) {
+        if (!this.sessions.delete(session) || this.sessions.size) return
+        videos.delete(this.stage)
+        this.resume?.()
+        this.waiting?.frame.close()
+        this.waiting=null
+        this.encoder.ondequeue=null
+        if (this.encoder.state!=='closed') this.encoder.close()
+    }
+    present(seq,last=false) {
+        if (seq!=null && seq===this.lastSeq) return
+        const timestamp=Math.max(nowUs(),this.lastTimestamp+1)
+        if (!last && timestamp<this.nextFrame) return this.resume?.(seq)
+        // A slot can open before the dequeue notification reaches the desk.
+        this.submit()
+        const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
+        // Keep the newest picture when the desk resumes before the codec.
+        this.waiting?.frame.close()
+        this.waiting={frame,keyFrame:timestamp>=this.nextKey}
+        this.lastSeq=seq
+        this.lastTimestamp=timestamp
+        this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
+        this.submit(last)
+        this.resume?.(seq)
+    }
+    submit(force=false) {
+        if (!this.waiting) return
+        const {frame,keyFrame}=this.waiting
+        if (!force) {
+            const queued=this.encoder.encodeQueueSize
+            if (queued>=queueSlots) return
+            // If the codec silently dropped the whole window, try one frame per second.
+            if (this.inFlight.length>=videoWindow && (queued || frame.timestamp-this.inFlight.at(-1)<1000000)) return
+        }
+        this.waiting=null
+        try {
+            if (keyFrame && frame.timestamp>=this.nextKey) this.nextKey=frame.timestamp+2000000
+            this.inFlight.push(frame.timestamp)
+            if (this.inFlight.length>videoWindow) this.inFlight.shift()
+            this.encoder.encode(frame,{keyFrame})
+        } finally {
+            frame.close()
+        }
+    }
+    finish() {
+        this.submit(true)
+        // Cover a paused stage through the end of the take without stealing the next live frame.
+        if (nowUs()>=this.nextFrame) this.present(undefined,true)
+        return this.lastTimestamp
+    }
+}
+
 export class ProgramEncoder {
-    constructor(stage,track,bitrate) {
+    constructor(stage,track,bitrate,mixer) {
+        this.mixer=mixer
         this.stage=stage
         this.stream=new MediaStream(track?[track.clone()]:[])
         this.bitrate=bitrate*1000
@@ -112,67 +279,76 @@ export class ProgramEncoder {
     }
     start(interval) {
         this.state='recording'
-        const {width,height}=this.stage
+        this.origin=nowUs()
         const [mic]=this.stream.getAudioTracks()
         const channels=mic?.getSettings().channelCount||2
-        this.header=webmHeader(width,height,mic?channels:0)
         this.pending=[]
         this.bytes=0
         this.interval=interval
         this.next=interval
         this.latest=[0,-1,mic?-1:Infinity]
-        this.nextFrame=0
-        this.nextKey=0
-        this.origin=Math.round(performance.now()*1000)
         try {
             const error=error=>this.onerror({error})
-            this.video=new VideoEncoder({error,output:chunk=>this.receive(1,chunk)})
-            this.video.configure({codec:'vp8',width,height,framerate:30,bitrate:this.bitrate,
-                latencyMode:'realtime',alpha:'discard'})
             if (mic) {
                 this.audio=new AudioEncoder({error,output:chunk=>this.receive(2,chunk)})
                 this.audio.configure({codec:'opus',numberOfChannels:channels,sampleRate:48000,bitrate:128000})
                 this.clock=new AudioClock(this.origin)
-                this.reader=new MediaStreamTrackProcessor({track:mic,maxBufferSize:50}).readable.getReader()
-                this.readAudio().catch(error)
+                this.reader=this.mixer?.reader?.(mic)??trackReader(mic)
+            }
+            this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
+            this.source.join(this)
+            this.header=webmHeader(this.source.config,mic?channels:0)
+            this.video=this.source.encoder
+            const reader=this.reader
+            if (reader) {
+                this.reading=this.readAudio(reader)
+                this.reading.catch(cause=>{if (reader===this.reader) error(cause)})
             }
         } catch (error) {
             this.close()
             throw error
         }
     }
-    async readAudio() {
-        while (this.state==='recording') {
-            const {done,value}=await this.reader.read()
+    async readAudio(reader) {
+        const {audio}=this
+        // AudioClock may submit silence and the mic block together. Leave both slots
+        // free before pulling another block from the bounded track processor.
+        const full=()=>audio.encodeQueueSize+2>100
+        while (reader===this.reader) {
+            if (full()) {
+                await new Promise(resolve=>{
+                    const resume=()=>{
+                        clearTimeout(timer)
+                        audio.ondequeue=this.resumeAudio=null
+                        resolve()
+                    }
+                    // AudioClock can bridge up to one second of missing input.
+                    const timer=setTimeout(resume,1000)
+                    this.resumeAudio=resume
+                    audio.ondequeue=()=>{if (!full()) resume()}
+                })
+                if (reader!==this.reader) return
+                if (full()) throw Error('Audio encoder stalled')
+            }
+            const {done,value}=await reader.read()
             if (done) {
-                if (this.state==='recording') throw Error('Microphone mix stopped')
-                break
+                if (reader===this.reader) throw Error('Microphone mix stopped')
+                return
             }
             try {
-                if (this.audio.encodeQueueSize>100) throw Error('Audio encoder stalled')
-                this.clock.encode(this.audio,value)
+                // Save a block delivered just before cancellation, but never encode after discard.
+                if (audio===this.audio && this.state!=='inactive') this.clock.encode(audio,value)
             } finally {
                 value.close()
             }
         }
     }
-    present(last=false) {
-        if (this.state!=='recording') return
-        const timestamp=Math.round(performance.now()*1000)-this.origin
-        if (!last && (this.video.encodeQueueSize>=2 || timestamp<this.nextFrame)) return
-        const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
-        try {
-            const keyFrame=timestamp>=this.nextKey
-            this.video.encode(frame,{keyFrame})
-            this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
-            if (keyFrame) this.nextKey=timestamp+2000000
-        } finally {
-            frame.close()
-        }
+    present(seq) {
+        if (this.state==='recording') this.source.present(seq)
     }
     receive(track,chunk) {
         try {
-            const us=chunk.timestamp-(track===2?this.origin:0)
+            const us=chunk.timestamp-this.origin
             const ms=Math.max(0,Math.round(us/1000))
             if (ms<this.latest[track] || Math.abs(ms-(performance.now()-this.origin/1000))>5000)
                 throw Error('Media encoder lost synchronization')
@@ -200,29 +376,37 @@ export class ProgramEncoder {
         this.header=[]
         this.ondataavailable({data})
     }
+    async cancelAudio() {
+        const reader=this.reader
+        this.reader=null
+        this.resumeAudio?.()
+        await reader?.cancel()
+    }
     close() {
         this.state='inactive'
-        this.reader?.cancel().catch(()=>{})
-        for (const encoder of [this.video,this.audio])
-            if (encoder && encoder.state!=='closed') encoder.close()
+        this.cancelAudio().catch(()=>{})
+        this.source?.leave(this)
+        if (this.audio && this.audio.state!=='closed') this.audio.close()
     }
     async drain() {
-        await this.reader?.cancel()
+        await Promise.all([this.cancelAudio(),this.reading])
+        if (this.state!=='stopping') return
         await Promise.all([this.video.flush(),this.audio?.flush()])
     }
-    async stop() {
+    async stop(discard=false) {
         if (this.state!=='recording') return
         let timeout
         try {
-            this.present(true)
             this.state='stopping'
+            if (discard) return
+            this.lastVideo=this.source.finish()
             const stalled=new Promise((_,reject)=>{
                 timeout=setTimeout(()=>reject(Error('Media encoder failed to finish')),8000)
             })
             await Promise.race([this.drain(),stalled])
+            if (this.latest[1]<0) throw Error('No video keyframe was encoded')
             this.emit(Infinity)
         } catch (error) {
-            this.state='stopping'
             this.onerror({error})
         } finally {
             clearTimeout(timeout)

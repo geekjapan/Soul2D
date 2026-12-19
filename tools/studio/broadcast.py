@@ -44,9 +44,10 @@ def settings(data):
 
 def command(ffmpeg, height, bitrate, audio):
     rate = str(bitrate)+"k"
+    # Frame threading delays both FLV tracks by one input frame when the stage renders slowly.
     args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
             "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
-            "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
+            "-flags:v", "+low_delay", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
             "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
             "-c:v", "libx264", "-threads", "3", "-preset", "ultrafast", "-tune", "zerolatency",
             "-g", "60", "-sc_threshold", "0", "-b:v", rate, "-maxrate", rate,
@@ -137,13 +138,20 @@ class Connection:
         if self.sender.poll()==2:
             raise ValueError("RTMP support unavailable. Check the FFmpeg shared libraries.")
         if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
-                or time.monotonic()-self.progress>DEADLINE or self.pending.full()):
+                or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
-        self.pending.put_nowait(data)
+        backlog = self.pending.qsize() >= 2
+        try:
+            self.pending.put_nowait(data)
+        except queue.Full:
+            return dict(state="lost", backlog=True)
         self.index += 1
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
-        return dict(state=state, bytes=self.sent, kbps=0 if stalled else self.kbps)
+        status = dict(state=state, bytes=self.sent, kbps=0 if stalled else self.kbps)
+        if backlog:
+            status["backlog"] = True
+        return status
 
     def close(self):
         self.stopped.set()

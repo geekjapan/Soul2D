@@ -39,6 +39,7 @@ class Detector {
         this.ready=false
         this.pending=null
         this.latest=null
+        this.lastPicture=0
         this.stamp=-Infinity
         this.sample={}
     }
@@ -89,6 +90,12 @@ class Detector {
             this.dropped++
             return
         }
+        // A detached video can mark every new camera frame as dropped. Read the total at copy time.
+        let picture
+        try { picture=video.getVideoPlaybackQuality?.()?.totalVideoFrames }
+        catch { picture=0 }
+        if (picture>0 && picture===this.lastPicture) return
+        this.lastPicture=picture
         this.pending=t
         const worker=this.worker
         let image
@@ -125,6 +132,8 @@ export class Capture {
     }
     stop() {
         this.version++
+        clearTimeout(this.faceExpiry)
+        this.faceExpiry=null
         if (this.frameId!=null) {
             if (this.video?.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.frameId)
             else cancelAnimationFrame(this.frameId)
@@ -145,7 +154,7 @@ export class Capture {
         this.analyser?.disconnect()
         this.wave?.samples.fill(0)
         if (this.context) {
-            if (this.mixer) this.mixer.release()
+            if (this.mixer) this.mixer.release(this.analyser)
             else this.context.close()
         }
         this.context=this.source=this.analyser=this.wave=null
@@ -189,7 +198,7 @@ export class Capture {
                 this.source.connect(this.analyser)
                 await this.context.resume()
                 if (id!==this.version) return
-                if (!lostMic) this.mixer?.attach(this.analyser)
+                if (!lostMic) this.mixer?.attach(this.analyser,stream.getTracks().find(t=>t.kind==='audio'))
             }
             if (!video) { this.changed('Mic live'); return }
             this.video=document.createElement('video')
@@ -201,8 +210,17 @@ export class Capture {
             let last=-1,acquired=-Infinity,status=''
             const report=()=>{
                 if (id!==this.version) return
-                const face=this.face.read(performance.now())
-                const label=!this.face.ready?'Loading local tracker':Number.isFinite(face.yaw)?'Face live':'Face lost'
+                const now=performance.now()
+                const live=Number.isFinite(this.face.read(now).yaw)
+                // A stalled camera may never deliver another frame callback.
+                if (live && this.faceExpiry==null) {
+                    this.faceExpiry=setTimeout(()=>{
+                        if (id!==this.version) return
+                        this.faceExpiry=null
+                        report()
+                    },Math.ceil(maxAge-(now-this.face.stamp)))
+                }
+                const label=!this.face.ready?'Loading local tracker':live?'Face live':'Face lost'
                 const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
                 const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+warning
                 if (message!==status) this.changed(status=message)

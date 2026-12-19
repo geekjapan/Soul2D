@@ -1,0 +1,86 @@
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_media
+
+
+class MarkerScheduleTest(unittest.TestCase):
+    def test_default_keeps_the_halfway_marker_on_long_takes(self):
+        self.assertEqual(verify_media.schedule(3600,3), [1000,1800000,3598600])
+
+    def test_repeated_markers_give_the_viewer_time_to_turn_dark_between_tones(self):
+        ticks = verify_media.schedule(20,16)
+        self.assertEqual((ticks[0],ticks[-1],len(ticks)), (1000,18600,16))
+        self.assertTrue(all(b-a>=1000 for a,b in zip(ticks,ticks[1:])))
+        for count in [2,19]:
+            with self.assertRaises(ValueError):
+                verify_media.schedule(20,count)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Needs FFmpeg and ffprobe")
+class MediaSyncTest(unittest.TestCase):
+    def clip(self, flash_ms, shift_ms=-14, *, tail_gap_ms=0, frame_size=960, onset=13712, samples=24000):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name)/"markers.mkv"
+        # The tone starts with one negative sample and stays positive across any tail gap.
+        tone = f"if(eq(n,{onset}),-0.25,between(n,{onset+1},20000)*0.25)"
+        timestamps = f"PTS+gte(N,1920)*{shift_ms*48}+gte(N,19200)*{tail_gap_ms*48}"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-filter_threads", "1",
+            "-f", "lavfi", "-i", "color=white:s=64x36:r=10:d=0.4",
+            "-f", "lavfi", "-i", f"aevalsrc='{tone}':s=48000:n={frame_size}:d=0.5",
+            "-vf", f"settb=1/1000,setpts=PTS+{flash_ms}", "-enc_time_base:v", "1:1000", "-fps_mode", "passthrough",
+            "-af", f"atrim=end_sample={samples},asetpts='{timestamps}'",
+            "-c:v", "ffv1", "-c:a", "pcm_s16le", "-threads", "1", path,
+        ], check=True)
+        return path
+
+    def test_overlap_preserves_the_first_loud_sample_time(self):
+        report = verify_media.analyze(self.clip(194))
+        self.assertEqual(report["audio_minus_video_ms"], [77.667])
+        self.assertAlmostEqual(report["tones"][0], 0.266 + 272/48000)
+        self.assertEqual(report["audio_seconds"], 0.486)
+        verify_media.check(dict(report, pulses_ms=[194]), 36, 1)
+
+    def test_real_skew_fails_in_both_directions(self):
+        for flash, shift, onset, skew in [(220, 20, 13712, 85.667), (356, -14, 13712, -84.333),
+                                          (200, -14, 14113, 80.021), (360, -14, 14111, -80.021)]:
+            with self.subTest(skew=skew):
+                report = verify_media.analyze(self.clip(flash, shift, onset=onset))
+                self.assertEqual(report["audio_minus_video_ms"], [skew])
+                with self.assertRaises(AssertionError):
+                    verify_media.check(dict(report, pulses_ms=[flash]), 36, 1)
+
+    def test_exactly_80_ms_is_allowed(self):
+        report = verify_media.analyze(self.clip(200, onset=14112))
+        self.assertEqual(report["audio_minus_video_ms"], [80])
+        verify_media.check(dict(report, pulses_ms=[200]), 36, 1)
+
+    def test_hour_mark_keeps_millisecond_precision(self):
+        flashes, count, end = verify_media.flash_times(self.clip(3620954))
+        self.assertEqual((flashes, count, end), ([3620.954], 4, 3621.254))
+
+    def test_1024_sample_frames_use_container_timestamps(self):
+        # Frame 13 starts at 277 ms in the file, though 13 x 1024 samples span 277.333 ms.
+        tones, _ = verify_media.tone_times(self.clip(205, shift_ms=0, frame_size=1024))
+        self.assertAlmostEqual(tones[0], 0.277 + 400/48000)
+
+    def test_end_gap_includes_last_audio_frame(self):
+        report = verify_media.analyze(self.clip(200, tail_gap_ms=264))
+        self.assertEqual(len(report["tones"]), 1)
+        self.assertEqual((report["video_seconds"], report["audio_seconds"]), (0.5, 0.75))
+        with self.assertRaises(AssertionError):
+            verify_media.check(dict(report, pulses_ms=[200]), 36, 1)
+        shorter = verify_media.analyze(self.clip(200, tail_gap_ms=264, samples=23999))
+        self.assertAlmostEqual(shorter["audio_seconds"], 0.75 - 1/48000)
+        verify_media.check(dict(shorter, pulses_ms=[200]), 36, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

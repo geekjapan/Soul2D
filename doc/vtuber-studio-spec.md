@@ -21,8 +21,14 @@ for approval to create that directory. Studio receives only the saved model.
 
 The guide supplies a pair of eye contours, iris positions and radii, optional brows, a closed lip
 curve, a chin pivot, separate yaw, pitch and roll multipliers and foreground masks in source pixels.
-Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids. Underpainting
-estimates hidden colors from the edge of each hole. An artist can supply full-canvas corrections.
+Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids.
+Fit the eyelid cut to both corners and the iris. Estimate the skin gradient from nearby patches
+and preserve hair color where the margins above and below a lash agree. Other holes use nearby
+edges. An artist can supply full-canvas corrections.
+
+During a partial blink, keep the lash strip with the eye opening and taper the displacement toward
+the outer edge of each painted column. Use a finer grid on the two lids. Check each side independently
+at 0.24 and 0.5, including a tilted eye, a foreground strand and the opposite eye at rest.
 Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
 The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
 
@@ -32,16 +38,35 @@ control tables, exercises each eye and the mouth, and renders 27 combined poses.
 images for cut edges, iris clipping, the lip seam and foreground motion. Different pixel hashes alone
 do not establish visual quality.
 
+In the guide, Clone reads from a snapshot of the layer at pointer down. An optional full-size RGBA
+stencil limits edits to pixels with alpha at or above an integer threshold from 1 to 255. Start at
+255. Show the peak alpha when no pixel qualifies. Keep the stencil local to that editing session.
+A cancelled or fully protected stroke leaves the image and history unchanged.
+
+Decode generated non-interlaced RGBA8 plates locally with Compression Streams. Bound the input at
+128 MiB and the decompressed data at the expected scanline count. Check chunk order and checksums.
+Preserve straight RGBA wherever the final preview matches the initial preview, even for fully
+transparent pixels. Save a new PNG without ancillary metadata. Explicitly reject transparent layers
+that require a lossy conversion. Keep the separate mask conversion rules.
+Run `python3 tools/studio/verify_guide.py --editor out/rust/release/soul2d-editor` with Playwright
+Chromium and Pillow to check the exported page, partial alpha, undo, masks and a 4096 px example.
+
 ## Input and motion
 
 - Start in an explicit demonstration or idle state. Support synthetic traces, browser camera/microphone and
   local external signals. Process device samples locally. Load optional tracking assets only when selected.
+- When the browser exposes a positive total frame count, check it just before each detector copies a
+  camera image. Skip the same count twice in a row, even if the playback clock advances. A queued
+  video element can change before the worker is ready. Keep the counters independent, reset them on
+  restart and let stalled poses expire. If the count is unavailable, keep the existing timestamp checks.
 - Track yaw, pitch, roll, individual eyelids, gaze, brows, mouth opening and shape. Derive shoulder movement
   and hand controls when supplied. Map normalized signals to discovered parameter ranges including
   asymmetric defaults. Ignore absent bindings and report unmapped channels. Allow manual re-mapping.
 - Calibrate at a neutral pose. Apply time-based filtering and bounded prediction. Treat stale data as loss,
   relax to idle and reacquire. An active microphone can drive mouth opening independently of face loss.
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
+- Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
+  one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.
 - Use idle breathing, automatic blinking and damped secondary movement. Distinguish procedural signals from
   authored physics. Keep per-model settings local. Each model can follow a different source.
 - A keyboard or external event can select a preset or clear it. Accept only known channels and actions.
@@ -234,15 +259,21 @@ The operator starts a broadcast with an RTMP or RTMPS application URL, a separat
 400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
-The output cadence can include duplicate frames. The sender uses a separate Python process with
-the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
+Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
+back both FLV tracks. The output cadence can include duplicate frames. The sender uses a separate
+Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
 through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. When delivery fails, discard the
-old upload queue and request a new container and connection. Retry after 1, 2, 4, 8 and 8 seconds.
-Stop revokes all attempts for the session. Twelve seconds without uploads releases both processes
+the measured transfer rate and flag two seconds without progress. The host queues up to five WebM
+chunks for the transcoder. If two or more are waiting when another arrives, include `backlog: true`
+in the upload response. Display a warning alongside the rate until the queue recovers. A full
+queue reports loss with the same flag. An exited process or expired progress deadline reports
+ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
+When delivery fails, discard the old upload queue and request a new container and connection.
+Retry after 1, 2, 4, 8 and 8 seconds. Stop revokes all attempts for the session without waiting
+for queued pictures to air. Twelve seconds without uploads releases both processes
 and discards the key even if the browser disappeared. The viewer has no broadcast capability.
 
 ## Recording and editable performances
@@ -256,22 +287,58 @@ The operator selects inputs per performer and controls the program mix with gain
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
 microphone audio nor the editable journal. A disconnected microphone contributes silence.
 
-On Chromium, timestamp video and microphone samples against the same clock. Encode VP8 and Opus
-and drain both encoders before finalizing. The [streaming WebM](https://www.matroska.org/technical/streaming.html)
-has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
-every two seconds. Drop intermediate images if two are queued. A browser lacking the WebCodecs path
-can use MediaRecorder when it supports WebM. Its encoder controls the final frame timing.
+On Chromium, timestamp video and microphone samples against the same clock. On the operator
+page, check [WebCodecs support](https://www.w3.org/TR/webcodecs/#dom-videoencoder-isconfigsupported)
+for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 1920 × 1080,
+30 fps and 8 Mbps. Use VP9 for a new 1080p encoder only after a positive result. Keep VP8 at
+540p and when the check is pending, unavailable or unsuccessful. Each [WebM track](https://www.webmproject.org/docs/container/)
+must describe the active encoder, including when the second output joins after the check completes.
+Encode microphone audio with Opus. With one active 48 kHz mono or stereo microphone,
+use its capture timestamps and apply the program gain and mute to the recorded channels.
+Keep the level meter and mouth analysis active. Use the Web Audio mix when multiple inputs
+are active or a device needs resampling. Each output subscribes separately and ignores
+samples from before its start, the latest input change or unmute. Trim partial input blocks
+and supply silence if the first block starts late. An input still opening cannot opt a new
+output into audio.
 
-Write chunks in sequence to a new directory under the configured recordings root. Allow up to six
-uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
-renders. Refuse missing poses, interrupted chunks and out-of-order data. Publish `session.json`
-last. A one-use download ticket expires after 60 seconds and grants access to `program.webm` only.
+Allow up to 100 queued audio submissions per encoder, reserving room for a gap and a
+microphone block. Wait for the encoder to free those slots for at most one second.
+Saving drains delivered audio and video. Stopping a live broadcast cancels unsent media.
+The [streaming WebM](https://www.matroska.org/technical/streaming.html)
+has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
+every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
+share one video encoder for the stage. Each output owns its microphone clone, audio encoder, start
+time and WebM container. Target 30 fps for video even on a 60 fps desk. Reserve space for
+pending renders. Keep at most one waiting snapshot with its original capture time. During
+normal operation, limit the encoder queue to two and track up to three submitted frames
+until output. When capacity is reserved by renders, recheck after 100 ms. A full encoder
+can delay a new render for up to 250 ms. If the browser silently drops the entire window
+and the queue is empty, allow one recovery frame per second. Stop outputs independently
+and exclude late frames from an earlier take.
+A shared video encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
+MediaRecorder instances when it supports WebM. Their encoders control the final frame timing.
+
+Check program freshness before opening a recording directory. Keep the viewer and Away controls
+responsive during that operation. Admit only frames issued after the directory opens.
+Write chunks in sequence to the new directory under the configured recordings root. Allow up to
+six uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
+renders. Snapshot the requested poses before writing. Keep the pose cache available to the
+renderer while writing or syncing either file. If a pose exceeds 128 KiB, reject the take on
+the next authenticated recording request. Clear the cache between takes. Refuse missing poses,
+interrupted chunks and out-of-order data. Publish `session.json` last.
+
+Allow up to 60 seconds for the host to confirm final storage of the video and pose journal.
+Ordinary requests retain their 20-second timeout. Do not retry a final write. Keep live output
+independently stoppable while saving and enable download only after confirmation. A one-use
+download ticket expires after 60 seconds and grants access to `program.webm` only.
 
 Check the original project hashes before conversion. Resample the poses at 30 fps, holding through
 gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
 boundaries for both performers. Each new INX contains a separate clip with editable linear lanes,
 an optional linked 48 kHz mono WAV and the original model. Use the first framing to add a camera if
-the original has none. Backgrounds, stage effects and framing changes remain in the program video.
+the original has none. Lock this camera to the original root so a body roll cannot tilt the camera
+during export. Preserve cameras supplied by the artist. The exporter requires an axis-aligned,
+unmirrored camera. Backgrounds, stage effects, props and framing changes remain in the program video.
 The MCP tool `animation_take_import` adds one segment as a single undoable edit.
 
 ## Reproduce
@@ -304,9 +371,15 @@ python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tra
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
+    --both --height 1080 --fps 30 --seconds 3600 --output out/combined-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
     --recording out/recording-check/Studio-* first.inx
 ```
+
+Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
+The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
+Only the receiver must contain a fourth flash and tone after the recording stops.
 
 The guest test uses two Studio instances and two Chromium processes. Use portraits with
 `ParamMouthOpenY` for the second and third models. Repeat with `--host-quits` and a new output
@@ -315,18 +388,47 @@ directory to reverse the shutdown order. To test a loopback-only TURN server, cr
 pass `--relay-port PORT`. This checks the selected candidate on both peers for each connection.
 
 For a single performer, `--workers 1` through `--workers 4` start independent core processes.
-The desk bounds the number of outstanding frames by the worker count. The host retires requests
-in issue order, including failures. The viewer fetches the latest completed pose and can skip
-intermediate frames. Measure throughput and input latency separately. Each worker holds its own
-model and texture cache, so the default remains one. Use the same saved model for every worker.
+The desk bounds the number of outstanding frames by the worker count. The host rejects superseded
+results, including work from earlier scene changes. The viewer fetches the latest completed pose
+and can skip intermediate frames. Measure throughput and input latency separately. Each worker holds
+its own model and texture cache, so the default remains one. Use the same saved model for every worker.
+
+While an expression or input change is rendering, an existing viewer can keep a recent frame it
+already holds (HTTP 204). Do not send the previous picture to a new viewer or start a recording
+until a frame for the new settings has arrived. Clear on loss of access or when the displayed
+frame reaches the three-second limit (HTTP 205). Repeated changes cannot extend this deadline.
+
+On a new Away request, retire the old picture immediately. For a known recent frame, a 205
+response can carry `X-Studio-Away`. Bit 0 hides the first performer, bit 1 the second. Erase the
+specified local pixels, replace those layers with Away cards and redraw the unaffected performer.
+Keep the frame sequence until a replacement arrives or the frame expires. A viewer without that
+frame or without a valid mask clears the entire stage. Never send old pixels in a 205 response.
+The host keeps at most 184 publication times and masks, covering three seconds at 60 fps and
+four outstanding renders.
+
+To check this in OBS, place two instances of the same Browser Source over black and white.
+Use the full program dimensions and crop the same region in each instance. Switch from Idle to
+Demo, trigger a smile, surprise and wink, and switch back. Decode the recording. The two opaque
+face regions should match, while transparent corners show the two backgrounds. Repeat on green
+with a chroma key, then switch OBS scenes during a two-performer show and exercise Away.
 
 `--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with
 four. `--loopback` checks video and microphone audio from the same WebM after MPEG-TS transport over
 loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the beginning, middle and
-end. Check their decoded onsets within 80 ms and the track ends within 250 ms. Set `--seconds 3600`
+end. Use `--markers 16 --seconds 20` for frequent timing checks under load. Leave at least
+one second between marks. With `--both` the stream has an additional signal after recording
+stops. Count displayed signals, decoded flashes and tones separately. For each tone, use
+the audio frame timestamp and the first 48 kHz sample over the detection threshold. Compare
+against the video frame timestamp in milliseconds. Require offsets of at most 80 ms and
+a difference of less than 250 ms between track ends. Set `--seconds 3600`
 and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
+It fails after 240 seconds without an increase in the completed frame count. It decodes both
+streams and checks the number of video frames against the export plan. For a performance comparison,
+open the same edited project in each build, time `export_video_start` through the finished status
+and compare the decoded streams with FFmpeg's `streamhash` muxer.
+
 The live tests publish only to a local receiver. Check two captures with distinct backgrounds before
 and after a forced interruption, the simultaneous local recording and the absence of the dummy key
 in logs, profiles, media and Linux process arguments. The listener accepts any stream name.

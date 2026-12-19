@@ -52,6 +52,10 @@ Check the three previews saved from the reopened INX. In Studio try a slow turn,
 while talking and looking toward each edge. Inspect eyelashes, the rims of glasses, strands
 crossing the brows, corners of the lips and the neckline.
 
+In the editor, leave one eye open at 1. Move the other eye's `ParamEyeLOpen` or `ParamEyeROpen`
+through 0.5 and 0.24 to 0. The lashes should meet without dragging nearby hair. Repeat on the other
+side. If a strand crosses the lid, trace it as a separate foreground part and check the new draft.
+
 | File | Use |
 | --- | --- |
 | `portrait.inx` | Edit the meshes, bindings and per-part shapes or perform in [Studio](06-vtuber-studio.md). |
@@ -64,6 +68,8 @@ crossing the brows, corners of the lips and the neckline.
 ## Correct a layer
 
 The colors under a moving part are estimates. Missing hair, lashes and skin can need drawing by hand.
+Check a full blink and a half-open eye. If a lash stays in front, check whether a hair or glasses
+outline includes it. Refine that outline or add a hole before painting the skin underneath.
 
 1. Load the original PNG and the saved guide. In **Retouch** select **Head**, then
    **Open layer PNG** and choose `draft/plates/Head.png`.
@@ -74,6 +80,25 @@ The colors under a moving part are estimates. Missing hair, lashes and skin can 
    If you rename a layer, check the corresponding entry in `paints`.
 4. For a precise foreground boundary choose the overlay mask. A linked mask overrides the outline.
    Soul2D keeps pixels with alpha of at least 128. A fully opaque mask uses the red channel instead.
+
+### Restore fabric under a removable ribbon
+
+1. Include `Body` and `Front.Ribbon` in `plateLayers` when you generate the draft. Replace
+   `Ribbon` with your overlay name. In **Retouch**, open `plates/Body.png` as the **Body** layer.
+2. Choose **Load stencil PNG** and open `plates/Front.Ribbon.png`. The highlight shows where
+   **Paint**, **Erase** and **Clone** can change the layer. **Minimum stencil alpha** starts at 255,
+   so only fully opaque pixels qualify. For a translucent ribbon, set it to the reported peak or
+   lower, then load the stencil again. Turning off **Highlight editable pixels** only hides the tint.
+3. Select **Clone**. Click intact fabric to set the source, then drag over the missing area.
+   The crosshair shows the sample point. You can sample outside the stencil. Alt-click or choose
+   **Set source** to resample. Turn on **Lock alpha** to preserve the layer's transparency.
+4. Undo a stroke if the pattern does not line up. Use **Remove stencil** to work anywhere.
+   Save the corrected PNG and guide, then rebuild. Check both looks in Studio. The stencil is
+   temporary and does not change the overlay mask or become part of the guide.
+
+Use the full-size PNG from Soul2D and a browser with Compression Streams support. For transparent
+layers use non-interlaced 8-bit RGBA. The guide keeps the original colors in untouched pixels, even
+where alpha is zero. It writes a new PNG without the original file's metadata.
 
 ## Automate with MCP
 

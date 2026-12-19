@@ -4,22 +4,100 @@ export function rms(samples) {
     return Math.sqrt(energy/samples.length)
 }
 
+export function trackReader(track) {
+    return new MediaStreamTrackProcessor({track,maxBufferSize:50}).readable.getReader()
+}
+
+// A single mic already has capture timestamps. A second AudioContext clock can
+// drift behind it, so reserve the Web Audio output for mixing and resampling.
+class ProgramReader {
+    constructor(mixer,track) {
+        this.mixer=mixer
+        this.track=track
+        this.source=mixer.singleMic()
+        mixer.readers.add(this)
+    }
+    switchTo(source) {
+        this.reader?.cancel().catch(()=>{})
+        this.reader=null
+        this.source=source
+    }
+    async read() {
+        while (!this.closed) {
+            let reader=this.reader
+            try {
+                if (!reader) this.reader=reader=trackReader(this.source??this.track)
+                const {value,done}=await reader.read()
+                if (reader!==this.reader) {
+                    value?.close()
+                    continue
+                }
+                if (!done) return {value:this.programBlock(value)}
+                if (!this.source || this.closed) return {done}
+            } catch (error) {
+                if (reader!==this.reader) continue
+                if (!this.source) throw error
+            }
+            // The device ended or its native blocks cannot feed the Opus encoder.
+            this.switchTo(null)
+        }
+        return {done:true}
+    }
+    programBlock(block) {
+        const {numberOfFrames:frames,numberOfChannels:channels,timestamp,sampleRate}=block
+        const {volume,inputs,audibleSince}=this.mixer
+        const gain=inputs && volume ? (this.source?volume:1) : 0
+        const skip=Math.max(0,Math.ceil((audibleSince-timestamp)*sampleRate/1e6))
+        if (gain===1 && skip===0 && channels===2 && sampleRate===48000) return block
+        try {
+            if (sampleRate!==48000 || (channels!==1 && channels!==2)) throw Error('Unsupported microphone format')
+            const data=new Float32Array(frames*2)
+            if (gain && skip<frames) {
+                for (let c=0;c<channels;c++) {
+                    block.copyTo(data.subarray(c*frames+skip,(c+1)*frames),
+                        {planeIndex:c,format:'f32-planar',frameOffset:skip})
+                }
+                if (channels===1) data.copyWithin(frames,0,frames)
+                if (gain!==1) for (let i=0;i<data.length;i++) data[i]*=gain
+            }
+            return new AudioData({format:'f32-planar',timestamp,sampleRate,numberOfChannels:2,
+                numberOfFrames:frames,data})
+        } finally {
+            block.close()
+        }
+    }
+    async cancel() {
+        if (this.closed) return
+        this.closed=true
+        this.mixer.readers.delete(this)
+        await this.reader?.cancel()
+    }
+}
+
 export class Mixer {
     constructor() {
         this.volume=1
-        this.inputs=0
+        this.audibleSince=0
+        this.contextUsers=0
+        this.sources=new Map()
+        this.readers=new Set()
+    }
+    get inputs() {
+        return this.sources.size
     }
     set(volume,muted) {
+        const previous=this.volume
         this.volume=muted||!Number.isFinite(volume)?0:Math.min(2,Math.max(0,volume))
+        if (!previous && this.volume) this.audibleSince=Math.round(performance.now()*1000)
         if (this.gain) this.gain.gain.value=this.volume
     }
     acquire() {
         if (this.closed) throw Error('Audio mixer closed')
         this.context??=new AudioContext({sampleRate:48000})
-        this.inputs++
+        this.contextUsers++
         return this.context
     }
-    attach(analyser) {
+    attach(analyser,track) {
         if (this.closed) throw Error('Audio mixer closed')
         if (!this.output) {
             const ctx=this.context
@@ -41,10 +119,26 @@ export class Mixer {
             this.output=destination.stream.getAudioTracks()[0]
         }
         analyser.connect(this.gain)
+        this.sources.set(analyser,track)
+        this.inputsChanged()
     }
-    release() {
-        this.inputs--
-        if (!this.inputs && !this.output && this.context) {
+    inputsChanged() {
+        this.audibleSince=Math.round(performance.now()*1000)
+        const source=this.singleMic()
+        for (const reader of this.readers) reader.switchTo(source)
+    }
+    singleMic() {
+        if (this.sources.size!==1) return null
+        const [track]=this.sources.values()
+        return track?.readyState==='live'?track:null
+    }
+    reader(track) {
+        return new ProgramReader(this,track)
+    }
+    release(analyser) {
+        if (this.sources.delete(analyser)) this.inputsChanged()
+        this.contextUsers--
+        if (!this.contextUsers && !this.output && this.context) {
             this.context.close()
             this.context=null
         }
@@ -59,6 +153,8 @@ export class Mixer {
     }
     close() {
         this.closed=true
+        for (const reader of this.readers) reader.cancel().catch(()=>{})
+        this.sources.clear()
         this.silentClock?.stop()
         this.output?.stop()
         this.context?.close()

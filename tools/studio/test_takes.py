@@ -13,6 +13,7 @@ import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import takes
+import verify_take
 
 
 CORE = """
@@ -25,6 +26,18 @@ for line in sys.stdin:
     if op == "open":
         model = json.loads(Path(request["path"]).read_bytes())
         result["model"] = model
+    elif op == "bounds":
+        result["bounds"] = [0, 0, 400, 600]
+    elif op == "node.create":
+        node = dict(uuid=4, type=request["className"], name=request["name"], lockToRoot=False)
+        model["nodes"]["children"].append(node)
+        result["created"] = [node]
+    elif op in ("node.transform", "node.property.set"):
+        node = next(n for n in model["nodes"]["children"] if n["uuid"] == request["id"])
+        if op == "node.transform":
+            node["transform"] = request
+        else:
+            node[request["property"]] = request["value"]
     elif op == "animation.take.import":
         if model.get("reject"):
             print(json.dumps(dict(succeeded=False, message="private path")), flush=True)
@@ -46,13 +59,33 @@ def actor(values=None, effect=""):
     return dict(values=values or {}, zoom=1, offset=0, effect=effect)
 
 
+class TestExportProgress(unittest.TestCase):
+    def wait(self, frames):
+        def status(_, job):
+            done = next(samples)
+            return dict(state="finished" if done==3 else "running", framesDone=done, framesTotal=3)
+
+        samples = iter(frames)
+        clock = patch.object(verify_take.time, "monotonic", side_effect=[0, 120, 250, 370])
+        with patch.object(verify_take.time, "sleep"), clock:
+            return verify_take.wait_for_video(status, 1)
+
+    def test_export_can_advance_beyond_four_minutes(self):
+        self.assertEqual(self.wait([1, 2, 3]), 3)
+
+    def test_export_without_progress_still_times_out(self):
+        with self.assertRaisesRegex(AssertionError, "Encoder timeout"):
+            self.wait([1, 1, 1])
+
+
 class TestTakes(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name).resolve()
         self.models = [self.folder / "first.inx"]
-        self.model = dict(nodes={"children":[{"type":"Camera"}]},param=[dict(groupUUID=3, children=[
+        camera = dict(uuid=4, type="Camera", name="Authored", lockToRoot=False)
+        self.model = dict(nodes={"children": [camera]}, param=[dict(groupUUID=3, children=[
             dict(uuid=1, defaults=[0.25, 0]), dict(uuid=2, defaults=[0, -0.5], is_vec2=True),
         ])], animations={"Studio Take": {"length": 7}})
         self.models[0].write_text(json.dumps(self.model))
@@ -84,6 +117,17 @@ class TestTakes(unittest.TestCase):
             self.assertTrue(p.is_absolute() and p.is_file())
             self.assertEqual(p.parent, Path(result["directory"]))
         return files
+
+    def test_only_new_program_camera_is_locked_to_the_original_root(self):
+        other = self.folder / "second.inx"
+        other.write_text(json.dumps(self.model | {"nodes": {"children": []}}))
+        self.models.append(other)
+        self.recording(100, [(0, actor(), actor())])
+        authored, generated = self.export()
+        self.assertEqual(json.loads(authored.read_bytes())["nodes"], self.model["nodes"])
+        camera, = json.loads(generated.read_bytes())["nodes"]["children"]
+        self.assertEqual(camera["type"], "Camera")
+        self.assertIs(camera["lockToRoot"], True)
 
     def test_last_pose_wins_and_each_actor_keeps_its_clips_and_defaults(self):
         other = self.folder / "second.inp"

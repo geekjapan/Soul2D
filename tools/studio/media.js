@@ -1,14 +1,20 @@
-import {post,stage} from './stage.js'
-import {canEncode,ProgramEncoder} from './webm.js'
+import {isView,post,stage} from './stage.js'
+import {canEncode,probeVp9,ProgramEncoder} from './webm.js'
 
 export const supportsMedia=canEncode || !!(window.MediaRecorder && stage.captureStream && MediaRecorder.isTypeSupported('video/webm'))
+
+const fullHdKbps=8000
+if (!isView && canEncode) probeVp9(fullHdKbps)
 
 export function programTrack(mixer) {
     return mixer.inputs?mixer.track():null
 }
 
-export function encoder(track,bitrate) {
-    if (canEncode) return new ProgramEncoder(stage,track,bitrate)
+export function encoder(mixer,track=programTrack(mixer),liveBitrate) {
+    // FFmpeg sets the destination bitrate. The shared source must also suit a later recording.
+    const quality=stage.height===1080?fullHdKbps:3500
+    if (canEncode) return new ProgramEncoder(stage,track,quality,mixer)
+    const bitrate=liveBitrate??quality
     const canvas=document.createElement('canvas')
     canvas.width=stage.width
     canvas.height=stage.height
@@ -55,7 +61,7 @@ export class Recorder {
         this.failure=this.session=null
         this.queue=Promise.resolve()
         try {
-            const recorder=this.recorder=encoder(programTrack(this.mixer),stage.height===1080?8000:3500)
+            const recorder=this.recorder=encoder(this.mixer)
             const audio=recorder.stream.getAudioTracks().length>0
             this.session=await control('start',{height:stage.height,audio})
             this.source=audio?'Mic mix':'Video only'
@@ -88,9 +94,10 @@ export class Recorder {
         if (!this.session || seq<=this.session.after) return
         if (this.state==='starting') {
             clearTimeout(this.wait)
-            this.started=performance.now()
+            const started=performance.now()
             try {
                 this.recorder.start(500)
+                this.started=canEncode?this.recorder.origin/1000:started
             } catch (error) {
                 return this.cancelStart(error.message)
             }
@@ -100,7 +107,7 @@ export class Recorder {
         if (this.frames.length>=240) return this.fail(Error('Encoder stalled'))
         try {
             this.frames.push([this.frames.length||this.index?this.ms():0,seq])
-            this.recorder.present()
+            this.recorder.present(seq)
         } catch (error) {
             this.fail(error)
         }
@@ -137,7 +144,7 @@ export class Recorder {
         if (this.state==='recording') {
             this.duration=Math.max(1,this.ms())
             this.status('stopping','Saving final frames…')
-            if (this.recorder.state!=='inactive') this.recorder.stop()
+            if (this.recorder.state!=='inactive') this.recorder.stop(!!this.failure)
         }
         return this.finished
     }
@@ -152,7 +159,8 @@ export class Recorder {
         await this.queue
         try {
             if (this.failure) throw this.failure
-            const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index})
+            // The host syncs both the video and the pose journal to disk before replying.
+            const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index},60000)
             this.status('saved',saved.frames+' frames · '+saved.directory)
         } catch (error) {
             if (this.session) await control('abort',{id:this.session.id}).catch(()=>{})

@@ -11,8 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import benchmark
-import verify
+SAMPLE_RATE = 48000
 
 SOURCE = """
 window.fixture={start:0,events:[],pulses:[]}
@@ -62,13 +61,13 @@ pulses=>{
 
 def flash_times(path):
     command = ["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-copyts","-i",path,
-               "-an","-vf","crop=16:16:8:8,format=gray,showinfo","-f","null","-"]
+               "-an","-vf","crop=16:16:8:8,format=gray,settb=1/1000,showinfo","-f","null","-"]
     times, total, last, on = [], 0, 0, False
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as proc:
         for line in proc.stderr:
-            match = re.search(r"pts_time:\s*([0-9.e+-]+).*mean:\[(\d+)",line)
+            match = re.search(r"\bpts:\s*(-?\d+).*mean:\[(\d+)",line)
             if match:
-                last = float(match[1])
+                last = int(match[1])/1000
                 light = int(match[2])>175
                 if light and not on:
                     times.append(last)
@@ -79,21 +78,45 @@ def flash_times(path):
 
 
 def tone_times(path):
-    command = ["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-i",path,"-vn",
-               "-af","aresample=48000:async=1:first_pts=0","-ac","1","-f","s16le","-"]
-    times, samples, last = [], 0, -10000
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
-        while block := proc.stdout.read(960):
-            data = array.array("h", block)
+    # FFmpeg can adjust timestamps before its audio filters. Match the original
+    # decoded frame PTS from ffprobe to the same 48 kHz samples in the PCM stream.
+    probe = ["ffprobe","-v","error","-select_streams","a:0","-show_entries",
+             "frame=pts_time,nb_samples","-of","csv=p=0",path]
+    command = ["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-i",path,
+               "-map","0:a:0","-ac","1","-ar",str(SAMPLE_RATE),"-f","s16le","-"]
+    min_silence = SAMPLE_RATE//10
+    times, end, silence = [], 0, min_silence
+    with (
+        subprocess.Popen(probe, stdout=subprocess.PIPE, text=True) as frames,
+        subprocess.Popen(command, stdout=subprocess.PIPE) as proc,
+    ):
+        for line in frames.stdout:
+            start, count = line.split(",")
+            pts = round(float(start)*SAMPLE_RATE)
+            data = array.array("h")
+            data.fromfile(proc.stdout, int(count))
             if sys.byteorder!="little":
                 data.byteswap()
-            if max(data[::6])>1300:
-                if samples-last>4800:
-                    times.append(samples/48000)
-                last = samples
-            samples += len(data)
+            end = pts + len(data)
+            # Only decoded silence separates tones. A timestamp gap alone is not a new onset.
+            if max(data)<=1300 and min(data)>=-1300:
+                silence += len(data)
+                continue
+            for i, sample in enumerate(data):
+                if abs(sample)>1300:
+                    if silence>=min_silence:
+                        times.append((pts+i)/SAMPLE_RATE)
+                    silence = 0
+                else:
+                    silence += 1
+        assert frames.wait()==0, "Audio probe failed"
+        assert not proc.stdout.read(1), "Audio frame lengths do not match decoded PCM"
         assert proc.wait()==0, "Audio decode failed"
-    return times,samples/48000
+    return times,end/SAMPLE_RATE
+
+
+def sample_delta(audio_seconds, video_seconds):
+    return round((audio_seconds-video_seconds)*SAMPLE_RATE)
 
 
 def analyze(path):
@@ -103,13 +126,26 @@ def analyze(path):
     assert {s["codec_type"] for s in streams}=={"audio","video"}
     video, count, end = flash_times(path)
     audio, audio_end = tone_times(path)
-    diffs = [round(1000*(a-v),1) for a,v in zip(audio,video)]
-    return dict(streams=streams, frames=count, video_seconds=end, audio_seconds=round(audio_end,3),
+    diffs = [round(1000*sample_delta(a,v)/SAMPLE_RATE,3) for a,v in zip(audio,video)]
+    return dict(streams=streams, frames=count, video_seconds=end, audio_seconds=audio_end,
                 flashes=video, tones=audio, audio_minus_video_ms=diffs, bytes=path.stat().st_size)
 
 
+def schedule(seconds, count):
+    span = seconds*1000-2400
+    if count<3 or span<(count-1)*1000:
+        raise ValueError("Use at least three markers with one second between onsets")
+    if count==3:
+        return [1000,seconds*500,seconds*1000-1400]
+    return [1000+round(i*span/(count-1)) for i in range(count)]
+
+
 def capture(args, browser, url, destination=None):
-    pulses = [1000,args.seconds*500,args.seconds*1000-1400]
+    import benchmark
+    import verify
+
+    pulses = schedule(args.seconds,args.markers)
+    recording = not destination or args.both
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
         errors = []
         context.on("weberror", lambda err: errors.append(str(err.error)))
@@ -118,6 +154,7 @@ def capture(args, browser, url, destination=None):
         desk.goto(url)
         verify.until(desk, "document.querySelector('#stage').dataset.sequence>0")
         desk.select_option("#size", str(args.size))
+        desk.select_option("#fps", str(args.fps))
         desk.select_option("#background", "dark")
         desk.check("#mic")
         if args.inputs:
@@ -139,7 +176,7 @@ def capture(args, browser, url, destination=None):
             desk.fill("#streamKey", "sync-test")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='live'")
-        else:
+        if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled")
             assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
@@ -157,7 +194,7 @@ def capture(args, browser, url, destination=None):
             assert len(draws)>=2, "Viewer stalled"
             if destination:
                 assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
-            else:
+            if recording:
                 assert desk.inner_text("#capture")=="Stop recording", desk.inner_text("#recordStatus")
             intervals = [b-a for a,b in zip(draws,draws[1:])]
             row = dict(seconds=round(duration/1000,2), frames=len(draws), fps=round(len(draws)*1000/duration,2),
@@ -170,29 +207,45 @@ def capture(args, browser, url, destination=None):
                 row["load1"] = round(after[3],2)
             print(row,flush=True)
             runs.append(row)
-        if destination:
-            desk.click("#broadcast")
-            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
-        else:
+        if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled", 30)
             assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
+        if args.both:
+            # A missed pulse during the take cannot be replaced by the live-only marker.
+            recorded = desk.evaluate("fixture.events.length")
+            desk.evaluate("fixture.pulses.push(performance.now()-fixture.start+300)")
+            verify.until(desk, f"fixture.events.length>{recorded} && performance.now()-fixture.start>fixture.events.at(-1)+1500")
+            assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
+        if destination:
+            desk.click("#broadcast")
+            verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
         events = desk.evaluate("fixture.events")
         desk.click("#stop")
         assert not errors, errors
         viewer.close()
         desk.click("#quit")
-        return dict(pulses_ms=events, runs=runs)
+        result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        if args.both:
+            result["recorded_markers"] = recorded
+        return result
 
 
 def main():
+    import verify
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model",type=Path)
     parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--embedded",action="store_true")
-    parser.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
+    mode.add_argument("--both",action="store_true",help="Record locally during a loopback RTMP broadcast")
+    parser.add_argument("--fps",type=int,choices=(15,30,60),default=30)
     parser.add_argument("--seconds",type=int,default=12)
+    parser.add_argument("--markers",type=int,default=3,
+                        help="Flash and tone count during the run. --both adds one after recording stops.")
     parser.add_argument("--height",type=int,choices=(540,1080),default=1080)
     parser.add_argument("--size",type=int,default=384)
     parser.add_argument("--workers",type=int,choices=range(1,5),default=4)
@@ -201,6 +254,10 @@ def main():
     args = parser.parse_args()
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
         parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")
+    try:
+        schedule(args.seconds,args.markers)
+    except ValueError as error:
+        parser.error(str(error))
     args.output.mkdir(parents=True,exist_ok=False)
     cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
            [sys.executable,"-I",HERE/"host.py","--core",args.bin/"soul2d-core"])
@@ -215,7 +272,7 @@ def main():
             try:
                 url = app.stdout.readline().strip()
                 assert url.startswith("http://127.0.0.1:")
-                if args.broadcast:
+                if args.broadcast or args.both:
                     destination = verify.stream_destination()
                     program = args.output/"received.flv"
                     with verify.receiver(destination,program) as receiver:
@@ -229,15 +286,31 @@ def main():
                 if app.poll() is None:
                     app.terminate()
     assert verify.digest(args.model)==original
-    report.update(analyze(program))
-    (args.output/"sync.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
-    print(report["streams"], report["audio_minus_video_ms"],flush=True)
+    outputs = {"sync.json": program}
+    if args.both:
+        recording, = args.output.glob("*/program.webm")
+        outputs = {"sync.json": recording, "receiver-sync.json": program}
+    results = []
+    for name, path in outputs.items():
+        result = dict(report, file=path.name, **analyze(path))
+        if args.both and path==recording:
+            result["pulses_ms"] = result["pulses_ms"][:result["recorded_markers"]]
+        (args.output/name).write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
+        print(path.name, result["streams"], result["audio_minus_video_ms"],flush=True)
+        results.append(result)
+    for result in results:
+        extra = int(args.both and result["file"]==program.name)
+        check(result, args.height, args.markers+extra)
+    print("PASS all markers within 80 ms",flush=True)
+
+
+def check(report, height, expected):
     video, = [s for s in report["streams"] if s["codec_type"]=="video"]
-    assert video["height"]==args.height and video["width"]==args.height*16//9
-    assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==3
+    assert video["height"]==height and video["width"]==height*16//9
+    counts = {name:len(report[name]) for name in ("pulses_ms","tones","flashes")}
+    assert all(count==expected for count in counts.values()), (expected,counts)
     assert max(map(abs,report["audio_minus_video_ms"]))<=80
-    assert abs(report["video_seconds"]-report["audio_seconds"])<.25
-    print("PASS start, middle and end within 80 ms",flush=True)
+    assert abs(sample_delta(report["audio_seconds"], report["video_seconds"]))<.25*SAMPLE_RATE
 
 
 if __name__=="__main__":

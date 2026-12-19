@@ -126,6 +126,7 @@ def add_camera(child, bounds, height, framing):
     scale = max(x1-x0, y1-y0)*1.05/(zoom*height)
     center = [(x0+x1)/2, (y0+y1)/2 + offset*(y1-y0)/2, 0]
     camera = call(child, "node.create", className="Camera", name="Studio program")["created"][0]["uuid"]
+    call(child, "node.property.set", id=camera, property="lockToRoot", value=True)
     call(child, "node.transform", id=camera, translation=center, scale=[scale,scale])
     call(child, "node.property.set", id=camera, property="viewport", value=[height*16//9, height])
 
