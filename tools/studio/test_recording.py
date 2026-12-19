@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +34,59 @@ class TestRecording(unittest.TestCase):
 
     def stop(self, count, end=200):
         return self.writer.finish(dict(id=self.key, durationMs=end, chunks=count))
+
+    def render_during_flush(self, save, sequences):
+        entered, release = threading.Event(), threading.Event()
+        flush = self.writer.video.flush
+
+        def slow_flush():
+            entered.set()
+            self.assertTrue(release.wait(2), "remember() blocked on the video flush")
+            flush()
+
+        with patch.object(self.writer.video, "flush", slow_flush), ThreadPoolExecutor(max_workers=1) as worker:
+            saving = worker.submit(save)
+            try:
+                self.assertTrue(entered.wait(2))
+                for seq in sequences:
+                    self.pose(seq)
+            finally:
+                release.set()
+            return saving.result(timeout=2)
+
+    def test_append_keeps_accepting_poses_during_flush(self):
+        self.pose(1)
+        newest = MAX_PENDING+2
+        self.render_during_flush(lambda: self.chunk(0, [[0,1]]), range(2, newest+1))
+        with self.assertRaisesRegex(ValueError, "fell behind"):
+            self.chunk(1, [[10,2]])
+        self.chunk(1, [[10,3], [20,newest]], b"last")
+        folder = Path(self.stop(2)["directory"])
+        rows = (folder/"poses.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(row)["actors"][0]["values"]["1"][0] for row in rows],
+                         [1/100, 3/100, newest/100])
+
+    def test_finish_does_not_block_or_leak_new_poses(self):
+        self.pose(1)
+        self.chunk(0, [[0,1]])
+        saved = self.render_during_flush(lambda: self.stop(1), [2])
+        self.assertEqual(saved["frames"], 1)
+        self.key = self.writer.start(540, False)["id"]
+        with self.assertRaisesRegex(ValueError, "fell behind"):
+            self.chunk(0, [[0,2]])
+
+    def test_oversized_pose_during_slow_flush_fails_only_that_take(self):
+        self.pose(1)
+        with patch("recording.MAX_POSE", 1):
+            self.render_during_flush(lambda: self.chunk(0, [[0,1]]), [2])
+        with self.assertRaisesRegex(ValueError, "Pose too large"):
+            self.chunk(1, [[10,2]])
+        self.assertTrue(self.writer.journal.closed and self.writer.video.closed)
+        self.assertFalse((self.writer.folder/"session.json").exists())
+        self.key = self.writer.start(540, False)["id"]
+        self.pose(3)
+        self.chunk(0, [[0,3]])
+        self.assertEqual(self.stop(1)["frames"], 1)
 
     def test_only_presented_poses_are_journaled_and_download_is_single_use(self):
         for seq in (1, 2, 3):

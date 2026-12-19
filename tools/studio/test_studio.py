@@ -214,7 +214,7 @@ class TestStudio(unittest.TestCase):
                 client.close()
         return post
 
-    def viewer(self):
+    def viewer(self, start=None):
         class Actor:
             def frame(self, command, size):
                 if command.get("during"):
@@ -225,12 +225,35 @@ class TestStudio(unittest.TestCase):
 
         recording = Mock()
         recording.start.return_value = {}
+        recording.start.side_effect = start
         app = host.Studio([Actor(), Actor()], recording=recording)
 
         def render(seq, first="", second="", epoch=None, **options):
             return app.render(dict(seq=seq, epoch=seq-1 if epoch is None else epoch, size=256, background="alpha",
                                    actors=[dict(effect=first, **options), dict(effect=second)]))
         return render, self.serve(app)
+
+    def test_view_can_hide_an_actor_while_opening_the_recording_folder(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def slow_start(height, audio):
+            entered.set()
+            release.wait(4)
+            return {"id": "take"}
+
+        render, post = self.viewer(start=slow_start)
+        self.assertIsNotNone(render(1))
+        with ThreadPoolExecutor(max_workers=2) as worker:
+            starting = worker.submit(post, "record/start", b'{"height":540,"audio":false}')
+            try:
+                self.assertTrue(entered.wait(2))
+                away = worker.submit(render, 2, "away").result(timeout=2)
+                self.assertEqual(post("view", b"1"), (200, away))
+            finally:
+                release.set()
+            status, reply = starting.result()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(reply), {"id": "take", "after": 2})
 
     def test_view_holds_the_picture_during_a_slow_expression_change(self):
         render, post = self.viewer()
