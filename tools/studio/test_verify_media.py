@@ -9,6 +9,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_media
 
 
+class MarkerScheduleTest(unittest.TestCase):
+    def test_default_keeps_the_halfway_marker_on_long_takes(self):
+        self.assertEqual(verify_media.schedule(3600,3), [1000,1800000,3598600])
+
+    def test_repeated_markers_give_the_viewer_time_to_turn_dark_between_tones(self):
+        ticks = verify_media.schedule(20,16)
+        self.assertEqual((ticks[0],ticks[-1],len(ticks)), (1000,18600,16))
+        self.assertTrue(all(b-a>=1000 for a,b in zip(ticks,ticks[1:])))
+        for count in [2,19]:
+            with self.assertRaises(ValueError):
+                verify_media.schedule(20,count)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Needs FFmpeg and ffprobe")
 class MediaSyncTest(unittest.TestCase):
     def clip(self, flash_ms, shift_ms=-14, *, tail_gap_ms=0, frame_size=960, onset=13712, samples=24000):
