@@ -57,7 +57,7 @@ impl Area {
 const CLEAR: Rgba<u8> = Rgba([0; 4]);
 const MIN_COVER_ALPHA: u8 = 247;
 
-fn cropped(name: &str, pixels: &RgbaImage, left: u32, top: u32, visible: bool) -> Result<Layer, String> {
+pub(super) fn cropped(name: &str, pixels: &RgbaImage, left: u32, top: u32, visible: bool) -> Result<Layer, String> {
     let mut x0 = pixels.width();
     let mut y0 = pixels.height();
     let (mut x1, mut y1) = (0, 0);
@@ -474,6 +474,9 @@ pub(super) fn separate(source: &RgbaImage, guide: &Guide, edits: &Edits) -> Resu
     layers.push(cropped("Head", &head, 0, 0, true)?);
     layers.extend(face);
     layers.extend(front);
+    if let Some(gloves) = &guide.gloves {
+        layers.extend(gloves.layers(guide.size)?);
+    }
     let mut total = 0;
     for name in guide.paints.keys() {
         if !layers.iter().any(|layer| layer.name == *name) {

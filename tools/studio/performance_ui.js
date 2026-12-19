@@ -31,7 +31,7 @@ const decimal=(id,x)=>{ $(id).defaultValue=$(id).value=x }
 const labels={hair1:'Front hair',hair2:'Back hair',hairLeft:'Left hair',hairRight:'Right hair',cloth:'Clothing',
     head:'Head rotation',body:'Torso rotation',yaw:'Yaw',pitch:'Pitch',roll:'Roll'}
 
-export function performancePanel(active,action,play,stop,now) {
+export function performancePanel(active,action,play,stop,now,libraryChanged) {
     const current=()=>active().performance
     let last
     function learned() {
@@ -94,7 +94,8 @@ export function performancePanel(active,action,play,stop,now) {
         const clip=active().model.clips[$('mixClip').value]
         $('mixMask').replaceChildren()
         const names=axes(active().model.params)
-        const body=Object.entries(active().map).filter(([k])=>/^(hand|wrist|body|shoulder|finger)/.test(k)).map(([,v])=>v)
+        const body=Object.entries(active().map).filter(([k])=>
+            /^(hand|wrist|body|shoulder|arm|elbow|thumb|index|middle|ring|little|hip|lean|pinch)/.test(k)).map(([,v])=>v)
         function add(kind,id,name) {
             const label=document.createElement('label'),input=document.createElement('input')
             const limb=body.includes(id)||/arm|hand|body|torso|wrist|finger|shoulder|腕|手|肩|指|体/i.test(name)
@@ -155,13 +156,14 @@ export function performancePanel(active,action,play,stop,now) {
                 }
             } catch { return fail('Select at least one control and check the numbers. Fade ranges from 0 to 3 seconds.') }
         }
+        const old=items[index]?.name
         if (index>=0) {
-            const old=items[index].name
             if (isMix) current().playing=current().playing.filter(x=>x.item.name!==old)
             else if (old===current().current) action(active(),'neutral')
             items.splice(index,1)
         }
         if (item) items.splice(index<0?items.length:index,0,item)
+        libraryChanged(kind,old,item?.name)
         edit(kind,item?.name)
         buttons()
         if (item) {

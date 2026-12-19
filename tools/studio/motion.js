@@ -1,3 +1,5 @@
+import {limbChannels,limbAbsolute} from './hands.js'
+
 // Channel units are fractions of the available travel from the calibrated rest pose.
 export const channels = {
     yaw: 'ParamAngleX', pitch: 'ParamAngleY', roll: 'ParamAngleZ',
@@ -11,6 +13,7 @@ export const channels = {
     hairLeft:'ParamHairSideL', hairRight:'ParamHairSideR', cloth:'ParamCloth',
     handL: 'ParamHandLOpen', handR: 'ParamHandROpen', handLX: 'ParamHandLX', handLY: 'ParamHandLY',
     handRX: 'ParamHandRX', handRY: 'ParamHandRY',
+    ...limbChannels,
 }
 export const presets = {
     neutral: {}, smile: {smile: 1, browL: .5, browR: .5, cheek:.5},
@@ -20,7 +23,7 @@ export const presets = {
 }
 export const clamp = (x, lo=-1, hi=1) => Math.min(hi, Math.max(lo, x))
 const absolute = new Set(['eyeL','eyeR','mouth','breath','handL','handR','mouthRound','cheek',
-    'vowelA','vowelI','vowelU','vowelE','vowelO'])
+    'vowelA','vowelI','vowelU','vowelE','vowelO',...limbAbsolute])
 const axes = ['yaw','pitch','roll','gazeX','gazeY','bodyX','bodyY','bodyZ']
 const targets = {yaw:['Face::Turn X','Face::Yaw-Pitch'],pitch:['Face::Yaw-Pitch'],roll:['Face::Roll'],
     bodyX:['Body::Yaw-Pitch'],bodyY:['Body::Yaw-Pitch'],bodyZ:['Body::Roll'],hair1:['Hair::Sway','ParamHairFront']}
@@ -39,7 +42,12 @@ export function mapPose(pose, mapping, params) {
         const [id, axis] = mapping[name].split(':').map(Number)
         const p = params.find(p=>p.uuid===id)
         if (!p || (axis!==0 && !(p.is_vec2 && axis===1))) continue
-        const x = clamp(pose[name]), lo = p.min[axis], hi = p.max[axis], mid = p.defaults[axis]
+        const lo = p.min[axis], hi = p.max[axis], mid = p.defaults[axis]
+        let x = clamp(pose[name])
+        if (/^(thumb|index|hand)[LR]$/.test(name)) {
+            const pinch='pinch'+name.at(-1)
+            if (mapping[pinch] && Number.isFinite(pose[pinch])) x*=1-clamp(pose[pinch],0,1)
+        }
         const raw = absolute.has(name) ? lo+Math.max(0,x)*(hi-lo) : mid+x*(x<0 ? mid-lo : hi-mid)
         values[id] ??= p.defaults.slice()
         values[id][axis] = clamp(raw,lo,hi)
@@ -48,11 +56,15 @@ export function mapPose(pose, mapping, params) {
 }
 export function demo(t) {
     const s = Math.sin
+    const lift=clamp(Math.min(t%8-1,5-t%8)*3,0,1)
+    const curl=i=>clamp(.62+.63*s((t-i*.12)*4),0,1)
     return {yaw:.83*s(2*t), pitch:.48*s(3.7*t), roll:.58*s(2.3*t), gazeX:.7*s(3*t),
         gazeY:.45*s(4*t), eyeL:t%6>4.9 && t%6<5.4 ? 0:1, eyeR:1,
         smile:.75*s(1.4*t), mouth:.8*Math.max(0,s(14*t)), browL:.7*s(t), browR:.7*s(t),
         bodyX:.55*s(1.9*t), bodyY:.32*s(3.7*t), bodyZ:.55*s(2.3*t),
-        handL:.5+.5*s(t),handR:.5-.5*s(t)}
+        handL:.5+.5*s(t),handR:.5-.5*s(t),handLVisible:lift,armL:.78*lift,elbowL:.44*lift,
+        wristL:.38*s(5*t),shoulderL:.27*lift,thumbL:.32*curl(0),indexL:.27*curl(1),middleL:.35*curl(2),
+        ringL:curl(3),littleL:curl(4)}
 }
 
 export const springDefaults={

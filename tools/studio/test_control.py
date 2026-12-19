@@ -45,7 +45,9 @@ class RemoteTest(unittest.TestCase):
         self.remote.exchange(self.state)
         commands = [dict(actor=2, action="expression", name="smile"), dict(actor=1, action="clip", name="手を振る"),
                     dict(actor=2, action="mix", name="greeting")]
-        commands.extend(dict(actor=1, action=key) for key in ("stop", "away", "return", "heart", "confetti"))
+        commands.extend(dict(actor=1, action=key) for key in ("stop", "away", "return", "heart", "confetti", "cue1", "cue16"))
+        for key in ("cue0", "cue17", "cue-1"):
+            self.assertTrue(self.remote.request(call("studio_play",actor=1,action=key))["result"]["isError"])
         for args in commands:
             result = self.remote.request(call("studio_play", **args))["result"]
             self.assertEqual(result["structuredContent"], {"queued": True})

@@ -23,7 +23,8 @@ typical full-body portrait. Choose **Animation** for an existing clip, or **Idle
 An expression key leaves clip playback. Check **Parameter mapping** for a model with different names.
 Map each signal to a distinct animated axis. Unbound controls do not deform artwork. **Save profile**
 downloads mappings, neutral offsets and motion settings. **Load profile** checks the model path and
-parameter layout. Opening a profile never starts devices.
+parameter layout. New profiles also recognize an identical copy of the model at another path.
+Opening a profile never starts devices.
 
 ## Camera and microphone
 
@@ -37,7 +38,7 @@ python3 -I tools/studio/fetch.py out/tracking
 ./out/rust/release/soul2d-editor --studio --assets out/tracking model.inx
 ```
 
-Select **Camera**, **Microphone**, or both. Add **Shoulders & hands** if needed. Press **Start devices**
+Select **Camera**, **Microphone**, or both. Add **Body & fingers** if needed. Press **Start devices**
 and allow the browser prompt. Click **Refresh devices** to see device names after permission.
 Select the camera and microphone for this performer and press **Start devices** to switch inputs.
 Face straight ahead and press **Set neutral**. Raise **Filter** for noisy
@@ -68,6 +69,34 @@ to release that performer's devices.
    strength reverses motion. Check for an unmapped target. These are Studio springs independent of Cubism.
 5. Use **Save profile** for each performer. The profile remembers calibration, looks and cues for this
    model. Editing a clip or its controls can invalidate a stored mask. Save a new profile after changes.
+
+## Hands, outfits and shortcuts
+
+1. For finger movement, use a rig with animated fingers or [add gloves to a portrait](portrait.md).
+   Select **Camera** and **Body & fingers**, then **Start devices**. Keep your wrists and fingers
+   in view. Open **Hands & shortcuts** to see missing controls. Use **Parameter mapping** to
+   assign existing axes. A gesture can still trigger an expression on a model without fingers.
+2. Under **Outfits**, switch existing parts to **Show** or **Hide**. Leave the rest on **Default**.
+   Give the combination a name and choose **Save & wear**. For example, hide a ribbon and show
+   a scarf already in the model. Use **Original** to return to the model's own switches.
+   A hidden parent or zero opacity can keep a part invisible. Each performer holds up to 16 outfits.
+3. In **Props**, choose **Add PNG**. Each performer can carry eight images up to 1024 × 1024
+   and 6 MiB each. Choose **Follow** to attach an image to a part, or keep **Model frame** to
+   place it within that performer's square. Change position, size, rotation and opacity live.
+   Use **Behind model** to change sides. Move a prop up to draw it over others on the same side.
+4. In **Hands & shortcuts**, select a trigger, then its action. Try **Left · open** with
+   **Expression · smile**. Hold your palm open for about 0.2 seconds. Close it before repeating.
+   Each hand supports open palm, fist, peace sign, pointing and pinching. Letter shortcuts
+   control the selected performer. Choose **Unassigned** to remove a link.
+5. **Save profile** includes the PNGs, visibility and links. Review the images before sharing.
+   A video shows these changes. The editable take stores resolved parameter values. Keep the
+   profile to reproduce outfits, props and links.
+
+To trigger the first shortcut while a different window is active, start with `--osc-port 39540`.
+Send `{"actor":0,"action":"cue1"}` to UDP 127.0.0.1 port 39540, or send a positive OSC integer
+to `/studio/0/cue1`. Use 0 or 1 for the performer. For MCP use `studio_play` with
+`{"actor":1,"action":"cue1"}`. MCP numbers performers from 1. The 16 shortcuts cover
+`cue1` through `cue16`. Only the desk starts hardware, recording or broadcasting.
 
 ## Output
 

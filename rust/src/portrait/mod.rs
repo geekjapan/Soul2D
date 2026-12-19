@@ -1,3 +1,4 @@
+mod gloves;
 mod paint;
 mod psd;
 mod rig;
@@ -28,6 +29,8 @@ struct Guide {
     angles: [f64; 3],
     #[serde(default)]
     paints: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gloves: Option<gloves::Gloves>,
 }
 
 fn default_angles() -> [f64; 3] {

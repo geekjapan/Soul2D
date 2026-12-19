@@ -6859,7 +6859,7 @@ impl Session {
     }
 
     fn pose_scene(&self, request: &Value,
-        evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+        evaluate: impl FnOnce(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
         cache: Option<&mut evaluation::DeformCache>,
     ) -> Result<(Value, scene_deform::SceneDeform), String> {
         let values = self.request_values(request)?;
@@ -6867,7 +6867,7 @@ impl Session {
     }
 
     fn pose_scene_with_values(&self, request: &Value,
-        evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+        evaluate: impl FnOnce(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
         cache: Option<&mut evaluation::DeformCache>,
         values: &BTreeMap<u32, [f64; 2]>,
         forms: Option<&form::Sample>,

@@ -50,7 +50,14 @@ p {color:#98aaca}
 #expressionValues span {width:100%}
 #expressionValues input[type=range] {flex:1;min-width:40px}
 #expressionValues button {padding:5px 9px}
-#customPresets button,#cues button {overflow-wrap:anywhere}
+#customPresets button,#cues button,#looks button,#linked button {overflow-wrap:anywhere}
+#parts {max-height:240px;overflow:auto;scrollbar-color:#35465d #0d1420}
+#parts label {overflow-wrap:anywhere;margin:4px 0}
+#parts select {width:110px;flex-shrink:0}
+#prop {flex:1;min-width:110px}
+#placement output {width:52px;text-align:right;font-variant-numeric:tabular-nums}
+#linked button {display:block;text-align:left;margin-top:6px}
+#limbs {overflow-wrap:anywhere}
 @media(min-width:891px){aside {position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto;scrollbar-color:#35465d #121e2e}}
 @media(min-width:891px) and (max-height:850px){
     header {padding-block:10px}

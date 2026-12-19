@@ -26,8 +26,11 @@ onmessage = async ({data}) => {
         } else {
             const p = pose.detectForVideo(image,t)
             const h = hands.detectForVideo(image,t)
-            postMessage({group,t,pose:p.landmarks[0]?.slice(11,13),
-                hands:h.landmarks.map((points,i)=>({points,side:h.handedness[i][0].categoryName}))})
+            postMessage({group,t,aspect:image.width/image.height,pose:p.landmarks[0],poseWorld:p.worldLandmarks[0],
+                hands:h.landmarks.map((points,i)=>{
+                    const label=h.handedness[i]?.[0]
+                    return {points,world:h.worldLandmarks[i],side:label?.categoryName,score:label?.score}
+                })})
         }
     } catch (e) {
         postMessage({group,error:String(e)})

@@ -26,7 +26,15 @@ Run the following from the repository or substitute the path to the installed ed
    Use **Add hole** for the inside of an eyeglass frame. Keep glasses fixed to the face.
    Give separate locks of hair distinct layer names and choose the direction of movement.
    The last layer draws on top. Keep polygons close to the artwork.
-5. Use **Save JSON**. For this example put the download beside the original as `guide.json`.
+5. For an illustration without visible hands, optionally select **Hands** and **Add gloved hands**.
+   Drag each wrist onto its sleeve and adjust **Palm width**. Left and right follow the character.
+   This adds two drawn gloves with a cuff, palm and five independent fingers each. It leaves any hands
+   in the source artwork in place. Keep this off if they would overlap.
+6. Use **Save JSON**. For this example put the download beside the original as `guide.json`.
+
+The gloves rest out of view. Play **Wave** in Studio or raise a hand with **Body & fingers** on.
+To change the artwork, request plates such as `Glove.L.Palm`, `Glove.L.Index` or `Glove.R.Cuff`.
+Keep each painted joint aligned with its guide. See [hands and shortcuts](06-vtuber-studio.md).
 
 ## Generate and check a draft
 

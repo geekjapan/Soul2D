@@ -62,8 +62,9 @@ name alone cannot prove visible motion. Hardware sign-off follows the final matr
 ## Live performance
 
 Each performer owns microphone calibration, a channel map, five springs, 16 named expressions and
-16 named clip cues. A profile up to 64 KiB stores these settings with the model path and controls
-fingerprint. Loading validates the complete profile before replacing any settings. Keep explicit
+16 named clip cues. A profile stores up to 64 KiB of settings with the model path and controls
+fingerprint. Version 3 also accepts a byte-identical model by SHA-256 at a different location.
+Loading validates the complete profile before replacing any settings. Keep explicit
 version 1 mappings when a new channel would occupy the same axis. Exclude raw microphone samples,
 camera data, device identities, network credentials and play state.
 
@@ -86,6 +87,42 @@ camera data, device identities, network credentials and play state.
 5. Record the resolved parameters with the displayed sequence. Per-vertex form offsets remain
    in the original animation and are visible in program video. The take adds parameter lanes.
 
+## Hands, clothing and shortcuts
+
+The portrait guide can include `"gloves":{"left":[852,949],"right":[172,949],"width":144}` on a
+1024 × 1536 image. Coordinates are wrist positions in source pixels, named from the character's
+perspective. Palm width ranges from 24 to 512 pixels. Both drawn gloves must fit the image.
+Each has a cuff, palm and five separate digit meshes. The hidden resting pose preserves the neutral
+image. An arm raise stretches the sleeve toward the wrist. A 90-frame Wave clip drives the left hand.
+
+Use separate shoulder, upper arm, elbow, wrist, hand visibility, thumb, index, middle, ring, little
+and pinch channels on each side. Derive lean and hips from pose landmarks. Keep the existing
+openness and palm center signals. Compute joint angles from world points if present, otherwise
+from aspect-corrected image points. Prefer the highest confidence detection per side. A mapped
+pinch attenuates spread and index and thumb curl. A closed fist suppresses pinch.
+
+Only fresh local camera samples can fire hand triggers. Require a held open palm, fist, peace sign,
+point or pinch for 180 ms. Require a release or changed pose before repeating. A 500 ms cooldown
+limits accidental repeats. Each performer maps 10 gestures and 16 local cues to a saved expression,
+layered playback, stop layers, outfit, original visibility, prop toggle, visual effect or away toggle.
+Importing a profile cannot start devices or transmit media.
+
+Store up to 16 outfits of 1–256 boolean node overrides. Apply them on the evaluated frame copy.
+Each performer has eight ordered PNG props, at most 1024 × 1024 and 6 MiB each. On add, removal
+or profile import, the desk sends a single actor's set of straight RGBA buffers to `/props`.
+Validate all lengths and unique slots before staging one replacement per actor. Activate it when
+a frame or a later upload acknowledges its version. Keep the prior set available during the upload. Each render
+worker caches up to 32 MiB per performer and uploads only changed images to its private core.
+Limit render requests to 256 KiB per performer plus 4 KiB framing. A frame references a set
+version and placements. With no anchor, coordinates use the square frame. Part attachments
+follow the projected mesh bounds and model rotation, including form offsets, before weld adjustments.
+Props can draw in front of or behind the model. Later props on each side cover earlier props.
+Attached images follow their anchor's opacity and the opacity of containing composites. Disabled
+ancestors hide attached images. Output clients receive only composited
+pixels. Bad clips and invalid wardrobes recover independently. No node overrides or props are baked
+into the editable parameter take. The profile includes sanitized PNG images, up to 48 MiB total
+including encoded images and settings. Versions 1 and 2 restore without props.
+
 ## Local protocol
 
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
@@ -105,22 +142,24 @@ Device APIs require a trustworthy browser context. Loopback HTTP is used for the
 
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
 of up to 8192 bytes. Values use the channel names in [motion.js](../tools/studio/motion.js).
-Use 0 to 1 for openness, blink-free eyes (1 is open), breathing and hand openness. Use −1 to 1 for
-other axes. Missing signals expire independently after 450 ms. Events expire after one second. Each
-performer receives the latest event during a poll. Actor indices start at zero.
+Use 0 to 1 for openness, blink-free eyes (1 is open), breathing, hand openness, hand visibility,
+elbow flexion, finger curl and pinch. Use −1 to 1 for signed axes. Missing signals expire
+independently after 450 ms. Keep the last 16 events per performer. Deliver one in order per poll
+and discard any older than one second. Actor indices start at zero.
 
 ```json
 {"actor":0,"values":{"yaw":0.45,"roll":-0.2,"eyeL":0,"eyeR":1,"mouth":0.6},"action":"heart"}
 ```
 
-Use `neutral`, `smile`, `surprise`, `sad`, `wink`, `heart`, `confetti` or `away` for an action. External
+Use `neutral`, `smile`, `surprise`, `sad`, `wink`, `heart`, `confetti`, `away` or `cue1`–`cue16`. External
 events work even when tracking comes from another source. To connect a comment or donation service,
 configure a local adapter to emit only these action names. No chat content or account credentials are needed.
 OSC accepts `/studio/<channel>` or `/studio/<action>` with one float or integer. Use a positive value for
-an action. The [VMC protocol](https://protocol.vmc.info/english.html) subset handles
+an action. Optionally put the actor index after the prefix, as in `/studio/1/wristR` or `/studio/1/cue4`.
+The [VMC protocol](https://protocol.vmc.info/english.html) subset handles
 `/VMC/Ext/Blend/Val` for blink, mouth, smile and brow aliases and `/VMC/Ext/Bone/Pos` for Head and Chest.
 It maps local quaternion angles to 30° travel. Bone translations and bundle timing are ignored.
-OSC and VMC target performer zero. This local socket trusts other processes on the same computer.
+Unindexed OSC and VMC target performer zero. This local socket trusts other processes on the same computer.
 
 For an iPhone on a trusted private network, run the optional
 [iFacialMocap v2](https://www.ifacialmocap.com/for-developer/) adapter separately. Use the actual device
@@ -145,7 +184,8 @@ new path for each launch. Closing stdin shuts down the host.
 away flags and available performance names. The client sees at most 64 clip names, each at most
 96 printable characters without path separators. `studio_play` takes a 1-based `actor`, an `action`
 and, for `expression`, `mix` or `clip`, an exact `name` from status. Other actions are `stop`, `away`,
-`return`, `heart` and `confetti`. The response acknowledges queueing. Read status to confirm delivery.
+`return`, `heart`, `confetti` and `cue1`–`cue16`. Unassigned shortcut numbers do nothing.
+The response acknowledges queueing. Read status to confirm the reported performance state.
 Accept at most 16 pending actions, discard them after a two-second desk outage and recheck names
 at dispatch. The MCP remote cannot start devices, open files, export takes, record or broadcast.
 
@@ -216,6 +256,8 @@ python3 -I tools/studio/verify.py --embedded --assets out/tracking --inputs out/
 python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback --take first.inx
 python3 -I tools/studio/verify_performance.py --bin out/rust/release --assets out/tracking \
     --inputs out/tracker-inputs --output out/performance-check reviewed/portrait.inx
+python3 -I tools/studio/verify_wardrobe.py --bin out/rust/release --assets out/tracking \
+    --inputs out/tracker-inputs --output out/wardrobe-check with-gloves/portrait.inx
 python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
     --inputs out/tracker-inputs --output out/live-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx

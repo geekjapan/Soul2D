@@ -26,11 +26,12 @@
 <div class="row" id="presets"></div>
 <div class="row" id="customPresets" hidden></div>
 <div class="row" id="cues" hidden></div>
+<div class="row" id="looks" hidden></div>
 <div class="row"><button id="heart">♡ Hearts</button><button id="confetti">✦ Confetti</button>
 <button id="away">Away</button></div>
 <p id="notice" role="status"></p>
 <div class="row"><b>Device input</b><label><input type="checkbox" id="webcam"> Camera</label>
-<label><input type="checkbox" id="body"> Shoulders & hands</label>
+<label><input type="checkbox" id="body"> Body &amp; fingers</label>
 <label><input type="checkbox" id="mic"> Microphone</label></div>
 <div class="row"><select id="cameraId" aria-label="Camera input"><option value="">Default camera</option></select>
 <select id="microphoneId" aria-label="Microphone input"><option value="">Default microphone</option></select>
@@ -129,6 +130,42 @@
 <label>Strength<input type="number" min="-2" max="2" step=".05" id="strength"></label>
 <button id="resetStrand">Reset target</button>
 <p id="strandStatus"></p>
+</details>
+<details class="tools" id="outfitPanel">
+<summary>Outfits</summary>
+<p>Save part visibility together. A hidden parent also hides its children. Opacity still follows the model.</p>
+<label>Edit<select id="outfit"></select></label>
+<label>Name<input id="outfitName" maxlength="48" placeholder="Winter coat"></label>
+<div id="parts"></div>
+<div class="row"><button id="storeOutfit" class="accent">Save &amp; wear</button><button id="deleteOutfit">Remove</button></div>
+<output id="outfitStatus" role="status"></output>
+</details>
+<details class="tools" id="propPanel">
+<summary>Props</summary>
+<p>Use up to eight PNGs per performer, each up to 1024 × 1024. Save profile includes the images.</p>
+<div class="row"><button id="addProp">Add PNG</button>
+<input type="file" id="propFile" accept="image/png" hidden><select id="prop" aria-label="Prop"></select></div>
+<div id="propEdit" hidden>
+<label>Follow<select id="anchor"></select></label>
+<div id="placement"></div>
+<div class="row"><label><input id="visible" type="checkbox"> Show</label>
+<label><input id="behind" type="checkbox"> Behind model</label></div>
+<div class="row"><button id="backward">Move back</button><button id="forward">Move up</button>
+<button id="deleteProp">Remove</button></div>
+<p>Across, Down and Size use fractions of the model frame. Props on parts move with the model.</p>
+</div>
+<output id="propStatus" role="status"></output>
+</details>
+<details class="tools" id="triggerPanel">
+<summary>Hands &amp; shortcuts</summary>
+<p id="limbs"></p>
+<p>Hold a pose with Body &amp; fingers enabled. Letter keys control the selected performer while the desk has focus.
+Send cue1–cue16 over local OSC, JSON or MCP while another app is in front.</p>
+<label>Trigger<select id="trigger"></select></label>
+<label>Action<select id="destination"></select></label>
+<button id="tryTrigger">Try action</button>
+<output id="triggerStatus" role="status"></output>
+<div id="linked"></div>
 </details>
 <details><summary>Parameter mapping</summary>
 <p>Each axis follows one channel. Selecting a used axis moves it here.</p>

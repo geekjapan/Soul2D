@@ -3,39 +3,71 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
 mod mix;
+mod props;
 
 const MAX_LINE: u64 = 256 * 1024;
 
 struct Performer {
     session: Session,
     cache: evaluation::DeformCache,
+    props: props::Assets,
 }
 
 impl Performer {
     fn render(&mut self, request: &Value) -> Result<(Value, Vec<u8>), String> {
-        let side = request["width"].as_u64().filter(|n| (1..=1080).contains(n))
+        let side = request["width"]
+            .as_u64()
+            .filter(|n| (1..=1080).contains(n))
             .ok_or("Invalid Studio frame size")? as u32;
         if request["height"].as_u64() != Some(u64::from(side)) {
             return Err("Studio renders square layers".into());
         }
         let bounds = required_quad(request, "bounds")?;
-        let sections = self.session.document.inx_sections().ok_or("Studio requires INX or INP")?;
+        let sections = self
+            .session
+            .document
+            .inx_sections()
+            .ok_or("Studio requires INX or INP")?;
         let cache = Some(&mut self.cache);
+        let evaluate = |model: &Value, values: &_| {
+            let mut posed = evaluation::evaluate_nodes(model, values)?;
+            if let Some(visibility) = request.get("visibility") {
+                let changes = visibility
+                    .as_object()
+                    .filter(|v| v.len() <= 256)
+                    .ok_or("Invalid Studio outfit")?;
+                for (key, enabled) in changes {
+                    let id = key.parse().map_err(|_| "Invalid outfit node")?;
+                    let part = crate::nodes::find_node_mut(&mut posed, id).ok_or("Unknown outfit node")?;
+                    part["enabled"] = Value::Bool(enabled.as_bool().ok_or("Invalid visibility")?);
+                }
+            }
+            Ok(posed)
+        };
         let mut reply = json!({"succeeded":true,"result":{}});
         let (model, geometry) = if let Some(layers) = request.get("layers") {
             if request.get("values").is_none() {
                 return Err("Studio layers require explicit values".into());
             }
-            let pose = mix::sample(&self.session.document.model, self.session.request_values(request)?, layers)?;
+            let pose = mix::sample(
+                &self.session.document.model,
+                self.session.request_values(request)?,
+                layers,
+            )?;
             reply["result"]["values"] = crate::values_json(&pose.values);
-            self.session.pose_scene_with_values(
-                request, evaluation::evaluate_nodes, cache, &pose.values, Some(&pose.forms),
-            )?
+            self.session
+                .pose_scene_with_values(request, evaluate, cache, &pose.values, Some(&pose.forms))?
         } else {
-            self.session.pose_scene(request, evaluation::evaluate_nodes, cache)?
+            self.session.pose_scene(request, evaluate, cache)?
         };
         let ambient = self.session.scene_ambient.map(|c| c as f32);
-        let pixels = self.session.inx_preview.render_rgba(&model, &geometry, &sections, [side; 2], bounds, ambient)?;
+        let mut pixels = self
+            .session
+            .inx_preview
+            .render_rgba(&model, &geometry, &sections, [side; 2], bounds, ambient)?;
+        if request.get("props").is_some() {
+            self.props.paint(&mut pixels, &model, &geometry, request)?;
+        }
         reply["result"]["bytes"] = json!(pixels.len());
         Ok((reply, pixels))
     }
@@ -48,6 +80,7 @@ impl Performer {
             },
             Some("open") => {
                 self.cache = evaluation::DeformCache::default();
+                self.props = props::Assets::default();
                 self.session.handle_request(request)
             }
             Some("bounds" | "animation.seek" | "animation.reset") => self.session.handle_request(request),
@@ -57,9 +90,33 @@ impl Performer {
     }
 }
 
-/// A render response is one JSON header line followed by exactly result.bytes straight RGBA bytes.
+fn upload(actor: &mut Performer, request: &Value, input: &mut impl Read) -> io::Result<Value> {
+    let dimension = |key: &str| {
+        request[key]
+            .as_u64()
+            .filter(|n| (1..=1024).contains(n))
+            .map(|n| n as u32)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid Studio prop size"))
+    };
+    let (w, h) = (dimension("width")?, dimension("height")?);
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    input.read_exact(&mut pixels)?;
+    let Some(slot) = request["slot"].as_u64().filter(|n| *n < 8) else {
+        return Ok(error("Invalid prop slot"));
+    };
+    Ok(match actor.props.put(slot as usize, w, h, pixels) {
+        Ok(()) => json!({"succeeded":true,"result":{}}),
+        Err(reason) => error(&reason),
+    })
+}
+
+/// Prop uploads and render replies append exactly width × height straight RGBA pixels to a JSON line.
 pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut actor = Performer { session: Session::new(), cache: evaluation::DeformCache::default() };
+    let mut actor = Performer {
+        session: Session::new(),
+        cache: Default::default(),
+        props: Default::default(),
+    };
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -67,9 +124,13 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> 
             return Ok(());
         }
         if !line.ends_with(b"\n") {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Oversize or incomplete Studio request"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Oversize or incomplete Studio request",
+            ));
         }
-        let (response, pixels) = match serde_json::from_slice(&line) {
+        let (response, pixels) = match serde_json::from_slice::<Value>(&line) {
+            Ok(request) if request["op"] == "asset" => (upload(&mut actor, &request, &mut input)?, Vec::new()),
             Ok(request) => actor.run(&request),
             Err(_) => (error("Invalid Studio request"), Vec::new()),
         };
@@ -121,13 +182,52 @@ mod tests {
         });
         let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(&[10, 20, 30, 255], 1, 1, image::ExtendedColorType::Rgba8).unwrap();
+            .write_image(&[10, 20, 30, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
         let mut doc = Document::new(model);
-        doc.set_inx_sections(doc.sections_with_textures(vec![TextureBlob { tag: 0, data: png }]).unwrap());
-        let actor = Performer { session: Session::from_document(doc, 0, None, None), cache: Default::default() };
+        doc.set_inx_sections(
+            doc.sections_with_textures(vec![TextureBlob { tag: 0, data: png }])
+                .unwrap(),
+        );
+        let actor = Performer {
+            session: Session::from_document(doc, 0, None, None),
+            cache: Default::default(),
+            props: Default::default(),
+        };
         let draw = json!({"op":"render","width":48,"height":48,"bounds":[0,0,6,6],
                           "values":{"17":[0.5,-0.5],"18":[0.75,0.0]}});
         (actor, draw)
+    }
+
+    #[test]
+    fn visibility_and_rgba_attachments_are_local_to_the_requested_frame() {
+        let (mut actor, draw) = animated_actor();
+        let original = actor.render(&draw).unwrap().1;
+        assert!(original.iter().any(|v| *v != 0));
+        let mut hidden = draw.clone();
+        hidden["visibility"] = json!({"9":false});
+        assert!(actor.render(&hidden).unwrap().1.iter().all(|v| *v == 0));
+        let header = json!({"width":1,"height":1,"slot":0});
+        assert_eq!(
+            upload(&mut actor, &header, &mut &[8, 60, 190, 255][..]).unwrap()["succeeded"],
+            true
+        );
+        hidden["props"] = json!([{"slot":0,"x":0.0,"y":0.0,"size":0.5,"angle":0,"node":null,
+            "opacity":1.0,"behind":true}]);
+        hidden["zoom"] = json!(1);
+        let painted = actor.render(&hidden).unwrap().1;
+        let offset = 4 * (24 * 48 + 24);
+        assert_eq!(&painted[offset..offset + 4], &[8, 60, 190, 255]);
+        assert_eq!(actor.render(&draw).unwrap().1, original);
+        hidden["visibility"] = json!({"90000":true});
+        assert!(actor.render(&hidden).is_err());
+        assert!(upload(&mut actor, &header, &mut &[0; 3][..]).is_err());
+        assert!(upload(
+            &mut actor,
+            &json!({"slot":0,"width":1025,"height":64}),
+            &mut io::empty()
+        )
+        .is_err());
     }
 
     #[test]

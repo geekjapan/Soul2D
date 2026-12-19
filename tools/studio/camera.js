@@ -1,8 +1,10 @@
 import {clamp} from './motion.js'
 import {rms} from './audio.js'
+import {limbSignals} from './hands.js'
 
-export function signals({matrix:m,blend:b,pose,hands}) {
-    const out = {}
+export function signals(data) {
+    const {matrix:m,blend:b={}}=data
+    const out=limbSignals(data)
     if (m?.length===16) {
         const angle = 180/(Math.PI*30)
         Object.assign(out,{
@@ -17,20 +19,6 @@ export function signals({matrix:m,blend:b,pose,hands}) {
             browL:clamp(b.browOuterUpLeft+b.browInnerUp-b.browDownLeft),
             browR:clamp(b.browOuterUpRight+b.browInnerUp-b.browDownRight),
         })
-    }
-    if (pose?.length===2 && pose.every(p=>p.visibility>.55)) {
-        const [left,right]=pose
-        out.bodyX=clamp((1-left.x-right.x)*2)
-        out.bodyY=clamp((left.y+right.y-1.25)*2)
-        out.bodyZ=clamp((left.y-right.y)*4)
-    }
-    for (const {points:p,side} of hands||[]) {
-        // The detector assumes a mirrored selfie. Video frames here are unmirrored.
-        const hand=side==='Left'?'handR':'handL'
-        const dist=(a,b)=>Math.hypot(p[a].x-p[b].x,p[a].y-p[b].y)
-        out[hand]=clamp(([8,12,16,20].reduce((a,i)=>a+dist(i,0),0)/Math.max(.001,4*dist(9,0))-1.05)*1.25,0,1)
-        out[hand+'X']=clamp(1-2*p[9].x)
-        out[hand+'Y']=clamp(1-2*p[9].y)
     }
     return Object.fromEntries(Object.entries(out).filter(([,v])=>Number.isFinite(v)))
 }
@@ -236,6 +224,9 @@ export class Capture {
     read() {
         const now=performance.now()
         return {...this.face.read(now),...this.body.read(now)}
+    }
+    gestureTime(t) {
+        return t*1000-this.body.stamp<maxAge ? this.body.stamp/1000 : t
     }
     stats() {
         const now=performance.now()

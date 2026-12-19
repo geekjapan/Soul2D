@@ -7,7 +7,7 @@ import threading
 import time
 
 NAMED = {"expression": "expressions", "clip": "clips", "mix": "mixes"}
-ACTIONS = [*NAMED, "stop", "away", "return", "heart", "confetti"]
+ACTIONS = [*NAMED, "stop", "away", "return", "heart", "confetti", *(f"cue{i}" for i in range(1, 17))]
 SOURCES = ("idle", "demo", "external", "device", "pad", "clip", "remote")
 MAX_LINE = 65536
 TOOLS = [

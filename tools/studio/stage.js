@@ -21,7 +21,7 @@ export async function readFrame(res) {
     })
     if (pos!==data.length) throw Error('Unexpected frame length')
     const skipped=res.headers.get('X-Studio-Skipped')
-    return {...header,layers,skipped:skipped?skipped.split(',').map(Number):[]}
+    return {...header,layers,skipped:skipped?skipped.split(',').map(s=>s.split('.')):[]}
 }
 
 export function paint({layers,background,phase,size,width,height,seq}) {

@@ -61,13 +61,13 @@ def vowels(path):
 
 
 @contextmanager
-def operator(args, temp, project):
+def operator(args, temp, project, *extra):
     handoff = temp/"desk"
     command = [args.bin/"soul2d-editor", "--studio", "--mcp", "--no-browser", "--desk-file", handoff,
                "--height", str(args.height), "--workers", str(args.workers), "--recordings", args.output]
     if args.assets:
         command.extend(["--assets", args.assets])
-    command.append(project)
+    command.extend([*extra, project])
     with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
         try:
             remote = Client(app)
@@ -118,7 +118,7 @@ def configure(page, ids):
         page.click("#save")
     profile = item.value.path()
     data = json.loads(profile.read_text())
-    assert data["version"] == 2 and data["performance"]["strands"]["cloth"]["frequency"] == 2.65
+    assert data["version"] in (2, 3) and data["performance"]["strands"]["cloth"]["frequency"] == 2.65
     assert data["performance"]["expressions"][0]["values"][str(ids["Cheek"])+":0"] == .84
     assert data["performance"]["mixes"][0]["targets"] == selected
     page.click("#deleteExpression")
