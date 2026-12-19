@@ -1960,6 +1960,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "depth_draw_select" => "depth.draw.select",
         "illustration_providers" => "illustration.providers",
         "split_propose" => "split.propose",
+        "portrait_generate" => "portrait.generate",
         "split_open" => "split.open",
         "split_part_set" => "split.part.set",
         "split_part_remove" => "split.part.remove",
@@ -5436,6 +5437,17 @@ flip-pair partners. The clipboard is used up.",
                 ("padding", json!({"type":"integer","minimum":0,"maximum":64})),
                 ("extendUnder", json!({"type":"integer","minimum":0,"maximum":32})),
             ], &["provider", "expectedRevision", "draftRevision"])),
+        tool(
+            "portrait_generate",
+            "Build an editable INX portrait, layered PSD, pose previews and transfer tables from a PNG and reviewed JSON guide. Supply a new output directory. Optional plateLayers names up to eight layers for full-size PNG retouching. Keeps the current document and split draft unchanged.",
+            schema(
+                &[
+                    ("path", string_schema()), ("guidePath", string_schema()), ("output", string_schema()),
+                    ("plateLayers", json!({"type":"array","maxItems":8,"uniqueItems":true,"items":string_schema()})),
+                ],
+                &["path", "guidePath", "output"],
+            ),
+        ),
         tool(
             "split_open",
             "Open a PNG, TGA, JPEG or PSD illustration as the part split draft source and clear its parts. A PSD is flattened: its visible layers are composited (groups, opacity, clipping and the Normal, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, LinearDodge, ColorBurn, HardLight, SoftLight, Difference, Exclusion, Subtract, LinearBurn, LinearLight, Hue and Color blend modes; other modes draw as Normal) and the merged image stored in the file is not used. A PSD without layers is refused. The picture is limited to 8192 pixels a side and 16 megapixels. Does not touch the document or its history.",

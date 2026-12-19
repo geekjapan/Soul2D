@@ -22075,6 +22075,44 @@
       ]
     },
     {
+      "description": "Build an editable INX portrait, layered PSD, pose previews and transfer tables from a PNG and reviewed JSON guide. Supply a new output directory. Optional plateLayers names up to eight layers for full-size PNG retouching. Keeps the current document and split draft unchanged.",
+      "effect": "file-write",
+      "headless_ok": true,
+      "id": "portrait_generate",
+      "inputSchema": {
+        "additionalProperties": true,
+        "properties": {
+          "guidePath": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "plateLayers": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "path",
+          "guidePath",
+          "output"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ]
+    },
+    {
       "description": "Set one puppet metadata value in one undo: name, artist, rigger, contact, licenseURL, copyright, reference, preservePixels, or the physics globals pixelsPerMeter and gravity.",
       "effect": "document-edit",
       "headless_ok": true,

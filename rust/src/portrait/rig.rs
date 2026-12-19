@@ -1,0 +1,321 @@
+use super::{paint, Eye, Guide, Layer, Motion, Point};
+use crate::{mesh_edit, model_import};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+struct Control {
+    key: &'static [f64],
+    range: f64,
+    rest: f64,
+    bindings: Vec<Value>,
+}
+
+impl Control {
+    fn new(name: &str) -> Self {
+        let (key, range, rest): (&'static [f64], f64, f64) = match name {
+            "ParamAngleX" | "ParamAngleY" | "ParamAngleZ" => (&[-1.0, 0.0, 1.0], 30.0, 0.0),
+            "ParamBodyAngleX" | "ParamBodyAngleY" | "ParamBodyAngleZ" => (&[-1.0, 0.0, 1.0], 10.0, 0.0),
+            "ParamEyeLOpen" | "ParamEyeROpen" => (&[0.0, 0.24, 1.0], 1.0, 1.0),
+            "ParamMouthOpenY" => (&[0.0, 0.15, 1.0], 1.0, 0.0),
+            "ParamBreath" | "ParamCheek" | "ParamMouthRound" => (&[0.0, 1.0], 1.0, 0.0),
+            _ => (&[-1.0, 0.0, 1.0], 1.0, 0.0),
+        };
+        Self {
+            key,
+            range,
+            rest,
+            bindings: Vec::new(),
+        }
+    }
+
+    fn bind(&mut self, id: u32, property: &str, sample: impl Fn(f64) -> Value) {
+        let mut binding = json!({"node":id,"param_name":property,"interpolate_mode":"Linear",
+            "isSet":vec![[true];self.key.len()]});
+        binding["values"] = Value::Array(self.key.iter().map(|&k| Value::Array(vec![sample(k)])).collect());
+        self.bindings.push(binding);
+    }
+
+    fn finish(self, name: &str, id: usize) -> Value {
+        let start = self.key[0];
+        let points: Vec<_> = self.key.iter().map(|k| (k - start) / (1.0 - start)).collect();
+        let mut param = json!({"uuid":id,"name":name,"defaults":[self.rest,0],"min":[start*self.range,0],
+            "max":[self.range,1],"is_vec2":false,"merge_mode":"Additive","axis_points":[points,[0]]});
+        param["bindings"] = Value::Array(self.bindings);
+        param
+    }
+}
+
+type Controls = BTreeMap<&'static str, Control>;
+
+struct Part<'a> {
+    id: u32,
+    points: &'a [Point],
+    controls: &'a mut Controls,
+}
+
+impl Part<'_> {
+    fn scalar(&mut self, name: &'static str, property: &str, sample: impl Fn(f64) -> f64) {
+        let control = self.controls.entry(name).or_insert_with(|| Control::new(name));
+        control.bind(self.id, property, |k| json!(sample(k)));
+    }
+
+    fn deform(&mut self, name: &'static str, sample: impl Fn(Point, f64) -> Point) {
+        let control = self.controls.entry(name).or_insert_with(|| Control::new(name));
+        control.bind(self.id, "deform", |k| {
+            Value::Array(self.points.iter().map(|&p| json!(sample(p, k))).collect())
+        });
+    }
+}
+
+fn sway(part: &mut Part, guide: &Guide, layer: &Layer) {
+    let d = guide.spacing();
+    if let Some(name) = layer.name.strip_prefix("Front.") {
+        let Some(overlay) = guide.overlays.iter().find(|o| o.name == name) else {
+            return;
+        };
+        let fall = |y: f64| smooth((y - layer.top as f64) / f64::from(layer.image.height()));
+        let (primary, specific) = match overlay.motion {
+            Motion::Fixed => return,
+            Motion::Front => ("Hair1", None),
+            Motion::Left => ("Hair2", Some("ParamHairSideL")),
+            Motion::Right => ("Hair2", Some("ParamHairSideR")),
+            Motion::Cloth => ("ParamCloth", None),
+        };
+        let amount = (f64::from(layer.image.height()) * 0.08).min(d * 0.11);
+        part.deform(primary, |[_, y], k| [fall(y) * amount * k, 0.0]);
+        if let Some(control) = specific {
+            part.deform(control, |[_, y], k| {
+                [fall(y) * amount * 0.65 * k, -fall(y) * amount * k.abs() * 0.16]
+            });
+        }
+        return;
+    }
+    let mid = (guide.eyes[0].iris[0] + guide.eyes[1].iris[0]) * 0.5;
+    let brow = (guide.eyes[0].iris[1] + guide.eyes[1].iris[1]) * 0.5 - d * 0.5;
+    let side = |x: f64| smooth(((x - mid).abs() / d - 0.9) / 0.72);
+    if layer.name == "Head" {
+        part.deform("Hair1", |[x, y], k| {
+            [k * d * 0.045 * smooth((brow - y) / d) * side(x), 0.0]
+        });
+    }
+    part.deform("Hair2", |[x, y], k| {
+        [k * d * 0.065 * side(x) * smooth((y - brow) / (1.7 * d)), 0.0]
+    });
+    if layer.name == "Body" {
+        let lower = |y: f64| smooth((y - f64::from(layer.top)) / d);
+        part.deform("ParamCloth", |[x, y], k| {
+            [k * d * 0.038 * lower(y), -k * d * 0.027 * lower(y) * side(x)]
+        });
+    }
+}
+
+pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Merged, String> {
+    let images = layers
+        .iter()
+        .map(|layer| {
+            let mut image = model_import::image_from_rgba(layer.name.clone(), layer.name.clone(), layer.image.clone())?;
+            image.trans = [
+                f64::from(layer.left) + (f64::from(image.width) - f64::from(guide.size[0])) * 0.5,
+                f64::from(layer.top) + (f64::from(image.height) - f64::from(guide.size[1])) * 0.5,
+                0.0,
+            ];
+            Ok::<_, String>(image)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut project = model_import::add_image_parts(&crate::empty_model(), &[], 1, &images)?;
+    drop(images);
+    let mut controls = Controls::new();
+    let d = guide.spacing();
+    let mut root = Part {
+        id: 1,
+        points: &[],
+        controls: &mut controls,
+    };
+    root.scalar("ParamBodyAngleX", "transform.t.x", |k| k * d * 0.125);
+    root.scalar("ParamBodyAngleY", "transform.t.y", |k| -k * d * 0.065);
+    root.scalar("ParamBodyAngleZ", "transform.r.z", |k| k * 0.054);
+    root.scalar("ParamBreath", "transform.t.y", |k| -k * d * 0.031);
+    let parts = project.model["nodes"]["children"]
+        .as_array_mut()
+        .ok_or("Missing portrait parts")?;
+    let mut count = 0;
+    for (i, (node, layer)) in parts.iter_mut().zip(layers).enumerate() {
+        node["zsort"] = json!(-(i as f64));
+        let points = mesh(guide, layer, node)?;
+        count += points.len();
+        if count > 32000 {
+            return Err("Reduce the number or extent of foreground masks to fit 32000 vertices".into());
+        }
+        let mut part = Part {
+            id: project.created[i],
+            points: &points,
+            controls: &mut controls,
+        };
+        head(&mut part, guide);
+        let name = layer.name.as_str();
+        if name == "Head" || name == "Body" || name.starts_with("Front.") {
+            sway(&mut part, guide, layer);
+        } else if matches!(name, "Lip.Top" | "Lip.Bottom" | "Mouth" | "Tongue" | "Teeth") {
+            speech(&mut part, guide, name);
+        } else if let Some((kind, side)) = name.split_once('.') {
+            if kind == "Iris" {
+                let sclera = format!("Sclera.{side}");
+                let mask = layers
+                    .iter()
+                    .position(|l| l.name == sclera)
+                    .ok_or("Missing iris clip")?;
+                node["masks"] = json!([{"source":project.created[mask],"mode":"Mask"}]);
+            }
+            eye(&mut part, &guide.eyes[usize::from(side == "R")], kind, side == "L");
+        }
+    }
+    project.model["param"] = Value::Array(
+        controls
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, control))| control.finish(name, 100 + i))
+            .collect(),
+    );
+    Ok(project)
+}
+
+fn axis(start: u32, length: u32, step: u32) -> Vec<f64> {
+    let center = length as f64 * 0.5;
+    let mut v = vec![-center];
+    let mut k = step - start % step;
+    while k < length {
+        v.push(k as f64 - center);
+        k += step;
+    }
+    v.push(center);
+    v
+}
+
+fn mesh(guide: &Guide, layer: &Layer, node: &mut Value) -> Result<Vec<Point>, String> {
+    let [w, h] = [layer.image.width(), layer.image.height()];
+    let side = w.max(h);
+    let step = if layer.name == "Body" || layer.name == "Head" || layer.name.starts_with("Front.") {
+        (guide.spacing() / 8.0)
+            .round()
+            .max(guide.size[0].max(guide.size[1]) as f64 / 60.0)
+            .ceil() as u32
+    } else {
+        side.div_ceil(16).max(2)
+    };
+    let grid = mesh_edit::regenerate_grid(&axis(layer.top, h, step), &axis(layer.left, w, step))?;
+    let built = mesh_edit::build_mesh(&grid, Some([w, h]))?;
+    mesh_edit::write_part(node, &built)?;
+    let center = [layer.left as f64 + w as f64 * 0.5, layer.top as f64 + h as f64 * 0.5];
+    Ok(built
+        .vertices
+        .iter()
+        .map(|[x, y]| [x + center[0], y + center[1]])
+        .collect())
+}
+
+fn smooth(x: f64) -> f64 {
+    let t = x.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn head(part: &mut Part, guide: &Guide) {
+    let d = guide.spacing();
+    let [cx, cy] = guide.chin;
+    let mx = (guide.eyes[0].iris[0] + guide.eyes[1].iris[0]) * 0.5;
+    let my = (guide.eyes[0].iris[1] + guide.eyes[1].iris[1]) * 0.5;
+    let [yaw, pitch, roll] = guide.angles;
+    let follow = |y: f64| 1.0 - smooth((y - cy + d * 0.12) / (1.32 * d));
+    let dome = |x: f64, y: f64| {
+        let r = ((x - mx) / d).hypot((y - my) / (1.3 * d));
+        1.0 - smooth((r - 0.1) / 1.9)
+    };
+    part.deform("ParamAngleX", |[x, y], k| {
+        let side = ((x - mx) / d).clamp(-1.5, 1.5);
+        let weight = follow(y) * yaw * d;
+        [
+            weight * (k * (0.045 + 0.19 * dome(x, y)) - k.abs() * 0.041 * side),
+            -weight * 0.016 * side * k,
+        ]
+    });
+    part.deform("ParamAngleY", |[x, y], k| {
+        let weight = follow(y) * pitch * d;
+        [
+            weight * k * ((x - mx) / d).clamp(-1.5, 1.5) * 0.017,
+            -weight * (k * (0.045 + 0.117 * dome(x, y)) + k.abs() * 0.025 * ((y - my) / d).clamp(-1.0, 1.0)),
+        ]
+    });
+    part.deform("ParamAngleZ", |[x, y], k| {
+        let angle = 0.175 * k * roll * follow(y);
+        let (sin, cos) = angle.sin_cos();
+        [
+            (x - cx) * (cos - 1.0) - (y - cy) * sin,
+            (y - cy) * (cos - 1.0) + (x - cx) * sin,
+        ]
+    });
+}
+
+fn eye(part: &mut Part, eye: &Eye, kind: &str, left: bool) {
+    let open = if left { "ParamEyeLOpen" } else { "ParamEyeROpen" };
+    let width = eye.rim[2][0] - eye.rim[0][0];
+    match kind {
+        "Closed" => part.scalar(open, "opacity", |k| if k == 0.0 { 1.0 } else { 0.0 }),
+        "Brow" => {
+            let form = if left { "ParamBrowLForm" } else { "ParamBrowRForm" };
+            part.scalar(form, "transform.t.y", |k| -k * width * 0.117);
+            part.scalar(form, "transform.r.z", |k| k * if left { -0.11 } else { 0.11 });
+        }
+        "Blush" => part.scalar("ParamCheek", "opacity", |k| k),
+        _ => {
+            part.scalar(open, "opacity", |k| if k == 0.0 { 0.0 } else { 1.0 });
+            if kind == "Iris" {
+                let tilt = eye.rim[2][1] - eye.rim[0][1];
+                part.scalar("ParamEyeBallX", "transform.t.x", |k| k * width * 0.093);
+                part.scalar("ParamEyeBallX", "transform.t.y", |k| k * tilt * 0.093);
+                part.scalar("ParamEyeBallY", "transform.t.y", |k| -k * width * 0.056);
+            } else {
+                let [l, t, r, b] = eye.rim;
+                part.deform(open, |[x, y], k| {
+                    let edge = match kind {
+                        "UpperLid" => paint::curve([l, t, r], x),
+                        "LowerLid" => paint::curve([l, b, r], x),
+                        _ => y,
+                    };
+                    let anchor = edge + (y - edge) * 0.37;
+                    let falloff = 1.0 - smooth(((x - l[0]).min(r[0] - x).min(0.0)).abs() / (0.30 * width));
+                    [0.0, (paint::shut_y(eye, x) - anchor) * (1.0 - k) * 0.97 * falloff]
+                });
+            }
+        }
+    }
+}
+
+fn speech(part: &mut Part, guide: &Guide, kind: &str) {
+    let mouth = guide.mouth;
+    let width = mouth[2][0] - mouth[0][0];
+    let center = (mouth[2][0] + mouth[0][0]) * 0.5;
+    let interior = matches!(kind, "Mouth" | "Teeth" | "Tongue");
+    if interior {
+        part.scalar("ParamMouthOpenY", "opacity", |k| if k == 0.0 { 0.0 } else { 1.0 });
+    }
+    part.deform("ParamMouthOpenY", |[x, y], k| {
+        let (line, span) = paint::lip_shape(mouth, x);
+        let shift = match kind {
+            "Lip.Top" => -0.11 * span * k,
+            "Lip.Bottom" => 0.27 * span * k,
+            _ => (line - y) * (1.0 - k) * 0.97,
+        };
+        [0.0, shift]
+    });
+    part.deform("ParamMouthForm", |[x, _], k| {
+        let side = ((x - center) / (width * 0.5)).clamp(-1.0, 1.0);
+        [width * 0.043 * side * k, width * (0.021 - 0.12 * side * side) * k]
+    });
+    part.deform("ParamMouthWidth", |[x, _], k| [(x - center) * 0.17 * k, 0.0]);
+    part.deform("ParamMouthRound", |[x, _], k| [(center - x) * 0.26 * k, 0.0]);
+    for (name, direction) in [("ParamMouthLeft", -1.0), ("ParamMouthRight", 1.0)] {
+        part.deform(name, |[x, _], k| {
+            let weight = smooth((x - center) * direction * 2.0 / width);
+            [0.0, -0.089 * weight * width * k]
+        });
+    }
+}
