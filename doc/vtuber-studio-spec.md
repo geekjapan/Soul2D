@@ -21,8 +21,10 @@ for approval to create that directory. Studio receives only the saved model.
 
 The guide supplies a pair of eye contours, iris positions and radii, optional brows, a closed lip
 curve, a chin pivot, separate yaw, pitch and roll multipliers and foreground masks in source pixels.
-Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids. Underpainting
-estimates hidden colors from the edge of each hole. An artist can supply full-canvas corrections.
+Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids.
+Fit the eyelid cut to both corners and the iris. Estimate the skin gradient from nearby patches
+and preserve hair color where the margins above and below a lash agree. Other holes use nearby
+edges. An artist can supply full-canvas corrections.
 Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
 The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
 

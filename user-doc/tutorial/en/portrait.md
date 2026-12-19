@@ -64,6 +64,8 @@ crossing the brows, corners of the lips and the neckline.
 ## Correct a layer
 
 The colors under a moving part are estimates. Missing hair, lashes and skin can need drawing by hand.
+Check a full blink and a half-open eye. If a lash stays in front, check whether a hair or glasses
+outline includes it. Refine that outline or add a hole before painting the skin underneath.
 
 1. Load the original PNG and the saved guide. In **Retouch** select **Head**, then
    **Open layer PNG** and choose `draft/plates/Head.png`.
