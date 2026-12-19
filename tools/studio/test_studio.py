@@ -198,13 +198,15 @@ class TestStudio(unittest.TestCase):
         self.addCleanup(worker.join,3)
         self.addCleanup(server.shutdown)
 
-        def post(route, body):
-            token = app.program if route == "view" else app.control
+        def post(route, body, *, with_away=False, token=None):
+            if token is None:
+                token = app.program if route == "view" else app.control
             client = http.client.HTTPConnection(server.address, timeout=5)
             try:
                 client.request("POST", "/" + route, body, {"Authorization": "Bearer " + token})
                 response = client.getresponse()
-                return response.status, response.read()
+                result = response.status, response.read()
+                return (*result, response.getheader("X-Studio-Away")) if with_away else result
             finally:
                 client.close()
         return post
@@ -284,7 +286,7 @@ class TestStudio(unittest.TestCase):
         self.assertEqual(post("view", b"2"), (205, b""))
         self.assertEqual(post("view", b"4"), (204, b""))
 
-    def test_view_clears_immediately_and_stays_clear_if_away_fails(self):
+    def test_view_masks_only_the_away_actor_immediately_even_if_render_fails(self):
         for epoch in (1, 0):
             with self.subTest(epoch=epoch):
                 render, post = self.viewer()
@@ -292,13 +294,38 @@ class TestStudio(unittest.TestCase):
                 self.assertEqual(post("view", b""), (200, initial))
 
                 def check_hidden():
-                    self.assertEqual(post("view", b"1"), (205, b""))
+                    self.assertEqual(post("view", b"1", with_away=True), (205, b"", "2"))
 
                 with self.assertRaises(host.RenderError):
                     render(2, second="away", epoch=epoch, during=check_hidden, fail=True)
                 with self.assertRaises(host.RenderError):
                     render(3, first="heart", fail=True)
                 check_hidden()
+
+    @patch.object(host, "time")
+    def test_view_masks_actors_who_went_away_since_each_recent_picture(self, clock):
+        render, post = self.viewer()
+        clock.monotonic.return_value = 10
+        render(1)
+        clock.monotonic.return_value = 11
+        render(2, first="away")
+        with self.assertRaises(host.RenderError):
+            render(3, fail=True)
+        self.assertEqual(post("view", b"1", with_away=True), (205, b"", "1"))
+        self.assertEqual(post("view", b"2", with_away=True), (204, b"", None))
+
+        render(4)
+        with self.assertRaises(host.RenderError):
+            render(5, second="away", fail=True)
+        self.assertEqual(post("view", b"1", with_away=True), (205, b"", "3"))
+        self.assertEqual(post("view", b"4", with_away=True), (205, b"", "2"))
+        clock.monotonic.return_value = 13.1
+        for cursor in (b"", b"1", b"3", b"unknown"):
+            self.assertEqual(post("view", cursor, with_away=True), (205, b"", None))
+        self.assertEqual(post("view", b"4", with_away=True, token="invalid"), (403, b"", None))
+        self.assertEqual(post("view", b"4", with_away=True), (205, b"", "2"))
+        fresh = render(6)
+        self.assertEqual(post("view", b"4", with_away=True), (200, fresh, None))
 
     def test_two_populated_actors_fit_the_render_route_without_raising_the_other_limits(self):
         class Actor:
