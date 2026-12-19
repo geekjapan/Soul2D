@@ -95,6 +95,62 @@ fn reviewed_rig_roundtrips_with_independent_eyes_lips_and_foreground() {
 }
 
 #[test]
+fn generated_gloves_are_optional_independent_and_animated_after_reopen() {
+    let (folder, mut guide) = fixture("hands");
+    let source = folder.join("art.png");
+    let base = folder.join("base");
+    generate(&source, &store(&folder, &guide), &base).unwrap();
+    let rig = folder.join("hands");
+    guide["gloves"] = json!({"left":[292,346],"right":[60,346],"width":50});
+    generate(&source, &store(&folder, &guide), &rig).unwrap();
+    assert_eq!(
+        fs::read(base.join("neutral.png")).unwrap(),
+        fs::read(rig.join("neutral.png")).unwrap()
+    );
+
+    let mut session = Session::new();
+    let opened = session.handle_request(&json!({"op":"open","path":rig.join("portrait.inx")}));
+    assert_eq!(opened["succeeded"], true);
+    let snapshot = session.snapshot();
+    let parameters = snapshot["model"]["param"].as_array().unwrap();
+    let id = |key: &str| parameters.iter().find(|p| p["name"] == format!("Param{key}")).unwrap()["uuid"].to_string();
+    let mut values = json!({});
+    for side in ["L", "R"] {
+        values[id(&format!("Hand{side}Visible"))] = json!([1, 0]);
+    }
+    let output = folder.join("frame.png");
+    let mut render = |values: &Value| {
+        let result = session.handle_request(&json!({"op":"render","width":352,"height":512,
+            "bounds":[-176,-256,176,256],"values":values,"path":output}));
+        assert_eq!(result["succeeded"], true, "{result}");
+        image::open(&output).unwrap().to_rgba8()
+    };
+    let open = render(&values);
+    assert_ne!(open, image::open(rig.join("neutral.png")).unwrap().to_rgba8());
+    for side in ["L", "R"] {
+        for name in [
+            "Thumb", "Index", "Middle", "Ring", "Little", "Pinch", "Arm", "Elbow", "Wrist",
+        ] {
+            let key = format!("{name}{side}");
+            let mut pose = values.clone();
+            pose[id(&key)] = json!([1, 0]);
+            let image = render(&pose);
+            assert_ne!(open, image, "{key}");
+            let opposite = if side == "L" { 0 } else { 176 };
+            assert_eq!(
+                image::imageops::crop_imm(&open, opposite, 0, 176, 512).to_image(),
+                image::imageops::crop_imm(&image, opposite, 0, 176, 512).to_image(),
+                "{key}"
+            );
+        }
+    }
+    let at_peak = session.handle_request(&json!({"op":"animation.seek","name":"Wave","frame":24}));
+    assert_eq!(at_peak["succeeded"], true, "{at_peak}");
+    assert_eq!(at_peak["result"]["values"][id("HandLVisible")][0].as_f64(), Some(1.0));
+    assert!(at_peak["result"]["values"][id("ArmL")][0].as_f64().unwrap() > 0.5);
+}
+
+#[test]
 fn correction_images_travel_with_the_guide() {
     let (folder, mut guide) = fixture("edit");
     let mut image = RgbaImage::new(352, 512);

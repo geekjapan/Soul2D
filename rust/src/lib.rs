@@ -6859,12 +6859,21 @@ impl Session {
     }
 
     fn pose_scene(&self, request: &Value,
-        evaluate: fn(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+        evaluate: impl FnOnce(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
         cache: Option<&mut evaluation::DeformCache>,
     ) -> Result<(Value, scene_deform::SceneDeform), String> {
         let values = self.request_values(request)?;
-        let evaluated = evaluate(&self.document.model, &values)?;
-        let mut deformations = evaluation::raster_deformations_cached(&self.document.model, &values, cache)?;
+        self.pose_scene_with_values(request, evaluate, cache, &values, None)
+    }
+
+    fn pose_scene_with_values(&self, request: &Value,
+        evaluate: impl FnOnce(&Value, &BTreeMap<u32, [f64; 2]>) -> Result<Value, String>,
+        cache: Option<&mut evaluation::DeformCache>,
+        values: &BTreeMap<u32, [f64; 2]>,
+        forms: Option<&form::Sample>,
+    ) -> Result<(Value, scene_deform::SceneDeform), String> {
+        let evaluated = evaluate(&self.document.model, values)?;
+        let mut deformations = evaluation::raster_deformations_cached(&self.document.model, values, cache)?;
         evaluation::overlay_preview(&mut deformations, if request.get("values").is_some() {
             &self.preview_deformation
         } else {
@@ -6883,7 +6892,7 @@ impl Session {
         }
         let own = request.get("values").is_none() && request.get("deformations").is_none();
         let physics = self.physics_output.as_ref().filter(|_| own);
-        let forms = self.animation_preview.as_ref().map(|preview| &preview.forms).filter(|_| own);
+        let forms = if own { self.animation_preview.as_ref().map(|preview| &preview.forms) } else { forms };
         if let Some(forms) = forms {
             forms.add_local(&mut deformations);
         }

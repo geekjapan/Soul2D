@@ -156,6 +156,37 @@ test('animation frame fallback skips duplicates and a failed face worker release
     assert.equal(status(),'camera failed')
 })
 
+test('losing the microphone keeps the camera and tracking live and releases the mixer once',async()=>{
+    const {capture,workers,track,stream,frame,status,scheduled}=setup()
+    const mic={kind:'audio',stop(){}}
+    stream.getTracks=()=>[track,mic]
+    const context={state:'running',resume:async()=>{},sampleRate:48000,
+        createAnalyser:()=>({disconnect(){},getFloatTimeDomainData:a=>a.fill(.5)}),
+        createMediaStreamSource:()=>({connect(){},disconnect(){}})}
+    let releases=0
+    capture.mixer={acquire:()=>context,attach(){},release(){releases++}}
+    await capture.start(true,true,false)
+    await frame(30)
+    workers.face.reply(faceData)
+    assert.ok(capture.waveform())
+    const ended=mic.onended
+    ended()
+    assert.equal(capture.waveform(),undefined)
+    assert.equal(capture.read().mouth,.8)
+    assert.ok(scheduled() && !track.ended)
+    await frame(90)
+    workers.face.reply({...faceData,blend:{jawOpen:.25}})
+    assert.equal(capture.read().mouth,.4)
+    assert.match(status(),/Mic disconnected.*Face live/)
+    assert.equal(releases,1)
+    capture.stop()
+    assert.equal(releases,1)
+    await capture.start(true,false,false)
+    ended()
+    assert.ok(scheduled())
+    capture.stop()
+})
+
 test('permission granted after Stop is released and denial is reported',async()=>{
     const {capture,track,status,stream}=setup()
     let grant

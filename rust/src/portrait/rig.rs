@@ -17,7 +17,12 @@ impl Control {
             "ParamBodyAngleX" | "ParamBodyAngleY" | "ParamBodyAngleZ" => (&[-1.0, 0.0, 1.0], 10.0, 0.0),
             "ParamEyeLOpen" | "ParamEyeROpen" => (&[0.0, 0.24, 1.0], 1.0, 1.0),
             "ParamMouthOpenY" => (&[0.0, 0.15, 1.0], 1.0, 0.0),
+            "ParamWristL" | "ParamWristR" => (&[-1.0, -0.5, 0.0, 0.5, 1.0], 1.0, 0.0),
             "ParamBreath" | "ParamCheek" | "ParamMouthRound" => (&[0.0, 1.0], 1.0, 0.0),
+            "ParamHandLVisible" | "ParamHandRVisible" | "ParamHandLOpen" | "ParamHandROpen" | "ParamElbowL"
+            | "ParamElbowR" | "ParamPinchL" | "ParamPinchR" => (&[0.0, 1.0], 1.0, 0.0),
+            "ParamThumbL" | "ParamThumbR" | "ParamIndexL" | "ParamIndexR" | "ParamMiddleL" | "ParamMiddleR"
+            | "ParamRingL" | "ParamRingR" | "ParamLittleL" | "ParamLittleR" => (&[0.0, 0.45, 1.0], 1.0, 0.0),
             _ => (&[-1.0, 0.0, 1.0], 1.0, 0.0),
         };
         Self {
@@ -135,6 +140,12 @@ pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Mer
     root.scalar("ParamBodyAngleY", "transform.t.y", |k| -k * d * 0.065);
     root.scalar("ParamBodyAngleZ", "transform.r.z", |k| k * 0.054);
     root.scalar("ParamBreath", "transform.t.y", |k| -k * d * 0.031);
+    if guide.gloves.is_some() {
+        root.scalar("ParamLeanX", "transform.r.z", |k| k * 0.1);
+        root.scalar("ParamLeanY", "transform.t.y", |k| k * d * 0.12);
+        root.scalar("ParamHipX", "transform.t.x", |k| k * d * 0.18);
+        root.scalar("ParamHipZ", "transform.r.z", |k| k * 0.078);
+    }
     let parts = project.model["nodes"]["children"]
         .as_array_mut()
         .ok_or("Missing portrait parts")?;
@@ -151,8 +162,23 @@ pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Mer
             points: &points,
             controls: &mut controls,
         };
-        head(&mut part, guide);
         let name = layer.name.as_str();
+        if let Some(rest) = name.strip_prefix("Glove.") {
+            let (side, digit) = rest.split_once('.').ok_or("Missing glove side")?;
+            glove(&mut part, node, layer, guide, side, digit)?;
+            continue;
+        }
+        head(&mut part, guide);
+        if name == "Body" && guide.gloves.is_some() {
+            let mid = guide.size[0] as f64 * 0.5;
+            for (key, direction) in [("ParamShoulderL", 1.0), ("ParamShoulderR", -1.0)] {
+                part.deform(key, |[x, y], k| {
+                    let across = smooth((x - mid) * direction / d);
+                    let vertical = ((y - guide.chin[1]) / d - 1.0).abs().min(1.0);
+                    [0.0, -k * d * 0.14 * across * (1.0 - smooth(vertical))]
+                });
+            }
+        }
         if name == "Head" || name == "Body" || name.starts_with("Front.") {
             sway(&mut part, guide, layer);
         } else if matches!(name, "Lip.Top" | "Lip.Bottom" | "Mouth" | "Tongue" | "Teeth") {
@@ -171,7 +197,123 @@ pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Mer
             .map(|(i, (name, control))| control.finish(name, 100 + i))
             .collect(),
     );
+    if guide.gloves.is_some() {
+        project.model["animations"] = json!({"Wave":wave(&project.model["param"])?});
+    }
     Ok(project)
+}
+
+fn glove(
+    part: &mut Part<'_>,
+    node: &mut Value,
+    layer: &Layer,
+    guide: &Guide,
+    side: &str,
+    digit: &str,
+) -> Result<(), String> {
+    let gloves = guide.gloves.as_ref().ok_or("Missing wrist coordinates")?;
+    let left = side == "L";
+    let [x, y] = if left { gloves.left } else { gloves.right };
+    let w = gloves.width;
+    let sign = if left { 1.0 } else { -1.0 };
+    node["mesh"]["origin"] = json!([
+        x - layer.left as f64 - layer.image.width() as f64 * 0.5,
+        y - layer.top as f64 - layer.image.height() as f64 * 0.5
+    ]);
+    node["transform"]["trans"] = json!([x - guide.size[0] as f64 * 0.5, y - guide.size[1] as f64 * 0.5, 0]);
+    let axis = |l: &'static str, r: &'static str| if left { l } else { r };
+    part.scalar(axis("ParamHandLVisible", "ParamHandRVisible"), "opacity", |k| k);
+    let wrist = axis("ParamWristL", "ParamWristR");
+    let travel = [
+        (axis("ParamHandLX", "ParamHandRX"), 0.55, 0.0),
+        (axis("ParamHandLY", "ParamHandRY"), 0.0, -0.92),
+        (axis("ParamArmL", "ParamArmR"), 0.0, -1.22),
+        (axis("ParamShoulderL", "ParamShoulderR"), 0.0, -0.18),
+        (axis("ParamElbowL", "ParamElbowR"), -sign * 0.39, -0.43),
+    ];
+    if digit == "Cuff" {
+        // Keep the raised forearm connected. Follow a descending wrist to avoid folding the sleeve inside out.
+        let follow = |v| 1.0 - smooth(((v - y) / w - 0.28) / 0.56);
+        for (name, dx, dy) in travel {
+            part.deform(name, |[_, v], k| {
+                let f = follow(v);
+                [w * k * dx * f, w * k * dy * if k < 0.0 { 1.0 } else { f }]
+            });
+        }
+        part.deform(wrist, |[u, v], k| {
+            let (s, c) = (k * 0.77).sin_cos();
+            let (a, b) = ((u - x) * follow(v), (v - y) * follow(v));
+            [(c - 1.0) * a - s * b, s * a + (c - 1.0) * b]
+        });
+        return Ok(());
+    }
+    part.scalar(wrist, "transform.r.z", |k| k * 0.77);
+    for (name, dx, dy) in travel {
+        if dx != 0.0 {
+            part.scalar(name, "transform.t.x", |k| w * k * dx);
+        }
+        if dy != 0.0 {
+            part.scalar(name, "transform.t.y", |k| w * k * dy);
+        }
+    }
+    let (name, spread) = match digit {
+        "Thumb" => (axis("ParamThumbL", "ParamThumbR"), -0.095),
+        "Index" => (axis("ParamIndexL", "ParamIndexR"), -0.062),
+        "Middle" => (axis("ParamMiddleL", "ParamMiddleR"), 0.0),
+        "Ring" => (axis("ParamRingL", "ParamRingR"), 0.043),
+        "Little" => (axis("ParamLittleL", "ParamLittleR"), 0.091),
+        "Palm" => return Ok(()),
+        _ => return Err("Unknown glove component".into()),
+    };
+    part.deform(name, |p, k| gloves.curl(side, digit, p, k));
+    part.deform(axis("ParamHandLOpen", "ParamHandROpen"), |[_, v], k| {
+        [sign * spread * w * k * smooth((y - v) / w - 0.81), 0.0]
+    });
+    if matches!(digit, "Thumb" | "Index") {
+        part.deform(axis("ParamPinchL", "ParamPinchR"), |p, k| {
+            gloves.pinch(side, digit, p, k)
+        });
+    }
+    Ok(())
+}
+
+fn wave(params: &Value) -> Result<Value, String> {
+    let params = params.as_array().ok_or("Missing gesture parameters")?;
+    let lane = |name: &str, points: &[(u32, f64)]| -> Result<Value, String> {
+        let param = params
+            .iter()
+            .find(|p| p["name"] == name)
+            .ok_or("Missing gesture axis")?;
+        let keys: Vec<_> = points
+            .iter()
+            .map(|(frame, value)| json!({"frame":frame,"value":value}))
+            .collect();
+        Ok(json!({"uuid":param["uuid"],"target":0,"interpolation":"Linear","keyframes":keys}))
+    };
+    let raise = [(0, 0.), (12, 1.), (74, 1.), (89, 0.)];
+    let lanes = [
+        lane("ParamHandLVisible", &[(0, 0.), (5, 1.), (84, 1.), (89, 0.)])?,
+        lane("ParamArmL", &raise)?,
+        lane("ParamElbowL", &raise)?,
+        lane("ParamHandLOpen", &raise)?,
+        lane(
+            "ParamWristL",
+            &[
+                (0, 0.),
+                (15, -0.42),
+                (24, 0.33),
+                (34, -0.42),
+                (45, 0.33),
+                (55, -0.42),
+                (66, 0.33),
+                (75, -0.26),
+                (89, 0.),
+            ],
+        )?,
+        lane("ParamLittleL", &[(0, 0.), (30, 0.37), (50, 0.), (70, 0.41), (89, 0.)])?,
+        lane("ParamBodyAngleX", &[(0, 0.), (25, -5.), (50, -1.), (68, -5.), (89, 0.)])?,
+    ];
+    Ok(json!({"length":90,"timestep":1./30.,"lanes":lanes}))
 }
 
 fn axis(start: u32, length: u32, step: u32) -> Vec<f64> {

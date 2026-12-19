@@ -1,5 +1,10 @@
 import {isView,paint,readFrame,stage,post,view} from './stage.js'
-import {Motion,channels,bindings,mapPose,presets,demo,clamp} from './motion.js'
+import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
+import {PerformanceMix,axes,ranges} from './performance.js'
+import {Gesture} from './hands.js'
+import {Wardrobe,cues,keys,saveProfile,loadProfile} from './wardrobe.js'
+import {wardrobePanel} from './wardrobe_ui.js'
+import {performancePanel} from './performance_ui.js'
 import {Capture} from './camera.js'
 import {Mixer} from './audio.js'
 import {Recorder,supportsMedia} from './media.js'
@@ -15,10 +20,6 @@ const save=(blob,name)=>{
     link.href=URL.createObjectURL(blob)
     link.click()
     setTimeout(()=>URL.revokeObjectURL(link.href),2000)
-}
-const ranges={
-    zoom:['Zoom',.75,5,1],offset:['Vertical',-1,1,0],gain:['Sensitivity',.25,3,1],
-    smoothing:['Filter (s)',0,.35,.06],prediction:['Lead (s)',0,.08,.015],micGain:['Lip sensitivity',1,50,12],
 }
 function gamepad() {
     const pad=Array.from(navigator.getGamepads?.()||[]).find(Boolean)
@@ -56,9 +57,10 @@ async function run() {
         (info.external?' · Local OSC / JSON enabled.':'')+(info.camera?' · Virtual camera on.':'')
     const slots=info.actors.map((model,i)=>{
         $('actor').add(new Option(info.actors.length>1?(i+1)+' · '+model.name:model.name,i))
-        return {model,source:i?'idle':'demo',motion:new Motion(),map:bindings(model.params),
+        return {model,index:i,source:i?'idle':'demo',motion:new Motion(),map:bindings(model.params),
+            gesture:new Gesture(),wardrobe:new Wardrobe(),
             options:{...Object.fromEntries(Object.entries(ranges).map(([k,v])=>[k,v[3]])),blink:true,spring:true},
-            clip:Object.keys(model.clips)[0],start:now(),preset:'neutral',away:false,external:{},raw:{}}
+            clip:Object.keys(model.clips)[0],start:now(),away:false,external:{},raw:{},performance:new PerformanceMix(model)}
     })
     const active=()=>slots[Number($('actor').value)]
     for (const slot of slots) {
@@ -98,8 +100,8 @@ async function run() {
         slot.start=now()
         slot.paused=null
         slot.motion.reset()
-        slot.motion.origin={}
-        slot.preset='neutral'
+        slot.performance.reset()
+        slot.gesture=new Gesture()
         slot.raw={}
         if (slot===active()) refresh()
     }
@@ -118,11 +120,36 @@ async function run() {
     for (const key of Object.keys(channels)) {
         const label=document.createElement('label')
         const select=document.createElement('select')
-        select.onchange=()=>active().map[key]=select.value
+        select.onchange=()=>{
+            const slot=active()
+            for (const [other,value] of Object.entries(slot.map)) {
+                if (other!==key && value && value===select.value) {
+                    slot.map[other]=''
+                    mappings[other].value=''
+                    $('mappingStatus').textContent='Moved '+select.selectedOptions[0].text+' from '+other+' to '+key+'.'
+                }
+            }
+            slot.map[key]=select.value
+            slot.performance.select(slot.performance.current,now(),slot.map)
+            refresh()
+        }
         mappings[key]=select
         label.append(key,select)
         $('bindings').append(label)
     }
+    function play(slot,name) {
+        if (slot.source==='clip') setSource(slot,'idle')
+        if (!slot.performance.play(name,now())) return notice('Select a saved clip. Up to four can play at once.')
+        invalidate()
+        if (slot===active()) panel.refresh()
+    }
+    function stop(slot,name) {
+        slot.performance.stop(name,now())
+        if (slot===active()) panel.refresh()
+    }
+    const wardrobe=wardrobePanel(active,action,play,stop,invalidate,post)
+    const panel=performancePanel(active,action,play,stop,now,wardrobe.libraryChanged)
+    let mapped
     function refresh() {
         const slot=active()
         $('source').value=slot.source
@@ -136,20 +163,22 @@ async function run() {
         if (slot.clip) $('clip').value=slot.clip
         $('pause').textContent=slot.paused==null?'Pause':'Play'
         $('away').classList.toggle('active',slot.away)
-        for (const el of $('presets').children) el.classList.toggle('active',slot.preset===el.dataset.action)
+        panel.refresh()
+        wardrobe.refresh()
         for (const key of Object.keys(ranges)) {
             $(key).value=slot.options[key]
             $(key+'Value').textContent=slot.options[key]
         }
         for (const key of ['blink','spring']) $(key).checked=slot.options[key]
-        for (const [key,select] of Object.entries(mappings)) {
-            select.replaceChildren(new Option('Unmapped',''))
-            for (const p of slot.model.params) {
-                for (let j=0;j<(p.is_vec2?2:1);j++) {
-                    select.add(new Option(p.name+(p.is_vec2?(j?' Y':' X'):''),p.uuid+':'+j))
-                }
+        if (mapped!==slot.map) {
+            mapped=slot.map
+            $('profileStatus').textContent=$('mappingStatus').textContent=''
+            const choices=axes(slot.model.params)
+            for (const [key,select] of Object.entries(mappings)) {
+                select.replaceChildren(new Option('Unmapped',''))
+                for (const [id,name] of choices) select.add(new Option(name,id))
+                select.value=slot.map[key]||''
             }
-            select.value=slot.map[key]||''
         }
         $('gauges').textContent=Object.values(slot.map).filter(Boolean).length+' / '+Object.keys(channels).length+' channels mapped'
     }
@@ -157,10 +186,9 @@ async function run() {
         invalidate()
         if (key==='away') slot.away=!slot.away
         else if (key==='heart'||key==='confetti') {slot.effect=key;slot.until=now()+2.4}
-        else if (Object.hasOwn(presets,key)) {
+        else if (slot.performance.names().includes(key)) {
             if (slot.source==='clip') setSource(slot,'idle')
-            slot.preset=key
-            slot.away=false
+            slot.performance.select(key,now(),slot.map)
         }
         if (slot===active()) refresh()
     }
@@ -174,9 +202,10 @@ async function run() {
     }
     for (const key of ['heart','confetti','away']) $(key).onclick=()=>action(active(),key)
     document.onkeydown=e=>{
-        if (e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('select,input')) return
+        if (e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('select,input,textarea')) return
         const key=shortcuts[Number(e.key)-1]
         if (key) action(active(),key)
+        else if (keys.includes(e.key.toLowerCase())) wardrobe.trigger(active(),cues[keys.indexOf(e.key.toLowerCase())])
     }
     $('actor').onchange=refresh
     $('source').onchange=()=>setSource(active(),$('source').value)
@@ -194,7 +223,13 @@ async function run() {
         active().motion.calibrate(current)
         notice('Neutral pose set.')
     }
-    $('reset').onclick=()=>{setSource(active(),'idle');active().away=false;active().effect='';refresh()}
+    $('reset').onclick=()=>{
+        active().motion.origin={}
+        setSource(active(),'idle')
+        active().away=false
+        active().effect=''
+        refresh()
+    }
     $('start').onclick=()=>{
         if (!$('webcam').checked&&!$('mic').checked) return notice('Select camera or microphone first.')
         setSource(active(),'device')
@@ -202,40 +237,36 @@ async function run() {
         device.start(inputs.webcam,inputs.mic,inputs.body,inputs).then(listDevices)
     }
     $('stop').onclick=()=>active().device.stop()
+    function profileNotice(message) {
+        $('profileStatus').textContent=message
+        notice(message)
+    }
     $('save').onclick=()=>{
-        const {model,map,options,motion}=active()
-        save(new Blob([JSON.stringify({version:1,profile:model.profile,map,options,origin:motion.origin},null,2)],
-            {type:'application/json'}),'Soul2D-profile.json')
+        try {
+            if (active().loading) return profileNotice('Wait for the current upload.')
+            save(new Blob([saveProfile(active())],{type:'application/json'}),'Soul2D-profile.json')
+            $('profileStatus').textContent='Profile prepared for download.'
+        } catch(e) { profileNotice(e.message) }
     }
     $('load').onclick=()=>$('file').click()
     $('file').onchange=async e=>{
         const slot=active()
-        try {
-            const file=e.target.files[0]
-            if (file.size>65536) throw Error()
-            const p=JSON.parse(await file.text())
-            if (p.version!==1 || p.profile!==slot.model.profile) throw Error()
-            const options={}
-            for (const [k,[,min,max]] of Object.entries(ranges)) {
-                const x=p.options[k]
-                if (!Number.isFinite(x)||x<min||x>max) throw Error()
-                options[k]=x
-            }
-            for (const k of ['blink','spring']) options[k]=!!p.options[k]
-            const map={}
-            for (const key of Object.keys(channels)) {
-                const value=p.map[key]||''
-                if (value && !slot.model.params.some(a=>value===a.uuid+':0'||(a.is_vec2&&value===a.uuid+':1'))) throw Error()
-                map[key]=value
-            }
-            if (!Object.values(p.origin).every(x=>Number.isFinite(x)&&Math.abs(x)<=1)) throw Error()
-            Object.assign(slot,{options,map})
-            slot.motion.calibrate(p.origin)
-            invalidate()
-            refresh()
-            notice('Profile loaded.')
-        } catch { notice('Invalid profile or different model.') }
+        const file=e.target.files[0]
         e.target.value=''
+        if (!file) return
+        if (slot.loading) return profileNotice('Wait for the current upload.')
+        slot.loading=true
+        try {
+            await loadProfile(slot,file,post)
+            invalidate()
+            if (slot===active()) {
+                slot.loading=false
+                refresh()
+                profileNotice('Profile loaded.')
+            }
+        } catch {
+            if (slot===active()) profileNotice('Invalid profile or different model.')
+        } finally { slot.loading=false }
     }
     let running=true,recordBusy=false,liveBusy=false,recordState='idle'
     const programReady=()=>shown>epoch && stage.height===Number($('height').value)
@@ -302,16 +333,24 @@ async function run() {
     function command(slot,t) {
         const {device}=slot
         const {zoom,offset}=slot.options
-        const effect=slot.away?'away':(t<slot.until?slot.effect:'')
+        const effect=()=>slot.away?'away':(t<slot.until?slot.effect:'')
         if (slot.source==='clip') {
             const clip=slot.model.clips[slot.clip]
-            return {zoom,offset,effect,clip:slot.clip,frame:((slot.paused??(t-slot.start))/clip.dt)%clip.length}
+            return {zoom,offset,effect:effect(),...slot.wardrobe.project(),clip:slot.clip,
+                frame:((slot.paused??(t-slot.start))/clip.dt)%clip.length}
         }
         slot.raw=slot.source==='demo'?demo(t-slot.start):slot.source==='device'?device.read():
             slot.source==='external'?slot.external:slot.source==='pad'?gamepad():{}
-        const audio=slot.source==='device'?device.level(slot.options.micGain):undefined
-        const pose=slot.motion.sample(t,slot.raw,{...slot.options,audio,preset:slot.preset})
-        return {zoom,offset,effect,values:mapPose(pose,slot.map,slot.model.params)}
+        if (slot.source==='device') {
+            const edge=slot.gesture.sample(device.gestureTime(t),slot.raw,slot.wardrobe.links)
+            if (edge) wardrobe.trigger(slot,edge)
+        }
+        const mix=slot.performance
+        const lip=mix.microphone(slot.source==='device'?device:null,slot.options.micGain)
+        const pose=slot.motion.sample(t,slot.raw,{...slot.options,...lip,strands:mix.strands})
+        const values=mix.apply(mapPose(pose,slot.map,slot.model.params),t)
+        const layers=mix.layers(t)
+        return {zoom,offset,effect:effect(),...slot.wardrobe.project(),values,layers:layers.length?layers:undefined}
     }
     refresh()
     let frames=0,last=now()
@@ -322,9 +361,28 @@ async function run() {
         const first=!programReady()
         shown=frame.seq
         paint(frame)
+        for (const [index,reason] of frame.skipped) {
+            const slot=slots[index]
+            const warnings=[]
+            if (reason==='wardrobe' || reason==='both') {
+                slot.wardrobe.clear()
+                warnings.push('Outfit and props reset. Reload your profile.')
+                if (slot===active()) $('propStatus').textContent=warnings.at(-1)
+            }
+            if (reason==='clip' || reason==='both') {
+                slot.performance.playing=[]
+                if (slot.source==='clip') setSource(slot,'idle')
+                warnings.push('Clip playback stopped. Check the animation keys and masks.')
+                if (slot===active()) $('mixStatus').textContent=warnings.at(-1)
+            }
+            invalidate()
+            notice('Performer '+(Number(index)+1)+' · '+warnings.join(' '))
+            if (slot===active()) refresh()
+        }
         if (first) lockOutput()
         recorder.frame(frame.seq)
         broadcast.frame()
+        panel.tick()
         $('level').value=mixer.level()
         $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
         if (info.camera && !sending) {
@@ -346,12 +404,43 @@ async function run() {
             const packet=await (await post('signals')).json()
             slots.forEach((slot,i)=>{
                 slot.external=packet[i].values
-                if (packet[i].action) action(slot,packet[i].action)
+                const key=packet[i].action
+                if (cues.includes(key)) wardrobe.trigger(slot,key)
+                else if (key) action(slot,key)
             })
             await wait(16)
         }
     }
     if (info.external) pollSignals().catch(e=>{failure=e})
+    function control({actor,action:key,name}) {
+        const slot=slots[actor-1]
+        if (key==='clip' && Object.hasOwn(slot.model.clips,name)) {
+            slot.clip=name
+            setSource(slot,'clip')
+        } else if (cues.includes(key)) wardrobe.trigger(slot,key)
+        else if (key==='mix') play(slot,name)
+        else if (key==='expression') action(slot,name)
+        else if (key==='stop') {
+            slot.effect=''
+            setSource(slot,'idle')
+        } else if (key==='away' || key==='return') {
+            if (slot.away!==(key==='away')) action(slot,'away')
+        } else if (key==='heart' || key==='confetti') action(slot,key)
+    }
+    async function pollControl() {
+        while (running) {
+            const actors=slots.map(({source,away,model,performance:p})=>({
+                source,away,expression:p.current,expressions:p.names(),mixes:p.mixes.map(x=>x.name),
+                clips:Object.keys(model.clips).filter(x=>/^[^\p{C}\p{Z}\/\\]{1,96}$/u.test(x.replaceAll(' ','_'))).slice(0,64),
+                playing:p.playing.map(x=>x.item.name),
+            }))
+            const state={actors,height:stage.height,record:recordBusy,broadcast:liveBusy}
+            const result=await post('control',JSON.stringify(state))
+            for (const command of await result.json()) control(command)
+            await wait(125)
+        }
+    }
+    if (info.mcp) pollControl().catch(e=>{failure=e})
     while (running) {
         const start=now()
         try {

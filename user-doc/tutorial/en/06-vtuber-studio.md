@@ -23,7 +23,8 @@ typical full-body portrait. Choose **Animation** for an existing clip, or **Idle
 An expression key leaves clip playback. Check **Parameter mapping** for a model with different names.
 Map each signal to a distinct animated axis. Unbound controls do not deform artwork. **Save profile**
 downloads mappings, neutral offsets and motion settings. **Load profile** checks the model path and
-parameter layout. Opening a profile never starts devices.
+parameter layout. New profiles also recognize an identical copy of the model at another path.
+Opening a profile never starts devices.
 
 ## Camera and microphone
 
@@ -37,19 +38,67 @@ python3 -I tools/studio/fetch.py out/tracking
 ./out/rust/release/soul2d-editor --studio --assets out/tracking model.inx
 ```
 
-Select **Camera**, **Microphone**, or both. Add **Shoulders & hands** if needed. Press **Start devices**
+Select **Camera**, **Microphone**, or both. Add **Body & fingers** if needed. Press **Start devices**
 and allow the browser prompt. Click **Refresh devices** to see device names after permission.
 Select the camera and microphone for this performer and press **Start devices** to switch inputs.
-Face straight ahead and press **Set neutral**. Raise **Filter** for noisy
-input or lower it for less lag. **Lead** predicts small changes. With the microphone active, its level
-controls mouth opening. It does not identify phonemes. Turn off **Auto blink** to use only tracked blinks.
-**Hair spring** adds a procedural response to head movement. It does not evaluate a Cubism physics file.
+Face straight ahead and press **Set neutral**. Your neutral pose stays in effect when you switch
+sources or restart devices. **Reset pose** clears it. If the microphone disconnects, the camera
+continues tracking your face and takes over mouth movement. Raise **Filter** for noisy
+input or lower it for less lag. **Lead** predicts small changes. Turn off **Auto blink** to use only tracked blinks.
 A missing face relaxes toward idle. **Stop** releases the local devices. **Away** covers a performer but
 keeps devices active. Camera images stay in the browser. A recording includes the live microphone mix.
 
 Use **Mic mix** to set program volume. Check the level meter, then toggle **Mute mix** to silence
 the program. **Lip sensitivity** sets mouth response independently. Press **Stop** on each performer
 to release that performer's devices.
+
+## Speak and perform gestures together
+
+1. Under **Lip sync**, choose **Mic level** for volume, **Face tracking** for the camera or
+   **Mic vowels** to estimate Japanese vowels locally. Start the microphone, wait until the room is
+   quiet and click **Room**. Hold a vowel at normal volume and click **Voice**. Hold each of A, I,
+   U, E and O as you press its button. Green buttons show learned vowels. A profile stores spectral
+   shapes and levels. It contains no audio. High notes, music and overlapping voices can confuse the estimate.
+2. Under **Expressions**, name a look, select a parameter such as `ParamCheek` and click **Add**.
+   Set its value. **Replace** fades toward that value. **Add from rest** adds the difference from the
+   parameter's default. Choose a fade of 0–3 seconds and **Save & play**. Press **1** to release the look.
+3. Under **Layered clips**, select a model animation and name the cue. Choose **Body & arms** or
+   check individual controls and form nodes. Keep live eyes and speech by leaving their lanes unchecked.
+   Start up to four cues with the performance buttons. The last cue takes priority on shared controls.
+   Click a playing cue to fade it out. **Animation** as the main source plays the whole clip.
+4. Enable **Secondary motion**. In **Hair & clothing**, select a target. Follow head or torso motion
+   directly, or chain strands by following an earlier spring. Raise damping to settle faster. Negative
+   strength reverses motion. Check for an unmapped target. These are Studio springs independent of Cubism.
+5. Use **Save profile** for each performer. The profile remembers calibration, looks and cues for this
+   model. Editing a clip or its controls can invalidate a stored mask. Save a new profile after changes.
+
+## Hands, outfits and shortcuts
+
+1. For finger movement, use a rig with animated fingers or [add gloves to a portrait](portrait.md).
+   Select **Camera** and **Body & fingers**, then **Start devices**. Keep your wrists and fingers
+   in view. Open **Hands & shortcuts** to see missing controls. Use **Parameter mapping** to
+   assign existing axes. A gesture can still trigger an expression on a model without fingers.
+2. Under **Outfits**, switch existing parts to **Show** or **Hide**. Leave the rest on **Default**.
+   Give the combination a name and choose **Save & wear**. For example, hide a ribbon and show
+   a scarf already in the model. Use **Original** to return to the model's own switches.
+   A hidden parent or zero opacity can keep a part invisible. Each performer holds up to 16 outfits.
+3. In **Props**, choose **Add PNG**. Each performer can carry eight images up to 1024 × 1024
+   and 6 MiB each. Choose **Follow** to attach an image to a part, or keep **Model frame** to
+   place it within that performer's square. Change position, size, rotation and opacity live.
+   Use **Behind model** to change sides. Move a prop up to draw it over others on the same side.
+4. In **Hands & shortcuts**, select a trigger, then its action. Try **Left · open** with
+   **Expression · smile**. Hold your palm open for about 0.2 seconds. Close it before repeating.
+   Each hand supports open palm, fist, peace sign, pointing and pinching. Letter shortcuts
+   control the selected performer. Choose **Unassigned** to remove a link.
+5. **Save profile** includes the PNGs, visibility and links. Review the images before sharing.
+   A video shows these changes. The editable take stores resolved parameter values. Keep the
+   profile to reproduce outfits, props and links.
+
+To trigger the first shortcut while a different window is active, start with `--osc-port 39540`.
+Send `{"actor":0,"action":"cue1"}` to UDP 127.0.0.1 port 39540, or send a positive OSC integer
+to `/studio/0/cue1`. Use 0 or 1 for the performer. For MCP use `studio_play` with
+`{"actor":1,"action":"cue1"}`. MCP numbers performers from 1. The 16 shortcuts cover
+`cue1` through `cue16`. Only the desk starts hardware, recording or broadcasting.
 
 ## Output
 
@@ -117,7 +166,9 @@ early if their recorder falls behind. Test a short recording before a live sessi
 Studio records visible parameter values at presentation time. It makes separate projects for each
 performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera
 changes, backgrounds, and stage effects. The INX keeps the original cameras or adds one at the
-initial framing. The original projects stay unchanged.
+initial framing. Mixed parameter values become editable keys. Per-vertex clip offsets appear in the
+video and remain in their source animation. Studio does not bake these offsets into the new take.
+The original projects stay unchanged.
 
 ## External controls and two performers
 
@@ -135,3 +186,12 @@ Left stick controls head direction, right stick tilt and gaze, shoulder buttons 
 With the control page focused and outside an input, keys **1–5** select neutral, smile, surprise, sad and
 wink. **6–8** trigger hearts, confetti and away. A Stream Deck can send these keys or use local events.
 Use **Quit** to end the session. Closing a browser tab alone does not stop the host.
+
+## Control playback from an agent
+
+Launch `soul2d-editor --studio --mcp model.inx` as a local stdio MCP server. Keep the desk open.
+Call `studio_status` to discover the active performers and available names. Use `studio_play` with
+`{"actor":1,"action":"mix","name":"Wave"}` to trigger a saved cue. Performer numbers start at 1.
+Use `expression` or `clip` for a named look or full clip. Use `stop` without a name to return to idle.
+The agent can check recording and broadcast state. Only the operator can start devices or transmission.
+Closing the MCP connection ends Studio.

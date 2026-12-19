@@ -102,7 +102,7 @@ aside section { padding:17px 18px; border-bottom:1px solid var(--line); display:
 aside section>* { min-width:0 }
 #source { overflow-wrap:anywhere; font-weight:650 }
 #size { color:var(--muted); white-space:nowrap; font-size:12px }
-#tabs { display:grid; grid-template-columns:auto auto auto; gap:3px; padding:4px; border-radius:9px; background:#0a1321 }
+#tabs { display:grid; grid-template-columns:1fr 1fr; gap:3px; padding:4px; border-radius:9px; background:#0a1321 }
 #tabs button { font-size:13px; padding:7px 3px; background:transparent; border-color:transparent; color:var(--muted) }
 #tabs button[aria-pressed=true] { color:#fff; border-color:#3a526d; background:#243850 }
 #count { color:var(--mint); margin-left:3px }
@@ -150,6 +150,10 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
     #welcome svg { max-height:196px }
     #welcome article { padding:24px; gap:12px }
     #welcome h2 { font-size:25px }
+}
+@media (max-width:370px) {
+    header .row { gap:4px }
+    header button { font-size:11px; padding:6px 5px }
 }
 </style>
 </head>
@@ -223,7 +227,7 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
                 <img id="art" alt="Portrait" draggable="false">
                 <canvas id="plate" hidden aria-label="Layer correction"></canvas>
                 <div id="brushCursor" hidden></div>
-                <svg id="geometry" aria-label="Edit portrait landmarks and overlay polygons"></svg>
+                <svg id="geometry" aria-label="Edit portrait landmarks, overlay polygons and wrists"></svg>
             </div>
             <footer><strong id="selected"></strong><span id="hint"></span></footer>
         </div>
@@ -233,6 +237,7 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
                 <div id="tabs">
                     <button id="landmarks">Landmarks</button>
                     <button id="overlays">Overlays <span id="count"></span></button>
+                    <button id="hands">Hands</button>
                     <button id="retouch">Retouch</button>
                 </div>
             </section>
@@ -281,6 +286,18 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
                 <div class="row split">
                     <label class="row"><input id="leftBrow" type="checkbox"> Left brow</label>
                     <label class="row"><input id="rightBrow" type="checkbox"> Right brow</label>
+                </div>
+            </section>
+            <section id="handPanel" hidden>
+                <h2>Articulated hands</h2>
+                <label class="row"><input id="gloves" type="checkbox"> Add gloved hands</label>
+                <p>Both hands start hidden in the model. Play Wave to see the character raise the left hand.</p>
+                <div class="stack" id="handTools" hidden>
+                    <label class="stack">Palm width · px
+                        <input id="gloveWidth" type="number" min="24" max="512" step="any">
+                    </label>
+                    <small id="widthHelp"></small>
+                    <p>Drag either glove to place its wrist. L and R follow the character.</p>
                 </div>
             </section>
             <section id="overlayPanel" hidden>
@@ -355,6 +372,9 @@ body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
     <p><b>Trace overlays.</b> Pick a layer type, click around the shape, then press Enter. Escape cancels.
         Add holes for gaps. Drag vertices, click edges to add points and press Delete to remove a vertex.
         Use the up and down buttons to change the stacking order.</p>
+    <p><b>Place optional gloves.</b> In Hands, select Add gloved hands. Drag each glove over the illustration
+        or enter its wrist coordinates. Palm width sets the size of both hands. Move the wrists inward to fit
+        larger gloves. The character's left hand starts on the viewer's right.</p>
     <p><b>Undo</b> with Ctrl or Cmd + Z. Add Shift to redo. Save JSON to download your guide. Build the portrait
         in a new directory with the editor command below.</p>
     <code>soul2d-editor --portrait SOURCE.png GUIDE.json NEW_DIRECTORY</code>
@@ -371,6 +391,7 @@ byId("close").onclick = () => byId("instructions").close();
 
 const stage = byId("stage"), geometry = byId("geometry");
 const sides = ["Left", "Right"];
+const wrists = ["left","right"];
 const motions = Array.from(byId("motionType").options, item => item.value);
 const namePattern = /^[A-Za-z][A-Za-z0-9._-]{0,47}$/;
 const nameHelp = "Use a unique name starting with a letter. Use up to 48 ASCII letters, digits, dots, underscores or hyphens.";
@@ -408,6 +429,34 @@ function template(w, h) {
     return {version:1, size:[w,h], eyes, mouth:[p(-.035,.445), p(0,.45), p(.035,.445)],
         chin:p(0,.52), overlays:[], angles:[1,1,1]};
 }
+// Margins in hundredths of the palm width, matching portrait/gloves.rs.
+function wristMargins(side) {
+    return [side==="left" ? [110,85] : [85,110], [235,98]];
+}
+function gloveFits(side,xy,width) {
+    const scale = width/100;
+    return wristMargins(side).every(([a,b],i)=>xy[i]-a*scale>=0 && xy[i]+b*scale<=guide.size[i]);
+}
+function wristBounds(side,width) {
+    const scale = width/100;
+    // Round edits inward to hundredths of a pixel. An imported guide can have finer precision.
+    return wristMargins(side).map(([a,b],i) => {
+        const min = round(a*scale), max = round(guide.size[i]-b*scale);
+        return [min<a*scale ? round(min+.01) : min, max+b*scale>guide.size[i] ? round(max-.01) : max];
+    });
+}
+function maxGloveWidth() {
+    let width = 512;
+    for (const side of wrists) {
+        wristMargins(side).forEach(([a,b],i) => {
+            const v = guide.gloves[side][i];
+            width = Math.min(width,100*v/a,100*(guide.size[i]-v)/b);
+        });
+    }
+    width = round(width);
+    if (wrists.some(side=>!gloveFits(side,guide.gloves[side],width))) width = round(width-.01);
+    return Math.max(guide.gloves.width,width);
+}
 function validate(data) {
     const [w,h] = guide.size;
     const tuple = (a,n) => Array.isArray(a) && a.length === n;
@@ -437,6 +486,17 @@ function validate(data) {
         throw Error("Place the viewer's left eye first. Space the iris centers at least 24 px and 4.5% of the width apart.");
     if (!tuple(data.angles,3) || !data.angles.every(n => Number.isFinite(n) && n>=0 && n<=1.5))
         throw Error("Yaw, pitch and roll must each be between 0 and 1.5.");
+    if (data.gloves!=null) {
+        const {width} = data.gloves;
+        if (!Number.isFinite(width) || width<24 || width>512)
+            throw Error("Use a glove palm width of 24 to 512 px.");
+        if (Object.keys(data.gloves).length!==3 || !wrists.every(side=>point(data.gloves[side])))
+            throw Error("Gloves need left and right wrist coordinates and a palm width.");
+        for (const side of wrists) {
+            if (!gloveFits(side,data.gloves[side],width))
+                throw Error(`Move the ${side} wrist inward or reduce the palm width to fit the glove.`);
+        }
+    }
     if (!Array.isArray(data.overlays) || data.overlays.length>24) throw Error("Use a list of up to 24 overlays.");
     if (data.paints!==undefined && (!data.paints || typeof data.paints!=="object" || Array.isArray(data.paints)
             || Object.keys(data.paints).length>64 || !Object.values(data.paints).every(path=>typeof path==="string")))
@@ -629,6 +689,13 @@ function currentRing() {
 }
 function handles() {
     if (tab==="landmarks") return landmarks();
+    if (tab==="hands") {
+        if (!guide.gloves) return [];
+        return wrists.map((side,i) => ({
+            point:guide.gloves[side], label:sides[i]+" wrist", wrist:side, group:side, radius:-1,
+            color:"#ffce78", bounds:wristBounds(side,guide.gloves.width)
+        }));
+    }
     if (layer<0) return [];
     return currentRing().map((point,i) => ({point, label:`Vertex ${i+1}`, color:colors.layer, radius:-1}));
 }
@@ -637,11 +704,16 @@ function position({point:[x,y,rx,ry],radius}) {
     if (radius===1) return [x,y+ry];
     return [x,y];
 }
-function move({point,radius}, xy) {
+function setCoordinate({point,radius,bounds}, i, value) {
+    const [min,max] = bounds ? bounds[i] : [radius>=0 ? 1 : 0,guide.size[i]];
+    if (min<=max) point[i+(radius>=0 ? 2 : 0)] = clamp(round(value),min,max);
+}
+function move(item, xy) {
+    const {point,radius} = item;
     if (radius>=0) {
-        point[2+radius] = clamp(round(xy[radius]-point[radius]),1,guide.size[radius]);
+        setCoordinate(item,radius,xy[radius]-point[radius]);
     } else {
-        xy.forEach((v,i) => point[i] = clamp(round(v),0,guide.size[i]));
+        xy.forEach((v,i) => setCoordinate(item,i,v));
     }
 }
 function screen([x,y]) {
@@ -736,7 +808,7 @@ function draw() {
             line(`M${right}${arc}${left}${arc}${right}`, colors.iris);
         }
         line(curve(guide.mouth), colors.mouth);
-    } else {
+    } else if (tab==="overlays") {
         for (const [i,item] of guide.overlays.entries()) {
             if (!item.outline.length) continue;
             const rings = [item.outline,...item.holes];
@@ -771,7 +843,8 @@ function draw() {
             const [x,y] = [anchor[0]-(item.radius===1 ? 15 : 0),anchor[1]-(item.radius===0 ? 15 : 0)];
             if (item.radius>=0) line(`M${anchor}L${x} ${y}`,item.color);
             const active = i===selected;
-            const shape = item.radius<0 ? '<circle r="4.5"/>' : '<path d="M0 -6L6 0L0 6L-6 0Z"/>';
+            const shape = item.wrist ? gloveShape(item.wrist,active) :
+                item.radius<0 ? '<circle r="4.5"/>' : '<path d="M0 -6L6 0L0 6L-6 0Z"/>';
             const handle = `<g transform="translate(${x} ${y})" data-point="${i}" data-radius="${item.radius}" aria-label="${item.label}"
                 fill="${active ? "#fff" : item.color}" stroke="#0d1c2e" stroke-width="1.8">
                 <title>${item.label}</title><circle r="8.5" fill="transparent" stroke="none"/>
@@ -786,14 +859,36 @@ function draw() {
     geometry.innerHTML = svg;
 }
 
+function gloveShape(side,active) {
+    const s = guide.gloves.width*view.scale/100;
+    const tint = active ? "#76e6bd" : "#ffce78";
+    return `<g transform="scale(${side==="left" ? s : -s} ${-s})" stroke="${tint}" fill="${tint}" fill-opacity=".32">
+        <path vector-effect="non-scaling-stroke" stroke-linejoin="round"
+            d="M-45 -90 L-39 -22 L-39 3 Q-41 28 -49 38 L-103 101 Q-112 117 -87 119 L-49 82
+                L-67 195 Q-68 214 -47 201 L-23 116 L-26 215 C-26 229 -6 229 -6 215 L2 119
+                L20 203 C22 215 41 213 38 199 L25 113 L58 170 C63 179 78 171 74 162 L48 98
+                Q56 83 38 3 L39 -22 L45 -90 Q0 -97 -45 -90Z"/>
+        <path vector-effect="non-scaling-stroke" d="M-39 3 Q0 -4 39 3 L41 -23 Q0 -32 -41 -23Z"/>
+        </g>
+        <circle r="11" fill="${tint}"/>
+        <text y="4" text-anchor="middle" font-size="12" font-weight="750" fill="#0d1c2e" stroke="none">
+            ${side==="left" ? "L" : "R"}</text>`;
+}
+
 function options(id, labels, value) {
     const select = byId(id);
     select.replaceChildren(...labels.map((label,i) => new Option(label,i)));
     select.value = value;
 }
 function showPoint(item) {
-    const prefix = tab==="landmarks" ? "" : `${guide.overlays[layer].name} · ${ring ? "Hole "+ring : "Outline"} · `;
+    const prefix = tab==="overlays" ? `${guide.overlays[layer].name} · ${ring ? "Hole "+ring : "Outline"} · ` : "";
     byId("selected").textContent = prefix + item.label;
+    if (item.wrist) {
+        const max = maxGloveWidth();
+        byId("gloveWidth").max = max;
+        byId("widthHelp").textContent = `Both palms share this width. Use 24 to ${max} px.`;
+        byId("selected").textContent += ` · ${item.point.map(round).join(", ")} px · ${guide.gloves.width} px palm`;
+    }
     for (const [i,axis] of ["x","y"].entries()) {
         const radius = item.radius>=0;
         byId(axis+"Label").textContent = (radius ? "Radius " : "") + axis.toUpperCase() + " · px";
@@ -801,11 +896,11 @@ function showPoint(item) {
     }
 }
 function render() {
-    const face = tab==="landmarks", items = guide.overlays, item = items[layer];
+    const face = tab==="landmarks", hands = tab==="hands", items = guide.overlays, item = items[layer];
     const busy = !!draft;
     byId("undo").disabled = !(busy ? draft.points : past).length;
     byId("redo").disabled = !(busy ? draft.removed : future).length;
-    for (const id of ["landmarks","overlays","retouch"]) {
+    for (const id of ["landmarks","overlays","hands","retouch"]) {
         byId(id).setAttribute("aria-pressed", id===(paint ? "retouch" : tab));
         byId(id).disabled = busy || !!paint?.busy;
     }
@@ -819,16 +914,17 @@ function render() {
     if (paint) return renderPaint();
     byId("count").textContent = items.length;
     visible("facePanel", face);
-    visible("overlayPanel", !face && !busy);
+    visible("handPanel", hands);
+    visible("overlayPanel", tab==="overlays" && !busy);
     visible("draft", busy);
-    visible("motion", !busy);
-    visible("pointPanel", !busy && (face || item?.outline.length));
-    visible("ringTools", !face);
-    visible("vertexTools", !face);
+    visible("motion", !busy && !hands);
+    visible("ringTools", tab==="overlays");
+    visible("vertexTools", tab==="overlays");
     visible("pointHelp", face);
     stage.classList.toggle("drawing", busy);
     byId("hint").textContent = busy ? "Enter to finish · Esc to cancel" : "Scroll to zoom · Drag empty space to pan";
     if (busy) {
+        visible("pointPanel",false);
         byId("draftTitle").textContent = "Drawing " + draft.name;
         byId("finish").disabled = draft.points.length<3;
         byId("selected").textContent = `${draft.name} · ${draft.points.length} vertices`;
@@ -836,6 +932,10 @@ function render() {
         if (face) {
             byId("leftBrow").checked = !!guide.eyes[0].brow;
             byId("rightBrow").checked = !!guide.eyes[1].brow;
+        } else if (hands) {
+            byId("gloves").checked = !!guide.gloves;
+            visible("handTools",!!guide.gloves);
+            if (guide.gloves) byId("gloveWidth").value = guide.gloves.width;
         } else {
             visible("empty", !item);
             visible("layerTools", !!item);
@@ -855,13 +955,15 @@ function render() {
             }
         }
         const points = handles();
+        visible("pointPanel",points.length>0);
         if (points.length) {
-            byId("pointLabel").textContent = face ? "Selected landmark" : "Selected vertex";
+            byId("pointLabel").textContent = face ? "Selected landmark" : hands ? "Selected wrist" : "Selected vertex";
             options("point", points.map(p=>p.label), selected);
             showPoint(points[selected]);
             for (const b of byId("focus").children)
                 b.setAttribute("aria-pressed", Number(b.dataset.focus)===points[selected].group);
-        } else byId("selected").textContent = item ? item.name+" · External mask" : "Choose an overlay to begin";
+        } else if (hands) byId("selected").textContent = "Add gloved hands to place the wrists";
+        else byId("selected").textContent = item ? item.name+" · External mask" : "Choose an overlay to begin";
         controls.forEach((control,i) => {
             control.value = guide.angles[i];
             control.nextElementSibling.value = guide.angles[i].toFixed(2)+"×";
@@ -869,13 +971,36 @@ function render() {
     }
     draw();
 }
-for (const id of ["landmarks","overlays"]) byId(id).onclick = () => {
+for (const id of ["landmarks","overlays","hands"]) byId(id).onclick = () => {
     if (paint && !leavePaint()) return;
     tab = id;
     selected = 0;
     if (geometry.hasAttribute("hidden")) byId("guides").click();
+    if (tab==="hands") focusOn("fit");
     render();
 };
+byId("gloves").onchange = event => edit(() => {
+    selected = 0;
+    if (event.target.checked) {
+        const [w,h] = guide.size, y = Math.round(.618*h);
+        guide.gloves = {left:[Math.round(.832*w),y], right:[Math.round(.168*w),y],
+            width:Math.round(Math.min(.141*w,.105*h))};
+        if (geometry.hasAttribute("hidden")) byId("guides").click();
+        focusOn("fit");
+    } else {
+        delete guide.gloves;
+        for (const name of Object.keys(guide.paints || {})) {
+            if (name.startsWith("Glove.")) delete guide.paints[name];
+        }
+    }
+});
+byId("gloveWidth").onchange = event => edit(() => {
+    const value = event.target.valueAsNumber;
+    if (!Number.isFinite(value)) return;
+    const max = maxGloveWidth();
+    guide.gloves.width = clamp(round(value),24,max);
+    if (value>max) notify(max===512 ? "The largest palm width is 512 px." : "Move the wrists inward to fit larger gloves.");
+});
 byId("point").onchange = event => {
     selected = Number(event.target.value);
     const [x,y] = screen(position(handles()[selected]));
@@ -895,9 +1020,8 @@ byId("point").onchange = event => {
 });
 ["x","y"].forEach((axis,i) => {
     byId(axis).onchange = event => edit(() => {
-        const {point,radius} = handles()[selected];
         const value = event.target.valueAsNumber;
-        if (Number.isFinite(value)) point[i+(radius>=0 ? 2 : 0)] = clamp(round(value),radius>=0 ? 1 : 0,guide.size[i]);
+        if (Number.isFinite(value)) setCoordinate(handles()[selected],i,value);
     });
 });
 controls.forEach((control,i) => {
@@ -1106,6 +1230,9 @@ byId("retouch").onclick = () => {
         if (guide.eyes[i].brow) names.push("Brow."+side);
     }
     for (const item of guide.overlays) names.push("Front."+item.name);
+    if (guide.gloves) for (const side of ["L","R"]) {
+        for (const part of ["Palm","Cuff","Thumb","Index","Middle","Ring","Little"]) names.push(`Glove.${side}.${part}`);
+    }
     target.replaceChildren(...names.map(name=>new Option(name,name)));
     for (const [i,item] of guide.overlays.entries()) target.add(new Option("Mask · "+item.name,"mask:"+i));
     paint = {tool:"paint", past:[], future:[], view:{...view}};

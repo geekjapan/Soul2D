@@ -6,14 +6,21 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 const BOOT: &str = r#"
-import json, sys, types
-files = json.loads(sys.stdin.buffer.readline())
-for name in ("signals", "takes", "recording", "broadcast"):
+import json, os, sys, types
+payload = bytearray()
+while b"\n" not in payload:
+    chunk = os.read(0, 65536)
+    if not chunk:
+        sys.exit(1)
+    payload.extend(chunk)
+line, _, initial = payload.partition(b"\n")
+files = json.loads(line)
+for name in ("signals", "takes", "recording", "broadcast", "control"):
     module = sys.modules[name] = types.ModuleType(name)
     exec(compile(files.pop(name+".py"), name+".py", "exec"), module.__dict__)
 exec(compile(files.pop("host.py"), "host.py", "exec"))
 sender = files.pop("publish.py")
-main({k:v.encode() for k,v in files.items()}, managed=True, sender=sender)
+main({k:v.encode() for k,v in files.items()}, managed=True, sender=sender, initial=bytes(initial))
 "#;
 
 fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
@@ -47,6 +54,7 @@ fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
         .spawn()?;
     let files = serde_json::json!({
         "signals.py": include_str!("../../tools/studio/signals.py"),
+        "control.py": include_str!("../../tools/studio/control.py"),
         "takes.py": include_str!("../../tools/studio/takes.py"),
         "recording.py": include_str!("../../tools/studio/recording.py"),
         "broadcast.py": include_str!("../../tools/studio/broadcast.py"),
@@ -56,6 +64,12 @@ fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
         "studio.css": include_str!("../../tools/studio/studio.css"),
         "desk.js": include_str!("../../tools/studio/desk.js"),
         "motion.js": include_str!("../../tools/studio/motion.js"),
+        "visemes.js": include_str!("../../tools/studio/visemes.js"),
+        "hands.js": include_str!("../../tools/studio/hands.js"),
+        "wardrobe.js": include_str!("../../tools/studio/wardrobe.js"),
+        "wardrobe_ui.js": include_str!("../../tools/studio/wardrobe_ui.js"),
+        "performance.js": include_str!("../../tools/studio/performance.js"),
+        "performance_ui.js": include_str!("../../tools/studio/performance_ui.js"),
         "stage.js": include_str!("../../tools/studio/stage.js"),
         "vision.js": include_str!("../../tools/studio/vision.js"),
         "camera.js": include_str!("../../tools/studio/camera.js"),
@@ -73,8 +87,14 @@ fn launch(args: &[OsString], interactive: bool) -> io::Result<Child> {
 
 pub fn run(args: Vec<OsString>) -> io::Result<i32> {
     let mut child = launch(&args, true)?;
-    // Child::wait closes stdin, which is our lifetime signal.
-    let _guard = child.stdin.take();
+    // The pipe doubles as the lifetime signal. Only a stdio MCP launch forwards input.
+    let mut guard = child.stdin.take();
+    if args.iter().any(|arg| arg == "--mcp") {
+        let mut input = guard.take().unwrap();
+        std::thread::spawn(move || {
+            let _ = io::copy(&mut io::stdin().lock(), &mut input);
+        });
+    }
     Ok(child.wait()?.code().unwrap_or(1))
 }
 

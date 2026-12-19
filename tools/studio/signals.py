@@ -1,4 +1,5 @@
 """Small receive-only loopback bridge for local tracker and event applications."""
+from collections import deque
 import json
 import math
 import socket
@@ -8,9 +9,15 @@ import time
 
 CHANNELS = set("""
 yaw pitch roll gazeX gazeY eyeL eyeR browL browR mouth smile bodyX bodyY bodyZ
+mouthWidth mouthRound mouthLeft mouthRight cheek hairLeft hairRight cloth vowelA vowelI vowelU vowelE vowelO
 handL handR handLX handLY handRX handRY breath hair1 hair2
+leanX leanY hipX hipZ
 """.split())
+CHANNELS.update(name+side for side in "LR"
+                for name in ("shoulder", "arm", "elbow", "wrist", "thumb", "index", "middle", "ring", "little", "pinch"))
+CHANNELS.update(("handLVisible", "handRVisible"))
 ACTIONS = {"neutral", "smile", "surprise", "sad", "wink", "away", "heart", "confetti"}
+ACTIONS.update(f"cue{i}" for i in range(1, 17))
 BLENDS = {
     "blink_l": ("eyeL", -1), "blink_r": ("eyeR", -1),
     "eyeblinkleft": ("eyeL", -1), "eyeblinkright": ("eyeR", -1),
@@ -77,8 +84,11 @@ def osc(data, depth=0):
             yield 0, rotation(name, struct.unpack_from(">ffff", data, pos+12)), None
     elif address.startswith("/studio/") and tags in (",f", ",i"):
         name = address[8:]
+        index = 0
+        if name.startswith(("0/", "1/")):
+            index, name = int(name[0]), name[2:]
         value, = struct.unpack_from(">" + tags[1], data, pos)
-        yield 0, channel(name, value), name if name in ACTIONS and value > 0 else None
+        yield index, channel(name, value), name if name in ACTIONS and value > 0 else None
 
 
 def parse(data):
@@ -105,7 +115,7 @@ class Receiver:
         self.socket.settimeout(.25)
         self.lock = threading.Lock()
         self.values = [{}, {}]
-        self.actions = [None, None]
+        self.actions = [deque(maxlen=16), deque(maxlen=16)]
         self.closed = False
         threading.Thread(target=self.listen, daemon=True).start()
 
@@ -121,7 +131,7 @@ class Receiver:
                     for index, values, action in events:
                         self.values[index].update({k: (v, now) for k, v in values.items()})
                         if action:
-                            self.actions[index] = (action, now)
+                            self.actions[index].append((action, now))
             except (ValueError, TypeError, RecursionError, OverflowError, struct.error, TimeoutError):
                 continue
             except OSError:
@@ -131,11 +141,12 @@ class Receiver:
         now = time.monotonic()
         with self.lock:
             result = []
-            for values, event in zip(self.values, self.actions):
+            for values, events in zip(self.values, self.actions):
                 fresh = {k: v for k, (v, stamp) in values.items() if now - stamp < .45}
-                action = event[0] if event and now - event[1] < 1 else None
+                while events and now - events[0][1] >= 1:
+                    events.popleft()
+                action = events.popleft()[0] if events else None
                 result.append(dict(values=fresh, action=action))
-            self.actions = [None, None]
             return result
 
     def close(self):

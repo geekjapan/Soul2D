@@ -1,6 +1,7 @@
 """Offline protocol, lifecycle and optional virtual camera tests."""
 import json
 import importlib.util
+import http.client
 import math
 from pathlib import Path
 import socket
@@ -22,6 +23,15 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
+    def test_unused_damaged_lanes_do_not_block_other_clips(self):
+        lane = dict(uuid=5, target=0, keyframes=[dict(frame=0, value=1)])
+        clip = dict(length=2, timestep=.05, lanes=[lane, lane], forms=[dict(node=9, keys=[{}])])
+        clips = dict(good=clip, broken=dict(clip, lanes=[{"uuid": 5, "keyframes": [{}]}]),
+                     vector=dict(clip, lanes=[dict(lane, target=1)]), unknown=dict(clip, lanes=[dict(lane, uuid=6)]),
+                     invalid=dict(clip, forms=[None]), string="?", wrong_time=dict(clip, timestep="fast"))
+        model = dict(param=[dict(uuid=5)], nodes=dict(uuid=9, name="Bow"), animations=clips)
+        self.assertEqual(dict(host.clips(model)), {"good": dict(length=2, dt=.05, targets=["5:0"], nodes={9:"Bow"})})
+
     def test_slow_frames_never_delay_or_replace_newer_poses(self):
         entered = threading.Event()
         release = threading.Event()
@@ -100,6 +110,142 @@ class TestStudio(unittest.TestCase):
             app.render(cmd)
         cmd["actors"][0]["fail"] = False
         self.assertEqual(app.render(cmd).split(b"\n", 1)[1], b"AB")
+
+    def test_broken_layer_falls_back_to_live_values_without_stalling_the_other_actor(self):
+        class Actor:
+            def frame(self, command, size):
+                if command.get("layers") or command.get("clip"):
+                    raise host.RenderError("Invalid form")
+                return b"A" if command["values"] else b"B"
+        app = host.Studio([Actor(), Actor()])
+        self.addCleanup(app.close)
+        first = dict(layers=[{"clip":"Malformed"}], values={"2":[.6,0]}, effect="")
+        req = dict(size=256, background="alpha", actors=[first,dict(effect="", values={})])
+        header, pixels = app.render(req).split(b"\n",1)
+        self.assertEqual(pixels, b"AB")
+        self.assertEqual(first["values"], {"2":[.6,0]})
+        self.assertTrue(first["skipped"])
+        self.assertNotIn(b"skipped",header)
+        self.assertNotIn(b"Malformed",header)
+        first["clip"] = "Damaged"
+        self.assertEqual(app.render(req).split(b"\n",1)[1], b"BB")
+
+    def test_prop_sets_are_atomic_private_and_scoped_to_the_actor(self):
+        class Actor:
+            def frame(self, command, size, images=None):
+                if command.get("layers") or command.get("visibility") == {"99": True}:
+                    raise host.RenderError("Unknown track or part")
+                return bytes(images[0][3]) if images else b"none"
+
+        app = host.Studio([Actor(), Actor()])
+        self.addCleanup(app.close)
+
+        def upload(actor, data, previous=None, **fields):
+            row = dict(slot=0, width=1, height=1)
+            row.update(fields)
+            header = dict(actor=actor, images=[row], previous=previous)
+            return app.props(json.dumps(header).encode()+b"\n"+data)["version"]
+
+        a, b = upload(0, b"red!"), upload(1, b"blue")
+        original = app.pending_assets.copy()
+        for invalid in (dict(slot=-1),dict(slot=True),dict(width=0),dict(height=1025),dict(width=1.0)):
+            with self.assertRaises(ValueError):
+                upload(0, b"XXXX", **invalid)
+        for actor, data in ((0,b"abc"), (0,b"abcde"), (2,b"abcd"), (True,b"abcd")):
+            with self.assertRaises(ValueError):
+                upload(actor, data)
+        row = {"slot":1,"width":1,"height":1}
+        with self.assertRaises(ValueError):
+            app.props(json.dumps(dict(actor=0,images=[row,row])).encode()+b"\n12345678")
+        self.assertEqual(app.pending_assets, original)
+
+        def render(version, **fields):
+            cmd = dict(effect="", values={}, props=[dict(slot=0)])
+            left = dict(cmd, propVersion=version, **fields)
+            req = dict(size=256, background="alpha", actors=[left,dict(cmd, propVersion=b)])
+            header, pixels = app.render(req).split(b"\n",1)
+            for private in (b"skipped", b"props", version.encode(), b.encode()):
+                self.assertNotIn(private, header)
+            return left.get("skipped"), pixels
+
+        self.assertEqual(render(a), (None,b"red!blue"))
+        self.assertEqual(render(b), ("wardrobe",b"noneblue"))
+        self.assertEqual(render(a, layers=[{}]), ("clip",b"red!blue"))
+        self.assertEqual(render(a, visibility={"99":True}), ("wardrobe",b"noneblue"))
+        self.assertEqual(render(a, layers=[{}], visibility={"99":True}), ("both",b"noneblue"))
+        new = upload(0,b"gold")
+        self.assertEqual(render(a, visibility={"2":True}), (None,b"red!blue"))
+        latest = upload(0,b"pink",previous=new)
+        self.assertEqual(render(new), (None,b"goldblue"))
+        self.assertEqual(render(latest), (None,b"pinkblue"))
+        self.assertEqual(render(a), ("wardrobe",b"noneblue"))
+        self.assertEqual(app.pending_assets, [None,None])
+        empty = app.props(b'{"actor":0,"images":[]}\n')["version"]
+        app.render(dict(size=256, background="alpha",
+                        actors=[dict(propVersion=empty,effect="",values={}),dict(effect="",values={})]))
+        self.assertEqual(app.assets[0],(empty,{}))
+
+    def test_two_populated_actors_fit_the_render_route_without_raising_the_other_limits(self):
+        class Actor:
+            def frame(self, command, size):
+                return b"actor"
+
+        app = host.Studio([Actor(), Actor()])
+        self.addCleanup(app.close)
+        server = host.Server(("127.0.0.1",0),host.Handler)
+        self.addCleanup(server.server_close)
+        server.studio = app
+        server.address = "127.0.0.1:"+str(server.server_port)
+        worker = threading.Thread(target=server.serve_forever,args=(.01,))
+        worker.start()
+        self.addCleanup(worker.join,3)
+        self.addCleanup(server.shutdown)
+        targets = [str(1000000000+i)+":0" for i in range(256)]
+        actor = dict(effect="",values={str(2000000000+i):[.23,.45] for i in range(770)},
+                     visibility={str(3000000000+i):False for i in range(256)},
+                     layers=[dict(clip=str(i),targets=targets) for i in range(4)])
+        data = json.dumps(dict(size=256,background="alpha",actors=[actor,actor])).encode()
+        self.assertGreater(len(data),65536)
+        for route, body, expected in [("render",data,200), ("signals",data,413),
+                                      ("render",b"x"*(host.MAX_PIPE_REQUEST*2+4097),413)]:
+            client = http.client.HTTPConnection(server.address,timeout=5)
+            try:
+                client.request("POST","/"+route,body,{"Authorization":"Bearer "+app.control})
+                response = client.getresponse()
+                self.assertEqual(response.status,expected)
+                if expected==200:
+                    self.assertTrue(response.read().endswith(b"actoractor"))
+            finally:
+                client.close()
+
+    def test_local_event_controls_accept_only_the_sixteen_cue_numbers(self):
+        for n in (0,1,16,17):
+            cue = f"cue{n}"
+            expected = cue if n in (1,16) else None
+            packet = osc("/studio/1/"+cue)+osc(",i")
+            self.assertEqual(list(signals.parse(packet+struct.pack(">i",1))), [(1,{},expected)])
+            self.assertEqual(list(signals.parse(packet+bytes(4))), [(1,{},None)])
+            message = dict(actor=0,action=cue,values=dict(wristL=-.2, handRVisible=1, littleR=.4, other=3))
+            self.assertEqual(list(signals.parse(json.dumps(message).encode())),
+                             [(0,dict(wristL=-.2, handRVisible=1, littleR=.4),expected)])
+
+    def test_bundled_shortcuts_arrive_once_in_order_and_do_not_revive_expired_actions(self):
+        rx = signals.Receiver(0)
+        self.addCleanup(rx.close)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+            messages = [osc("/studio/0/"+key)+osc(",i")+struct.pack(">i",1) for key in ["cue1","cue16","cue3"]]
+            packet = b"#bundle\0"+bytes(8)+b"".join(struct.pack(">I",len(m))+m for m in messages)
+            tx.sendto(packet,rx.socket.getsockname())
+            for _ in range(100):
+                first = rx.read()[0]["action"]
+                if first:
+                    break
+                time.sleep(.01)
+            self.assertEqual([first,rx.read()[0]["action"],rx.read()[0]["action"]],["cue1","cue16","cue3"])
+            self.assertIsNone(rx.read()[0]["action"])
+            with rx.lock:
+                rx.actions[0].append(("cue1",time.monotonic()-2))
+            self.assertIsNone(rx.read()[0]["action"])
 
     def test_nested_vmc_bundle(self):
         blend = osc("/VMC/Ext/Blend/Val") + osc(",sf") + osc("Blink_L") + struct.pack(">f", .75)

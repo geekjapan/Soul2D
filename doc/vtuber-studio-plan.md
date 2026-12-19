@@ -105,6 +105,27 @@ Perform each new INX in Studio, first with synthetic gestures and then with virt
 Check webcam and microphone input, a simultaneous local receiver, reconnection and editable takes.
 Keep the physical camera, phone, OBS and remote service tests in the final hardware session.
 
+## Performance composition
+
+Use a reviewed portrait with mouth width, rounding, cheek, eye and torso controls. Create a sway
+animation that also keys the mouth and one eye closed. In Studio select only its torso lane, load
+the saved profile and trigger the cue with a cheek expression over stdio MCP. Confirm the recorded
+torso moves both ways while eyes and speech continue, then fade the cue out and reopen the editable
+take. Use sustained synthetic vowels, silence and a rising sung phrase, followed by one test with
+the virtual camera. Exercise camera and microphone loss independently. Check full-clip playback,
+cue replay during a fade, actor isolation and refused actions on the read-only output.
+
+## Hands, outfits and props
+
+Open a generated portrait with both gloves. Check each side and the hand-raise clip after reopening.
+Compare the neutral image with a generation without gloves. Check digit travel, finger thickness,
+occlusion, alpha, prop projection and ordering in Rust. Run `verify_wardrobe.py` with two instances
+of the same file. Send different finger values to each. Exercise outfit switches and a prop
+attached to a moving palm, reload the profile and reject an invalid embedded image.
+Use `--headed` on X11 with xdotool and a window manager to check the foreground window before
+and after OSC, UDP JSON and MCP actions. Verify the output pixels. Exercise an open-palm gesture
+with a local camera fixture. Keep real finger accuracy and rapid turns for the hardware session.
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,

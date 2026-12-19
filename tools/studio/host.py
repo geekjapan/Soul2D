@@ -22,8 +22,10 @@ if __name__ == "__main__" and "__file__" in globals():
 from signals import Receiver
 from recording import MAX_CHUNK, Recording
 from broadcast import MAX_MEDIA, Broadcast
+from control import Remote
 
 WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js",
+       "performance.js", "performance_ui.js", "visemes.js", "hands.js", "wardrobe.js", "wardrobe_ui.js",
        "audio.js", "media.js", "webm.js", "live.js")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript", "mjs": "text/javascript",
          "css": "text/css", "wasm": "application/wasm", "task": "application/octet-stream"}
@@ -32,6 +34,10 @@ VISION.update("wasm/vision_wasm" + variant + "_internal." + ext
               for variant in ("", "_nosimd") for ext in ("js", "wasm"))
 PROGRAM = {540: 960, 1080: 1920}
 LAYER_SIZES = (256, 384, 512, 704, 960, 1080)
+MAX_PROPS = 8
+MAX_PIXELS = 1024 * 1024
+MAX_PROP_BODY = 4096 + MAX_PROPS * MAX_PIXELS * 4
+MAX_PIPE_REQUEST = 256 * 1024
 
 
 def number(value, low, high):
@@ -48,6 +54,51 @@ def parameters(items):
             yield item
 
 
+def node_names(node):
+    if isinstance(node, dict):
+        if "uuid" in node:
+            yield node["uuid"], node.get("name") or str(node["uuid"])
+        for child in node.get("children") or []:
+            yield from node_names(child)
+
+
+def clips(model):
+    animations = model.get("animations")
+    if not isinstance(animations, dict):
+        return
+    names = dict(node_names(model.get("nodes")))
+    axes = {(p["uuid"], j) for p in parameters(model.get("param", [])) for j in range(2 if p.get("is_vec2") else 1)}
+    for name, clip in animations.items():
+        if not name or not isinstance(clip, dict):
+            continue
+        length, dt = clip.get("length"), clip.get("timestep")
+        if type(length) is not int or not 1 <= length <= 1_000_000 or type(dt) not in (float, int) or not 0 < dt <= 60:
+            continue
+        lanes, forms = clip.get("lanes") or [], clip.get("forms") or []
+        if not isinstance(lanes, list) or not isinstance(forms, list):
+            continue
+        if any(not isinstance(lane, dict) or type(lane.get("uuid")) is not int or type(lane.get("target")) is not int
+               or (lane["uuid"], lane["target"]) not in axes for lane in lanes):
+            continue
+        if any(not isinstance(form, dict) or type(form.get("node")) is not int for form in forms):
+            continue
+        targets = dict.fromkeys(f'{lane["uuid"]}:{lane["target"]}' for lane in lanes if lane.get("keyframes"))
+        nodes = {f["node"]: names[f["node"]] for f in forms if f["node"] in names and f.get("keys")}
+        yield name, dict(length=length, dt=dt, targets=list(targets), nodes=nodes)
+
+
+class RenderError(ValueError):
+    pass
+
+
+def model_id(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as model:
+        for chunk in iter(lambda: model.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class Actor:
     def __init__(self, core, path):
         if path.suffix.lower() not in (".inx", ".inp") or not path.is_file():
@@ -60,16 +111,16 @@ class Actor:
             self.bounds = self.call("bounds")["bounds"]
             if self.bounds[2] <= self.bounds[0] or self.bounds[3] <= self.bounds[1]:
                 raise ValueError("The model has no visible area")
-            self.clips = {name: {"length": clip["length"], "dt": clip["timestep"]}
-                          for name, clip in model.get("animations", {}).items()
-                          if clip.get("length", 0) > 0 and clip.get("timestep", 0) > 0}
+            self.clips = dict(clips(model))
+            self.assets = {}
             self.playing = False
             controls = [dict(name=p.get("name", str(p["uuid"])), uuid=p["uuid"],
                              min=p.get("min", [0, 0]), max=p.get("max", [1, 1]),
                              defaults=p.get("defaults", [0, 0]), is_vec2=p.get("is_vec2", False)) for p in params]
             self.params = {str(p["uuid"]): p for p in controls}
             profile = hashlib.sha256(os.fsencode(path.resolve()) + json.dumps(controls).encode()).hexdigest()
-            self.info = dict(name=path.name, profile=profile, clips=self.clips, params=controls)
+            self.info = dict(name=path.name, profile=profile, clips=self.clips, params=controls,
+                             parts=dict(node_names(model.get("nodes"))))
         except BaseException:
             self.close()
             raise
@@ -83,12 +134,17 @@ class Actor:
             self.proc.wait()
         self.proc.stdout.close()
 
-    def call(self, op, **args):
-        self.proc.stdin.write(json.dumps(dict(op=op, **args), allow_nan=False).encode() + b"\n")
+    def call(self, op, capture=None, pixels=None, **args):
+        data = json.dumps(dict(op=op, **args), allow_nan=False, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(data) >= MAX_PIPE_REQUEST:
+            raise ValueError("Studio request is too large")
+        self.proc.stdin.write(data + b"\n")
+        if pixels is not None:
+            self.proc.stdin.write(pixels)
         self.proc.stdin.flush()
         reply = json.loads(self.proc.stdout.readline())
         if not reply["succeeded"]:
-            raise ValueError(reply.get("message", "Core refused the operation"))
+            raise RenderError(reply.get("message", "Core refused the operation"))
         if op == "render":
             length = 4 * args["width"] * args["height"]
             if reply["result"]["bytes"] != length:
@@ -96,10 +152,12 @@ class Actor:
             pixels = self.proc.stdout.read(length)
             if len(pixels) != length:
                 raise ValueError("Incomplete frame")
+            if capture is not None:
+                capture["values"] = reply["result"]["values"]
             return pixels
         return reply["result"]
 
-    def frame(self, request, size):
+    def frame(self, request, size, assets=None):
         clip = request.get("clip")
         values = {}
         if clip:
@@ -124,6 +182,26 @@ class Actor:
         x = (x0+x1-side)/2
         y = (y0+y1-side)/2 + offset*(y1-y0)/2
         options = {} if clip else {"values": values}
+        if request.get("visibility"):
+            options["visibility"] = request["visibility"]
+        if request.get("props"):
+            items = request["props"]
+            if not isinstance(items, list) or len(items) > MAX_PROPS:
+                raise ValueError("Invalid prop list")
+            for item in items:
+                slot = item["slot"]
+                if type(slot) is not int or slot not in assets:
+                    raise RenderError("Missing prop")
+                image = assets[slot]
+                if self.assets.get(slot) != image[0]:
+                    key, width, height, pixels = image
+                    self.call("asset", pixels=pixels, slot=slot, width=width, height=height)
+                    self.assets[slot] = key
+            options.update(props=items, zoom=zoom)
+        if request.get("layers"):
+            if clip:
+                raise ValueError("Use animation or live layers separately")
+            options.update(layers=request["layers"], capture=request)
         return self.call("render", width=size, height=size, bounds=[x, y, x+side, y+side], **options)
 
 
@@ -167,8 +245,12 @@ class VirtualCamera:
 
 
 class Studio:
-    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None):
+    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None,
+                 remote=None):
         self.actors = actors
+        self.assets = [(None, {}) for _ in actors]
+        self.pending_assets = [None for _ in actors]
+        self.remote = remote
         self.receiver = receiver
         self.camera = camera
         self.height = height
@@ -192,6 +274,41 @@ class Studio:
             self.recording.abort()
         if self.second:
             self.second.shutdown()
+
+    def accept_props(self, actor, version):
+        pending = self.pending_assets[actor]
+        if pending and version == pending[0]:
+            self.assets[actor], self.pending_assets[actor] = pending, None
+
+    def props(self, body):
+        end = body.find(b"\n", 0, 4096)
+        if end < 0:
+            raise ValueError("Expected prop metadata")
+        header = json.loads(body[:end])
+        actor, images = header["actor"], header["images"]
+        if type(actor) is not int or not 0 <= actor < len(self.actors):
+            raise ValueError("Unknown performer")
+        if not isinstance(images, list) or len(images) > MAX_PROPS:
+            raise ValueError("Too many props")
+        start = end + 1
+        assets = {}
+        for row in images:
+            slot, w, h = row["slot"], row["width"], row["height"]
+            if type(slot) is not int or not 0 <= slot < MAX_PROPS or slot in assets:
+                raise ValueError("Invalid prop slot")
+            if type(w) is not int or type(h) is not int or not 1 <= w <= 1024 or not 1 <= h <= 1024:
+                raise ValueError("Invalid prop dimensions")
+            end = start + 4 * w * h
+            pixels = memoryview(body)[start:end]
+            assets[slot] = ((w, h, hashlib.sha256(pixels).digest()), w, h, pixels)
+            start = end
+        if start != len(body):
+            raise ValueError("Wrong prop size")
+        version = secrets.token_hex(10)
+        with self.ready:
+            self.accept_props(actor, header.get("previous"))
+            self.pending_assets[actor] = (version, assets)
+        return {"version":version}
 
     def render(self, req):
         if len(req["actors"]) != len(self.actors):
@@ -220,16 +337,53 @@ class Studio:
             except queue.Empty:
                 raise ValueError("All render workers are busy") from None
             self.issued = max(seq, self.issued)
+            for i, command in enumerate(req["actors"]):
+                self.accept_props(i, command.get("propVersion"))
+            assets = self.assets.copy()
             if epoch > self.epoch:
                 self.epoch = epoch
                 self.latest = (epoch, 0, b"")
                 self.ready.notify_all()
 
         def layer(i):
+            command = req["actors"][i]
+            command.pop("skipped", None)
             if effects[i] == "away":
-                req["actors"][i]["values"] = {}
+                command["values"] = {}
                 return b""
-            return group[i].frame(req["actors"][i], size)
+            def attempt(candidate):
+                if candidate.get("props"):
+                    version, images = assets[i]
+                    if version is None or version != candidate.get("propVersion"):
+                        raise RenderError("Reload the prop set")
+                    return group[i].frame(candidate, size, images)
+                return group[i].frame(candidate, size)
+
+            try:
+                return attempt(command)
+            except RenderError:
+                wardrobe = bool(command.get("props") or command.get("visibility"))
+                clip = bool(command.get("layers") or command.get("clip"))
+                if not (wardrobe or clip):
+                    raise
+                retries = ["wardrobe", "clip", "both"] if wardrobe and clip else ["wardrobe" if wardrobe else "clip"]
+                for reason in retries:
+                    candidate = dict(command, skipped=reason)
+                    if reason != "clip":
+                        candidate.pop("props", None)
+                        candidate.pop("visibility", None)
+                    if reason != "wardrobe":
+                        if candidate.pop("clip", None):
+                            candidate["values"] = {}
+                        candidate.pop("layers", None)
+                    try:
+                        pixels = attempt(candidate)
+                    except RenderError:
+                        continue
+                    command.clear()
+                    command.update(candidate)
+                    return pixels
+                raise
 
         try:
             extra = self.second.submit(layer, 1) if self.second else None
@@ -257,13 +411,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, data=b"", status=200, mime="application/json"):
+    def reply(self, data=b"", status=200, mime="application/json", skipped=()):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if skipped:
+            self.send_header("X-Studio-Skipped", ",".join(map(str, skipped)))
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -309,13 +465,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(status=403)
         try:
             limit = PROGRAM[app.height]*app.height*4 if self.path == "/camera" else 65536
+            if self.path == "/render":
+                limit = len(app.actors) * MAX_PIPE_REQUEST + 4096
             if self.path == "/record/chunk":
                 limit = MAX_CHUNK
+            if self.path == "/props":
+                limit = MAX_PROP_BODY
             if self.path == "/live/chunk":
                 limit = MAX_MEDIA+256
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 <= n <= limit:
-                return self.reply(status=413)
+                return self.reply(b'{"error":"Studio request exceeds the size limit."}', status=413)
             body = self.rfile.read(n)
             if len(body) != n:
                 raise ValueError("Incomplete upload")
@@ -323,8 +483,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 info = dict(actors=[a.info for a in app.actors], output=app.program, workers=app.workers,
                             recordings=str(app.recording.root) if app.recording else None,
                             height=app.height, program=PROGRAM, sizes=LAYER_SIZES, seq=app.issued,
-                            vision=bool(self.server.assets), external=bool(app.receiver), camera=bool(app.camera))
+                            vision=bool(self.server.assets), external=bool(app.receiver), camera=bool(app.camera),
+                            mcp=bool(app.remote))
                 return self.reply(json.dumps(info).encode())
+            if self.path == "/control" and app.remote:
+                return self.reply(json.dumps(app.remote.exchange(json.loads(body))).encode())
+            if self.path == "/props":
+                return self.reply(json.dumps(app.props(body)).encode())
             if self.path == "/signals" and app.receiver:
                 return self.reply(json.dumps(app.receiver.read()).encode())
             if self.path.startswith("/record/") and app.recording:
@@ -334,10 +499,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = self.live(app.broadcast,body)
                 return self.reply(json.dumps(result).encode())
             if self.path == "/render":
-                frame = app.render(json.loads(body))
+                request = json.loads(body)
+                frame = app.render(request)
                 if frame is None:
                     return self.reply(status=204)
-                return self.reply(frame, mime="application/octet-stream")
+                skipped = [f'{i}.{actor["skipped"]}' for i, actor in enumerate(request["actors"]) if actor.get("skipped")]
+                return self.reply(frame, mime="application/octet-stream", skipped=skipped)
             if self.path == "/camera" and app.camera:
                 app.camera.send(body)
                 return self.reply(status=204)
@@ -419,7 +586,7 @@ class Server(http.server.ThreadingHTTPServer):
         return conn, addr
 
 
-def main(web=None, managed=False, sender=None):
+def main(web=None, managed=False, sender=None, initial=b""):
     parser = argparse.ArgumentParser(prog="Soul2D Studio", description=__doc__)
     parser.add_argument("models", type=Path, nargs="+")
     parser.add_argument("--core", type=Path, required=True)
@@ -433,20 +600,29 @@ def main(web=None, managed=False, sender=None):
     parser.add_argument("--recordings", type=Path, default=Path.home()/"Videos"/"Soul2D",
                         help="Parent directory for program recordings and editable performances")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--mcp", action="store_true", help="Offer performance status and playback on stdio")
+    parser.add_argument("--desk-file", type=Path, help="New private file for the desk URL when using --mcp")
     args = parser.parse_args()
+    if args.mcp and args.no_browser and not args.desk_file:
+        parser.error("Use --desk-file with --mcp --no-browser")
+    if args.desk_file and not args.mcp:
+        parser.error("--desk-file requires --mcp")
     if len(args.models) > 2:
         parser.error("Select one or two performers")
     if args.workers > 1 and len(args.models) != 1:
         parser.error("Parallel frames require one performer")
     with contextlib.ExitStack() as stack:
         actors = [stack.enter_context(contextlib.closing(Actor(args.core.resolve(), p))) for p in args.models]
+        for actor, path in zip(actors, args.models):
+            actor.info["modelId"] = model_id(path)
         receiver = stack.enter_context(contextlib.closing(Receiver(args.osc_port))) if args.osc_port else None
         camera = stack.enter_context(contextlib.closing(VirtualCamera(height=args.height))) if args.virtual_camera else None
         replicas = [[stack.enter_context(contextlib.closing(Actor(args.core.resolve(), args.models[0])))]
                     for _ in range(args.workers-1)]
         recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
         sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
-        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender)
+        remote = Remote(len(actors)) if args.mcp else None
+        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender, remote)
         app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app
@@ -454,10 +630,17 @@ def main(web=None, managed=False, sender=None):
         server.assets = {k: (args.assets/k).read_bytes() for k in VISION} if args.assets else {}
         server.address = "127.0.0.1:" + str(server.server_port)
         url = "http://" + server.address + "/#desk=" + app.control
-        print(url, flush=True)
+        if args.desk_file:
+            fd = os.open(args.desk_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as out:
+                print(url, file=out)
+        elif not remote:
+            print(url, flush=True)
         if not args.no_browser:
             webbrowser.open(url)
-        if managed:
+        if remote:
+            threading.Thread(target=remote.serve, args=(server.shutdown, initial), daemon=True).start()
+        elif managed:
             def watch_parent():
                 # Leave the buffered stdin lock available to Python during a browser-initiated Quit.
                 os.read(sys.stdin.fileno(), 1)
