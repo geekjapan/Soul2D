@@ -1,6 +1,10 @@
 import {post,stage} from './stage.js'
 import {encoder,programTrack,release} from './media.js'
 
+const connecting='Connecting to the stream server…'
+const reconnecting='Reconnecting…'
+const backlogHelp='Lower the model size or check your connection.'
+
 async function send(path,data) {
     const body=data instanceof Blob?data:JSON.stringify(data)
     const response=await post('live/'+path,body,6500)
@@ -23,7 +27,7 @@ export class Broadcast {
         let failure
         try {
             const {config}=session
-            this.changed('connecting','Connecting to the stream server…')
+            this.changed('connecting',connecting)
             try {
                 session.handle=await send('start',config)
             } finally {
@@ -31,17 +35,20 @@ export class Broadcast {
             }
             let failures=0
             while (!session.cancelled) {
-                if (await this.publish(session)) failures=0
+                const {stable,backlog}=await this.publish(session)
+                if (stable) failures=0
                 if (session.cancelled) break
-                if (++failures>5) throw Error('Could not reconnect. Check the destination and stream key.')
+                if (++failures>5) throw Error(backlog?'Broadcast stopped after falling behind. '+backlogHelp:
+                    'Could not reconnect. Check the destination and stream key.')
                 const seconds=Math.min(2**(failures-1),8)
-                this.changed('retrying','Signal lost · retry '+failures+'/5 in '+seconds+' s')
+                const retry=' · retry '+failures+'/5 in '+seconds+' s'
+                this.changed('retrying',backlog?'Broadcast fell behind'+retry+' · '+backlogHelp:'Signal lost'+retry)
                 await new Promise(resolve=>{
                     const timer=setTimeout(resolve,1000*seconds)
                     session.cancel=()=>{clearTimeout(timer);resolve()}
                 })
                 if (session.cancelled) break
-                this.changed('connecting','Reconnecting…')
+                this.changed('connecting',reconnecting)
                 session.handle=await send('retry',session.handle)
             }
         } catch (error) {
@@ -88,22 +95,25 @@ export class Broadcast {
                 uploads++
                 queue=queue.then(async()=>{
                     if (!active()) return
-                    const {state,kbps,bytes}=await send('chunk',chunk)
+                    const {state,kbps,bytes,backlog}=await send('chunk',chunk)
                     if (!active()) return
-                    if (state==='lost') return close()
+                    if (state==='lost') return close(backlog===true)
                     reset()
-                    if (state==='stalled') this.changed('stalled','No sender progress · 0 kb/s')
+                    const warning=backlog===true?' · Falling behind. '+backlogHelp:''
+                    if (state==='connecting') this.changed(state,(handle.attempt?reconnecting:connecting)+warning)
+                    if (state==='stalled') this.changed(state,'No sender progress · 0 kb/s'+warning)
                     if (state==='live') {
                         if (bytes>sent) live++
                         sent=bytes
-                        this.changed('live','Live · '+input+' · '+kbps+' kb/s · '+(bytes/1048576).toFixed(1)+' MiB')
+                        const rate=kbps+' kb/s · '+(bytes/1048576).toFixed(1)+' MiB'
+                        this.changed(state,'Live · '+input+' · '+rate+warning)
                     }
                 }).catch(reject).finally(()=>{pending-=chunk.size;uploads--})
             }
             reset()
             recording.start(300)
-            await completed
-            return live>=30
+            const backlog=await completed
+            return {stable:live>=30,backlog}
         } finally {
             clearTimeout(deadline)
             this.encoder=null

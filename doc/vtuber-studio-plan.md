@@ -92,6 +92,28 @@ at 21–22 fps during that recording. A separate local 1080p RTMP test recovered
 interruption. Decoding both captures confirmed the avatar and microphone and the change of background.
 See the [reproduction commands](vtuber-studio-spec.md#reproduce).
 
+### Slow live encoders (#69)
+
+With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023
+drew 4.27 frames per second. The local recording had all 12 markers. The receiver decoded 13 flashes
+and 12 tones, missing the final tone after the recording stopped. Reducing the layer to 384 px on
+the same CPUs preserved all 12 local and 13 receiver markers. Both trials used four workers, virtual
+camera input, a test tone, a 1080p30 program and a loopback receiver. Use `verify_media.py` with
+`--both --height 1080 --fps 30 --seconds 15 --markers 12 --workers 4` and vary `--size`.
+
+With low-delay decoding the 1080 px retest also drew 4.27 fps. All 12 local and 13 receiver
+markers were present, with peak absolute offsets of 19.854 ms and 21.333 ms. This is one run.
+An overloaded host can still miss a marker or lose the connection. In a separate 384 px run,
+pausing only the test transcoder raised the backlog warning in 1.02 seconds. It cleared on
+recovery without interrupting the local recording.
+
+In a separate pipe test, feed the same 4 fps VP9 and Opus data to FFmpeg, leave its input open
+and inspect the last emitted FLV packets. Across five alternating pairs, the gap from the latest
+audio input timestamp (3.494 s) to the latest audio output fell from 252 to 17 ms with low-delay
+decoding. The video gap fell from 246 to 46 ms. These are media timestamp gaps inside the
+transcoder. Network and player buffering add delay. The warning measures the host input queue,
+so check the receiver before stopping even when the warning is clear.
+
 ## Portrait checks
 
 Use a reviewed guide for each image. Test frontal portraits, an oblique face, glasses, braids and

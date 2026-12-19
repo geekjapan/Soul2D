@@ -139,8 +139,13 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
+   **Falling behind** means program data is waiting for the sender. Reduce **Model** to 384 px
+   and check the connection. This keeps the program resolution. If the warning persists, try
+   540p before the next broadcast.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
-   clears the key. Stopping the microphone alone leaves the broadcast running.
+   clears the key. Unsent audio and pictures can be cut off. At a planned ending, keep the
+   closing scene on screen and check that the last words reached the destination before you stop.
+   Stopping the microphone alone leaves the broadcast running.
 5. You can start and stop local recording independently. With WebCodecs, both outputs use the
    same video encoder at up to 30 fps, even with the desk set to 60 fps. If rendering slows
    down, try a smaller model size. Check both outputs if the browser reports an encoder error.

@@ -253,15 +253,21 @@ The operator starts a broadcast with an RTMP or RTMPS application URL, a separat
 400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
-The output cadence can include duplicate frames. The sender uses a separate Python process with
-the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
+Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
+back both FLV tracks. The output cadence can include duplicate frames. The sender uses a separate
+Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
 through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. When delivery fails, discard the
-old upload queue and request a new container and connection. Retry after 1, 2, 4, 8 and 8 seconds.
-Stop revokes all attempts for the session. Twelve seconds without uploads releases both processes
+the measured transfer rate and flag two seconds without progress. The host queues up to five WebM
+chunks for the transcoder. If two or more are waiting when another arrives, include `backlog: true`
+in the upload response. Display a warning alongside the rate until the queue recovers. A full
+queue reports loss with the same flag. An exited process or expired progress deadline reports
+ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
+When delivery fails, discard the old upload queue and request a new container and connection.
+Retry after 1, 2, 4, 8 and 8 seconds. Stop revokes all attempts for the session without waiting
+for queued pictures to air. Twelve seconds without uploads releases both processes
 and discards the key even if the browser disappeared. The viewer has no broadcast capability.
 
 ## Recording and editable performances
