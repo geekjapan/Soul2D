@@ -131,11 +131,20 @@ def analyze(path):
                 flashes=video, tones=audio, audio_minus_video_ms=diffs, bytes=path.stat().st_size)
 
 
+def schedule(seconds, count):
+    span = seconds*1000-2400
+    if count<3 or span<(count-1)*1000:
+        raise ValueError("Use at least three markers with one second between onsets")
+    if count==3:
+        return [1000,seconds*500,seconds*1000-1400]
+    return [1000+round(i*span/(count-1)) for i in range(count)]
+
+
 def capture(args, browser, url, destination=None):
     import benchmark
     import verify
 
-    pulses = [1000,args.seconds*500,args.seconds*1000-1400]
+    pulses = schedule(args.seconds,args.markers)
     recording = not destination or args.both
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
         errors = []
@@ -203,9 +212,10 @@ def capture(args, browser, url, destination=None):
             verify.until(desk, "!document.getElementById('capture').disabled", 30)
             assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
         if args.both:
-            # Only the live receiver may see the fourth marker after the take has been saved.
+            # A missed pulse during the take cannot be replaced by the live-only marker.
+            recorded = desk.evaluate("fixture.events.length")
             desk.evaluate("fixture.pulses.push(performance.now()-fixture.start+300)")
-            verify.until(desk, "fixture.events.length===4 && performance.now()-fixture.start>fixture.events[3]+1500")
+            verify.until(desk, f"fixture.events.length>{recorded} && performance.now()-fixture.start>fixture.events.at(-1)+1500")
             assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
         if destination:
             desk.click("#broadcast")
@@ -215,7 +225,10 @@ def capture(args, browser, url, destination=None):
         assert not errors, errors
         viewer.close()
         desk.click("#quit")
-        return dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        if args.both:
+            result["recorded_markers"] = recorded
+        return result
 
 
 def main():
@@ -231,6 +244,8 @@ def main():
     mode.add_argument("--both",action="store_true",help="Record locally during a loopback RTMP broadcast")
     parser.add_argument("--fps",type=int,choices=(15,30,60),default=30)
     parser.add_argument("--seconds",type=int,default=12)
+    parser.add_argument("--markers",type=int,default=3,
+                        help="Flash and tone count during the run. --both adds one after recording stops.")
     parser.add_argument("--height",type=int,choices=(540,1080),default=1080)
     parser.add_argument("--size",type=int,default=384)
     parser.add_argument("--workers",type=int,choices=range(1,5),default=4)
@@ -239,6 +254,10 @@ def main():
     args = parser.parse_args()
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
         parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")
+    try:
+        schedule(args.seconds,args.markers)
+    except ValueError as error:
+        parser.error(str(error))
     args.output.mkdir(parents=True,exist_ok=False)
     cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
            [sys.executable,"-I",HERE/"host.py","--core",args.bin/"soul2d-core"])
@@ -275,19 +294,21 @@ def main():
     for name, path in outputs.items():
         result = dict(report, file=path.name, **analyze(path))
         if args.both and path==recording:
-            result["pulses_ms"] = result["pulses_ms"][:3]
+            result["pulses_ms"] = result["pulses_ms"][:result["recorded_markers"]]
         (args.output/name).write_text(json.dumps(result,indent=2)+"\n",encoding="utf-8")
         print(path.name, result["streams"], result["audio_minus_video_ms"],flush=True)
         results.append(result)
     for result in results:
-        check(result, args.height, 4 if args.both and result["file"]==program.name else 3)
-    print("PASS start, middle and end within 80 ms",flush=True)
+        extra = int(args.both and result["file"]==program.name)
+        check(result, args.height, args.markers+extra)
+    print("PASS all markers within 80 ms",flush=True)
 
 
 def check(report, height, expected):
     video, = [s for s in report["streams"] if s["codec_type"]=="video"]
     assert video["height"]==height and video["width"]==height*16//9
-    assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==expected
+    counts = {name:len(report[name]) for name in ("pulses_ms","tones","flashes")}
+    assert all(count==expected for count in counts.values()), (expected,counts)
     assert max(map(abs,report["audio_minus_video_ms"]))<=80
     assert abs(sample_delta(report["audio_seconds"], report["video_seconds"]))<.25*SAMPLE_RATE
 
