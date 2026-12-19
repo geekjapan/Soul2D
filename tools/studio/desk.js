@@ -237,7 +237,7 @@ async function run() {
     function lockOutput() {
         $('height').disabled=info.camera || recordBusy || liveBusy
     }
-    const broadcast=new Broadcast(mixer,(state,message)=>{
+    function showBroadcast(state,message) {
         liveBusy=!['idle','failed'].includes(state)
         $('liveStatus').dataset.state=state
         $('liveStatus').textContent=message
@@ -246,13 +246,18 @@ async function run() {
         $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
         for (const id of ['server','streamKey','bitrate']) $(id).disabled=liveBusy
         lockOutput()
-    })
+        if (state==='failed') $('liveStatus').scrollIntoView({block:'nearest'})
+    }
+    const broadcast=new Broadcast(mixer,showBroadcast)
     $('broadcast').disabled=!supportsMedia
     $('broadcast').onclick=()=>{
         if (liveBusy) return broadcast.stop()
-        if (!shown || stage.height!==Number($('height').value)) return notice('Wait for the program frame.')
+        if (!shown || stage.height!==Number($('height').value)) return showBroadcast('failed','Wait for the program frame.')
         const server=$('server').value.trim(),key=$('streamKey').value
-        if (!server || !key) return notice('Enter your stream server and key.')
+        if (!server || !key) {
+            $(server?'streamKey':'server').focus()
+            return showBroadcast('failed','Enter your stream server and key.')
+        }
         $('streamKey').value=$('server').value=''
         broadcast.start(server,key,Number($('bitrate').value))
     }

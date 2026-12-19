@@ -76,12 +76,16 @@ def broadcast(args, context, app, url, key):
     desk.evaluate("document.getElementById('livePanel').open=true")
     assert desk.get_attribute("#streamKey", "type")=="password"
     desk.fill("#server", server)
-    desk.fill("#streamKey", key)
-    desk.fill("#bitrate", "2400")
     status = desk.locator("#liveStatus")
     assert status.get_attribute("data-state")=="idle"
+    desk.click("#broadcast")
+    assert status.get_attribute("data-state")=="failed" and "stream server and key" in status.inner_text()
+    assert desk.evaluate("document.activeElement.id==='streamKey'")
+    assert status.evaluate("e=>e.getBoundingClientRect().bottom<=innerHeight+1")
+    desk.fill("#streamKey", key)
+    desk.fill("#bitrate", "2400")
     status.evaluate("""el=>{
-        window.states=['idle']
+        window.states=[el.dataset.state]
         new MutationObserver(records=>{
             for(const state of [...records.map(r=>r.oldValue), el.dataset.state])
                 if(states.at(-1)!==state) states.push(state)
