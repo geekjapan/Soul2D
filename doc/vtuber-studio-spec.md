@@ -59,6 +59,33 @@ input and authorization failures, two-actor isolation, transparent image readbac
 a local packet sender, and an emulated camera sink. Test model-specific limitations separately. A parameter
 name alone cannot prove visible motion. Hardware sign-off follows the final matrix in the plan.
 
+## Live performance
+
+Each performer owns microphone calibration, a channel map, five springs, 16 named expressions and
+16 named clip cues. A profile up to 64 KiB stores these settings with the model path and controls
+fingerprint. Loading validates the complete profile before replacing any settings. Keep explicit
+version 1 mappings when a new channel would occupy the same axis. Exclude raw microphone samples,
+camera data, device identities, network credentials and play state.
+
+1. On local input, sample a 2048-point waveform. Choose camera mouth, microphone amplitude or a
+   blend of five Japanese vowel shapes. The estimator measures broad bands of the spectrum and
+   compares them to defaults and optional learned spectra. Keep one normalized 19-band vector for
+   each learned vowel. Silence relaxes the mouth. Loss of microphone input releases it to the face.
+2. Apply neutral offsets, prediction and per-channel filtering. Solve damped oscillators in order.
+   They follow head or torso velocity, individual rotation axes or earlier strands. An explicit
+   external hair or cloth value takes precedence. Each output maps to a real parameter axis.
+3. Fade toward selected expression values or add their difference from rest. A new expression
+   starts from the current weights, including during an interrupted fade. Preserve live axes left
+   out of the expression.
+4. Sample up to four ordered layers on the private Studio pipe. A layer names a clip, fractional
+   frame, weight, blend mode, selected parameter axes and selected form nodes. Sample against
+   the model defaults. Replace toward the sample or add its deviation from rest, clamping after
+   each layer. Retain native local and world form order. A gesture can leave eye and speech lanes
+   live even when the source clip keys those controls. A damaged clip falls back to live inputs or
+   idle for that actor. Only the desk receives the failure signal.
+5. Record the resolved parameters with the displayed sequence. Per-vertex form offsets remain
+   in the original animation and are visible in program video. The take adds parameter lanes.
+
 ## Local protocol
 
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
@@ -105,6 +132,22 @@ Stop the helper with Ctrl+C and stop transmission on the phone.
 ```sh
 python3 -I tools/studio/phone.py 192.168.1.7 --osc-port 39540 --actor 0
 ```
+
+## Studio MCP
+
+`soul2d-editor --studio --mcp first.inx [second.inx]` starts an optional local JSONL endpoint
+on stdio for this desk. The regular editor and core have independent command sets. The desk URL
+never goes to the protocol stream. For a headless launcher add `--no-browser --desk-file NEW_PATH`.
+Use a private directory. This file holds the operator URL for the lifetime of the session. Use a
+new path for each launch. Closing stdin shuts down the host.
+
+`studio_status` returns connection age, program height, capture and broadcast activity, sources,
+away flags and available performance names. The client sees at most 64 clip names, each at most
+96 printable characters without path separators. `studio_play` takes a 1-based `actor`, an `action`
+and, for `expression`, `mix` or `clip`, an exact `name` from status. Other actions are `stop`, `away`,
+`return`, `heart` and `confetti`. The response acknowledges queueing. Read status to confirm delivery.
+Accept at most 16 pending actions, discard them after a two-second desk outage and recheck names
+at dispatch. The MCP remote cannot start devices, open files, export takes, record or broadcast.
 
 ## Direct broadcast
 
@@ -171,6 +214,8 @@ for name in portrait pose right_hands; do
 done
 python3 -I tools/studio/verify.py --embedded --assets out/tracking --inputs out/tracker-inputs first.inx second.inx
 python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback --take first.inx
+python3 -I tools/studio/verify_performance.py --bin out/rust/release --assets out/tracking \
+    --inputs out/tracker-inputs --output out/performance-check reviewed/portrait.inx
 python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
     --inputs out/tracker-inputs --output out/live-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx

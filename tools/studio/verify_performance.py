@@ -1,0 +1,254 @@
+"""Exercise microphone vowels, expressions and a masked animation from a running Studio MCP session."""
+import argparse
+from contextlib import contextmanager
+import json
+import math
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+
+from playwright.sync_api import sync_playwright
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from portrait import Client
+from verify import digest, media, until
+
+
+def prepare(core, model, out):
+    with subprocess.Popen([core, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        try:
+            call = Client(proc)
+            opened = call("open", path=str(model))
+            ids = {p["name"].removeprefix("Param"): p["uuid"] for p in opened["model"]["param"]}
+            clip = "Sway"
+            call("animation_create", name=clip)
+            call("animation_set", name=clip, timestep=1/30, length=90)
+            for name, peaks in {"BodyAngleX": [0, 10, -10, 10, 0], "EyeLOpen": [0, 0],
+                                "MouthOpenY": [0, 0]}.items():
+                for i, value in enumerate(peaks):
+                    call("animation_key_set", name=clip, axis=0, parameter=ids[name],
+                         frame=round(89*i/(len(peaks)-1)), value=value, interpolation="Linear")
+            call("save", path=str(out))
+            return ids
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=15)
+
+
+def vowels(path):
+    # Sustained vowels alternate with silence. The last phrase moves up the scale.
+    tones = [(770, 1220, 2590), (290, 2300, 3020), (323, 1350, 2680),
+             (502, 1920, 2560), (491, 855, 2620)]
+    with wave.open(str(path), "wb") as audio:
+        audio.setparams((1, 2, 48000, 0, "NONE", ""))
+        for pitch, length in [(175, .9), (258, .32)]:
+            for i, formants in enumerate(tones):
+                freq = pitch if pitch == 175 else pitch + 17*i
+                partials = []
+                for k in range(1, int(3600/freq)+1):
+                    f = k*freq
+                    amp = math.prod(c*c / math.hypot(c*c-f*f, f*b)
+                                    for c,b in zip(formants,(87,129,155))) / k**.81
+                    partials.append((2*math.pi*f/48000, 1.4*k, amp))
+                scale = .12*32767 / math.sqrt(.5*sum(a*a for _,_,a in partials))
+                frames = int(48000*length)
+                def sample(t):
+                    gain = min(1, t/600, (frames-t)/600)
+                    return round(scale*gain*sum(a*math.sin(w*t+p) for w,p,a in partials))
+                audio.writeframes(b"\0\0"*13440 + b"".join(struct.pack("<h", sample(t)) for t in range(frames)))
+
+
+@contextmanager
+def operator(args, temp, project):
+    handoff = temp/"desk"
+    command = [args.bin/"soul2d-editor", "--studio", "--mcp", "--no-browser", "--desk-file", handoff,
+               "--height", str(args.height), "--workers", str(args.workers), "--recordings", args.output]
+    if args.assets:
+        command.extend(["--assets", args.assets])
+    command.append(project)
+    with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        try:
+            remote = Client(app)
+            tools = remote.rpc("tools/list", {})["tools"]
+            assert {row["name"] for row in tools} == {"studio_status", "studio_play"}
+            assert not remote("studio_status")["connected"]
+            assert handoff.stat().st_mode & 0o077 == 0
+            yield remote, handoff.read_text().strip()
+        finally:
+            app.stdin.close()
+            try:
+                app.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                app.terminate()
+                raise
+            assert app.returncode == 0
+
+
+def configure(page, ids):
+    page.click("#expressionPanel summary")
+    page.fill("#expressionName", "照れ")
+    page.select_option("#expressionAxis", str(ids["Cheek"])+":0")
+    page.click("#addAxis")
+    page.fill("#expressionValues input[type=number]", ".84")
+    page.click("#storeExpression")
+    until(page, "document.querySelector('#customPresets button.active')?.textContent==='照れ'")
+    page.click("#mixPanel summary")
+    page.fill("#mixName", "Dance")
+    page.select_option("#mixClip", "Sway")
+    page.click("#selectBody")
+    page.fill("#mixFade", "1.2")
+    selected = page.locator("#mixMask input:checked").evaluate_all("els=>els.map(e=>e.value)")
+    assert selected == [str(ids["BodyAngleX"])+":0"], selected
+    page.check("#mixLoop")
+    page.click("#storeMix")
+    until(page, "document.querySelector('#cues button.active')!==null")
+    page.click("#cues button.active")
+    page.click("#cues button[data-mix]:not(.active)")
+    page.wait_for_timeout(1400)
+    assert page.locator("#cues button.active").count()==1, "A fading cue should be immediately replayable"
+    page.click("#springPanel summary")
+    page.select_option("#strand", "cloth")
+    page.fill("#frequency", "2.65")
+    page.select_option("#drive", "hair1")
+    page.click("#speechPanel summary")
+    page.select_option("#speech", "vowels")
+    with page.expect_download() as item:
+        page.click("#save")
+    profile = item.value.path()
+    data = json.loads(profile.read_text())
+    assert data["version"] == 2 and data["performance"]["strands"]["cloth"]["frequency"] == 2.65
+    assert data["performance"]["expressions"][0]["values"][str(ids["Cheek"])+":0"] == .84
+    assert data["performance"]["mixes"][0]["targets"] == selected
+    page.click("#deleteExpression")
+    page.click("#deleteMix")
+    page.set_input_files("#file", profile)
+    until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
+    assert page.input_value("#speech") == "vowels"
+    assert page.locator("#customPresets button").count() == 1
+
+
+def perform(page, remote, args):
+    page.check("#mic")
+    if args.inputs:
+        page.check("#webcam")
+    page.click("#start")
+    until(page, "document.querySelector('#mixState').textContent.includes('live')")
+    until(page, "document.querySelector('#vowel').textContent==='A'")
+    page.click("#vowels button:text-is('A')")
+    until(page, "document.querySelector('#vowels button.active')!==null")
+    status = remote("studio_status")
+    assert status["connected"] and status["actors"][0]["mixes"] == ["Dance"], status
+    assert "desk=" not in json.dumps(status) and str(args.output) not in json.dumps(status)
+    def play(action, **fields):
+        assert remote("studio_play", actor=1, action=action, **fields)["queued"]
+    play("expression", name="照れ")
+    play("mix", name="Dance")
+    until(page, "document.querySelector('#cues button.active')!==null")
+    page.click("#capture")
+    until(page, "document.querySelector('#capture').textContent.startsWith('Stop')")
+    page.wait_for_timeout(700)
+    assert remote("studio_status")["record"]
+    page.evaluate("window.scrollTo(0,0)")
+    page.screenshot(path=str(args.output/"performance.png"))
+    history = page.evaluate("""async()=>{
+        const samples=[],end=performance.now()+10500
+        while(performance.now()<end) {
+            samples.push(document.getElementById('vowel').textContent)
+            await new Promise(done=>setTimeout(done,60))
+        }
+        return samples
+    }""")
+    assert set("AIUEO") | {"silence"} <= set(history), sorted(set(history))
+    page.click("#cues button.active")
+    page.wait_for_timeout(1700)
+    assert remote("studio_status")["actors"][0]["playing"] == []
+    page.click("#capture")
+    until(page, "!document.querySelector('#editable').disabled")
+    page.click("#stop")
+    until(page, "document.querySelector('#vowel').textContent==='No input'")
+    play("clip", name="Sway")
+    until(page, "document.querySelector('#source').value==='clip'")
+    play("stop")
+    until(page, "document.querySelector('#source').value==='idle'")
+    page.click("#editable")
+    until(page, "!document.querySelector('#editable').disabled", 120)
+    print(json.dumps({"observations":{k:history.count(k) for k in set(history)}}),flush=True)
+
+
+def check_take(args, ids):
+    recording, = args.output.glob("Studio-*")
+    info = json.loads((recording/"session.json").read_text())
+    rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_text().splitlines()]
+    assert info["audio"] and info["frames"] == len(rows)
+    def positions(name):
+        return [row[str(ids[name])][0] for row in rows]
+    def limits(name):
+        values = positions(name)
+        return [round(min(values),3),round(max(values),3)]
+    peaks = {k:limits(k) for k in ("BodyAngleX","EyeLOpen","MouthOpenY","MouthWidth","MouthRound","Cheek")}
+    print(json.dumps({"poseFrames": len(rows), "ranges": peaks}), flush=True)
+    assert min(positions("BodyAngleX")) < -6 and max(positions("BodyAngleX")) > 6
+    assert abs(positions("BodyAngleX")[-1]) < .1
+    assert min(positions("MouthOpenY")) < .15 and max(positions("MouthOpenY")) > .4
+    assert min(positions("MouthWidth")) < -.15 and max(positions("MouthWidth")) > .15
+    assert max(positions("MouthRound")) > .5 and max(positions("EyeLOpen")) > .8
+    assert max(positions("Cheek")) > .8
+    assert any(abs(x)>3 and eye>.6 and jaw>.2 for x,eye,jaw in
+               zip(positions("BodyAngleX"),positions("EyeLOpen"),positions("MouthOpenY")))
+    assert list(recording.glob("takes-*/*.inx"))
+    path = recording/"program.webm"
+    info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+        "packet=stream_index,pts", "-of", "json", path]))
+    for index in (0, 1):
+        stamps = [p["pts"] for p in info["packets"] if p["stream_index"] == index]
+        assert len(stamps) > 1 and all(b > a for a,b in zip(stamps,stamps[1:]))
+        print(json.dumps({"stream":index,"packets":len(stamps),"firstMs":stamps[0],"lastMs":stamps[-1]}))
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", path, "-map", "0:v", "-map", "0:a",
+                    "-fps_mode", "passthrough", "-enc_time_base:v", "1/1000", "-f", "null", "-"],
+                   check=True, timeout=90)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model", type=Path)
+    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--workers", type=int, choices=range(1,5), default=3)
+    parser.add_argument("--height", type=int, choices=(540,1080), default=1080)
+    parser.add_argument("--size", type=int, default=384)
+    args = parser.parse_args()
+    if not __debug__ or bool(args.inputs) != bool(args.assets):
+        parser.error("Enable assertions and supply both or neither of --assets and --inputs")
+    args.output = args.output.resolve()
+    args.output.mkdir(parents=True)
+    project = args.output/"Performance.inx"
+    before = digest(args.model)
+    ids = prepare(args.bin/"soul2d-core", args.model.resolve(), project)
+    original = digest(project)
+    with tempfile.TemporaryDirectory(dir=args.output) as folder, sync_playwright() as p:
+        temp = Path(folder)
+        flags = media(temp, args.inputs)
+        vowels(temp/"voice.wav")
+        errors = []
+        with operator(args, temp, project) as (remote,url), p.chromium.launch(args=flags) as browser:
+            page = browser.new_page(viewport={"width":1366, "height":768},accept_downloads=True)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.set_default_timeout(20000)
+            page.goto(url)
+            until(page, "document.querySelector('#stage').dataset.sequence>0")
+            page.select_option("#size", str(args.size))
+            page.select_option("#background","dark")
+            configure(page,ids)
+            perform(page,remote,args)
+            page.click("#quit")
+            assert not errors, errors
+    check_take(args,ids)
+    assert digest(args.model) == before and digest(project) == original
+
+
+if __name__ == "__main__":
+    main()

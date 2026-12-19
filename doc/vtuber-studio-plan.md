@@ -105,6 +105,16 @@ Perform each new INX in Studio, first with synthetic gestures and then with virt
 Check webcam and microphone input, a simultaneous local receiver, reconnection and editable takes.
 Keep the physical camera, phone, OBS and remote service tests in the final hardware session.
 
+## Performance composition
+
+Use a reviewed portrait with mouth width, rounding, cheek, eye and torso controls. Create a sway
+animation that also keys the mouth and one eye closed. In Studio select only its torso lane, load
+the saved profile and trigger the cue with a cheek expression over stdio MCP. Confirm the recorded
+torso moves both ways while eyes and speech continue, then fade the cue out and reopen the editable
+take. Use sustained synthetic vowels, silence and a rising sung phrase, followed by one test with
+the virtual camera. Exercise camera and microphone loss independently. Check full-clip playback,
+cue replay during a fade, actor isolation and refused actions on the read-only output.
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,

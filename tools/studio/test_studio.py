@@ -22,6 +22,15 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
+    def test_unused_damaged_lanes_do_not_block_other_clips(self):
+        lane = dict(uuid=5, target=0, keyframes=[dict(frame=0, value=1)])
+        clip = dict(length=2, timestep=.05, lanes=[lane, lane], forms=[dict(node=9, keys=[{}])])
+        clips = dict(good=clip, broken=dict(clip, lanes=[{"uuid": 5, "keyframes": [{}]}]),
+                     vector=dict(clip, lanes=[dict(lane, target=1)]), unknown=dict(clip, lanes=[dict(lane, uuid=6)]),
+                     invalid=dict(clip, forms=[None]), string="?", wrong_time=dict(clip, timestep="fast"))
+        model = dict(param=[dict(uuid=5)], nodes=dict(uuid=9, name="Bow"), animations=clips)
+        self.assertEqual(dict(host.clips(model)), {"good": dict(length=2, dt=.05, targets=["5:0"], nodes={9:"Bow"})})
+
     def test_slow_frames_never_delay_or_replace_newer_poses(self):
         entered = threading.Event()
         release = threading.Event()
@@ -100,6 +109,25 @@ class TestStudio(unittest.TestCase):
             app.render(cmd)
         cmd["actors"][0]["fail"] = False
         self.assertEqual(app.render(cmd).split(b"\n", 1)[1], b"AB")
+
+    def test_broken_layer_falls_back_to_live_values_without_stalling_the_other_actor(self):
+        class Actor:
+            def frame(self, command, size):
+                if command.get("layers") or command.get("clip"):
+                    raise host.RenderError("Invalid form")
+                return b"A" if command["values"] else b"B"
+        app = host.Studio([Actor(), Actor()])
+        self.addCleanup(app.close)
+        first = dict(layers=[{"clip":"Malformed"}], values={"2":[.6,0]}, effect="")
+        req = dict(size=256, background="alpha", actors=[first,dict(effect="", values={})])
+        header, pixels = app.render(req).split(b"\n",1)
+        self.assertEqual(pixels, b"AB")
+        self.assertEqual(first["values"], {"2":[.6,0]})
+        self.assertTrue(first["skipped"])
+        self.assertNotIn(b"skipped",header)
+        self.assertNotIn(b"Malformed",header)
+        first["clip"] = "Damaged"
+        self.assertEqual(app.render(req).split(b"\n",1)[1], b"BB")
 
     def test_nested_vmc_bundle(self):
         blend = osc("/VMC/Ext/Blend/Val") + osc(",sf") + osc("Blink_L") + struct.pack(">f", .75)

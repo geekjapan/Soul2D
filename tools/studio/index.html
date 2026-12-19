@@ -24,6 +24,8 @@
 </div>
 <h2>Performance</h2>
 <div class="row" id="presets"></div>
+<div class="row" id="customPresets" hidden></div>
+<div class="row" id="cues" hidden></div>
 <div class="row"><button id="heart">♡ Hearts</button><button id="confetti">✦ Confetti</button>
 <button id="away">Away</button></div>
 <p id="notice" role="status"></p>
@@ -72,10 +74,68 @@
 <h2>Motion</h2>
 <div id="tuning"></div>
 <div class="row"><label><input type="checkbox" id="blink"> Auto blink</label>
-<label><input type="checkbox" id="spring"> Hair spring</label></div>
-<details><summary>Parameter mapping</summary><div id="bindings"></div></details>
+<label><input type="checkbox" id="spring"> Secondary motion</label></div>
+<details class="tools" id="speechPanel">
+<summary>Lip sync <output id="vowel"></output></summary>
+<label>Drive mouth<select id="speech">
+<option value="level">Mic level</option><option value="vowels">Mic vowels</option>
+<option value="face">Face tracking</option></select></label>
+<div id="learn" hidden>
+<p>Start a microphone under Local devices. Measure silence, then hold a vowel at normal volume for Voice.</p>
+<div class="row"><button id="silence">Room</button><button id="voice">Voice</button>
+<button id="voiceReset">Reset voice</button></div>
+<p>Hold each vowel and press its letter to teach Studio your pronunciation.</p>
+<div class="row" id="vowels"></div>
+<output id="voiceStatus" role="status"></output>
+</div>
+</details>
+<details class="tools" id="expressionPanel">
+<summary>Expressions</summary>
+<label>Preset fade (s)<input type="number" min="0" max="3" step=".01" id="fade"></label>
+<label>Edit<select id="expression"></select></label>
+<label>Name<input id="expressionName" maxlength="48" placeholder="Blush"></label>
+<label>Blend<select id="expressionMode"><option value="replace">Replace</option><option value="add">Add from rest</option></select></label>
+<label>Fade (s)<input type="number" id="expressionFade" min="0" max="3" step=".01"></label>
+<p>Choose only the controls you want to change. Leave the jaw out for live speech.</p>
+<div class="row"><select id="expressionAxis" aria-label="Parameter"></select><button id="addAxis">Add</button></div>
+<div id="expressionValues"></div>
+<div class="row"><button id="storeExpression" class="accent">Save &amp; play</button><button id="deleteExpression">Remove</button></div>
+<output id="expressionStatus" role="status"></output>
+</details>
+<details class="tools" id="mixPanel">
+<summary>Layered clips</summary>
+<p id="mixHelp">This model has no keyed clips. Open an editable take or add an animation in the editor.</p>
+<div id="mixEditor" hidden>
+<label>Edit<select id="mix"></select></label>
+<label>Name<input id="mixName" maxlength="48" placeholder="Wave"></label>
+<label>Clip<select id="mixClip"></select></label>
+<label>Blend<select id="mixMode"><option value="replace">Replace</option><option value="add">Add from rest</option></select></label>
+<label>Weight<input id="mixWeight" type="number" min=".01" max="1" step=".01"></label>
+<label>Fade (s)<input id="mixFade" type="number" min="0" max="3" step=".01"></label>
+<label><input type="checkbox" id="mixLoop"> Loop until stopped</label>
+<p>Later clips take priority on selected controls. Leave eyes and mouth unchecked for tracking.</p>
+<div class="row"><button id="selectBody">Body &amp; arms</button><button id="selectAll">All</button><button id="selectNone">None</button></div>
+<div id="mixMask"></div>
+<div class="row"><button id="storeMix" class="accent">Save &amp; play</button><button id="deleteMix">Remove</button></div>
+<output id="mixStatus" role="status"></output>
+</div>
+</details>
+<details class="tools" id="springPanel">
+<summary>Hair &amp; clothing</summary>
+<label>Target<select id="strand"></select></label>
+<label>Follow<select id="drive"></select></label>
+<label>Frequency (Hz)<input type="number" min=".5" max="4" step=".05" id="frequency"></label>
+<label>Damping<input type="number" min=".2" max="1.5" step=".01" id="damping"></label>
+<label>Strength<input type="number" min="-2" max="2" step=".05" id="strength"></label>
+<button id="resetStrand">Reset target</button>
+<p id="strandStatus"></p>
+</details>
+<details><summary>Parameter mapping</summary>
+<p>Each axis follows one channel. Selecting a used axis moves it here.</p>
+<output id="mappingStatus" role="status"></output><div id="bindings"></div></details>
 <div class="row"><button id="save">Save profile</button><button id="load">Load profile</button>
 <input type="file" id="file" accept=".json" hidden></div>
+<output class="detail" id="profileStatus" role="status"></output>
 </aside></div>
 </main>
 <canvas width="960" height="540" id="stage"></canvas>

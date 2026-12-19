@@ -184,7 +184,7 @@ export class Capture {
             if (audio) {
                 this.context=this.mixer?.acquire()??new AudioContext()
                 this.analyser=this.context.createAnalyser()
-                this.analyser.fftSize=1024
+                this.analyser.fftSize=2048
                 this.wave={samples:new Float32Array(this.analyser.fftSize),sampleRate:this.context.sampleRate}
                 this.source=this.context.createMediaStreamSource(stream)
                 this.source.connect(this.analyser)

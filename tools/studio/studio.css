@@ -37,4 +37,25 @@ input[type=range] {width:49%}
 button.live {background:#ff817d;color:#271017;border-color:transparent}
 p {color:#98aaca}
 #rate {font-variant-numeric:tabular-nums}
+.tools label {display:flex;align-items:center;gap:8px}
+.tools input:not([type=checkbox],[type=range]) {background:#0d1420;border:1px solid #35465d;font:inherit;color:inherit;border-radius:7px;padding:7px;width:62%;min-width:0}
+.tools input[type=number] {max-width:96px}
+.tools select {max-width:72%}
+.tools output {overflow-wrap:anywhere}
+#vowel {float:right;font-size:13px}
+#vowels {gap:6px}
+#mixMask,#expressionValues {max-height:260px;overflow:auto;scrollbar-color:#35465d #0d1420;overflow-wrap:anywhere}
+#mixMask label {justify-content:flex-start}
+#expressionValues label {margin:6px 0 0;flex-wrap:wrap}
+#expressionValues span {width:100%}
+#expressionValues input[type=range] {flex:1;min-width:40px}
+#expressionValues button {padding:5px 9px}
+#customPresets button,#cues button {overflow-wrap:anywhere}
+@media(min-width:891px){aside {position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto;scrollbar-color:#35465d #121e2e}}
+@media(min-width:891px) and (max-height:850px){
+    header {padding-block:10px}
+    .layout {padding-top:12px}
+    #screen {max-width:max(500px,90vh);margin:auto}
+    .monitor .row {margin-block:9px}
+}
 @media(max-width:890px){.layout{grid-template-columns:1fr}header{gap:12px}}

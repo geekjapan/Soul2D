@@ -8,6 +8,7 @@ import time
 
 CHANNELS = set("""
 yaw pitch roll gazeX gazeY eyeL eyeR browL browR mouth smile bodyX bodyY bodyZ
+mouthWidth mouthRound mouthLeft mouthRight cheek hairLeft hairRight cloth vowelA vowelI vowelU vowelE vowelO
 handL handR handLX handLY handRX handRY breath hair1 hair2
 """.split())
 ACTIONS = {"neutral", "smile", "surprise", "sad", "wink", "away", "heart", "confetti"}
