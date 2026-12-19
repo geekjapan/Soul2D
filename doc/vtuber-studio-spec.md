@@ -354,10 +354,16 @@ its own model and texture cache, so the default remains one. Use the same saved 
 
 While an expression or input change is rendering, an existing viewer can keep a recent frame it
 already holds (HTTP 204). Do not send the previous picture to a new viewer or start a recording
-until a frame for the new settings has arrived. Clear on loss of access, on a new Away request
-or when the displayed frame reaches the three-second limit (HTTP 205). Repeated changes cannot
-extend this deadline. With two performers, changing the active performer’s expression should
-leave the other performer’s existing Away card on screen.
+until a frame for the new settings has arrived. Clear on loss of access or when the displayed
+frame reaches the three-second limit (HTTP 205). Repeated changes cannot extend this deadline.
+
+On a new Away request, retire the old picture immediately. For a known recent frame, a 205
+response can carry `X-Studio-Away`. Bit 0 hides the first performer, bit 1 the second. Erase the
+specified local pixels, replace those layers with Away cards and redraw the unaffected performer.
+Keep the frame sequence until a replacement arrives or the frame expires. A viewer without that
+frame or without a valid mask clears the entire stage. Never send old pixels in a 205 response.
+The host keeps at most 184 publication times and masks, covering three seconds at 60 fps and
+four outstanding renders.
 
 To check this in OBS, place two instances of the same Browser Source over black and white.
 Use the full program dimensions and crop the same region in each instance. Switch from Idle to

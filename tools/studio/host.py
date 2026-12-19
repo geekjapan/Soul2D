@@ -270,7 +270,7 @@ class Studio:
         self.ready = threading.Condition()
         self.issued = self.epoch = 0
         self.latest = (0, 0, b"")
-        self.published_away = set()
+        self.published_away = 0
         self.view_stamps = OrderedDict()
 
     def close(self):
@@ -331,7 +331,7 @@ class Studio:
         effects = [command.get("effect") for command in req["actors"]]
         if any(effect not in ("", "heart", "confetti", "away") for effect in effects):
             raise ValueError("Effect")
-        away = {i for i, effect in enumerate(effects) if effect == "away"}
+        away = sum(1 << i for i, effect in enumerate(effects) if effect == "away")
         with self.ready:
             seq = req.get("seq", self.issued + 1)
             epoch = req.get("epoch", 0)
@@ -347,13 +347,15 @@ class Studio:
             for i, command in enumerate(req["actors"]):
                 self.accept_props(i, command.get("propVersion"))
             assets = self.assets.copy()
-            newly_away = away - self.published_away
+            newly_away = away & ~self.published_away
             if epoch > self.epoch or newly_away:
                 self.epoch = epoch
                 # Away also retires earlier workers if the caller kept the same epoch.
                 self.latest = (seq - 1 if newly_away else epoch, 0, b"")
                 if newly_away:
-                    self.view_stamps.clear()
+                    # A skipped or failed render must never bring a hidden pose back.
+                    for cursor, (stamp, mask) in self.view_stamps.items():
+                        self.view_stamps[cursor] = (stamp, mask | newly_away)
                 self.ready.notify_all()
 
         def layer(i):
@@ -413,10 +415,10 @@ class Studio:
                     self.recording.remember(seq, req["actors"])
                 self.latest = (seq, stamp, data)
                 self.published_away = away
-                # A viewer can skip frames. Remember when each frame was published without retaining pixels.
-                self.view_stamps[str(seq).encode()] = stamp
+                # Keep publication time and actors hidden since then, without retaining pixels.
+                self.view_stamps[str(seq).encode()] = (stamp, 0)
                 while (len(self.view_stamps) > MAX_VIEW_STAMPS
-                       or stamp - next(iter(self.view_stamps.values())) > FRAME_LIFETIME):
+                       or stamp - next(iter(self.view_stamps.values()))[0] > FRAME_LIFETIME):
                     self.view_stamps.popitem(last=False)
                 self.ready.notify_all()
                 return data
@@ -428,7 +430,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, data=b"", status=200, mime="application/json", skipped=()):
+    def reply(self, data=b"", status=200, mime="application/json", skipped=(), away=0):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -437,6 +439,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if skipped:
             self.send_header("X-Studio-Skipped", ",".join(map(str, skipped)))
+        if away:
+            self.send_header("X-Studio-Away", str(away))
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -528,17 +532,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/view":
                 def changed():
                     seq, stamp, _ = app.latest
-                    return body not in app.view_stamps or (stamp and body != str(seq).encode())
+                    cursor = app.view_stamps.get(body)
+                    return not cursor or cursor[1] or (stamp and body != str(seq).encode())
 
                 with app.ready:
                     if body in app.view_stamps:
-                        remaining = app.view_stamps[body] + FRAME_LIFETIME - time.monotonic()
+                        remaining = app.view_stamps[body][0] + FRAME_LIFETIME - time.monotonic()
                         app.ready.wait_for(changed, timeout=min(.1, remaining))
                     seq, stamp, data = app.latest
+                    away = 0
                     if not stamp:
-                        stamp = app.view_stamps.get(body)
+                        stamp, away = app.view_stamps.get(body, (0, 0))
                 if not stamp or time.monotonic()-stamp > FRAME_LIFETIME:
                     return self.reply(status=205)
+                if away:
+                    return self.reply(status=205, away=away)
                 if not data or body == str(seq).encode():
                     return self.reply(status=204)
                 return self.reply(data, mime="application/octet-stream")
