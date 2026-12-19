@@ -136,6 +136,213 @@ test('pacing counts submitted frames even after dequeue and releases skipped tim
     await recorder.stop(true)
 })
 
+test('a pending render reserves the last queue slot until dequeue',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    recorder.present(1)
+    video.encodeQueueSize=1
+    assert.equal(waitForVideo(stage,0),undefined)
+    const busy=waitForVideo(stage,1)
+    assert.ok(busy instanceof Promise)
+    let resumed=false
+    busy.then(()=>resumed=true)
+    video.encodeQueueSize=0
+    video.ondequeue()
+    await Promise.resolve()
+    assert.ok(resumed)
+    video.encodeQueueSize=1
+    const next=waitForVideo(stage,1)
+    now+=40
+    recorder.present(2)
+    resumed=false
+    next.then(()=>resumed=true)
+    video.encodeQueueSize=0
+    video.ondequeue()
+    await Promise.resolve()
+    assert.ok(resumed)
+    recorder.close()
+})
+
+test('an older output cannot displace a visible change while the queue is full',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    for (let seq=1;seq<=3;seq++) {
+        recorder.present(seq)
+        now+=40
+    }
+    video.encodeQueueSize=2
+    recorder.present(4)
+    const next=waitForVideo(stage,0).then(()=>recorder.present(5))
+    now+=168
+    video.output(chunk(video.frames[0].timestamp))
+    await Promise.resolve()
+    video.encodeQueueSize=1
+    video.ondequeue()
+    video.output(chunk(video.frames[1].timestamp))
+    await next
+    assert.deepEqual(video.frames.slice(3).map(frame=>frame.timestamp),[4120000,4288000])
+    recorder.close()
+})
+
+test('a visible change keeps its timestamp when the codec dequeues but delays output',async t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    for (let seq=1;seq<=3;seq++) {
+        recorder.present(seq)
+        t.mock.timers.tick(40)
+    }
+    recorder.present(4)
+    const next=waitForVideo(stage,0).then(()=>recorder.present(5))
+    t.mock.timers.tick(117)
+    await Promise.resolve()
+    t.mock.timers.tick(54)
+    video.output(chunk(video.frames[0].timestamp))
+    await Promise.resolve()
+    assert.deepEqual(video.frames.slice(3).map(f=>f.timestamp),[4120000])
+    t.mock.timers.tick(30)
+    video.output(chunk(video.frames[1].timestamp))
+    await next
+    assert.equal(video.frames[4].timestamp,4321000)
+    recorder.close()
+})
+
+test('a skipped render frees one reservation even when two sessions share the stage',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    const live=start(stage)
+    recorder.present(1)
+    now+=40
+    recorder.present(2)
+    let resumed=false
+    waitForVideo(stage,2).then(()=>resumed=true)
+    now+=5
+    recorder.present(3)
+    live.recorder.present(3)
+    await Promise.resolve()
+    assert.equal(resumed,false)
+    now+=5
+    recorder.present(4)
+    await Promise.resolve()
+    assert.equal(resumed,true)
+    assert.equal(recorder.video.frames.length,2)
+    live.recorder.close()
+    recorder.close()
+})
+
+test('renders that fill the codec during a wait keep the first visible change',async t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    recorder.present(1)
+    // A render started at 100 ms would arrive before the first output at 220 ms.
+    const next=waitForVideo(stage,3).then(()=>setTimeout(()=>recorder.present(5),90))
+    t.mock.timers.tick(40)
+    recorder.present(2)
+    t.mock.timers.tick(40)
+    recorder.present(3)
+    t.mock.timers.tick(20)
+    await Promise.resolve()
+    t.mock.timers.tick(20)
+    recorder.present(4)
+    t.mock.timers.tick(70)
+    t.mock.timers.tick(30)
+    video.output(chunk(video.frames[0].timestamp))
+    assert.equal(video.frames[3].timestamp,4120000)
+    t.mock.timers.tick(30)
+    await next
+    t.mock.timers.tick(90)
+    video.output(chunk(video.frames[1].timestamp))
+    assert.equal(video.frames[4].timestamp,4340000)
+    recorder.close()
+})
+
+test('a session joining on a skipped render can encode that picture as its first keyframe',t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    recorder.present(1)
+    now+=5
+    recorder.present(2)
+    const live=start(stage)
+    live.recorder.present(2)
+    assert.equal(recorder.video.frames.length,2)
+    const frame=recorder.video.frames[1]
+    assert.equal(frame.timestamp,4005000)
+    assert.ok(frame.keyFrame)
+    recorder.video.output(chunk(frame.timestamp))
+    assert.equal(live.recorder.latest[1],0)
+    live.recorder.close()
+    recorder.close()
+})
+
+test('a free slot before the dequeue event saves the pending frame across a late join',t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    const {video}=recorder
+    const encode=video.encode.bind(video)
+    video.encode=(...args)=>{video.encodeQueueSize++;encode(...args)}
+    video.encodeQueueSize=2
+    recorder.present(1)
+    now+=168
+    const live=start(stage)
+    video.encodeQueueSize=1
+    recorder.present(2)
+    live.recorder.present(2)
+    assert.equal(video.frames.length,1)
+    video.encodeQueueSize=1
+    video.ondequeue()
+    assert.deepEqual(video.frames.map(f=>[f.timestamp,f.keyFrame]),[[4000000,true],[4168000,true]])
+    for (const frame of video.frames) video.output(chunk(frame.timestamp))
+    assert.deepEqual(live.recorder.pending.map(p=>p.ms),[0])
+    live.recorder.close()
+    recorder.close()
+})
+
+test('a codec that dequeues without output gets one recovery frame, then the latest picture',t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,snapshots}=fixture()
+    const {video}=recorder
+    for (let seq=1;seq<=12;seq++) {
+        recorder.present(seq)
+        now+=100
+    }
+    assert.deepEqual(video.frames.map(f=>f.timestamp),[4000000,4100000,4200000])
+    assert.equal(snapshots.filter(f=>!f.closed).length,1)
+    recorder.present(13)
+    now+=100
+    recorder.present(14)
+    assert.equal(video.frames.length,4)
+    assert.equal(video.frames[3].timestamp,5200000)
+    video.output(chunk(video.frames[3].timestamp))
+    assert.equal(video.frames[4].timestamp,5300000)
+    assert.ok(snapshots.every(f=>f.closed))
+    recorder.close()
+})
+
+test('a full codec queue releases the desk after a quarter second even with renders pending',async t=>{
+    t.mock.timers.enable({apis:['setTimeout']})
+    const {recorder,stage}=fixture()
+    recorder.video.encodeQueueSize=2
+    let resumed=false
+    const wait=waitForVideo(stage,1).then(()=>resumed=true)
+    t.mock.timers.tick(249)
+    await Promise.resolve()
+    assert.equal(resumed,false)
+    t.mock.timers.tick(1)
+    await wait
+    recorder.close()
+})
+
 test('a stalled codec cannot permanently block the desk and the last close frees it',async t=>{
     const {recorder,stage}=fixture()
     recorder.present(1)
