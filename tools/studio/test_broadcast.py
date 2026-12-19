@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -48,6 +50,40 @@ class BroadcastTest(unittest.TestCase):
             self.assertEqual(args[-1],"pipe:1")
         self.assertNotIn("0:a:0",broadcast.command("ffmpeg",540,700,False))
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Needs FFmpeg and ffprobe")
+    def test_sparse_video_does_not_hold_back_live_audio_until_eof(self):
+        encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"])
+        if not all(codec in encoders for codec in (b"libvpx-vp9", b"libopus", b"libx264")):
+            self.skipTest("Needs VP9, Opus and H.264 encoders")
+        # At 4 fps the last two pictures have timestamps 1.75 and 2.00 seconds.
+        webm = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=4:d=2.25",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:d=2.25", "-c:v", "libvpx-vp9", "-threads", "1",
+            "-c:a", "libopus", "-cluster_time_limit", "250", "-f", "webm", "pipe:1"])
+        args = broadcast.command("ffmpeg", 540, 2400, True)
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as encoder:
+            encoder.stdin.write(webm)
+            encoder.stdin.flush()
+            # Keep stdin open. EOF would release any frames still waiting for another picture.
+            try:
+                output = subprocess.check_output([
+                    "ffprobe", "-v", "error", "-f", "flv", "-analyzeduration", "100000", "-probesize", "4096",
+                    "-read_intervals", "%1.85", "-show_entries", "packet=codec_type,pts_time", "-of", "json", "pipe:0"],
+                    stdin=encoder.stdout, timeout=10)
+            except subprocess.TimeoutExpired:
+                self.fail("Live FLV did not reach 1.85 seconds while the WebM input was open")
+            finally:
+                try:
+                    encoder.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    encoder.kill()
+                    encoder.communicate()
+                    self.fail("Live FLV encoder did not finish after EOF")
+        self.assertEqual(encoder.returncode, 0)
+        last = {packet["codec_type"]: float(packet["pts_time"]) for packet in json.loads(output)["packets"]}
+        for stream in ("audio", "video"):
+            self.assertGreater(last[stream], 1.8)
+
     def test_bad_input_cannot_launch_a_process_or_echo_a_key(self):
         invalid = [dict(server=s) for s in (
             "file:///tmp/output", "https://host/live", "rtmp://host", "rtmp://host/../live",
@@ -63,8 +99,31 @@ class BroadcastTest(unittest.TestCase):
                 self.assertNotIn("test-key",str(error.exception))
             start.assert_not_called()
 
-    def packet(self, handle, data=b"media"):
-        return json.dumps(dict(handle,index=0)).encode()+b"\n"+data
+    def packet(self, handle, data=b"media", index=0):
+        return json.dumps(dict(handle,index=index)).encode()+b"\n"+data
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_backlog_warns_before_queue_loss_and_resets_on_retry(self, launch):
+        launch.return_value.poll.return_value = None
+        first = self.stream.start(CONFIG)
+        self.stream.connection.sent = 1234
+        live = dict(state="live", bytes=1234, kbps=0)
+        for index in range(5):
+            status = self.stream.append(self.packet(first, broadcast.WEBM, index))
+            self.assertEqual(status, live if index<2 else dict(live, backlog=True))
+        self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, 5)), dict(state="lost", backlog=True))
+
+        second = self.stream.retry(first)
+        status = self.stream.append(self.packet(second, broadcast.WEBM))
+        self.assertEqual(status, dict(state="connecting", bytes=0, kbps=0))
+        for index in range(1,5):
+            self.stream.append(self.packet(second, broadcast.WEBM, index))
+        # A failed sender takes precedence even when the queue is also full.
+        self.stream.connection.failed.set()
+        self.assertEqual(self.stream.append(self.packet(second, broadcast.WEBM, 5)), dict(state="lost"))
 
     @patch.object(broadcast,"Connection",Endpoint)
     def test_retry_requires_current_handle_and_releases_the_previous_encoder(self):

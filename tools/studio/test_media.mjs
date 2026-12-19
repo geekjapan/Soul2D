@@ -324,3 +324,73 @@ test('cancelling a new live connection still closes its server session',async()=
     assert.equal(live.session,null)
     assert.deepEqual(requests.map(([p])=>p),['/live/start','/live/stop'])
 })
+
+async function broadcast(t) {
+    let now=4000,reply
+    t.mock.method(performance,'now',()=>now)
+    t.mock.timers.enable({apis:['setTimeout']})
+    const mixer={inputs:0},updates=[]
+    const {requests}=fixture(mixer,path=>path==='/live/chunk'?reply:{})
+    const live=new Broadcast(mixer,(state,message)=>updates.push({state,message}))
+    live.start('rtmps://studio.invalid/live','private-test-key',3200)
+    t.after(()=>live.stop())
+    await tick()
+    async function chunk(result) {
+        reply=result
+        now+=310
+        live.frame(now)
+        await tick()
+        return updates.at(-1)
+    }
+    return {live,chunk,updates,requests}
+}
+
+test('broadcast backlog advice preserves the current status and clears on recovery',async t=>{
+    const {chunk,updates}=await broadcast(t)
+    for (const [state,normal] of [
+        ['connecting',updates[0].message],
+        ['live','Live · Video only · 3200 kb/s · 1.0 MiB'],
+        ['stalled','No sender progress · 0 kb/s'],
+    ]) {
+        const result={state,kbps:3200,bytes:1048576}
+        const warning=await chunk({...result,backlog:true})
+        assert.equal(warning.state,state)
+        assert.ok(warning.message.includes(normal))
+        assert.match(warning.message,/behind.*model size.*connection/i)
+        assert.deepEqual(await chunk(result),{state,message:normal})
+    }
+    assert.doesNotMatch(JSON.stringify(updates),/private-test-key|studio\.invalid/)
+})
+
+for (const backlog of [true,false]) {
+    test('broadcast retries and final error explain '+(backlog?'a full queue':'a lost connection'),async t=>{
+        const {chunk,requests}=await broadcast(t)
+        await chunk({state:'live',backlog:true,kbps:3200})
+        const lost=backlog?{state:'lost',backlog:true}:{state:'lost'}
+        for (const [index,seconds] of [1,2,4,8,8].entries()) {
+            const update=await chunk(lost)
+            assert.equal(update.state,'retrying')
+            assert.ok(update.message.includes('retry '+(index+1)+'/5 in '+seconds+' s'))
+            if (backlog) assert.match(update.message,/behind.*model size.*connection/i)
+            else assert.match(update.message,/^Signal lost/)
+            t.mock.timers.tick(seconds*1000)
+            await tick()
+        }
+        const end=await chunk(lost)
+        assert.equal(end.state,'failed')
+        if (backlog) assert.match(end.message,/behind.*model size.*connection/i)
+        else assert.equal(end.message,'Could not reconnect. Check the destination and stream key.')
+        assert.equal(requests.filter(([path])=>path==='/live/retry').length,5)
+        assert.equal(requests.at(-1)[0],'/live/stop')
+    })
+}
+
+test('stopping a delayed broadcast drops queued uploads immediately',async t=>{
+    const {live,chunk,requests,updates}=await broadcast(t)
+    await chunk({state:'live',backlog:true,kbps:3200})
+    const queued=chunk({state:'lost',backlog:true})
+    await live.stop()
+    await queued
+    assert.equal(updates.at(-1).state,'idle')
+    assert.deepEqual(requests.map(([path])=>path),['/live/start','/live/chunk','/live/stop'])
+})
