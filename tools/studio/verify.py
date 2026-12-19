@@ -116,6 +116,36 @@ def loopback(recording):
     print("PASS local transport and decode of program video and microphone", flush=True)
 
 
+def rapid_capture(page, folder):
+    existing = set(folder.glob("*/program.webm"))
+    changes = [("background", color) for color in ("dark", "blue") * 3]
+    changes += [("height", str(height)) for height in (1080, 540) * 3]
+    for key, value in changes:
+        assert page.evaluate("""([key, value])=>{
+            const select=document.getElementById(key)
+            select.value=value
+            select.dispatchEvent(new Event('change'))
+            return document.getElementById('capture').disabled && document.getElementById('broadcast').disabled
+        }""", [key, value])
+        page.click("#capture")
+        until(page, "document.getElementById('capture').textContent==='Stop recording'")
+        assert page.evaluate("""()=>{
+            document.getElementById('background').dispatchEvent(new Event('change'))
+            return !document.getElementById('capture').disabled
+        }""")
+        page.wait_for_timeout(650)
+        page.click("#capture")
+        until(page, "!document.getElementById('download').disabled")
+        created = set(folder.glob("*/program.webm")) - existing
+        assert len(created) == 1
+        existing.update(created)
+        probe = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+            "-show_entries", "stream=width,height,nb_read_frames", "-of", "json", created.pop()])
+        stream = json.loads(probe)["streams"][0]
+        height = int(page.input_value("#height"))
+        assert int(stream["nb_read_frames"]) > 1 and (stream["width"], stream["height"]) == (height*16//9, height)
+
+
 def run(page, url, port, args, folder):
     errors, poses, signals, rates = [], [], set(), []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -304,11 +334,16 @@ def run(page, url, port, args, folder):
             until(page, "document.getElementById('recordStatus').textContent.includes('WebM clip(s)')")
             assert len(list(take.glob("clips-*/clip-*.webm")))==1
         if args.take:
-            page.click("#editable")
+            assert page.evaluate("""()=>{
+                document.getElementById('editable').click()
+                return document.getElementById('capture').disabled
+            }"""), "Recording must stay locked while exporting"
             until(page, "document.getElementById('recordStatus').textContent.includes('INX project(s)')",60)
             assert len(list(take.glob("takes-*/*.inx")))==len(args.models)
     page.click("#stop")
     assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
+    if args.rapid:
+        rapid_capture(page, folder/"recordings")
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
     page.click("#quit")
@@ -322,6 +357,7 @@ def main():
     parser.add_argument("--inputs",type=Path,help="Directory with the three optional MediaPipe test images")
     parser.add_argument("--output",type=Path)
     parser.add_argument("--embedded",action="store_true")
+    parser.add_argument("--rapid", action="store_true", help="Record immediately after twelve scene changes and decode with ffprobe")
     parser.add_argument("--workers",type=int,choices=range(1,5),default=1)
     parser.add_argument("--loopback",action="store_true",help="Check the recording over local TCP with FFmpeg")
     parser.add_argument("--take",action="store_true",help="Export editable performance projects with WAV audio")

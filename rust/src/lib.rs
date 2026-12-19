@@ -43,6 +43,7 @@ pub mod window_shell;
 pub mod inp_export;
 pub mod kra;
 pub mod pixels;
+pub mod portrait;
 pub mod psd;
 pub mod selector;
 pub mod settings;
@@ -897,7 +898,7 @@ impl Session {
             "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
-            | "cv.analyze" | "image.process"
+            | "cv.analyze" | "image.process" | "portrait.generate"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
             | "physics.preset.save" | "physics.preset.delete" | "physics.preset.list"
             | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" | "live2d.physics3.preset.list"
@@ -947,7 +948,7 @@ impl Session {
             "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
-            | "cv.analyze" | "image.process"
+            | "cv.analyze" | "image.process" | "portrait.generate"
             | "automesh.preset.save" | "automesh.preset.delete" | "automesh.preset.list"
             | "physics.preset.save" | "physics.preset.delete" | "physics.preset.list"
             | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" | "live2d.physics3.preset.list"
@@ -1281,6 +1282,7 @@ impl Session {
             "depth.draw.select" => self.op_depth_draw_select(request),
             "illustration.providers" => self.op_illustration_providers(),
             "split.propose" => self.op_split_propose(request),
+            "portrait.generate" => portrait::request(request),
             "split.open" => self.op_split_open(request),
             "split.part.set" => self.op_split_part_set(request),
             "split.part.remove" => self.op_split_part_remove(request),
@@ -8374,6 +8376,7 @@ fn allows_pending_deform(op: &str) -> bool {
             | "model.statistics"
             | "cv.analyze"
             | "image.process"
+            | "portrait.generate"
             | "automesh.preset.save"
             | "automesh.preset.delete"
             | "automesh.preset.list"

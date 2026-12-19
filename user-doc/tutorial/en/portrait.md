@@ -1,0 +1,105 @@
+[日本語](../ja/portrait.md)
+
+# Turn one PNG into an editable portrait
+
+Start with an illustration on transparency, with both eyes visible and the mouth closed.
+Keep a copy of the original. Each side must be at least 256 px and the longer side must be
+512–4096 px. Leave room for the head to turn. The guide starts with approximate positions.
+An artist or an agent must place the points and trace the overlaps.
+
+## Mark the face
+
+For a source build, run `./tools/build-rust-core.sh --locked --release --features gui` from the repository.
+For an installed copy, substitute its editor path in the commands below.
+
+```sh
+./out/rust/release/soul2d-editor --portrait-guide guide.html
+```
+
+1. Open the HTML file in a desktop browser and choose **Open portrait PNG**. All editing happens locally.
+   Use the wheel to zoom and drag empty space to pan. **Load JSON** restores an earlier guide.
+2. In **Landmarks**, start on the viewer's left. Place the corners and the upper and lower rims
+   along the visible opening of each eye. Move the iris center and its two radius handles.
+   Shift-drag to move an eye and brow together. Disable a brow that is entirely behind hair.
+3. Mark the two corners and the middle of the closed mouth, then the bottom of the chin.
+   Reduce **Yaw**, **Pitch** or **Roll** for a view that is already turned.
+4. In **Overlays**, trace the parts that cover the face. Press Enter to close each outline.
+   Use **Add hole** for the inside of an eyeglass frame. Keep glasses fixed to the face.
+   Give separate locks of hair distinct layer names and choose the direction of movement.
+   The last layer draws on top. Keep polygons close to the artwork.
+5. Use **Save JSON**. For this example put the download beside the original as `guide.json`.
+
+## Generate and check a draft
+
+Check the [Studio prerequisites](06-vtuber-studio.md) before running the second command.
+
+```sh
+./out/rust/release/soul2d-editor --portrait art.png guide.json draft Head Closed.L
+./out/rust/release/soul2d-editor --studio draft/portrait.inx
+```
+
+Choose a new directory for each draft. The optional names after it export up to eight
+full-canvas PNGs for retouching. Open `draft/portrait.inx` in the editor for further changes.
+Check the three previews saved from the reopened INX. In Studio try a slow turn, closing one eye
+while talking and looking toward each edge. Inspect eyelashes, the rims of glasses, strands
+crossing the brows, corners of the lips and the neckline.
+
+| File | Use |
+| --- | --- |
+| `portrait.inx` | Edit the meshes, bindings and per-part shapes or perform in [Studio](06-vtuber-studio.md). |
+| `neutral.png`, `wink.png`, `talk.png` | Compare the neutral, closed-eye and turned speaking poses. |
+| `layers.psd` | Edit the individual RGBA layers, including alternate eyes, blush and mouth interior. The iris clips to the sclera below it. Keep them together when reordering. |
+| `parts.csv`, `controls.csv` | Find layer names, canvas positions, draw order, visibility, parameter ranges and bindings. |
+| `guide.json`, optional `edits/` | Rebuild using the original PNG. Keep these together when moving the guide. |
+| Optional `plates/` | Paint the requested layers at their original positions. |
+
+## Correct a layer
+
+The colors under a moving part are estimates. Missing hair, lashes and skin can need drawing by hand.
+
+1. Load the original PNG and the saved guide. In **Retouch** select **Head**, then
+   **Open layer PNG** and choose `draft/plates/Head.png`.
+2. Use **Pick color**, **Paint** and **Erase** to repair the region uncovered by blinking.
+   Turn off the original underneath to inspect transparency. Preserve the canvas dimensions.
+3. Use **Save PNG and link** and then **Save JSON**. Put the PNG beside the downloaded guide
+   with the linked name. Keep any previous relative files. Use a fresh output directory.
+   If you rename a layer, check the corresponding entry in `paints`.
+4. For a precise foreground boundary choose the overlay mask. A linked mask overrides the outline.
+   Soul2D keeps pixels with alpha of at least 128. A fully opaque mask uses the red channel instead.
+
+## Automate with MCP
+
+Send `portrait_generate` to the local core. Use absolute paths when the agent runs in a different
+working directory. The open document, undo history and split draft are unchanged.
+
+```json
+{"path":"art.png","guidePath":"guide.json","output":"draft2","plateLayers":["Head","Closed.L"]}
+```
+
+Guide version 1 uses original pixel coordinates from the top left. A minimal guide for a 352 × 512
+example looks like this.
+
+```json
+{
+  "version":1, "size":[352,512],
+  "eyes":[
+    {"rim":[[90,174],[117,161],[145,178],[117,190]],"iris":[117,176,17,17],"brow":[[92,132],[118,125],[145,129]]},
+    {"rim":[[205,178],[232,164],[260,174],[232,190]],"iris":[232,176,17,17]}
+  ],
+  "mouth":[[148,256],[176,256],[202,256]],"chin":[175,304],
+  "angles":[1,1,1], "overlays":[], "paints":{}
+}
+```
+
+- Each rim runs left, top, right, bottom. Iris values give the center and the two radii.
+  Brow and mouth points run left to right. Angle multipliers run from 0 to 1.5.
+- Up to 24 overlays take a unique `name`, `motion` (`fixed`, `front`, `left`, `right` or `cloth`),
+  and an `outline` with optional `holes` or a `maskPath`. Each polygon has 3–512 points.
+- `paints` maps names in `parts.csv` to full-size replacement PNGs. Use paths inside the guide
+  folder for all corrections. The guide can use 1 MiB and its correction PNGs 128 MiB combined.
+
+For a Cubism handoff, import the layered PSD, inspect transparency and registration,
+then recreate meshes, parameters and physics in Cubism with the two tables as references.
+INX bindings stay in Soul2D. Use Cubism for the official runtime export and
+[check the result in the target player](https://github.com/geekjapan/Soul2D/issues/27).
+See [the format decision](../../../doc/adr/0004-no-moc3-writer.md).

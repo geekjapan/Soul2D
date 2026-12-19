@@ -92,6 +92,19 @@ at 21–22 fps during that recording. A separate local 1080p RTMP test recovered
 interruption. Decoding both captures confirmed the avatar and microphone and the change of background.
 See the [reproduction commands](vtuber-studio-spec.md#reproduce).
 
+## Portrait checks
+
+Use a reviewed guide for each image. Test frontal portraits, an oblique face, glasses, braids and
+hair across an eye. The five guides for #38 use 1254 × 1254 or 1024 × 1536 inputs. They create
+27–33 layers and 24–25 parameter controls. Compare the original, the reopened neutral pose and
+the imported PSD at source resolution with premultiplied color. Check the layer order, offsets
+and visibility with an independent PSD reader. Repeat at 2048 × 3072 using a resampled image as
+a size check. Keep the original artwork and corrected guide together.
+
+Perform each new INX in Studio, first with synthetic gestures and then with virtual devices.
+Check webcam and microphone input, a simultaneous local receiver, reconnection and editable takes.
+Keep the physical camera, phone, OBS and remote service tests in the final hardware session.
+
 ## Final hardware session
 
 Run these together after emulator validation. Record OS, browser, CPU/GPU, camera resolution, microphone,

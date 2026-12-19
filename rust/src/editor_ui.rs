@@ -1644,6 +1644,14 @@ impl EditorView<'_> {
                             ApprovalTarget::Output(soul2d_core::normalized_export_target(raw, &named,
                                 approval_document.as_ref().and_then(|document| document.path.as_deref()), op)?)
                         }
+                        Some("portrait.generate") => {
+                            let raw = call["output"].as_str().ok_or("portrait.generate needs a new output directory")?;
+                            let path = soul2d_core::normalize_target_path(Path::new(raw))?;
+                            if path.exists() {
+                                return Err("Choose a new portrait directory".into());
+                            }
+                            ApprovalTarget::Output(path)
+                        }
                         Some("texture.export") => {
                             let raw = call["directory"].as_str().ok_or("texture.export needs a directory")?;
                             let path = std::fs::canonicalize(raw)
@@ -26733,6 +26741,41 @@ mod editor_state_tests {
         assert_eq!(response["result"]["isError"], true, "ACP new must wait for host approval: {response}");
         assert_eq!(document(&app), before);
         assert_eq!(app.controller.project_path(), path.as_deref());
+    }
+
+    #[test]
+    fn acp_portrait_generation_requires_approval_for_the_new_folder() {
+        use crate::editor_agent::HostApproval;
+        use crate::editor_test_support::{texts, Harness};
+        use egui::accesskit::Role;
+        let mut app = export_app("acp-portrait");
+        let before = document(&app);
+        let folder = app.controller.project_path().unwrap().parent().unwrap().canonicalize().unwrap();
+        let source = folder.join("art.png");
+        let guide = folder.join("guide.json");
+        let output = folder.join("portrait");
+        image::RgbaImage::from_pixel(352, 512, image::Rgba([230, 185, 140, 255])).save(&source).unwrap();
+        std::fs::write(&guide, json!({"version":1,"size":[352,512],
+            "eyes":[{"rim":[[90,174],[117,161],[145,178],[117,190]],"iris":[117,176,17,17]},
+                    {"rim":[[205,178],[232,164],[260,174],[232,190]],"iris":[232,176,17,17]}],
+            "mouth":[[148,256],[176,256],[202,256]],"chin":[175,304]}).to_string()).unwrap();
+        let mut approval = HostApproval::default();
+        approval.set_active(true);
+        let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"portrait_generate",
+            "arguments":{"path":source,"guidePath":guide,"output":output}}});
+        let parked = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(parked["result"]["isError"], true, "{parked}");
+        assert!(!output.exists());
+        let mut harness = Harness::new();
+        let review = harness.frame(Vec::new(), |ctx| approval.show(ctx, None));
+        let labels = texts(&review).join("\n");
+        assert!(labels.contains(&format!("Output folder: {}", output.display())), "{labels}");
+        assert!(labels.contains("Effect: file-write"), "{labels}");
+        harness.click(Role::Button, "Allow once", |ctx| approval.show(ctx, None));
+        let response = agent_rpc(&mut app, &mut approval, &message).unwrap();
+        assert_eq!(response["result"]["isError"], false, "{response}");
+        assert!(output.join("portrait.inx").is_file());
+        assert_eq!(document(&app), before);
     }
 
     #[test]

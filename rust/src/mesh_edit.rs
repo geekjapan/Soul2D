@@ -514,7 +514,7 @@ pub fn segments_intersect(p1: Vec2, p2: Vec2, p3: Vec2, p4: Vec2) -> bool {
 /// `MeshData.regenerateGrid` + `IncMesh.copyFromMeshData`: vertices row by row (Y outer), the cells split
 /// in D's X pattern, connections taken from those triangles. The origin resets to (0, 0) because the
 /// fresh `MeshData` carries none. D's width/height swap only touches the UVs, which export recomputes.
-fn regenerate_grid(ys: &[f64], xs: &[f64]) -> Result<EditMesh, String> {
+pub(crate) fn regenerate_grid(ys: &[f64], xs: &[f64]) -> Result<EditMesh, String> {
     if ys.len() < 2 || xs.len() < 2 {
         return Err("a grid needs at least two values on each axis".to_owned());
     }
@@ -2044,7 +2044,7 @@ fn rewrite_top_level(object: &mut Map<String, Value>, key: &str, values: &[f64],
     object.insert(key.to_owned(), value);
 }
 
-fn write_part(node: &mut Value, built: &BuiltMesh) -> Result<(), String> {
+pub(crate) fn write_part(node: &mut Value, built: &BuiltMesh) -> Result<(), String> {
     let (verts, uvs) = (flat(&built.vertices), flat(&built.uvs));
     let object = node.as_object_mut().ok_or("node must be an object")?;
     let mesh = object

@@ -1,0 +1,181 @@
+mod common;
+
+use image::{Rgba, RgbaImage};
+use serde_json::{json, Value};
+use soul2d_core::{portrait::generate, Session};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn fixture(label: &str) -> (PathBuf, Value) {
+    let folder = std::env::temp_dir().join(format!("soul2d-portrait-{label}-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let folder = common::scratch(folder);
+    let source = RgbaImage::from_fn(352, 512, |x, y| {
+        let ink = [117, 232]
+            .iter()
+            .any(|cx| (x as i32 - cx).abs() < 13 && (164..189).contains(&y));
+        if (13..28).contains(&x) && (258..267).contains(&y) {
+            Rgba([83, 41, 165, 147])
+        } else if ink || (y == 256 && (150..201).contains(&x)) {
+            Rgba([38, 28, 55, 255])
+        } else if y >= 315 {
+            Rgba([58, 136, 221, 255])
+        } else {
+            Rgba([233, 195, 151, 255])
+        }
+    });
+    source.save(folder.join("art.png")).unwrap();
+    let guide = json!({"version":1,"size":[352,512],
+        "eyes":[{"rim":[[90,174],[117,161],[145,178],[117,190]],"iris":[117,176,17,17],
+                  "brow":[[92,132],[118,125],[145,129]]},
+                {"rim":[[205,178],[232,164],[260,174],[232,190]],"iris":[232,176,17,17]}],
+        "mouth":[[148,256],[176,256],[202,256]],"chin":[175,304],
+        "overlays":[{"name":"Side","motion":"left","outline":[[4,0],[36,8],[50,328],[10,342]],
+                   "holes":[[[18,26],[23,28],[23,69],[15,70]]]}]});
+    (folder, guide)
+}
+
+fn store(folder: &Path, guide: &Value) -> PathBuf {
+    let path = folder.join("mark.json");
+    fs::write(&path, serde_json::to_vec(guide).unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn reviewed_rig_roundtrips_with_independent_eyes_lips_and_foreground() {
+    let (folder, guide) = fixture("bind");
+    let mut session = Session::new();
+    let source = folder.join("art.png");
+    let original = fs::read(&source).unwrap();
+    let before = session.snapshot();
+    let output = folder.join("rig");
+    let request = json!({"op":"portrait.generate","path":source,"guidePath":store(&folder,&guide),
+        "output":output,"plateLayers":["Head","Closed.L"]});
+    let report = session.handle_request(&request);
+    assert_eq!(report["succeeded"], true, "{report}");
+    assert_eq!(before, session.snapshot());
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert_eq!(report["result"]["layers"], 21);
+    assert_eq!(&fs::read(output.join("layers.psd")).unwrap()[..4], b"8BPS");
+    let controls = fs::read_to_string(output.join("controls.csv")).unwrap();
+    for key in [
+        "ParamEyeLOpen",
+        "ParamEyeROpen",
+        "ParamEyeBallX",
+        "ParamCheek",
+        "ParamMouthWidth",
+        "ParamMouthOpenY",
+        "ParamAngleZ",
+        "ParamHairSideL",
+        "ParamCloth",
+    ] {
+        assert!(controls.lines().any(|row| row.starts_with(key)), "{key}");
+    }
+    let preview = |name: &str| image::open(output.join(name)).unwrap().to_rgba8();
+    let neutral = preview("neutral.png");
+    let blink = preview("plates/Closed.L.png");
+    assert_eq!(blink.dimensions(), (352, 512));
+    assert_eq!(blink.get_pixel(100, 75)[3], 0);
+    assert!(blink.pixels().any(|p| p[3] > 128));
+    assert_eq!(preview("plates/Head.png").get_pixel(117, 170).0, [233, 195, 151, 255]);
+    let wink = preview("wink.png");
+    assert_eq!(neutral.dimensions(), (352, 512));
+    assert_eq!(neutral.get_pixel(20, 264)[3], 147);
+    assert_eq!(neutral.get_pixel(117, 176).0, [38, 28, 55, 255]);
+    assert_eq!(neutral.get_pixel(232, 176), wink.get_pixel(232, 176));
+    assert!(controls.lines().any(|row| row.contains("Iris.L,opacity")));
+    assert!(!controls
+        .lines()
+        .any(|row| row.starts_with("ParamEyeLOpen,") && row.ends_with("Iris.L,deform")));
+    assert!(wink.get_pixel(117, 170)[0] > 150);
+    assert!(neutral.get_pixel(117, 170)[0] < 50);
+    assert_ne!(preview("talk.png"), neutral);
+    assert_eq!(session.handle_request(&request)["succeeded"], false);
+    assert_eq!(fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn correction_images_travel_with_the_guide() {
+    let (folder, mut guide) = fixture("edit");
+    let mut image = RgbaImage::new(352, 512);
+    for y in 88..104 {
+        for x in 190..207 {
+            image.put_pixel(x, y, Rgba([180, 0, 220, 255]));
+        }
+    }
+    let replace = folder.join("patch.png");
+    image.save(&replace).unwrap();
+    guide["overlays"][0] = json!({"motion":"fixed","name":"Patch","maskPath":"patch.png"});
+    guide["paints"] = json!({"Front.Patch":"patch.png"});
+    let source = folder.join("art.png");
+    let rig = folder.join("rig");
+    generate(&source, &store(&folder, &guide), &rig).unwrap();
+    fs::rename(replace, folder.join("previous.png")).unwrap();
+    let second = folder.join("second");
+    generate(&source, &rig.join("guide.json"), &second).unwrap();
+    assert_eq!(fs::read_dir(rig.join("edits")).unwrap().count(), 1);
+    let pixels = image::open(second.join("neutral.png")).unwrap().to_rgba8();
+    assert_eq!(pixels.get_pixel(197, 92).0, [180, 0, 220, 255]);
+    assert_eq!(pixels, image::open(rig.join("neutral.png")).unwrap().to_rgba8());
+}
+
+#[test]
+fn refuses_invalid_guides_before_publishing() {
+    let (folder, guide) = fixture("errors");
+    for (path, value) in [
+        ("/eyes/1/iris/0", json!(121)),
+        ("/mouth/0/0", json!(200)),
+        ("/chin/0", json!(-1)),
+        ("/size/1", json!(511)),
+        ("/angles", json!([1, 2, 3])),
+        ("/overlays/0/name", json!("=bad")),
+        ("/overlays/0/outline", json!([[3, 1]])),
+        ("/paints", json!({"Head":"../art.png"})),
+        ("/paints", json!({"NoLayer":"art.png"})),
+    ] {
+        let mut bad = guide.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        let target = bad.pointer_mut(parent).unwrap();
+        if let Ok(i) = key.parse::<usize>() {
+            target[i] = value;
+        } else {
+            target[key] = value;
+        }
+        let rig = folder.join("rig");
+        assert!(
+            generate(&folder.join("art.png"), &store(&folder, &bad), &rig).is_err(),
+            "{path}"
+        );
+        assert!(!rig.exists());
+    }
+}
+
+#[test]
+fn generation_leaves_an_open_native_model_or_animation_alone() {
+    let (folder, guide) = fixture("native");
+    let source = folder.join("art.png");
+    let guide_path = store(&folder, &guide);
+    let can3 = folder.join("fixture.can3");
+    let container = soul2d_core::caff::CaffDocument::parse(include_bytes!("fixtures/physics3-editor.cmo3")).unwrap();
+    fs::write(
+        &can3,
+        container
+            .replace_main_xml(include_bytes!("fixtures/can3-curve-editor.xml"))
+            .unwrap(),
+    )
+    .unwrap();
+    let mut session = Session::new();
+    for (name, path) in [
+        ("cmo", PathBuf::from("tests/fixtures/physics3-editor.cmo3")),
+        ("can", can3),
+    ] {
+        let opened = session.handle_request(&json!({"op":"open","path":path}));
+        assert_eq!(opened["succeeded"], true);
+        let before = session.snapshot();
+        let response = session.handle_request(&json!({"op":"portrait.generate","path":source,
+            "guidePath":guide_path,"output":folder.join(name)}));
+        assert_eq!(response["succeeded"], true, "{response}");
+        assert!(folder.join(name).join("portrait.inx").is_file());
+        assert_eq!(session.snapshot(), before);
+    }
+}

@@ -466,7 +466,7 @@ impl HostApproval {
             | "editor.flip_pairing.open" | "editor.flip_pairing.read" | "editor.flip_pairing.edit" | "editor.flip_pairing.save")) { return true; }
         matches!(call["op"].as_str(), Some("editor.quit" | "editor.coding_agent.stop" | "editor.coding_agent.set" | "editor.coding_agent.new_session" | "editor.coding_agent.prompt.set" | "editor.live2d.objects.discard" | "editor.panel.set" | "editor.settings.set" | "editor.shortcut.set" |
             "editor.workspace.save" | "editor.workspace.apply" | "editor.workspace.delete" | "editor.layout.reset" | "save" |
-            "export.inp" | "export.image" | "export.frames" | "export.video.start" | "export.collect" | "export.gltf" | "depth.draw.export_png" | "export.gif" | "view.screenshot" | "object.export_csv" | "model.template.export" | "motion3.export" | "texture.export"))
+            "export.inp" | "export.image" | "export.frames" | "export.video.start" | "export.collect" | "export.gltf" | "depth.draw.export_png" | "export.gif" | "view.screenshot" | "object.export_csv" | "model.template.export" | "motion3.export" | "texture.export" | "portrait.generate"))
             || matches!(call["op"].as_str(), Some("automesh.preset.save" | "automesh.preset.delete" | "physics.preset.save" |
                 "physics.preset.delete" | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" |
                 "animation.template.save" | "animation.template.delete"))
@@ -785,7 +785,12 @@ impl HostApproval {
                 },
                 ApprovalTarget::Settings(Some(path)) => { ui.label(format!("Settings file: {}", path.display())); },
                 ApprovalTarget::Output(path) => {
-                    let kind = if path.is_dir() { "Output folder" } else { "Output file" };
+                    let portrait = request.call["op"] == "portrait.generate";
+                    if portrait {
+                        ui.label(format!("Illustration: {}", request.call["path"].as_str().unwrap_or_default()));
+                        ui.label(format!("Guide: {}", request.call["guidePath"].as_str().unwrap_or_default()));
+                    }
+                    let kind = if portrait || path.is_dir() { "Output folder" } else { "Output file" };
                     ui.label(format!("{kind}: {}", path.display()));
                 },
                 ApprovalTarget::AnimatedInx { output, animation, attachment } => {
@@ -4124,7 +4129,7 @@ mod tests {
         for (tool, event) in ["save", "render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
             "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export",
-            "live2d.convert.inx", "texture.export"]
+            "live2d.convert.inx", "texture.export", "portrait.generate"]
             .into_iter().flat_map(|tool|
             ["cancel", "done", "disconnect", "stop", "timeout", "edit", "draft", "replace"]
                 .into_iter().map(move |event| (tool, event))) {
@@ -4138,6 +4143,7 @@ mod tests {
                 }),
                 "export.collect" | "depth.draw.export_png" => (json!({"op":tool,"dir":path}), ApprovalTarget::Output(path.clone())),
                 "texture.export" => (json!({"op":tool,"directory":path}), ApprovalTarget::Output(path.clone())),
+                "portrait.generate" => (json!({"op":tool,"output":path}), ApprovalTarget::Output(path.clone())),
                 "export.frames" => (json!({"op":tool,"path":path}), ApprovalTarget::Outputs(vec![soul2d_core::normalize_target_path(&path).unwrap()])),
                 "new" | "live2d.animation.create" => (json!({"op":tool}), ApprovalTarget::NewDocument),
                 "editor.recovery.restore" => (json!({"op":tool,"id":"rust-recovery-test.inx"}), ApprovalTarget::Recovery(path)),

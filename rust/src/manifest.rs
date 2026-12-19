@@ -56,6 +56,7 @@ const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreensh
     "animation_onion", "Motion3Command_Export", "depth_draw_export_png",
     "editor_settings_set", "editor_shortcut_set", "editor_panel_set", "editor_layout_reset",
     "editor_workspace_save", "editor_workspace_apply", "editor_workspace_delete",
+    "portrait_generate",
     "texture_export",
 ];
 const IMPORT: &[&str] = &[

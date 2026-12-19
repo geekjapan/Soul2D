@@ -26,7 +26,36 @@ mod editor_ui;
 mod editor_viewport;
 mod editor_windows;
 
+fn portrait_cli(command: &str, paths: &[std::path::PathBuf]) -> Result<(), String> {
+    match (command, paths) {
+        ("--portrait-guide", [path]) => {
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+                .and_then(|mut file| file.write_all(include_bytes!("../../tools/studio/portrait-guide.html")))
+                .map_err(|e| format!("Choose a new HTML file. {e}"))?;
+            println!("Open {} in your browser to mark a portrait.", path.display());
+        }
+        ("--portrait", [source, guide, output, layers @ ..]) => {
+            let names = layers.iter().map(|p| p.to_str().map(str::to_owned).ok_or("Use UTF-8 layer names"))
+                .collect::<Result<Vec<_>, _>>()?;
+            println!("{}", soul2d_core::portrait::generate_with_plates(source, guide, output, &names)?);
+        }
+        _ => return Err("Use --portrait-guide FILE.html or --portrait IMAGE.png GUIDE.json NEW_DIRECTORY [LAYER ...]".into()),
+    }
+    Ok(())
+}
+
 fn main() -> eframe::Result {
+    if let Some(command) = std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
+        if matches!(command, "--portrait-guide" | "--portrait") {
+            let paths: Vec<_> = std::env::args_os().skip(2).map(std::path::PathBuf::from).collect();
+            if let Err(message) = portrait_cli(command, &paths) {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--studio")) {
         let code = editor_studio::run(std::env::args_os().skip(2).collect()).unwrap_or_else(|error| {
             eprintln!("VTuber Studio requires Python 3 and the sibling soul2d-core binary. {error}");

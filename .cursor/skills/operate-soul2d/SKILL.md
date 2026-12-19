@@ -101,7 +101,7 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | [depth-bones-rig](families/depth-bones-rig.md) | DepthRigRoot, bones, sources, posing, MMD, glTF rig and mesh import | 47 | run for create, skeleton, bones, sources, influence rule, drag; rest manifest only |
 | [physics](families/physics.md) | SimplePhysics (INX) | 18 | run for `physics_set`, `physics_step`, `physics_reset`; two `Inspector_Apply_SimplePhysics*` names run, the rest inferred |
 | [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, runtime models, model templates | 19 | run for images and INP; see the map for other formats |
-| [split](families/split.md) | `illustration_providers` and `split_*` (pointer to the split-illustration skill) | 12 | run |
+| [split](families/split.md) | `portrait_generate`, `illustration_providers` and `split_*` | 13 | run |
 | [atlas-export](families/atlas-export.md) | atlas planning, INP/image/frame/GIF/video/glTF export, codec probe, command preview, collect | 19 | run except video; shared reads have focused tests |
 | [textures](families/textures.md) | `texture_get`, `texture_set`, `texture_export`, `texture_replace`, texture clean-up, `image_process` | 9 | run except premultiply, `texture_set`, `texture_export` and `texture_replace` |
 | [history](families/history.md) | undo, redo, goto, limit, clear | 8 | run |

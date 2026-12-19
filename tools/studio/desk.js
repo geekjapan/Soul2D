@@ -35,7 +35,10 @@ async function run() {
     $('screen').append(stage)
     const info=await (await post('info')).json()
     let seq=info.seq,epoch=seq,shown=seq
-    function invalidate() { epoch=seq }
+    function invalidate() {
+        epoch=seq
+        lockOutput()
+    }
     for (const [h,w] of Object.entries(info.program)) $('height').add(new Option(w+' × '+h,h))
     for (const s of info.sizes) $('size').add(new Option(s,s))
     $('height').value=info.height
@@ -228,20 +231,25 @@ async function run() {
             if (!Object.values(p.origin).every(x=>Number.isFinite(x)&&Math.abs(x)<=1)) throw Error()
             Object.assign(slot,{options,map})
             slot.motion.calibrate(p.origin)
+            invalidate()
             refresh()
             notice('Profile loaded.')
         } catch { notice('Invalid profile or different model.') }
         e.target.value=''
     }
-    let running=true,recordBusy=false,liveBusy=false
+    let running=true,recordBusy=false,liveBusy=false,recordState='idle'
+    const programReady=()=>shown>epoch && stage.height===Number($('height').value)
     function lockOutput() {
         $('height').disabled=info.camera || recordBusy || liveBusy
+        const startingBlocked=!supportsMedia || !programReady()
+        $('capture').disabled=!running || recordState==='exporting' ||
+            (recordBusy ? recordState!=='recording' : startingBlocked)
+        $('broadcast').disabled=!running || (liveBusy ? $('liveStatus').dataset.state==='stopping' : startingBlocked)
     }
     function showBroadcast(state,message) {
         liveBusy=!['idle','failed'].includes(state)
         $('liveStatus').dataset.state=state
         $('liveStatus').textContent=message
-        $('broadcast').disabled=!running || state==='stopping'
         $('broadcast').classList.toggle('live',liveBusy)
         $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
         for (const id of ['server','streamKey','bitrate']) $(id).disabled=liveBusy
@@ -249,10 +257,10 @@ async function run() {
         if (state==='failed') $('liveStatus').scrollIntoView({block:'nearest'})
     }
     const broadcast=new Broadcast(mixer,showBroadcast)
-    $('broadcast').disabled=!supportsMedia
+    lockOutput()
     $('broadcast').onclick=()=>{
         if (liveBusy) return broadcast.stop()
-        if (!shown || stage.height!==Number($('height').value)) return showBroadcast('failed','Wait for the program frame.')
+        if (!programReady()) return showBroadcast('failed','Wait for the program frame.')
         const server=$('server').value.trim(),key=$('streamKey').value
         if (!server || !key) {
             $(server?'streamKey':'server').focus()
@@ -262,20 +270,19 @@ async function run() {
         broadcast.start(server,key,Number($('bitrate').value))
     }
     const recorder=new Recorder(mixer,(state,message)=>{
+        recordState=state
         recordBusy=['starting','recording','stopping'].includes(state)
         $('recordStatus').textContent=message
         $('capture').textContent=state==='recording'?'Stop recording':'Record WebM'
         $('capture').classList.toggle('live',state==='recording')
-        $('capture').disabled=!running||['starting','stopping','exporting'].includes(state)
         $('download').disabled=$('editable').disabled=$('split').disabled=state!=='saved'
         $('quit').disabled=state==='exporting'
         lockOutput()
     })
     $('recordStatus').textContent=supportsMedia?'Saved under '+info.recordings:'This browser cannot record WebM.'
-    $('capture').disabled=!supportsMedia
     $('capture').onclick=()=>{
         if (recorder.state==='recording') return recorder.stop()
-        if (!shown || stage.height!==Number($('height').value)) return notice('Wait for the program frame.')
+        if (!programReady()) return notice('Wait for the program frame.')
         recorder.start()
     }
     $('download').onclick=()=>recorder.download().catch(e=>notice(e.message))
@@ -312,8 +319,10 @@ async function run() {
     let next=now(),failure,sending=false
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
+        const first=!programReady()
         shown=frame.seq
         paint(frame)
+        if (first) lockOutput()
         recorder.frame(frame.seq)
         broadcast.frame()
         $('level').value=mixer.level()

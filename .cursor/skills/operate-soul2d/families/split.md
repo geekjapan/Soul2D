@@ -26,6 +26,7 @@ Read the source and mask resources and the revision requirements in the split Sk
 
 | Tool | Purpose and minimum arguments |
 | --- | --- |
+| `portrait_generate` | `{path,guidePath,output,plateLayers?}` PNG and reviewed guide JSON to a new directory with an editable INX, PSD, previews and transfer tables. Request up to eight full-size layer PNGs by name in `plateLayers`. See [portrait guide](../../../../user-doc/tutorial/en/portrait.md). Keeps the document and draft unchanged. |
 | `split_open` | `{path}` PNG, TGA, JPEG, or a PSD flattened from its visible layers (a PSD without layers is refused; clipping is the importer's hard clip; one whose decoded layers exceed 640 MiB is refused for memory). 8192 px a side, 16 MP. Clears the draft's parts; leaves the document alone. |
 | `illustration_providers` | `{}` read host consent and capabilities. Never try to grant permission through a tool. |
 | `split_propose` | `{provider:"local-v1", expectedRevision, draftRevision, layout:"bust"}` or `"full"`. To correct, supply `markers:[{name,points:[[x,y]]}]` in place of layout. The overlay marks hidden `extendUnder` pixels in magenta. |

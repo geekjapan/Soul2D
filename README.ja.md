@@ -71,6 +71,7 @@ Soul2D で動きをプレビューし、書き出した動画で音声を確認�
 - [INX のアニメーションに画像・ガイド・音声を使う](user-doc/tutorial/ja/03-animation-media.md)。
 - [INX モデルに線を描き、トレース、アニメーション、マスクを使う](user-doc/tutorial/ja/04-brush-strokes.md)。
 - [オフラインでイラストを分割し、部位を確認して顔と髪を動かす](user-doc/tutorial/ja/05-illustration.md)。
+- [1 枚の PNG から目、唇、前髪を分離した編集可能なモデルを作る](user-doc/tutorial/ja/portrait.md)。
 - [VTuber スタジオ](user-doc/tutorial/ja/06-vtuber-studio.md)で保存済みモデルを動かし、OBS に出力する。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
 - [CMO3 と CAN3 の処理上限](doc/authoring-capacity.md)（英語）に、検証済みの編集操作とファイルの制限をまとめています。

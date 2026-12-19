@@ -1,0 +1,1319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline';
+    style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Portrait guide · Soul2D</title>
+<style>
+* { box-sizing:border-box }
+[hidden] { display:none!important }
+:root {
+    color-scheme:dark; font:14px/1.45 system-ui,sans-serif; color:#edf4fa;
+    --surface:#121e2e; --line:#2b3b51; --muted:#abbbcf; --mint:#76e6bd;
+}
+body { margin:0; background:#0d1420; display:grid; grid-template-rows:auto 1fr; height:100dvh }
+button,input,select { font:inherit; color:inherit; min-width:0; accent-color:var(--mint) }
+button,select,input:not([type=range],[type=checkbox]) {
+    border:1px solid #394b64; border-radius:7px; background:#1a293e; padding:7px 11px;
+}
+button,select,summary { cursor:pointer }
+button { white-space:nowrap; font-weight:550 }
+button:enabled:hover,select:hover { border-color:var(--mint); background:#253750 }
+:focus-visible { outline:2px solid var(--mint); outline-offset:2px }
+button.primary { background:var(--mint); border-color:transparent; color:#0d2632; font-weight:700 }
+button.primary:enabled:hover { background:#a6f7d9 }
+button:disabled { opacity:.38; cursor:default }
+button[aria-pressed=true] { color:var(--mint); background:#183d3d; border-color:#437a72 }
+button.danger { color:#ffb4ad }
+button.plain { border-color:transparent; background:transparent; color:var(--muted) }
+h1,h2,h3,p { margin:0 }
+h1 { font-size:18px; letter-spacing:-.4px; font-weight:500; color:#bacce1 }
+h2 { font-size:16px }
+p,small { color:var(--muted) }
+small,.small { font-size:12px }
+.row,header,.brand,nav,footer { display:flex; align-items:center; gap:8px }
+.split,header,footer { justify-content:space-between }
+.grow { flex:1; min-width:0 }
+.wrap { flex-wrap:wrap }
+header { padding:13px 22px; background:var(--surface); border-bottom:1px solid var(--line) }
+.brand { gap:12px }
+.brand b { font-size:20px; letter-spacing:-.5px }
+.brand i { padding:1px 9px; border-radius:9px; display:inline-block; background:var(--mint); color:#0d2632; margin-right:5px }
+.brand h1 { padding-left:13px; border-left:1px solid #40526b }
+main,#stage { background:radial-gradient(circle,#25344a 1px,transparent 1px) 0 0 / 20px 20px }
+main { min-height:0; position:relative }
+#welcome {
+    height:100%; display:grid; place-items:center; overflow:auto; padding:30px 18px;
+    background:radial-gradient(ellipse at center,#1a304788,transparent 78%);
+}
+#welcome>div {
+    display:grid; grid-template-columns:42% 1fr; align-items:center; max-width:760px; border:1px solid #384b63;
+    overflow:hidden; border-radius:20px; background:var(--surface); box-shadow:0 24px 76px #0004;
+}
+#welcome figure {
+    height:100%; margin:0; display:grid; place-items:center;
+    background:radial-gradient(ellipse at 50% 38%,#325563,#1a3141 68%,#192a3a);
+}
+#welcome svg { width:100%; max-height:370px }
+#welcome article { padding:42px 38px; display:grid; gap:16px }
+#welcome h2 { font-size:30px; line-height:1.16; letter-spacing:-.9px }
+#welcome button { font-size:15px; padding:10px 24px }
+#welcome small { display:block }
+#workspace { height:100%; display:grid; grid-template-columns:minmax(0,1fr) 332px }
+#viewport { min-height:0; display:grid; grid-template-rows:auto 1fr auto }
+nav,footer { padding:10px 14px; background:#101a29; min-width:0; flex-wrap:wrap }
+nav { border-bottom:1px solid var(--line); gap:5px }
+nav button,aside button { font-size:13px; padding:6px 10px }
+nav output { min-width:53px; text-align:center; font-size:13px; font-variant-numeric:tabular-nums }
+nav span { width:1px; height:21px; background:var(--line); margin:0 6px }
+footer { color:var(--muted); font-size:12px; border-top:1px solid var(--line) }
+footer strong { color:var(--mint); font-weight:600; min-width:0; overflow-wrap:anywhere }
+#stage { position:relative; overflow:hidden; touch-action:none; user-select:none; cursor:grab }
+#stage:active { cursor:grabbing }
+#stage.drawing { cursor:crosshair }
+#art,#geometry,#plate { position:absolute; left:0; top:0 }
+#art,#plate {
+    pointer-events:none; transform-origin:top left; box-shadow:0 0 0 1px #596886,0 10px 40px #0004;
+    background:repeating-conic-gradient(#2c394c 0 25%,#202d40 0 50%) 50% / 24px 24px;
+}
+#workspace.painting #geometry,#workspace.painting #guideControls { display:none }
+#stage.brush { cursor:crosshair }
+#stage.underlay { background:#0d1420 }
+#stage.underlay #art { opacity:.45 }
+#stage.underlay #plate { background:transparent }
+#brushCursor {
+    position:absolute; pointer-events:none; transform:translate(-50%,-50%); border:1px solid white; border-radius:50%;
+    box-shadow:0 0 0 1px #000b,inset 0 0 0 1px #000b;
+}
+#paintTools button { flex:1 1 auto; padding:6px 5px }
+#paintColor { height:34px; padding:2px; flex:1 }
+#paintPanel small,#paintPanel p { overflow-wrap:anywhere }
+#plateLink { color:var(--mint) }
+#geometry { width:100%; height:100%; overflow:hidden }
+#geometry>path:not([data-edge]) { pointer-events:none }
+#geometry [data-point] { cursor:move }
+#geometry [data-radius="0"] { cursor:ew-resize }
+#geometry [data-radius="1"] { cursor:ns-resize }
+#geometry [data-edge] { cursor:copy }
+aside { background:var(--surface); border-left:1px solid var(--line); overflow:auto; min-width:0 }
+aside section { padding:17px 18px; border-bottom:1px solid var(--line); display:grid; gap:12px }
+aside section>* { min-width:0 }
+#source { overflow-wrap:anywhere; font-weight:650 }
+#size { color:var(--muted); white-space:nowrap; font-size:12px }
+#tabs { display:grid; grid-template-columns:auto auto auto; gap:3px; padding:4px; border-radius:9px; background:#0a1321 }
+#tabs button { font-size:13px; padding:7px 3px; background:transparent; border-color:transparent; color:var(--muted) }
+#tabs button[aria-pressed=true] { color:#fff; border-color:#3a526d; background:#243850 }
+#count { color:var(--mint); margin-left:3px }
+.grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }
+.stack { display:grid; gap:6px; min-width:0 }
+aside label { font-size:13px; color:var(--muted) }
+aside input,aside select { width:100%; color:#edf4fa; font-size:14px }
+aside input[type=checkbox] { width:auto; margin:0 }
+aside input:not([type=range],[type=checkbox]),aside select { background:#0c1624; padding:7px 8px }
+aside p { font-size:13px }
+#motion label { display:grid; grid-template-columns:50px 1fr 48px; align-items:center; gap:10px }
+#motion output { text-align:right; color:#edf4fa; font-variant-numeric:tabular-nums }
+#presets { display:flex; flex-wrap:wrap; gap:6px }
+#presets button { flex:1 }
+#draft { background:#163139; border-bottom:1px solid #31585b }
+#notice {
+    position:absolute; left:50%; top:10px; transform:translateX(-50%); z-index:2; max-width:min(600px,95%);
+    width:max-content; padding:8px 10px 8px 16px; background:#203b3e; color:#ceffef; border:1px solid #4e897d;
+    box-shadow:0 8px 30px #0005; border-radius:10px; overflow-wrap:anywhere;
+}
+#notice.error { color:#ffe2d2; background:#44292b; border-color:#a06056 }
+dialog { width:min(92%,530px); padding:23px; background:var(--surface); border:1px solid #40546b; border-radius:16px }
+dialog::backdrop { background:#040a14bc }
+dialog p,dialog code { display:block; margin-top:13px; font-size:14px }
+dialog code { padding:12px; color:var(--mint); background:#0b1622; border-radius:6px; overflow-wrap:anywhere }
+dialog b { color:#edf4fa }
+body.drop main { outline:3px dashed var(--mint); outline-offset:-7px }
+@media (max-width:950px) {
+    #workspace { grid-template-columns:minmax(0,1fr) 298px }
+    nav { padding:7px }
+    nav span { display:none }
+    aside section { padding:13px }
+}
+@media (max-width:760px) {
+    header { padding:8px 12px; flex-wrap:wrap }
+    .brand b,.brand h1 { font-size:16px }
+    header button { font-size:12px; padding:6px 8px }
+    #workspace { grid-template-columns:1fr; grid-template-rows:55% 1fr }
+    #viewport { min-width:0 }
+    aside { border:0; border-top:1px solid var(--line) }
+    nav button { padding:5px 7px; font-size:12px }
+    footer { padding:6px 12px }
+    #hint { display:none }
+    #welcome>div { grid-template-columns:1fr; max-width:430px }
+    #welcome svg { max-height:196px }
+    #welcome article { padding:24px; gap:12px }
+    #welcome h2 { font-size:25px }
+}
+</style>
+</head>
+<body>
+<header>
+    <div class="brand"><b><i>S</i> Soul2D</b><h1>Portrait guide</h1></div>
+    <div class="row">
+        <button id="help" class="plain">Help</button>
+        <div id="files" hidden class="row">
+            <button id="open">Open PNG</button>
+            <button id="load">Load JSON</button>
+            <button id="save" class="primary">Save JSON</button>
+        </div>
+    </div>
+    <input id="png" type="file" accept="image/png,.png" hidden>
+    <input id="json" type="file" accept="application/json,.json" hidden>
+</header>
+<main>
+    <div id="notice" role="alert" class="row" hidden><span class="grow"></span><button class="plain" aria-label="Dismiss">×</button></div>
+    <div id="welcome">
+        <div>
+            <figure>
+                <svg viewBox="0 0 300 360" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <g stroke="#71bdc4" stroke-width="1" opacity=".38" stroke-dasharray="3 6">
+                        <path d="M150 16V344M28 166H272M60 220H240"/>
+                        <ellipse cx="150" cy="155" rx="103" ry="129"/>
+                    </g>
+                    <g stroke="#9abdd3" stroke-width="2.4">
+                        <path d="M72 152Q64 221 150 259Q231 222 228 155M69 166Q44 152 60 190Q66 199 74 199
+                            M231 166Q256 152 240 190Q234 199 226 199M117 242Q126 289 69 299M183 242Q174 289 231 299"/>
+                        <path d="M78 244Q36 195 48 124Q54 48 137 43Q217 26 246 108Q258 146 239 214Q221 260 245 286
+                            M129 72Q114 128 65 155Q91 133 98 106M127 78Q142 151 196 184Q151 129 155 89
+                            M149 70Q182 130 228 148Q215 135 213 119M71 209Q50 274 77 286M150 191L147 197"/>
+                    </g>
+                    <g stroke="#76e6bd" stroke-width="2">
+                        <path d="M78 165Q105 135 130 166Q104 186 78 165ZM170 166Q195 135 222 165Q196 186 170 166Z"/>
+                        <circle cx="106" cy="163" r="12"/><circle cx="194" cy="163" r="12"/>
+                        <path d="M78 136Q102 121 130 136M170 136Q198 121 222 136M133 219Q150 227 167 219"/>
+                    </g>
+                    <g fill="#76e6bd" stroke="#122b39" stroke-width="2">
+                        <circle cx="78" cy="165" r="5"/><circle cx="104" cy="150" r="5"/><circle cx="130" cy="166" r="5"/>
+                        <circle cx="104" cy="176" r="5"/><circle cx="170" cy="166" r="5"/><circle cx="196" cy="150" r="5"/>
+                        <circle cx="222" cy="165" r="5"/><circle cx="196" cy="176" r="5"/>
+                        <circle cx="133" cy="219" r="5"/><circle cx="167" cy="219" r="5"/><circle cx="150" cy="259" r="5"/>
+                    </g>
+                    <path stroke="#b3ecdf" stroke-width="2.5" d="M28 58V35H51M249 35H272V58M28 302V325H51M249 325H272V302"/>
+                </svg>
+            </figure>
+            <article>
+                <h2>Map your portrait</h2>
+                <p>Place the eyes, brows, mouth and chin. Trace hair, glasses and clothing to control how they move.</p>
+                <button id="start" class="primary">Open portrait PNG</button>
+                <small>Or drop a PNG here. The long side must be 512 to 4096 px and the short side at least 256 px.</small>
+                <small>Works offline. Your files stay on this device.</small>
+            </article>
+        </div>
+    </div>
+    <div id="workspace" hidden>
+        <div id="viewport">
+            <nav aria-label="Canvas controls">
+                <button id="undo" title="Undo (Ctrl or Cmd + Z)">Undo</button>
+                <button id="redo" title="Redo (Ctrl or Cmd + Shift + Z)">Redo</button>
+                <div class="grow"></div>
+                <button id="out" aria-label="Zoom out">−</button><output id="zoom"></output>
+                <button id="in" aria-label="Zoom in">+</button>
+                <button id="fit" title="Fit portrait (F)">Fit</button>
+                <button id="face" title="Focus on face">Face</button>
+                <span></span><button id="guides" title="Toggle guides (H)" aria-pressed="true">Guides</button>
+            </nav>
+            <div id="stage">
+                <img id="art" alt="Portrait" draggable="false">
+                <canvas id="plate" hidden aria-label="Layer correction"></canvas>
+                <div id="brushCursor" hidden></div>
+                <svg id="geometry" aria-label="Edit portrait landmarks and overlay polygons"></svg>
+            </div>
+            <footer><strong id="selected"></strong><span id="hint"></span></footer>
+        </div>
+        <aside>
+            <section>
+                <div class="row split"><span class="grow" id="source"></span><span id="size"></span></div>
+                <div id="tabs">
+                    <button id="landmarks">Landmarks</button>
+                    <button id="overlays">Overlays <span id="count"></span></button>
+                    <button id="retouch">Retouch</button>
+                </div>
+            </section>
+            <div id="paintPanel" hidden>
+                <section>
+                    <h2>Retouch a layer</h2>
+                    <label class="stack">Layer or overlay mask<select id="paintTarget"></select></label>
+                    <small id="plateLink"></small>
+                    <p id="paintIntro"></p>
+                    <button id="openPlate">Open layer PNG</button>
+                    <input id="plateFile" type="file" accept="image/png,.png" hidden>
+                </section>
+                <div id="brushPanel" hidden>
+                    <section>
+                        <div id="paintTools" class="row">
+                            <button data-tool="paint">Paint</button><button data-tool="erase">Erase</button>
+                            <button data-tool="pick" title="Eyedropper">Pick color</button><button data-tool="pan">Pan</button>
+                        </div>
+                        <label class="row">Brush size
+                            <input id="brushSize" type="range" min="1" max="128" value="14" class="grow">
+                            <output id="brushValue">14 px</output>
+                        </label>
+                        <div id="colorTools" class="stack">
+                            <label class="row">Paint color<input id="paintColor" type="color" value="#eba899"></label>
+                            <label class="row"><input id="lockAlpha" type="checkbox"> Lock alpha while painting</label>
+                        </div>
+                        <small id="maskHelp">White includes pixels in the overlay. Erase to exclude them.</small>
+                        <label class="row"><input id="underlay" type="checkbox"> Show original underneath</label>
+                    </section>
+                    <section>
+                        <label class="stack">PNG filename<input id="paintFileName" maxlength="95" spellcheck="false"></label>
+                        <button id="savePlate" class="primary">Save PNG and link</button>
+                        <small>Then save the guide JSON. Keep the downloaded PNG beside it with the filename above.</small>
+                    </section>
+                </div>
+                <section><button id="leavePaint">Back to guide</button></section>
+            </div>
+            <div id="guideControls">
+            <section id="facePanel">
+                <h2>Focus on a detail</h2>
+                <div class="grid" id="focus">
+                    <button data-focus="0">Left eye</button><button data-focus="1">Right eye</button>
+                    <button data-focus="2">Mouth</button><button data-focus="3">Chin</button>
+                </div>
+                <p>Left and right follow the viewer. Drag a point, or Shift-drag a whole eye and brow or the mouth.</p>
+                <div class="row split">
+                    <label class="row"><input id="leftBrow" type="checkbox"> Left brow</label>
+                    <label class="row"><input id="rightBrow" type="checkbox"> Right brow</label>
+                </div>
+            </section>
+            <section id="overlayPanel" hidden>
+                <h2>Trace a new layer</h2>
+                <div id="presets">
+                    <button data-motion="front">Front hair</button>
+                    <button data-motion="fixed">Glasses</button>
+                    <button data-motion="cloth">Clothing</button>
+                </div>
+                <p id="empty">Choose a layer, then click around its edge. Add a hole to leave a lens or a gap clear.</p>
+                <div class="stack" id="layerTools">
+                    <label for="layers">Layers, top first</label>
+                    <div class="row">
+                        <select class="grow" id="layers"></select>
+                        <button id="raise" aria-label="Raise layer">↑</button><button id="lower" aria-label="Lower layer">↓</button>
+                    </div>
+                    <label for="name">Layer name</label><input id="name" maxlength="48" spellcheck="false" autocomplete="off">
+                    <label for="motionType">Motion</label>
+                    <select id="motionType">
+                        <option value="fixed">Fixed</option><option value="front">Front hair</option>
+                        <option value="left">Left hair</option><option value="right">Right hair</option>
+                        <option value="cloth">Clothing</option>
+                    </select>
+                    <small id="maskNote" hidden></small>
+                    <div class="row">
+                        <button id="addHole" class="grow">Add hole</button>
+                        <button id="removeLayer" class="danger">Remove layer</button>
+                    </div>
+                </div>
+            </section>
+            <section id="draft" hidden>
+                <h2 id="draftTitle"></h2>
+                <p>Click around the edge. Click the first point or press Enter to close. Undo removes the last point.</p>
+                <div class="grid"><button id="finish" class="primary">Finish</button><button id="cancel">Cancel</button></div>
+            </section>
+            <section id="pointPanel">
+                <div class="row" id="ringTools" hidden>
+                    <select id="ring" class="grow" aria-label="Edit outline or hole"></select>
+                    <button class="danger" id="removeHole">Remove hole</button>
+                </div>
+                <label class="stack"><span id="pointLabel">Selected landmark</span><select id="point"></select></label>
+                <div class="grid">
+                    <label class="stack"><span id="xLabel">X · px</span><input id="x" type="number" step="any"></label>
+                    <label class="stack"><span id="yLabel">Y · px</span><input id="y" type="number" step="any"></label>
+                </div>
+                <div id="vertexTools" class="stack" hidden>
+                    <button id="removePoint" class="danger">Delete vertex</button>
+                    <small>Click an edge to add a vertex. Shift-drag a vertex to move the whole outline or hole.</small>
+                </div>
+                <small id="pointHelp">Drag the diamonds to resize the iris. Use the arrow keys to nudge a selected point.</small>
+            </section>
+            <section id="motion">
+                <h2>Head motion</h2>
+                <label>Yaw <input type="range" min="0" max="1.5" step=".01"><output></output></label>
+                <label>Pitch <input type="range" min="0" max="1.5" step=".01"><output></output></label>
+                <label>Roll <input type="range" min="0" max="1.5" step=".01"><output></output></label>
+                <small>Set an axis to zero to keep it still.</small>
+            </section>
+            </div>
+        </aside>
+    </div>
+</main>
+<dialog id="instructions">
+    <div class="row split"><h2>Using the portrait guide</h2><button id="close">Close</button></div>
+    <p><b>Open a PNG.</b> Adjust the template, or load a guide JSON made for the same image size.
+        Check every landmark before saving.</p>
+    <p><b>Place the landmarks.</b> The rim follows the left corner, upper midpoint, right corner and lower midpoint.
+        Center each iris and drag the diamonds to set both radii. Place each brow and the mouth in left, middle, right
+        order. Uncheck a hidden brow.</p>
+    <p><b>View details.</b> Scroll to zoom. Drag empty space to pan or hold Space and drag. Press F to fit or H to
+        hide the guides. Arrow keys move a selected point by one pixel. Hold Shift for ten.</p>
+    <p><b>Trace overlays.</b> Pick a layer type, click around the shape, then press Enter. Escape cancels.
+        Add holes for gaps. Drag vertices, click edges to add points and press Delete to remove a vertex.
+        Use the up and down buttons to change the stacking order.</p>
+    <p><b>Undo</b> with Ctrl or Cmd + Z. Add Shift to redo. Save JSON to download your guide. Build the portrait
+        in a new directory with the editor command below.</p>
+    <code>soul2d-editor --portrait SOURCE.png GUIDE.json NEW_DIRECTORY</code>
+    <p><b>Retouch a layer.</b> Add layer names to the command to export full-size PNGs.
+        In Retouch, choose the layer and open its file in the new directory's plates folder. For an overlay mask,
+        open its full-size PNG. Save PNG and link, then save the JSON beside it.</p>
+    <code>soul2d-editor --portrait SOURCE.png GUIDE.json DRAFT Head Closed.L</code>
+</dialog>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+byId("help").onclick = () => byId("instructions").showModal();
+byId("close").onclick = () => byId("instructions").close();
+
+const stage = byId("stage"), geometry = byId("geometry");
+const sides = ["Left", "Right"];
+const motions = Array.from(byId("motionType").options, item => item.value);
+const namePattern = /^[A-Za-z][A-Za-z0-9._-]{0,47}$/;
+const nameHelp = "Use a unique name starting with a letter. Use up to 48 ASCII letters, digits, dots, underscores or hyphens.";
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const round = value => Math.round(value * 100) / 100;
+const visible = (id, show) => { byId(id).hidden = !show; };
+const controls = document.querySelectorAll("#motion input");
+const past = [], future = [];
+let guide, tab, layer, ring, selected, draft, drag, saved;
+let paint = null;
+let view = {x:0, y:0, scale:1};
+let noticeTimer;
+function notify(message, error = false) {
+    clearTimeout(noticeTimer);
+    byId("notice").firstElementChild.textContent = message;
+    byId("notice").classList.toggle("error", error);
+    visible("notice", true);
+    if (!error) noticeTimer = setTimeout(() => visible("notice", false), 3500);
+}
+byId("notice").querySelector("button").onclick = () => visible("notice", false);
+
+function defaultBrow(rim) {
+    const [[left], [, top], [right]] = rim;
+    const y = Math.max(0, top - (right - left) * .32);
+    return [[left, round(y)], [round((left + right) / 2), round(.95 * y)], [right, round(y)]];
+}
+function template(w, h) {
+    const unit = Math.min(w, h), cx = w / 2;
+    const p = (x, y) => [round(cx + x * unit), round(y * unit)];
+    const offset = Math.max(.082, .026 * w / unit);
+    const eyes = [-offset, offset].map(x => {
+        const rim = [p(x-.05,.336), p(x,.315), p(x+.05,.336), p(x,.352)];
+        return {rim, iris:[...p(x,.334), round(.022 * unit), round(.022 * unit)], brow:defaultBrow(rim)};
+    });
+    return {version:1, size:[w,h], eyes, mouth:[p(-.035,.445), p(0,.45), p(.035,.445)],
+        chin:p(0,.52), overlays:[], angles:[1,1,1]};
+}
+function validate(data) {
+    const [w,h] = guide.size;
+    const tuple = (a,n) => Array.isArray(a) && a.length === n;
+    const point = p => tuple(p,2) && p.every(Number.isFinite) && p[0]>=0 && p[0]<=w && p[1]>=0 && p[1]<=h;
+    const arc = a => tuple(a,3) && a.every(point) && a[1][0]-a[0][0]>=2 && a[2][0]-a[1][0]>=2;
+    const polygon = a => Array.isArray(a) && a.length>=3 && a.length<=512 && a.every(point);
+    if (data?.version !== 1) throw Error("Choose a version 1 portrait guide.");
+    if (!tuple(data.size,2) || data.size[0]!==w || data.size[1]!==h)
+        throw Error(`Choose a guide for this ${w} × ${h} px portrait.`);
+    if (!arc(data.mouth) || data.mouth[2][0]-data.mouth[0][0]<10)
+        throw Error("Place the mouth left to right, at least 10 px wide with 2 px between points.");
+    if (!point(data.chin) || data.chin[1]<=data.mouth[1][1]) throw Error("Place the chin below the mouth.");
+    if (!tuple(data.eyes,2)) throw Error("The guide needs two eyes.");
+    data.eyes.forEach((eye, side) => {
+        const r = eye?.rim, iris = eye?.iris;
+        if (!tuple(r,4) || !arc([r[0],r[1],r[2]]) || !arc([r[0],r[3],r[2]]) || r[2][0]-r[0][0]<10
+                || r[3][1]-r[1][1]<4 || r[3][1]>=data.mouth[1][1])
+            throw Error(`Check the ${sides[side].toLowerCase()} eye rim. Keep it above the mouth and at least 10 × 4 px.`);
+        if (!tuple(iris,4) || !iris.every(Number.isFinite) || iris[0]<r[0][0] || iris[0]>r[2][0]
+                || iris[1]<r[1][1] || iris[1]>r[3][1])
+            throw Error(`Keep the ${sides[side].toLowerCase()} iris center inside the eye rim.`);
+        if (iris[2]<1 || iris[3]<1 || iris[2]>r[2][0]-r[0][0] || iris[3]>2*(r[3][1]-r[1][1]))
+            throw Error(`Check the ${sides[side].toLowerCase()} iris radii. Use at most the eye width and twice its height.`);
+        if (eye.brow !== null && !arc(eye.brow)) throw Error(`Place the ${sides[side].toLowerCase()} brow left to right.`);
+    });
+    if (data.eyes[1].iris[0]-data.eyes[0].iris[0]<Math.max(w*.045,24))
+        throw Error("Place the viewer's left eye first. Space the iris centers at least 24 px and 4.5% of the width apart.");
+    if (!tuple(data.angles,3) || !data.angles.every(n => Number.isFinite(n) && n>=0 && n<=1.5))
+        throw Error("Yaw, pitch and roll must each be between 0 and 1.5.");
+    if (!Array.isArray(data.overlays) || data.overlays.length>24) throw Error("Use a list of up to 24 overlays.");
+    if (data.paints!==undefined && (!data.paints || typeof data.paints!=="object" || Array.isArray(data.paints)
+            || Object.keys(data.paints).length>64 || !Object.values(data.paints).every(path=>typeof path==="string")))
+        throw Error("Use a map of up to 64 layer names and relative PNG filenames for paints.");
+    const names = new Set();
+    for (const item of data.overlays) {
+        if (typeof item?.name!=="string" || !namePattern.test(item.name) || names.has(item.name.toLowerCase()))
+            throw Error(nameHelp);
+        names.add(item.name.toLowerCase());
+        if (!motions.includes(item.motion)) throw Error(`Choose a motion for ${item.name}.`);
+        if (item.maskPath!=null && typeof item.maskPath!=="string") throw Error("Use a PNG filename for the mask.");
+        if (item.maskPath && tuple(item.outline,0) && tuple(item.holes,0)) continue;
+        if (!polygon(item.outline) || !Array.isArray(item.holes) || item.holes.length>16 || !item.holes.every(polygon))
+            throw Error(`Check ${item.name}. Use 3 to 512 points per polygon and up to 16 holes inside the image.`);
+    }
+}
+
+function snapshot() {
+    return JSON.stringify({guide, tab, layer, ring, selected});
+}
+function record(before) {
+    if (snapshot() !== before) {
+        past.push(before);
+        if (past.length > 100) past.shift();
+        future.length = 0;
+    }
+    render();
+}
+function edit(change) {
+    const before = snapshot();
+    change();
+    record(before);
+}
+function undo(redo = false) {
+    if (drag) return;
+    if (paint) return undoPaint(redo);
+    if (draft) {
+        const from = redo ? draft.removed : draft.points;
+        if (from.length) (redo ? draft.points : draft.removed).push(from.pop());
+    } else {
+        const from = redo ? future : past;
+        if (!from.length) return;
+        (redo ? past : future).push(snapshot());
+        ({guide,tab,layer,ring,selected} = JSON.parse(from.pop()));
+    }
+    render();
+}
+byId("undo").onclick = () => undo();
+byId("redo").onclick = () => undo(true);
+
+function resetSelection() {
+    tab = "landmarks";
+    geometry.removeAttribute("hidden");
+    byId("guides").setAttribute("aria-pressed",true);
+    selected = ring = 0;
+    layer = guide.overlays.length - 1;
+    draft = drag = null;
+}
+function dirty() {
+    return guide && (draft || paint?.changed || saved !== JSON.stringify(guide));
+}
+window.onbeforeunload = event => {
+    if (dirty()) {
+        event.preventDefault();
+        event.returnValue = true;
+    }
+};
+async function decodePng(file) {
+    const bytes = new Uint8Array(await file.slice(0,24).arrayBuffer());
+    if (![137,80,78,71,13,10,26,10].every((b,i) => bytes[i]===b) || bytes.length<24)
+        throw Error("Choose a PNG image.");
+    const header = new DataView(bytes.buffer);
+    const w = header.getUint32(16), h = header.getUint32(20);
+    if (Math.max(w,h)<512 || Math.max(w,h)>4096 || Math.min(w,h)<256)
+        throw Error("Choose a PNG with a long side of 512 to 4096 px and a short side of at least 256 px.");
+    const image = new Image();
+    image.src = await new Promise((resolve,reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file.slice(0,file.size,"image/png"));
+    });
+    await image.decode();
+    return image;
+}
+async function openFile(file, json) {
+    if (!file) return;
+    if (paint) return openPlate(file);
+    try {
+        if (json) {
+            if (!guide) throw Error("Open the portrait PNG before loading its guide.");
+            if (draft) throw Error("Finish or cancel the polygon before loading a guide.");
+            if (file.size>1048576) throw Error("Choose a guide of at most 1 MiB.");
+            const data = JSON.parse(await file.text());
+            if (data?.version===1) {
+                data.angles ??= [1,1,1];
+                data.overlays ??= [];
+                if (Array.isArray(data.eyes)) for (const eye of data.eyes) {
+                    if (eye && typeof eye==="object") eye.brow ??= null;
+                }
+                if (Array.isArray(data.overlays)) for (const item of data.overlays) {
+                    if (!item || typeof item!=="object") continue;
+                    item.outline ??= [];
+                    item.holes ??= [];
+                }
+            }
+            validate(data);
+            edit(() => { guide = data; resetSelection(); });
+            saved = JSON.stringify(data);
+            focusOn("face");
+            notify(`Loaded ${file.name}.`);
+            return;
+        }
+        const image = await decodePng(file);
+        const {naturalWidth:w,naturalHeight:h} = image;
+        if (dirty() && !confirm("Discard unsaved guide edits and open another portrait?")) return;
+        byId("art").src = image.src;
+        byId("source").textContent = file.name;
+        byId("size").textContent = `${w} × ${h} px`;
+        guide = template(w,h);
+        saved = JSON.stringify(guide);
+        resetSelection();
+        past.length = future.length = 0;
+        visible("welcome", false);
+        visible("files", true);
+        visible("workspace", true);
+        visible("notice", false);
+        render();
+        focusOn("face");
+    } catch (error) {
+        notify(error instanceof SyntaxError ? "The file is not valid JSON." : error.message, true);
+    }
+}
+byId("start").onclick = byId("open").onclick = () => byId("png").click();
+byId("load").onclick = () => byId("json").click();
+byId("openPlate").onclick = () => byId("plateFile").click();
+for (const input of [byId("png"),byId("json"),byId("plateFile")]) {
+    input.onchange = () => {
+        openFile(input.files[0], input.id==="json");
+        input.value = "";
+    };
+}
+document.ondragover = event => { event.preventDefault(); document.body.classList.add("drop"); };
+document.ondragleave = event => { if (!event.relatedTarget) document.body.classList.remove("drop"); };
+document.ondrop = event => {
+    event.preventDefault();
+    document.body.classList.remove("drop");
+    const file = event.dataTransfer.files[0];
+    if (file) openFile(file, /\.json$/i.test(file.name));
+};
+function download(blob, name) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+byId("save").onclick = () => {
+    try { validate(guide); } catch (error) { notify(error.message, true); return; }
+    const blob = new Blob([JSON.stringify(guide) + "\n"], {type:"application/json"});
+    if (blob.size>1048576) return notify("Reduce the guide to 1 MiB before saving.", true);
+    const name = byId("source").textContent.replace(/\.png$/i,"") + ".guide.json";
+    download(blob,name);
+    saved = JSON.stringify(guide);
+    notify(`Downloaded ${name}.`);
+};
+
+const colors = {rim:"#69f2c5", iris:"#91ccff", brow:"#ffce78", mouth:"#ff91b2", chin:"#ffdf97", layer:"#72f4da"};
+function landmarks() {
+    const result = [];
+    function add(point,label,group,color,radius = -1) {
+        result.push({point,label,group,color,radius});
+    }
+    const positions = ["left","middle","right"];
+    guide.eyes.forEach(({rim,iris,brow},side) => {
+        const name = sides[side];
+        rim.forEach((p,i) => add(p,`${name} eye · ${["left corner","upper rim","right corner","lower rim"][i]}`,side,colors.rim));
+        add(iris,`${name} iris · center`,side,colors.iris);
+        add(iris,`${name} iris · horizontal radius`,side,colors.iris,0);
+        add(iris,`${name} iris · vertical radius`,side,colors.iris,1);
+        brow?.forEach((p,i) => add(p,`${name} brow · ${positions[i]}`,side,colors.brow));
+    });
+    guide.mouth.forEach((p,i) => add(p,`Mouth · ${positions[i]}`,2,colors.mouth));
+    add(guide.chin,"Chin",3,colors.chin);
+    return result;
+}
+function currentRing() {
+    const item = guide.overlays[layer];
+    return ring ? item.holes[ring-1] : item.outline;
+}
+function handles() {
+    if (tab==="landmarks") return landmarks();
+    if (layer<0) return [];
+    return currentRing().map((point,i) => ({point, label:`Vertex ${i+1}`, color:colors.layer, radius:-1}));
+}
+function position({point:[x,y,rx,ry],radius}) {
+    if (radius===0) return [x+rx,y];
+    if (radius===1) return [x,y+ry];
+    return [x,y];
+}
+function move({point,radius}, xy) {
+    if (radius>=0) {
+        point[2+radius] = clamp(round(xy[radius]-point[radius]),1,guide.size[radius]);
+    } else {
+        xy.forEach((v,i) => point[i] = clamp(round(v),0,guide.size[i]));
+    }
+}
+function screen([x,y]) {
+    return [view.x+x*view.scale, view.y+y*view.scale];
+}
+function onPortrait([x,y]) {
+    return [(x-view.x)/view.scale, (y-view.y)/view.scale];
+}
+function focusOn(area) {
+    const [w,h] = guide.size;
+    const width = stage.clientWidth, height = stage.clientHeight;
+    if (!width || !height) return;
+    let x = w/2, y = h/2, rw = w, rh = h;
+    if (area!=="fit") {
+        const points = landmarks().filter(p => area==="face" || p.group===area).map(position);
+        const xs = points.map(p=>p[0]), ys = points.map(p=>p[1]);
+        x = (Math.min(...xs) + Math.max(...xs)) / 2;
+        y = (Math.min(...ys) + Math.max(...ys)) / 2;
+        const pad = Math.min(w,h) * (area==="face" ? .09 : .045);
+        rw = Math.max(...xs) - Math.min(...xs) + 2*pad;
+        rh = Math.max(...ys) - Math.min(...ys) + 2*pad;
+    }
+    const scale = clamp(Math.min((width-28)/rw, (height-28)/rh),.01,16);
+    view = {x:width/2 - x*scale, y:height/2 - y*scale, scale};
+    draw();
+}
+function zoom(factor, x = stage.clientWidth/2, y = stage.clientHeight/2) {
+    const [px,py] = onPortrait([x,y]);
+    const scale = clamp(view.scale*factor,.03,16);
+    view = {x:x-px*scale, y:y-py*scale, scale};
+    draw();
+}
+byId("fit").onclick = () => focusOn("fit");
+byId("face").onclick = () => focusOn("face");
+byId("out").onclick = () => zoom(1/1.3);
+byId("in").onclick = () => zoom(1.3);
+byId("guides").onclick = () => {
+    const hidden = geometry.toggleAttribute("hidden");
+    byId("guides").setAttribute("aria-pressed", !hidden);
+};
+byId("focus").onclick = event => {
+    if (event.target.dataset.focus===undefined) return;
+    const area = Number(event.target.dataset.focus);
+    selected = landmarks().findIndex(p=>p.group===area);
+    if (geometry.hasAttribute("hidden")) byId("guides").click();
+    focusOn(area);
+    render();
+};
+let lastSize;
+new ResizeObserver(() => {
+    if (!guide) return;
+    const size = [stage.clientWidth,stage.clientHeight];
+    if (lastSize) {
+        view.x += (size[0]-lastSize[0])/2;
+        view.y += (size[1]-lastSize[1])/2;
+        draw();
+    }
+    lastSize = size;
+}).observe(stage);
+
+function draw() {
+    byId("zoom").value = Math.round(view.scale * 100) + "%";
+    byId("art").style.transform = `translate(${view.x}px,${view.y}px) scale(${view.scale})`;
+    if (paint) {
+        plate.style.transform = byId("art").style.transform;
+        return;
+    }
+    let svg = "";
+    function line(path, color) {
+        svg += `<path d="${path}" stroke="#0b1626" opacity=".72" stroke-width="3.6" fill="none"/>
+            <path d="${path}" stroke="${color}" stroke-width="1.65" fill="none"/>`;
+    }
+    function curve([a,m,b]) {
+        const width = b[0]-a[0];
+        if (!width) return `M${screen(a)}L${screen(m)}L${screen(b)}`;
+        const u = clamp((m[0]-a[0])/width,.05,.95);
+        const bow = m[1]-a[1]*(1-u)-b[1]*u;
+        let path = "M"+screen(a);
+        for (let i=1; i<=48; i++) {
+            const t = i/48;
+            const y = a[1]*(1-t)+b[1]*t+bow*(t*(1-t)/(u*(1-u)))**.76;
+            path += "L"+screen([a[0]+width*t,y]);
+        }
+        return path;
+    }
+    if (tab==="landmarks") {
+        for (const {rim:[l,t,r,b],iris:[x,y,rx,ry],brow} of guide.eyes) {
+            line(curve([l,t,r])+curve([l,b,r]), colors.rim);
+            if (brow) line(curve(brow), colors.brow);
+            const right = screen([x+rx,y]), left = screen([x-rx,y]);
+            const arc = `A${rx*view.scale} ${ry*view.scale} 0 1 0 `;
+            line(`M${right}${arc}${left}${arc}${right}`, colors.iris);
+        }
+        line(curve(guide.mouth), colors.mouth);
+    } else {
+        for (const [i,item] of guide.overlays.entries()) {
+            if (!item.outline.length) continue;
+            const rings = [item.outline,...item.holes];
+            const path = rings.map(points => "M"+points.map(screen).join("L")+"Z").join("");
+            const active = i===layer && !draft;
+            svg += `<path d="${path}" fill-rule="evenodd" fill="#67efd0" fill-opacity="${active ? .18 : .06}"
+                stroke="${active ? "#d5fff4" : "#dce7f6"}" stroke-width="1.5" opacity="${active ? 1 : .55}"/>`;
+        }
+        if (draft) {
+            if (draft.points.length) {
+                const path = "M"+draft.points.map(screen).join("L");
+                svg += `<path d="${path}Z" stroke="#cafff4" stroke-dasharray="4 4" fill="#62e8cb" fill-opacity=".1"/>`;
+                line(path,colors.layer);
+            }
+            draft.points.forEach((p,i) => {
+                const [x,y] = screen(p);
+                svg += `<circle cx="${x}" cy="${y}" r="${i ? 4 : 7}" fill="${i ? colors.layer : "#fff"}"
+                    stroke="#132132" stroke-width="2"/>`;
+            });
+        } else if (layer>=0 && currentRing().length) {
+            const points = currentRing().map(screen);
+            line("M"+points.join("L")+"Z",colors.layer);
+            points.forEach((p,i) => {
+                svg += `<path data-edge="${i}" d="M${p}L${points[(i+1)%points.length]}" stroke="transparent" stroke-width="12"/>`;
+            });
+        }
+    }
+    if (!draft) {
+        let top = "";
+        handles().forEach((item,i) => {
+            const anchor = screen(position(item));
+            const [x,y] = [anchor[0]-(item.radius===1 ? 15 : 0),anchor[1]-(item.radius===0 ? 15 : 0)];
+            if (item.radius>=0) line(`M${anchor}L${x} ${y}`,item.color);
+            const active = i===selected;
+            const shape = item.radius<0 ? '<circle r="4.5"/>' : '<path d="M0 -6L6 0L0 6L-6 0Z"/>';
+            const handle = `<g transform="translate(${x} ${y})" data-point="${i}" data-radius="${item.radius}" aria-label="${item.label}"
+                fill="${active ? "#fff" : item.color}" stroke="#0d1c2e" stroke-width="1.8">
+                <title>${item.label}</title><circle r="8.5" fill="transparent" stroke="none"/>
+                ${active ? '<circle r="8" fill="none" stroke="#fff" stroke-width="2.5"/>' : ""}
+                ${active ? '<circle r="9.5" fill="none" stroke-width="1"/>' : ""}
+                ${shape}</g>`;
+            if (active) top = handle;
+            else svg += handle;
+        });
+        svg += top;
+    }
+    geometry.innerHTML = svg;
+}
+
+function options(id, labels, value) {
+    const select = byId(id);
+    select.replaceChildren(...labels.map((label,i) => new Option(label,i)));
+    select.value = value;
+}
+function showPoint(item) {
+    const prefix = tab==="landmarks" ? "" : `${guide.overlays[layer].name} · ${ring ? "Hole "+ring : "Outline"} · `;
+    byId("selected").textContent = prefix + item.label;
+    for (const [i,axis] of ["x","y"].entries()) {
+        const radius = item.radius>=0;
+        byId(axis+"Label").textContent = (radius ? "Radius " : "") + axis.toUpperCase() + " · px";
+        byId(axis).value = item.point[i+(radius ? 2 : 0)];
+    }
+}
+function render() {
+    const face = tab==="landmarks", items = guide.overlays, item = items[layer];
+    const busy = !!draft;
+    byId("undo").disabled = !(busy ? draft.points : past).length;
+    byId("redo").disabled = !(busy ? draft.removed : future).length;
+    for (const id of ["landmarks","overlays","retouch"]) {
+        byId(id).setAttribute("aria-pressed", id===(paint ? "retouch" : tab));
+        byId(id).disabled = busy || !!paint?.busy;
+    }
+    for (const id of ["open","save","load","guides"]) byId(id).disabled = busy || !!paint;
+    byId("workspace").classList.toggle("painting",!!paint);
+    stage.classList.toggle("brush",!!paint?.file && paint.tool!=="pan");
+    stage.classList.toggle("underlay",!!paint?.file && byId("underlay").checked);
+    visible("paintPanel",!!paint);
+    visible("plate",!!paint?.file);
+    byId("art").style.visibility = paint?.file && !byId("underlay").checked ? "hidden" : "visible";
+    if (paint) return renderPaint();
+    byId("count").textContent = items.length;
+    visible("facePanel", face);
+    visible("overlayPanel", !face && !busy);
+    visible("draft", busy);
+    visible("motion", !busy);
+    visible("pointPanel", !busy && (face || item?.outline.length));
+    visible("ringTools", !face);
+    visible("vertexTools", !face);
+    visible("pointHelp", face);
+    stage.classList.toggle("drawing", busy);
+    byId("hint").textContent = busy ? "Enter to finish · Esc to cancel" : "Scroll to zoom · Drag empty space to pan";
+    if (busy) {
+        byId("draftTitle").textContent = "Drawing " + draft.name;
+        byId("finish").disabled = draft.points.length<3;
+        byId("selected").textContent = `${draft.name} · ${draft.points.length} vertices`;
+    } else {
+        if (face) {
+            byId("leftBrow").checked = !!guide.eyes[0].brow;
+            byId("rightBrow").checked = !!guide.eyes[1].brow;
+        } else {
+            visible("empty", !item);
+            visible("layerTools", !!item);
+            for (const b of byId("presets").children) b.disabled = items.length>=24;
+            if (item) {
+                options("layers",items.map(o=>o.name).reverse(),items.length-1-layer);
+                byId("raise").disabled = layer===items.length-1;
+                byId("lower").disabled = layer===0;
+                byId("name").value = item.name;
+                byId("motionType").value = item.motion;
+                visible("maskNote", !!item.maskPath);
+                byId("maskNote").textContent = `The build uses ${item.maskPath} as the mask. Keep this PNG with the guide.`;
+                byId("addHole").disabled = !item.outline.length || item.holes.length>=16;
+                options("ring",["Outline",...item.holes.map((_,i)=>"Hole "+(i+1))],ring);
+                byId("removeHole").disabled = !ring;
+                byId("removePoint").disabled = currentRing().length<=3;
+            }
+        }
+        const points = handles();
+        if (points.length) {
+            byId("pointLabel").textContent = face ? "Selected landmark" : "Selected vertex";
+            options("point", points.map(p=>p.label), selected);
+            showPoint(points[selected]);
+            for (const b of byId("focus").children)
+                b.setAttribute("aria-pressed", Number(b.dataset.focus)===points[selected].group);
+        } else byId("selected").textContent = item ? item.name+" · External mask" : "Choose an overlay to begin";
+        controls.forEach((control,i) => {
+            control.value = guide.angles[i];
+            control.nextElementSibling.value = guide.angles[i].toFixed(2)+"×";
+        });
+    }
+    draw();
+}
+for (const id of ["landmarks","overlays"]) byId(id).onclick = () => {
+    if (paint && !leavePaint()) return;
+    tab = id;
+    selected = 0;
+    if (geometry.hasAttribute("hidden")) byId("guides").click();
+    render();
+};
+byId("point").onchange = event => {
+    selected = Number(event.target.value);
+    const [x,y] = screen(position(handles()[selected]));
+    if (x<15 || x>stage.clientWidth-15 || y<15 || y>stage.clientHeight-15) {
+        view.x += stage.clientWidth/2-x;
+        view.y += stage.clientHeight/2-y;
+    }
+    render();
+};
+["leftBrow","rightBrow"].forEach((id,side) => {
+    byId(id).onchange = event => edit(() => {
+        const eye = guide.eyes[side];
+        eye.brow = event.target.checked ? defaultBrow(eye.rim) : null;
+        if (!eye.brow) delete guide.paints?.[side===0 ? "Brow.L" : "Brow.R"];
+        selected = landmarks().findIndex(item=>item.group===side && item.point===(eye.brow?.[0] || eye.rim[0]));
+    });
+});
+["x","y"].forEach((axis,i) => {
+    byId(axis).onchange = event => edit(() => {
+        const {point,radius} = handles()[selected];
+        const value = event.target.valueAsNumber;
+        if (Number.isFinite(value)) point[i+(radius>=0 ? 2 : 0)] = clamp(round(value),radius>=0 ? 1 : 0,guide.size[i]);
+    });
+});
+controls.forEach((control,i) => {
+    control.oninput = () => control.nextElementSibling.value = control.valueAsNumber.toFixed(2)+"×";
+    control.onchange = () => edit(() => guide.angles[i] = control.valueAsNumber);
+});
+
+function startPolygon(motion) {
+    let name;
+    if (motion) {
+        const base = {front:"FrontHair",fixed:"Glasses",cloth:"Clothing"}[motion];
+        name = base;
+        let suffix = 2;
+        while (guide.overlays.some(item => item.name.toLowerCase()===name.toLowerCase())) name = base + suffix++;
+    } else name = "hole in " + guide.overlays[layer].name;
+    if (geometry.hasAttribute("hidden")) byId("guides").click();
+    draft = {name,motion,points:[],removed:[]};
+    render();
+}
+byId("presets").onclick = event => {
+    if (event.target.dataset.motion) startPolygon(event.target.dataset.motion);
+};
+byId("addHole").onclick = () => startPolygon(null);
+byId("cancel").onclick = () => { draft = null; render(); };
+byId("finish").onclick = () => {
+    const {name,motion,points} = draft;
+    if (points.length<3) return;
+    const twiceArea = points.reduce((sum,[x,y],i) => {
+        const [nx,ny] = points[(i+1)%points.length];
+        return sum + x*ny - nx*y;
+    },0);
+    if (Math.abs(twiceArea)<.01) return notify("Trace an area with at least three distinct corners.", true);
+    edit(() => {
+        if (motion) {
+            guide.overlays.push({name,motion,outline:points,holes:[]});
+            layer = guide.overlays.length-1;
+            ring = 0;
+        } else ring = guide.overlays[layer].holes.push(points);
+        selected = 0;
+        draft = null;
+    });
+};
+byId("layers").onchange = event => {
+    layer = guide.overlays.length-1-Number(event.target.value);
+    selected = ring = 0;
+    render();
+};
+byId("ring").onchange = event => {
+    ring = Number(event.target.value);
+    selected = 0;
+    render();
+};
+byId("name").onchange = event => {
+    const name = event.target.value.trim();
+    if (!namePattern.test(name) || guide.overlays.some((item,i)=>i!==layer && item.name.toLowerCase()===name.toLowerCase())) {
+        event.target.value = guide.overlays[layer].name;
+        return notify(nameHelp,true);
+    }
+    edit(() => {
+        const item = guide.overlays[layer];
+        const oldKey = "Front."+item.name;
+        if (item.name!==name && guide.paints?.[oldKey]!==undefined) {
+            guide.paints["Front."+name] = guide.paints[oldKey];
+            delete guide.paints[oldKey];
+        }
+        item.name = name;
+    });
+};
+byId("motionType").onchange = event => edit(() => guide.overlays[layer].motion = event.target.value);
+for (const [id,offset] of [["raise",1],["lower",-1]]) {
+    byId(id).onclick = () => edit(() => {
+        const [item] = guide.overlays.splice(layer,1);
+        layer += offset;
+        guide.overlays.splice(layer,0,item);
+    });
+}
+byId("removeLayer").onclick = () => edit(() => {
+    const [removed] = guide.overlays.splice(layer,1);
+    delete guide.paints?.["Front."+removed.name];
+    layer = Math.min(layer,guide.overlays.length-1);
+    selected = ring = 0;
+});
+byId("removeHole").onclick = () => edit(() => {
+    guide.overlays[layer].holes.splice(ring-1,1);
+    selected = ring = 0;
+});
+byId("removePoint").onclick = () => edit(() => {
+    currentRing().splice(selected,1);
+    selected = Math.min(selected,currentRing().length-1);
+});
+
+let space = false;
+function local(event) {
+    const rect = stage.getBoundingClientRect();
+    return [event.clientX-rect.left, event.clientY-rect.top];
+}
+stage.onwheel = event => {
+    event.preventDefault();
+    if (!drag) zoom(Math.exp(-clamp(event.deltaY,-300,300)*.002),...local(event));
+};
+stage.onpointerdown = event => {
+    if (drag || event.button>1 || paint?.busy) return;
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const start = local(event);
+    const target = event.target.closest("[data-point],[data-edge]");
+    const pan = space || event.button===1;
+    if (paint?.file && !pan && paint.tool!=="pan") return startStroke(event,start);
+    if (target?.dataset.edge!==undefined && !pan && currentRing().length>=512)
+        return notify("Use up to 512 vertices per polygon.", true);
+    stage.setPointerCapture(event.pointerId);
+    if (target && !pan) {
+        const before = snapshot();
+        if (target.dataset.edge!==undefined) {
+            selected = Number(target.dataset.edge)+1;
+            currentRing().splice(selected,0,onPortrait(start).map((n,i)=>clamp(round(n),0,guide.size[i])));
+        } else selected = Number(target.dataset.point);
+        const points = handles(), item = points[selected];
+        const added = target.dataset.edge!==undefined;
+        const group = event.shiftKey && !added ? points.filter(p=>p.group===item.group && p.radius<0) : [item];
+        drag = {start,item,before,added,origins:group.map(p=>[p,position(p)])};
+        render();
+    } else {
+        drag = {start, origin:[view.x,view.y], place:draft && !pan};
+    }
+};
+stage.onpointermove = event => {
+    if (paint?.file) showBrush(local(event));
+    if (!drag || !stage.hasPointerCapture(event.pointerId)) return;
+    if (drag.stroke) return strokeTo(onPortrait(local(event)));
+    const delta = local(event).map((v,i)=>v-drag.start[i]);
+    if (!drag.moved && Math.hypot(...delta)<2) return;
+    drag.moved = true;
+    if (drag.item) {
+        const shift = delta.map((v,i)=>v/view.scale);
+        if (drag.origins.length>1) {
+            for (const [,xy] of drag.origins) {
+                for (const axis of [0,1]) shift[axis] = clamp(shift[axis],-xy[axis],guide.size[axis]-xy[axis]);
+            }
+        }
+        for (const [p,origin] of drag.origins) move(p,origin.map((v,i)=>v+shift[i]));
+        showPoint(drag.item);
+    } else {
+        view.x = drag.origin[0]+delta[0];
+        view.y = drag.origin[1]+delta[1];
+    }
+    draw();
+};
+stage.onpointerup = stage.onpointercancel = event => {
+    if (!drag || !stage.hasPointerCapture(event.pointerId)) return;
+    const action = drag;
+    drag = null;
+    if (action.stroke) return finishStroke(action.stroke);
+    if (action.item && (action.moved || action.added)) record(action.before);
+    if (action.place && !action.moved && event.type==="pointerup") {
+        const points = draft.points;
+        if (points.length>=3) {
+            const [x,y] = screen(points[0]);
+            if (Math.hypot(x-action.start[0],y-action.start[1])<10) return byId("finish").click();
+        }
+        const p = onPortrait(action.start).map(round);
+        if (points.length>=512) return notify("Use up to 512 vertices per polygon.", true);
+        if (p.some((n,i)=>n<0 || n>guide.size[i])) return notify("Place the vertex inside the portrait.", true);
+        if (points.length && points.at(-1).every((v,i)=>v===p[i])) return;
+        points.push(p);
+        draft.removed.length = 0;
+        render();
+    }
+};
+window.onkeyup = event => { if (event.code==="Space") space = false; };
+window.onblur = () => { space = false; };
+window.onkeydown = event => {
+    if (!guide || drag || byId("instructions").open || event.altKey) return;
+    const key = event.key.toLowerCase();
+    if (event.target.matches("input[type=number],#name,#paintFileName")) return;
+    if (event.ctrlKey || event.metaKey) {
+        if (key==="z" || key==="y") undo(event.shiftKey || key==="y");
+        else if (key==="s") byId(paint ? "savePlate" : "save").click();
+        else return;
+    } else if (event.target.matches("input,select")) return;
+    else if (key===" " && !event.target.matches("button")) space = true;
+    else if (key==="f") byId("fit").click();
+    else if (key==="h") byId("guides").click();
+    else if (paint) return;
+    else if (key==="enter" && draft) byId("finish").click();
+    else if (key==="escape" && draft) byId("cancel").click();
+    else if (key==="delete" || key==="backspace") {
+        if (draft) undo();
+        else if (tab==="overlays" && layer>=0) byId("removePoint").click();
+    } else if (!draft && key.startsWith("arrow")) {
+        const item = handles()[selected];
+        if (!item) return;
+        const offset = {arrowleft:[-1,0],arrowright:[1,0],arrowup:[0,-1],arrowdown:[0,1]}[key];
+        edit(() => move(item,position(item).map((v,i)=>v+offset[i]*(event.shiftKey ? 10 : 1))));
+    } else return;
+    event.preventDefault();
+};
+
+const plate = byId("plate"), target = byId("paintTarget");
+const pixels = plate.getContext("2d",{willReadFrequently:true});
+const brushSize = byId("brushSize"), color = byId("paintColor");
+byId("retouch").onclick = () => {
+    if (paint || drag) return;
+    const names = ["Head","Body","Mouth","Tongue","Teeth","Lip.Top","Lip.Bottom"];
+    for (const [i,side] of ["L","R"].entries()) {
+        for (const kind of ["Sclera","Iris","UpperLid","LowerLid","Closed","Blush"]) names.push(kind+"."+side);
+        if (guide.eyes[i].brow) names.push("Brow."+side);
+    }
+    for (const item of guide.overlays) names.push("Front."+item.name);
+    target.replaceChildren(...names.map(name=>new Option(name,name)));
+    for (const [i,item] of guide.overlays.entries()) target.add(new Option("Mask · "+item.name,"mask:"+i));
+    paint = {tool:"paint", past:[], future:[], view:{...view}};
+    byId("lockAlpha").checked = false;
+    target.onchange();
+};
+target.onchange = () => {
+    const mask = target.value.startsWith("mask:") ? guide.overlays[Number(target.value.slice(5))] : null;
+    const name = mask ? mask.name : target.value;
+    paint.target = {mask,name};
+    const link = mask ? mask.maskPath : guide.paints?.[name];
+    byId("plateLink").textContent = link ? "Linked PNG · "+link : "";
+    visible("plateLink",!!link);
+    byId("paintIntro").textContent = mask
+        ? "Open a full-size mask. Opaque masks use the red channel. Transparent masks use alpha."
+        : `Open plates/${name}.png or a full-size layer with transparency. The original stays unchanged.`;
+    byId("openPlate").textContent = mask ? "Open mask PNG" : "Open layer PNG";
+    byId("underlay").checked = !!mask;
+    render();
+};
+function leavePaint() {
+    if (paint.busy || drag) return false;
+    if (paint.changed && !confirm("Discard these brush edits without saving a corrected PNG?")) return false;
+    view = paint.view;
+    paint = null;
+    plate.width = plate.height = 0;
+    visible("brushCursor",false);
+    return true;
+}
+byId("leavePaint").onclick = () => { if (leavePaint()) render(); };
+function renderPaint() {
+    const {mask,name} = paint.target, loaded = !!paint.file;
+    byId("undo").disabled = !paint.past.length || paint.busy;
+    byId("redo").disabled = !paint.future.length || paint.busy;
+    byId("leavePaint").disabled = !!paint.busy;
+    target.disabled = loaded || paint.busy;
+    byId("openPlate").disabled = !!paint.busy;
+    visible("openPlate",!loaded);
+    visible("brushPanel",loaded);
+    visible("colorTools",!mask);
+    visible("maskHelp",!!mask);
+    visible("brushCursor",false);
+    byId("savePlate").disabled = !!paint.busy;
+    for (const b of byId("paintTools").children) {
+        b.setAttribute("aria-pressed",b.dataset.tool===paint.tool);
+        b.hidden = b.dataset.tool==="pick" && !!mask;
+    }
+    byId("selected").textContent = (mask ? "Mask · " : "Retouch · ")+name+(paint.changed ? " · Unsaved" : "");
+    byId("hint").textContent = "Scroll to zoom · Hold Space and drag to pan";
+    draw();
+}
+byId("underlay").onchange = render;
+byId("paintTools").onclick = event => {
+    if (event.target.dataset.tool) {
+        paint.tool = event.target.dataset.tool;
+        render();
+    }
+};
+brushSize.oninput = () => byId("brushValue").value = brushSize.value+" px";
+
+function normalizeMask() {
+    const image = pixels.getImageData(0,0,plate.width,plate.height), rgba = image.data;
+    let opaque = true;
+    for (let i=3; i<rgba.length; i+=4) {
+        if (rgba[i]!==255) { opaque = false; break; }
+    }
+    for (let i=0; i<rgba.length; i+=4) {
+        if (opaque) rgba[i+3] = rgba[i];
+        rgba[i] = rgba[i+1] = rgba[i+2] = 255;
+    }
+    pixels.putImageData(image,0,0);
+}
+function fileInUse(name) {
+    const files = [paint.file,byId("source").textContent,...Object.values(guide.paints || {}),
+        ...guide.overlays.map(o=>o.maskPath)];
+    return files.some(file => typeof file==="string" && file.toLowerCase()===name.toLowerCase());
+}
+async function openPlate(file) {
+    if (paint.busy) return;
+    if (paint.file) return notify("Return to the guide before opening another layer.",true);
+    paint.busy = true;
+    render();
+    try {
+        const image = await decodePng(file);
+        const [w,h] = guide.size;
+        if (image.naturalWidth!==w || image.naturalHeight!==h)
+            throw Error(`Open a full-size ${w} × ${h} px PNG. Cropped layers cannot align to the portrait.`);
+        plate.width = w;
+        plate.height = h;
+        pixels.drawImage(image,0,0);
+        const {mask,name} = paint.target;
+        if (mask) normalizeMask();
+        paint.file = file.name;
+        const stem = name+(mask ? ".mask" : ".corrected");
+        let output = stem+".png", suffix = 2;
+        while (fileInUse(output)) output = `${stem}.${suffix++}.png`;
+        byId("paintFileName").value = output;
+        byId("paintIntro").textContent = "Editing a copy of "+file.name;
+        visible("notice",false);
+    } catch (error) {
+        notify(error.message,true);
+    } finally {
+        paint.busy = false;
+        render();
+    }
+}
+byId("savePlate").onclick = () => {
+    if (!paint.file || drag || paint.busy) return;
+    const output = byId("paintFileName").value.trim();
+    if (!/^[a-z][a-z0-9._-]*\.png$/i.test(output) || fileInUse(output))
+        return notify("Choose a new PNG filename starting with a letter. Use letters, digits, dots, underscores or hyphens.",true);
+    const {mask,name} = paint.target;
+    paint.busy = true;
+    render();
+    plate.toBlob(blob => {
+        paint.busy = false;
+        if (!blob) {
+            render();
+            return notify("The browser could not encode the PNG. Your edits are still here.",true);
+        }
+        download(blob,output);
+        paint.changed = false;
+        leavePaint();
+        edit(() => {
+            if (mask) mask.maskPath = output;
+            else {
+                guide.paints ??= {};
+                guide.paints[name] = output;
+            }
+        });
+        notify(`Linked ${output}. Save JSON and keep both files together.`);
+    },"image/png");
+};
+
+function showBrush([x,y]) {
+    const cursor = byId("brushCursor");
+    cursor.hidden = space || !["paint","erase"].includes(paint.tool);
+    cursor.style.left = x+"px";
+    cursor.style.top = y+"px";
+    cursor.style.width = cursor.style.height = Math.max(2,brushSize.valueAsNumber*view.scale)+"px";
+}
+stage.onpointerleave = () => visible("brushCursor",false);
+function startStroke(event,start) {
+    const [x,y] = onPortrait(start);
+    if (x<0 || x>=plate.width || y<0 || y>=plate.height) return;
+    if (paint.tool==="pick") {
+        const rgba = pixels.getImageData(Math.floor(x),Math.floor(y),1,1).data;
+        if (!rgba[3]) return notify("Pick a visible pixel on the layer.",true);
+        color.value = "#"+Array.from(rgba.slice(0,3),n=>n.toString(16).padStart(2,"0")).join("");
+        paint.tool = "paint";
+        visible("notice",false);
+        render();
+        return;
+    }
+    stage.setPointerCapture(event.pointerId);
+    const erase = paint.tool==="erase", lock = !paint.target.mask && byId("lockAlpha").checked;
+    pixels.globalCompositeOperation = erase ? "destination-out" : lock ? "source-atop" : "source-over";
+    pixels.lineWidth = brushSize.valueAsNumber;
+    pixels.strokeStyle = pixels.fillStyle = paint.target.mask ? "#ffffff" : color.value;
+    pixels.lineCap = "round";
+    drag = {stroke:{tiles:new Map(), bytes:0, changed:!!paint.changed}};
+    strokeTo([x,y]);
+}
+function strokeTo([x,y]) {
+    const [px,py] = drag.last || [x,y], pad = pixels.lineWidth/2+2;
+    const left = Math.max(0, Math.floor((Math.min(px,x)-pad)/128)*128);
+    const top = Math.max(0, Math.floor((Math.min(py,y)-pad)/128)*128);
+    for (let j=top; j<Math.min(plate.height,Math.max(py,y)+pad); j+=128) {
+        for (let i=left; i<Math.min(plate.width,Math.max(px,x)+pad); i+=128) {
+            const key = j*plate.width+i;
+            if (drag.stroke.tiles.has(key)) continue;
+            const data = pixels.getImageData(i,j,Math.min(128,plate.width-i),Math.min(128,plate.height-j));
+            drag.stroke.tiles.set(key,{x:i,y:j,data});
+            drag.stroke.bytes += data.data.byteLength;
+        }
+    }
+    pixels.beginPath();
+    if (drag.last) {
+        pixels.moveTo(px,py);
+        pixels.lineTo(x,y);
+        pixels.stroke();
+    } else {
+        pixels.arc(x,y,pixels.lineWidth/2,0,Math.PI*2);
+        pixels.fill();
+    }
+    drag.last = [x,y];
+    paint.changed = true;
+}
+function finishStroke(stroke) {
+    paint.future.length = 0;
+    paint.past.push(stroke);
+    let bytes = paint.past.reduce((total,s)=>total+s.bytes,0);
+    while (paint.past.length>40 || bytes>64*1024*1024) bytes -= paint.past.shift().bytes;
+    render();
+}
+function undoPaint(redo) {
+    if (paint.busy) return;
+    const stroke = (redo ? paint.future : paint.past).pop();
+    if (!stroke) return;
+    for (const tile of stroke.tiles.values()) {
+        const {x,y,data} = tile;
+        tile.data = pixels.getImageData(x,y,data.width,data.height);
+        pixels.putImageData(data,x,y);
+    }
+    paint.changed = redo || stroke.changed;
+    (redo ? paint.past : paint.future).push(stroke);
+    render();
+}
+</script>
+</body>
+</html>

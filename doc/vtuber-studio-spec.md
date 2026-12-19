@@ -12,6 +12,26 @@ Use local loopback with per-run capabilities for the operator and read-only prog
 device images, microphone samples or a control token in the program feed. Stop clears capture tracks.
 Do not request media permission on page load. No cloud inference, analytics or automatic asset downloads.
 
+## Reviewed artwork
+
+The [portrait guide](../user-doc/tutorial/en/portrait.md) and its optional retouch PNGs belong to the
+authoring step. The editor and `portrait_generate` use an independent Session, create a new directory
+and leave the open document, the split draft and the inputs untouched. The editor's coding agent asks
+for approval to create that directory. Studio receives only the saved model.
+
+The guide supplies a pair of eye contours, iris positions and radii, optional brows, a closed lip
+curve, a chin pivot, separate yaw, pitch and roll multipliers and foreground masks in source pixels.
+Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids. Underpainting
+estimates hidden colors from the edge of each hole. An artist can supply full-canvas corrections.
+Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
+The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
+
+Run `python3 tools/studio/verify_portrait.py --source art.png --guide guide.json out/new-rig` with
+Pillow and the release core. The check uses stdio MCP, reopens the INX, compares the layer and
+control tables, exercises each eye and the mouth, and renders 27 combined poses. Inspect the generated
+images for cut edges, iris clipping, the lip seam and foreground motion. Different pixel hashes alone
+do not establish visual quality.
+
 ## Input and motion
 
 - Start in an explicit demonstration or idle state. Support synthetic traces, browser camera/microphone and
@@ -104,6 +124,11 @@ Stop revokes all attempts for the session. Twelve seconds without uploads releas
 and discards the key even if the browser disappeared. The viewer has no broadcast capability.
 
 ## Recording and editable performances
+
+After a change to the program size, framing, background or performance source, disable new recording
+and broadcast starts until a matching program frame has reached the desk. Preserve the ability to
+stop an active session while the next frame is pending. Run `verify.py --rapid` with the usual model
+arguments and FFmpeg installed to decode twelve recordings after consecutive changes.
 
 The operator selects inputs per performer and controls the program mix with gain and mute.
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
