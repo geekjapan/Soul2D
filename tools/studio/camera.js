@@ -39,6 +39,7 @@ class Detector {
         this.ready=false
         this.pending=null
         this.latest=null
+        this.lastPicture=0
         this.stamp=-Infinity
         this.sample={}
     }
@@ -89,6 +90,12 @@ class Detector {
             this.dropped++
             return
         }
+        // A detached video can mark every new camera frame as dropped. Read the total at copy time.
+        let picture
+        try { picture=video.getVideoPlaybackQuality?.()?.totalVideoFrames }
+        catch { picture=0 }
+        if (picture>0 && picture===this.lastPicture) return
+        this.lastPicture=picture
         this.pending=t
         const worker=this.worker
         let image

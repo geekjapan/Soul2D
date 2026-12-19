@@ -92,6 +92,26 @@ at 21–22 fps during that recording. A separate local 1080p RTMP test recovered
 interruption. Decoding both captures confirmed the avatar and microphone and the change of background.
 See the [reproduction commands](vtuber-studio-spec.md#reproduce).
 
+### Camera frame reuse (#72)
+
+With a 25 fps virtual camera, disabling `requestVideoFrameCallback` on the desk selected the
+animation frame fallback. The video clock advanced even when the image stayed the same. In two
+eight-second trials at 3424690, face detection processed 436 and 441 images with only 201 distinct
+camera timestamps in each trial. On a 10 fps input it repeated 368 samples in each trial.
+
+Read `VideoFrame.timestamp` just before `createImageBitmap(video)` in the test harness and match each
+request to its worker response. Use the same 640 × 480 input with only the Y4M rate field changed.
+Check the fallback at 10 and 25 fps, then re-enable camera callbacks at 60 fps with the face worker
+alone and with the body worker. Count each timestamp once per worker. Also check loss and recovery
+when a live video clock advances without new frames.
+
+The corrected detectors sample the browser's total frame count independently when copying the image.
+Chromium 160 marked frames as dropped on the detached camera element even as the input advanced.
+Subtracting the dropped count left the tracker stuck after one sample. With the total alone, the
+fallback trials processed 80 and 200 distinct inputs respectively. A ten-second simultaneous
+60 fps trial processed 539 face images and 97 body and hand images without a repeated timestamp.
+These are processing counts on virtual input. They do not measure tracking accuracy.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

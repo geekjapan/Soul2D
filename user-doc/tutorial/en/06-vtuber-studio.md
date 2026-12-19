@@ -105,7 +105,9 @@ to `/studio/0/cue1`. Use 0 or 1 for the performer. For MCP use `studio_play` wit
 Choose 960 × 540 or 1920 × 1080 under **Program**. **Model** sets the resolution of each square avatar
 layer. A 384 px layer scales up on a 1080p canvas. Raise **Model** to 1080 for full resolution if the
 viewer keeps up. Check **Face** and **Body** for detector updates per second. The fps display counts
-completed program frames.
+completed program frames. On browsers that report camera frame counts, each detector skips a repeated
+frame. If the camera freezes, the pose expires even when the video clock keeps running. On other
+browsers, repeated images can inflate the detector rate.
 
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.

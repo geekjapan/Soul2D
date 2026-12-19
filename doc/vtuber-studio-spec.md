@@ -55,6 +55,10 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
 
 - Start in an explicit demonstration or idle state. Support synthetic traces, browser camera/microphone and
   local external signals. Process device samples locally. Load optional tracking assets only when selected.
+- When the browser exposes a positive total frame count, check it just before each detector copies a
+  camera image. Skip the same count twice in a row, even if the playback clock advances. A queued
+  video element can change before the worker is ready. Keep the counters independent, reset them on
+  restart and let stalled poses expire. If the count is unavailable, keep the existing timestamp checks.
 - Track yaw, pitch, roll, individual eyelids, gaze, brows, mouth opening and shape. Derive shoulder movement
   and hand controls when supplied. Map normalized signals to discovered parameter ranges including
   asymmetric defaults. Ignore absent bindings and report unmapped channels. Allow manual re-mapping.
