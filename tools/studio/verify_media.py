@@ -11,8 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import benchmark
-import verify
+SAMPLE_RATE = 48000
 
 SOURCE = """
 window.fixture={start:0,events:[],pulses:[]}
@@ -62,13 +61,13 @@ pulses=>{
 
 def flash_times(path):
     command = ["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-copyts","-i",path,
-               "-an","-vf","crop=16:16:8:8,format=gray,showinfo","-f","null","-"]
+               "-an","-vf","crop=16:16:8:8,format=gray,settb=1/1000,showinfo","-f","null","-"]
     times, total, last, on = [], 0, 0, False
     with subprocess.Popen(command, stderr=subprocess.PIPE, text=True) as proc:
         for line in proc.stderr:
-            match = re.search(r"pts_time:\s*([0-9.e+-]+).*mean:\[(\d+)",line)
+            match = re.search(r"\bpts:\s*(-?\d+).*mean:\[(\d+)",line)
             if match:
-                last = float(match[1])
+                last = int(match[1])/1000
                 light = int(match[2])>175
                 if light and not on:
                     times.append(last)
@@ -79,21 +78,45 @@ def flash_times(path):
 
 
 def tone_times(path):
-    command = ["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-i",path,"-vn",
-               "-af","aresample=48000:async=1:first_pts=0","-ac","1","-f","s16le","-"]
-    times, samples, last = [], 0, -10000
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
-        while block := proc.stdout.read(960):
-            data = array.array("h", block)
+    # FFmpeg can adjust timestamps before its audio filters. Match the original
+    # decoded frame PTS from ffprobe to the same 48 kHz samples in the PCM stream.
+    probe = ["ffprobe","-v","error","-select_streams","a:0","-show_entries",
+             "frame=pts_time,nb_samples","-of","csv=p=0",path]
+    command = ["ffmpeg","-nostdin","-v","error","-xerror","-copyts","-i",path,
+               "-map","0:a:0","-ac","1","-ar",str(SAMPLE_RATE),"-f","s16le","-"]
+    min_silence = SAMPLE_RATE//10
+    times, end, silence = [], 0, min_silence
+    with (
+        subprocess.Popen(probe, stdout=subprocess.PIPE, text=True) as frames,
+        subprocess.Popen(command, stdout=subprocess.PIPE) as proc,
+    ):
+        for line in frames.stdout:
+            start, count = line.split(",")
+            pts = round(float(start)*SAMPLE_RATE)
+            data = array.array("h")
+            data.fromfile(proc.stdout, int(count))
             if sys.byteorder!="little":
                 data.byteswap()
-            if max(data[::6])>1300:
-                if samples-last>4800:
-                    times.append(samples/48000)
-                last = samples
-            samples += len(data)
+            end = pts + len(data)
+            # Only decoded silence separates tones. A timestamp gap alone is not a new onset.
+            if max(data)<=1300 and min(data)>=-1300:
+                silence += len(data)
+                continue
+            for i, sample in enumerate(data):
+                if abs(sample)>1300:
+                    if silence>=min_silence:
+                        times.append((pts+i)/SAMPLE_RATE)
+                    silence = 0
+                else:
+                    silence += 1
+        assert frames.wait()==0, "Audio probe failed"
+        assert not proc.stdout.read(1), "Audio frame lengths do not match decoded PCM"
         assert proc.wait()==0, "Audio decode failed"
-    return times,samples/48000
+    return times,end/SAMPLE_RATE
+
+
+def sample_delta(audio_seconds, video_seconds):
+    return round((audio_seconds-video_seconds)*SAMPLE_RATE)
 
 
 def analyze(path):
@@ -103,12 +126,15 @@ def analyze(path):
     assert {s["codec_type"] for s in streams}=={"audio","video"}
     video, count, end = flash_times(path)
     audio, audio_end = tone_times(path)
-    diffs = [round(1000*(a-v),1) for a,v in zip(audio,video)]
-    return dict(streams=streams, frames=count, video_seconds=end, audio_seconds=round(audio_end,3),
+    diffs = [round(1000*sample_delta(a,v)/SAMPLE_RATE,3) for a,v in zip(audio,video)]
+    return dict(streams=streams, frames=count, video_seconds=end, audio_seconds=audio_end,
                 flashes=video, tones=audio, audio_minus_video_ms=diffs, bytes=path.stat().st_size)
 
 
 def capture(args, browser, url, destination=None):
+    import benchmark
+    import verify
+
     pulses = [1000,args.seconds*500,args.seconds*1000-1400]
     recording = not destination or args.both
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
@@ -193,6 +219,8 @@ def capture(args, browser, url, destination=None):
 
 
 def main():
+    import verify
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model",type=Path)
     parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
@@ -261,7 +289,7 @@ def check(report, height, expected):
     assert video["height"]==height and video["width"]==height*16//9
     assert len(report["pulses_ms"])==len(report["tones"])==len(report["flashes"])==expected
     assert max(map(abs,report["audio_minus_video_ms"]))<=80
-    assert abs(report["video_seconds"]-report["audio_seconds"])<.25
+    assert abs(sample_delta(report["audio_seconds"], report["video_seconds"]))<.25*SAMPLE_RATE
 
 
 if __name__=="__main__":
