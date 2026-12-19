@@ -66,8 +66,8 @@ class TestExportProgress(unittest.TestCase):
             return dict(state="finished" if done==3 else "running", framesDone=done, framesTotal=3)
 
         samples = iter(frames)
-        with patch.object(verify_take.time, "sleep"), patch.object(verify_take.time, "monotonic",
-                                                                    side_effect=[0, 120, 250, 350]):
+        clock = patch.object(verify_take.time, "monotonic", side_effect=[0, 120, 250, 370])
+        with patch.object(verify_take.time, "sleep"), clock:
             return verify_take.wait_for_video(status, 1)
 
     def test_export_can_advance_beyond_four_minutes(self):
@@ -75,7 +75,7 @@ class TestExportProgress(unittest.TestCase):
 
     def test_export_without_progress_still_times_out(self):
         with self.assertRaisesRegex(AssertionError, "Encoder timeout"):
-            self.wait([0, 0, 0])
+            self.wait([1, 1, 1])
 
 
 class TestTakes(unittest.TestCase):
