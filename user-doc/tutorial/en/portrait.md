@@ -45,7 +45,7 @@ crossing the brows, corners of the lips and the neckline.
 | --- | --- |
 | `portrait.inx` | Edit the meshes, bindings and per-part shapes or perform in [Studio](06-vtuber-studio.md). |
 | `neutral.png`, `wink.png`, `talk.png` | Compare the neutral, closed-eye and turned speaking poses. |
-| `layers.psd` | Edit the individual RGBA layers, including alternate eyes, blush and mouth interior. |
+| `layers.psd` | Edit the individual RGBA layers, including alternate eyes, blush and mouth interior. The iris clips to the sclera below it. Keep them together when reordering. |
 | `parts.csv`, `controls.csv` | Find layer names, canvas positions, draw order, visibility, parameter ranges and bindings. |
 | `guide.json`, optional `edits/` | Rebuild using the original PNG. Keep these together when moving the guide. |
 | Optional `plates/` | Paint the requested layers at their original positions. |

@@ -158,12 +158,7 @@ pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Mer
         } else if matches!(name, "Lip.Top" | "Lip.Bottom" | "Mouth" | "Tongue" | "Teeth") {
             speech(&mut part, guide, name);
         } else if let Some((kind, side)) = name.split_once('.') {
-            if kind == "Iris" {
-                let sclera = format!("Sclera.{side}");
-                let mask = layers
-                    .iter()
-                    .position(|l| l.name == sclera)
-                    .ok_or("Missing iris clip")?;
+            if let Some(mask) = super::clip_base(layers, i)? {
                 node["masks"] = json!([{"source":project.created[mask],"mode":"Mask"}]);
             }
             eye(&mut part, &guide.eyes[usize::from(side == "R")], kind, side == "L");

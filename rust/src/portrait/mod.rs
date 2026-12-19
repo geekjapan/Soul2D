@@ -74,6 +74,14 @@ struct Layer {
     visible: bool,
 }
 
+fn clip_base(layers: &[Layer], index: usize) -> Result<Option<usize>, String> {
+    let Some(side) = layers[index].name.strip_prefix("Iris.") else {
+        return Ok(None);
+    };
+    let base = index.checked_sub(1).filter(|i| layers[*i].name.strip_prefix("Sclera.") == Some(side));
+    base.map(Some).ok_or_else(|| format!("Iris.{side} must follow Sclera.{side}"))
+}
+
 impl Guide {
     fn spacing(&self) -> f64 {
         self.eyes[1].iris[0] - self.eyes[0].iris[0]
