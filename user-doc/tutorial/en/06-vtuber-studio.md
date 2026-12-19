@@ -158,6 +158,11 @@ it uses VP8 with WebCodecs. A recording and a broadcast that overlap keep the sa
 both stop. If your video player cannot open a VP9 recording, try a current browser or record at
 540p for VP8.
 
+For one microphone, use a 48 kHz input when available. Studio can keep the microphone’s
+capture times with WebCodecs. With multiple microphones or other sample rates, Studio uses
+the browser mix. Check a short recording for lip sync after changing devices. Wait until
+the meter responds before starting a take that needs sound.
+
 1. Start the microphones you want to record. Check the mix and choose the program resolution.
 2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
    A microphone you disconnect leaves silence until you reconnect it. If you start a video-only

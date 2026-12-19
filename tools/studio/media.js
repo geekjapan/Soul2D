@@ -10,10 +10,10 @@ export function programTrack(mixer) {
     return mixer.inputs?mixer.track():null
 }
 
-export function encoder(track,liveBitrate) {
+export function encoder(mixer,track=programTrack(mixer),liveBitrate) {
     // FFmpeg sets the destination bitrate. The shared source must also suit a later recording.
     const quality=stage.height===1080?fullHdKbps:3500
-    if (canEncode) return new ProgramEncoder(stage,track,quality)
+    if (canEncode) return new ProgramEncoder(stage,track,quality,mixer)
     const bitrate=liveBitrate??quality
     const canvas=document.createElement('canvas')
     canvas.width=stage.width
@@ -61,7 +61,7 @@ export class Recorder {
         this.failure=this.session=null
         this.queue=Promise.resolve()
         try {
-            const recorder=this.recorder=encoder(programTrack(this.mixer))
+            const recorder=this.recorder=encoder(this.mixer)
             const audio=recorder.stream.getAudioTracks().length>0
             this.session=await control('start',{height:stage.height,audio})
             this.source=audio?'Mic mix':'Video only'

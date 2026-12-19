@@ -145,7 +145,7 @@ export class Capture {
         this.analyser?.disconnect()
         this.wave?.samples.fill(0)
         if (this.context) {
-            if (this.mixer) this.mixer.release()
+            if (this.mixer) this.mixer.release(this.analyser)
             else this.context.close()
         }
         this.context=this.source=this.analyser=this.wave=null
@@ -189,7 +189,7 @@ export class Capture {
                 this.source.connect(this.analyser)
                 await this.context.resume()
                 if (id!==this.version) return
-                if (!lostMic) this.mixer?.attach(this.analyser)
+                if (!lostMic) this.mixer?.attach(this.analyser,stream.getTracks().find(t=>t.kind==='audio'))
             }
             if (!video) { this.changed('Mic live'); return }
             this.video=document.createElement('video')

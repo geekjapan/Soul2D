@@ -1,3 +1,5 @@
+import {trackReader} from './audio.js'
+
 export const canEncode=!!(globalThis.VideoEncoder && globalThis.VideoFrame &&
     globalThis.AudioEncoder && globalThis.MediaStreamTrackProcessor)
 
@@ -268,7 +270,8 @@ class StageVideo {
 }
 
 export class ProgramEncoder {
-    constructor(stage,track,bitrate) {
+    constructor(stage,track,bitrate,mixer) {
+        this.mixer=mixer
         this.stage=stage
         this.stream=new MediaStream(track?[track.clone()]:[])
         this.bitrate=bitrate*1000
@@ -290,7 +293,7 @@ export class ProgramEncoder {
                 this.audio=new AudioEncoder({error,output:chunk=>this.receive(2,chunk)})
                 this.audio.configure({codec:'opus',numberOfChannels:channels,sampleRate:48000,bitrate:128000})
                 this.clock=new AudioClock(this.origin)
-                this.reader=new MediaStreamTrackProcessor({track:mic,maxBufferSize:50}).readable.getReader()
+                this.reader=this.mixer?.reader?.(mic)??trackReader(mic)
             }
             this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
             this.source.join(this)

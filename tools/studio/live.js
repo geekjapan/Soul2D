@@ -61,7 +61,7 @@ export class Broadcast {
     }
     async publish(session) {
         const {config,handle}=session
-        const recording=encoder(session.track,Math.max(2000,config.bitrate))
+        const recording=encoder(this.mixer,session.track,Math.max(2000,config.bitrate))
         let close,reject
         const completed=new Promise((resolve,fail)=>{close=resolve;reject=fail})
         const input=config.audio?'Mic mix':'Video only'

@@ -281,16 +281,28 @@ for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string
 30 fps and 8 Mbps. Use VP9 for a new 1080p encoder only after a positive result. Keep VP8 at
 540p and when the check is pending, unavailable or unsuccessful. Each [WebM track](https://www.webmproject.org/docs/container/)
 must describe the active encoder, including when the second output joins after the check completes.
-Encode microphone audio with Opus. Drain both encoders before finalizing.
+Encode microphone audio with Opus. With one active 48 kHz mono or stereo microphone,
+use its capture timestamps and apply the program gain and mute to the recorded channels.
+Keep the level meter and mouth analysis active. Use the Web Audio mix when multiple inputs
+are active or a device needs resampling. Each output subscribes separately and ignores
+samples from before its start, the latest input change or unmute. Trim partial input blocks
+and supply silence if the first block starts late. An input still opening cannot opt a new
+output into audio.
+
+Allow up to 100 queued audio submissions per encoder, reserving room for a gap and a
+microphone block. Wait for the encoder to free those slots for at most one second.
+Saving drains delivered audio and video. Stopping a live broadcast cancels unsent media.
 The [streaming WebM](https://www.matroska.org/technical/streaming.html)
 has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
 every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
 share one video encoder for the stage. Each output owns its microphone clone, audio encoder, start
-time and WebM container. When two images are queued, keep only the latest waiting snapshot with its
-original capture time. Target 30 fps for video even on a 60 fps desk. When a submitted frame
-awaits encoding and there are at least three frames in rendering or encoding, wait for output
-or up to 100 ms before starting another render. Stop each output independently and exclude
-late frames from an earlier take.
+time and WebM container. Target 30 fps for video even on a 60 fps desk. Reserve space for
+pending renders. Keep at most one waiting snapshot with its original capture time. During
+normal operation, limit the encoder queue to two and track up to three submitted frames
+until output. When capacity is reserved by renders, recheck after 100 ms. A full encoder
+can delay a new render for up to 250 ms. If the browser silently drops the entire window
+and the queue is empty, allow one recovery frame per second. Stop outputs independently
+and exclude late frames from an earlier take.
 A shared video encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
 MediaRecorder instances when it supports WebM. Their encoders control the final frame timing.
 
@@ -383,7 +395,12 @@ with a chroma key, then switch OBS scenes during a two-performer show and exerci
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with
 four. `--loopback` checks video and microphone audio from the same WebM after MPEG-TS transport over
 loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the beginning, middle and
-end. Check their decoded onsets within 80 ms and the track ends within 250 ms. Set `--seconds 3600`
+end. Use `--markers 16 --seconds 20` for frequent timing checks under load. Leave at least
+one second between marks. With `--both` the stream has an additional signal after recording
+stops. Count displayed signals, decoded flashes and tones separately. For each tone, use
+the audio frame timestamp and the first 48 kHz sample over the detection threshold. Compare
+against the video frame timestamp in milliseconds. Require offsets of at most 80 ms and
+a difference of less than 250 ms between track ends. Set `--seconds 3600`
 and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
 It fails after 240 seconds without an increase in the completed frame count. It decodes both

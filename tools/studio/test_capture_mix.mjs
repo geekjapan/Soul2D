@@ -13,6 +13,10 @@ class Track {
     clone() {return Object.assign(new Track(),{sinks:this.sinks})}
     stop() {this.readyState='ended'}
     getSettings() {return {channelCount:2,sampleRate:48000}}
+    fail(message) {
+        for (const sink of this.sinks) sink.error(Error(message))
+        this.sinks.clear()
+    }
     send(ms,levels,rate=48000) {
         for (const sink of this.sinks) {
             const data=Float32Array.from(levels.flatMap(x=>Array(480).fill(x)))
@@ -212,4 +216,19 @@ test('an unsupported raw input falls back to the existing 48 kHz program track',
     await tick()
     for (const output of [first,second]) assert.deepEqual(output.audio.sent,[[1000,.25,-.125]])
     assert.deepEqual(errors,[])
+})
+
+test('a device read failure uses the mix and a subsequent mix failure reaches the output',async t=>{
+    const {raw,mixed,start,errors}=await fixture(t)
+    const {audio}=start()
+    raw.send(1000,[.25,-.25])
+    await tick()
+    raw.fail('Device unavailable')
+    await tick()
+    mixed.send(1010,[.125,-.125])
+    await tick()
+    assert.deepEqual(audio.sent,[[1000,.25,-.25],[1010,.125,-.125]])
+    mixed.fail('Mix unavailable')
+    await tick()
+    assert.deepEqual(errors,['Mix unavailable'])
 })
