@@ -1,4 +1,5 @@
 """Offline protocol, lifecycle and optional virtual camera tests."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import importlib.util
 import http.client
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host
@@ -185,12 +187,7 @@ class TestStudio(unittest.TestCase):
                         actors=[dict(propVersion=empty,effect="",values={}),dict(effect="",values={})]))
         self.assertEqual(app.assets[0],(empty,{}))
 
-    def test_two_populated_actors_fit_the_render_route_without_raising_the_other_limits(self):
-        class Actor:
-            def frame(self, command, size):
-                return b"actor"
-
-        app = host.Studio([Actor(), Actor()])
+    def serve(self, app):
         self.addCleanup(app.close)
         server = host.Server(("127.0.0.1",0),host.Handler)
         self.addCleanup(server.server_close)
@@ -200,6 +197,115 @@ class TestStudio(unittest.TestCase):
         worker.start()
         self.addCleanup(worker.join,3)
         self.addCleanup(server.shutdown)
+
+        def post(route, body):
+            token = app.program if route == "view" else app.control
+            client = http.client.HTTPConnection(server.address, timeout=5)
+            try:
+                client.request("POST", "/" + route, body, {"Authorization": "Bearer " + token})
+                response = client.getresponse()
+                return response.status, response.read()
+            finally:
+                client.close()
+        return post
+
+    def viewer(self):
+        class Actor:
+            def frame(self, command, size):
+                if command.get("during"):
+                    command["during"]()
+                if command.get("fail"):
+                    raise host.RenderError("Failed frame")
+                return b"actor"
+
+        recording = Mock()
+        recording.start.return_value = {}
+        app = host.Studio([Actor(), Actor()], recording=recording)
+
+        def render(seq, first="", second="", epoch=None, **options):
+            return app.render(dict(seq=seq, epoch=seq-1 if epoch is None else epoch, size=256, background="alpha",
+                                   actors=[dict(effect=first, **options), dict(effect=second)]))
+        return render, self.serve(app)
+
+    def test_view_holds_the_picture_during_a_slow_expression_change(self):
+        render, post = self.viewer()
+        initial = render(1)
+        self.assertEqual(post("view", b""), (200, initial))
+        entered, release = threading.Event(), threading.Event()
+
+        def slow():
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError()
+
+        start = b'{"height":540,"audio":false}'
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            frame = worker.submit(render, 2, "heart", during=slow)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertEqual(post("view", b"1"), (204, b""))
+                self.assertEqual(post("view", b""), (205, b""))
+                self.assertEqual(post("record/start", start)[0], 400)
+            finally:
+                release.set()
+            updated = frame.result()
+            self.assertEqual(post("view", b"1"), (200, updated))
+        self.assertEqual(post("record/start", start)[0], 200)
+
+    @patch.object(host, "time")
+    def test_view_keeps_the_original_deadline_when_one_actor_is_already_away(self, clock):
+        render, post = self.viewer()
+        clock.monotonic.return_value = 10
+        initial = render(1, second="away")
+        self.assertEqual(post("view", b""), (200, initial))
+        for seq, now, expected in [(2, 12, 204), (3, 13.1, 205)]:
+            clock.monotonic.return_value = now
+            with self.assertRaises(host.RenderError):
+                render(seq, "heart", "away", fail=True)
+            self.assertEqual(post("view", b"1"), (expected, b""))
+
+    @patch.object(host, "time")
+    def test_view_holds_a_lagging_picture_until_it_expires_or_someone_goes_away(self, clock):
+        render, post = self.viewer()
+        clock.monotonic.return_value = 10
+        initial = render(1)
+        self.assertEqual(post("view", b""), (200, initial))
+        clock.monotonic.return_value = 12
+        render(2)
+        with self.assertRaises(host.RenderError):
+            render(3, first="heart", fail=True)
+        self.assertEqual(post("view", b"1"), (204, b""))
+        clock.monotonic.return_value = 13.1
+        self.assertEqual(post("view", b"1"), (205, b""))
+        self.assertEqual(post("view", b"2"), (204, b""))
+        render(4, second="away")
+        with self.assertRaises(host.RenderError):
+            render(5, first="heart", second="away", fail=True)
+        self.assertEqual(post("view", b"2"), (205, b""))
+        self.assertEqual(post("view", b"4"), (204, b""))
+
+    def test_view_clears_immediately_and_stays_clear_if_away_fails(self):
+        for epoch in (1, 0):
+            with self.subTest(epoch=epoch):
+                render, post = self.viewer()
+                initial = render(1)
+                self.assertEqual(post("view", b""), (200, initial))
+
+                def check_hidden():
+                    self.assertEqual(post("view", b"1"), (205, b""))
+
+                with self.assertRaises(host.RenderError):
+                    render(2, second="away", epoch=epoch, during=check_hidden, fail=True)
+                with self.assertRaises(host.RenderError):
+                    render(3, first="heart", fail=True)
+                check_hidden()
+
+    def test_two_populated_actors_fit_the_render_route_without_raising_the_other_limits(self):
+        class Actor:
+            def frame(self, command, size):
+                return b"actor"
+
+        post = self.serve(host.Studio([Actor(), Actor()]))
         targets = [str(1000000000+i)+":0" for i in range(256)]
         actor = dict(effect="",values={str(2000000000+i):[.23,.45] for i in range(770)},
                      visibility={str(3000000000+i):False for i in range(256)},
@@ -208,15 +314,10 @@ class TestStudio(unittest.TestCase):
         self.assertGreater(len(data),65536)
         for route, body, expected in [("render",data,200), ("signals",data,413),
                                       ("render",b"x"*(host.MAX_PIPE_REQUEST*2+4097),413)]:
-            client = http.client.HTTPConnection(server.address,timeout=5)
-            try:
-                client.request("POST","/"+route,body,{"Authorization":"Bearer "+app.control})
-                response = client.getresponse()
-                self.assertEqual(response.status,expected)
-                if expected==200:
-                    self.assertTrue(response.read().endswith(b"actoractor"))
-            finally:
-                client.close()
+            status, data = post(route, body)
+            self.assertEqual(status, expected)
+            if expected == 200:
+                self.assertTrue(data.endswith(b"actoractor"))
 
     def test_local_event_controls_accept_only_the_sixteen_cue_numbers(self):
         for n in (0,1,16,17):
