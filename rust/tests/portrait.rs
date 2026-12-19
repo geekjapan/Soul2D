@@ -95,6 +95,99 @@ fn reviewed_rig_roundtrips_with_independent_eyes_lips_and_foreground() {
 }
 
 #[test]
+fn tilted_blink_keeps_the_wisp_and_lifts_both_lash_tips_off_dark_skin() {
+    let (folder, mut guide) = fixture("tilted");
+    guide["eyes"][0]["rim"] = json!([[90, 160], [117, 163], [145, 185], [117, 183]]);
+    guide["eyes"][0]["iris"] = json!([117, 173, 15, 13]);
+    guide["overlays"] = json!([{"name":"Wisp","motion":"fixed",
+        "outline":[[113,136],[117,136],[117,198],[113,198]]}]);
+    let skin = Rgba([82, 51, 67, 255]);
+    let ink = Rgba([7, 3, 12, 255]);
+    let hair = Rgba([21, 136, 147, 255]);
+    let source = folder.join("art.png");
+    RgbaImage::from_fn(352, 512, |x, y| {
+        if (113..117).contains(&x) && (136..198).contains(&y) {
+            hair
+        } else if ((100..127).contains(&x) && (165..179).contains(&y))
+            || ((140..146).contains(&x) && (165..171).contains(&y))
+            || ((98..104).contains(&x) && (178..183).contains(&y))
+            || ((96..113).contains(&x) && y == 137)
+        {
+            ink
+        } else {
+            skin
+        }
+    })
+    .save(&source)
+    .unwrap();
+    let output = folder.join("rig");
+    let report = Session::new().handle_request(&json!({"op":"portrait.generate","path":source,
+        "guidePath":store(&folder,&guide),"output":output,"plateLayers":["Head"]}));
+    assert_eq!(report["succeeded"], true, "{report}");
+    let preview = |name: &str| image::open(output.join(name)).unwrap().to_rgba8();
+    let neutral = preview("neutral.png");
+    let wink = preview("wink.png");
+    let head = preview("plates/Head.png");
+    for (x, y) in [(144, 166), (100, 182), (120, 169)] {
+        assert_eq!(*neutral.get_pixel(x, y), ink);
+        assert_eq!(*head.get_pixel(x, y), skin);
+        assert_eq!(*wink.get_pixel(x, y), skin);
+    }
+    for y in 140..195 {
+        assert_eq!(*wink.get_pixel(115, y), hair);
+    }
+    assert_eq!(*wink.get_pixel(103, 137), ink);
+}
+
+#[test]
+fn tilted_blink_removes_connected_lashes_and_keeps_the_foreground() {
+    let (folder, mut guide) = fixture("angled-blink");
+    guide["eyes"][0]["rim"] = json!([[90, 163], [117, 160], [145, 185], [117, 188]]);
+    guide["overlays"][0] = json!({"name":"Strand","motion":"fixed",
+        "outline":[[128,120],[131,120],[131,200],[128,200]]});
+    let skin = Rgba([104, 67, 53, 255]);
+    let ink = Rgba([19, 8, 14, 255]);
+    let strand = Rgba([77, 106, 159, 255]);
+    let hair = Rgba([33, 28, 63, 255]);
+    let art = RgbaImage::from_fn(352, 512, |x, y| {
+        if (128..131).contains(&x) && (120..200).contains(&y) {
+            strand
+        } else if (261..280).contains(&x) && !(170..177).contains(&y) {
+            hair
+        } else if ((235..280).contains(&x) && (170..177).contains(&y))
+            || ((97..139).contains(&x) && (165..183).contains(&y))
+            || ((79..110).contains(&x) && (152..=166).contains(&y))
+            || ((90..105).contains(&x) && (166..185).contains(&y))
+        {
+            ink
+        } else {
+            skin
+        }
+    });
+    let source = folder.join("angled.png");
+    art.save(&source).unwrap();
+    let output = folder.join("rig");
+    let report = Session::new().handle_request(&json!({"op":"portrait.generate","path":source,
+        "guidePath":store(&folder,&guide),"output":output,"plateLayers":["Head"]}));
+    assert_eq!(report["succeeded"], true, "{report}");
+    let head = image::open(output.join("plates/Head.png")).unwrap().to_rgba8();
+    let neutral = image::open(output.join("neutral.png")).unwrap().to_rgba8();
+    let wink = image::open(output.join("wink.png")).unwrap().to_rgba8();
+    for (x, y) in [(82, 153), (93, 183), (117, 170)] {
+        assert_eq!(*neutral.get_pixel(x, y), ink);
+        assert_eq!(*wink.get_pixel(x, y), skin, "lash left at {x}, {y}");
+    }
+    for y in 140..198 {
+        assert_eq!(*wink.get_pixel(129, y), strand, "strand cut at {y}");
+    }
+    assert!((173..190).any(|y| wink.get_pixel(117, y)[0] < 60));
+    assert_eq!(*neutral.get_pixel(267, 173), ink);
+    for y in 146..200 {
+        assert_eq!(*head.get_pixel(267, y), hair, "hair cut at {y}");
+    }
+}
+
+#[test]
 fn generated_gloves_are_optional_independent_and_animated_after_reopen() {
     let (folder, mut guide) = fixture("hands");
     let source = folder.join("art.png");

@@ -21,8 +21,10 @@ for approval to create that directory. Studio receives only the saved model.
 
 The guide supplies a pair of eye contours, iris positions and radii, optional brows, a closed lip
 curve, a chin pivot, separate yaw, pitch and roll multipliers and foreground masks in source pixels.
-Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids. Underpainting
-estimates hidden colors from the edge of each hole. An artist can supply full-canvas corrections.
+Clip each moving iris to its eye opening. Keep foreground masks separate from both eyelids.
+Fit the eyelid cut to both corners and the iris. Estimate the skin gradient from nearby patches
+and preserve hair color where the margins above and below a lash agree. Other holes use nearby
+edges. An artist can supply full-canvas corrections.
 Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
 The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
 
@@ -31,6 +33,19 @@ Pillow and the release core. The check uses stdio MCP, reopens the INX, compares
 control tables, exercises each eye and the mouth, and renders 27 combined poses. Inspect the generated
 images for cut edges, iris clipping, the lip seam and foreground motion. Different pixel hashes alone
 do not establish visual quality.
+
+In the guide, Clone reads from a snapshot of the layer at pointer down. An optional full-size RGBA
+stencil limits edits to pixels with alpha at or above an integer threshold from 1 to 255. Start at
+255. Show the peak alpha when no pixel qualifies. Keep the stencil local to that editing session.
+A cancelled or fully protected stroke leaves the image and history unchanged.
+
+Decode generated non-interlaced RGBA8 plates locally with Compression Streams. Bound the input at
+128 MiB and the decompressed data at the expected scanline count. Check chunk order and checksums.
+Preserve straight RGBA wherever the final preview matches the initial preview, even for fully
+transparent pixels. Save a new PNG without ancillary metadata. Explicitly reject transparent layers
+that require a lossy conversion. Keep the separate mask conversion rules.
+Run `python3 tools/studio/verify_guide.py --editor out/rust/release/soul2d-editor` with Playwright
+Chromium and Pillow to check the exported page, partial alpha, undo, masks and a 4096 px example.
 
 ## Input and motion
 
