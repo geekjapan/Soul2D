@@ -65,13 +65,23 @@ export class AudioClock {
     encode(encoder,source) {
         const {numberOfFrames:count,numberOfChannels:channels}=source
         if (source.sampleRate!==rate) throw Error('The microphone mix must use 48 kHz')
-        const expected=Math.round((source.timestamp-this.origin)*rate/1e6)
-        const delta=expected-this.frames
+        const expected=(source.timestamp-this.origin)*rate/1e6
+        const delta=Math.round(expected)-this.frames
         if (Math.abs(delta)>rate) throw Error('Microphone timing interrupted')
-        if (delta<=-count && this.frames===0) return
+        if (this.frames===0 && expected<0) {
+            const frameOffset=Math.ceil(-expected)
+            if (frameOffset>=count) return
+            const length=count-frameOffset
+            const data=new Float32Array(length*channels)
+            for (let c=0;c<channels;c++) {
+                source.copyTo(data.subarray(c*length,(c+1)*length),{planeIndex:c,format:'f32-planar',frameOffset})
+            }
+            return this.send(encoder,data,length,channels)
+        }
         if (delta<=-rate*.03) return
-        if (delta>rate*.03) this.send(encoder,new Float32Array(delta*channels),delta,channels)
-        const adjust=Math.abs(delta)>rate*.005 && Math.abs(delta)<=rate*.03?Math.sign(delta):0
+        const fill=delta>rate*.03 || (this.frames===0 && delta>0)
+        if (fill) this.send(encoder,new Float32Array(delta*channels),delta,channels)
+        const adjust=!fill && Math.abs(delta)>rate*.005?Math.sign(delta):0
         if (!adjust) {
             encoder.encode(source)
             this.frames+=count
