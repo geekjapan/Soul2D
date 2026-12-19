@@ -2,14 +2,53 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {cluster,webmHeader,ProgramEncoder,AudioClock,waitForVideo} from './webm.js'
 
+globalThis.AudioData=class {
+    constructor(data) {Object.assign(this,data)}
+    close() {}
+}
+
+function microphoneBlock(timestamp) {
+    const left=Float32Array.from({length:480},(_,i)=>(i+1)/512)
+    const right=left.map(x=>-x)
+    return {timestamp,numberOfChannels:2,numberOfFrames:480,sampleRate:48000,left,right,
+        copyTo(samples,{planeIndex,frameOffset=0}) {
+            samples.set([left,right][planeIndex].subarray(frameOffset))
+        }}
+}
+
+test('the microphone keeps only stereo samples at or after the output origin',()=>{
+    const origin=2000000
+    const clock=new AudioClock(origin)
+    const sent=[]
+    const encoder={encode:block=>sent.push(block)}
+    clock.encode(encoder,microphoneBlock(origin-15000))
+    assert.equal(sent.length,0)
+    const block=microphoneBlock(origin-5000)
+    clock.encode(encoder,block)
+    clock.encode(encoder,microphoneBlock(origin+5000))
+    assert.deepEqual(sent.map(x=>[x.timestamp-origin,x.numberOfFrames]),[[0,240],[5000,480]])
+    assert.equal(sent[0].numberOfChannels,2)
+    assert.deepEqual(sent[0].data.subarray(0,240),block.left.subarray(240))
+    assert.deepEqual(sent[0].data.subarray(240),block.right.subarray(240))
+})
+
+test('a late microphone starts with silence before normal clock correction resumes',()=>{
+    const origin=2000000
+    const clock=new AudioClock(origin)
+    const sent=[]
+    const encoder={encode:block=>sent.push(block)}
+    assert.throws(()=>clock.encode(encoder,microphoneBlock(origin-1100000)),/timing/)
+    assert.throws(()=>clock.encode(encoder,{...microphoneBlock(origin-5000),sampleRate:44100}),/48 kHz/)
+    clock.encode(encoder,microphoneBlock(origin+6000))
+    clock.encode(encoder,microphoneBlock(origin+22000))
+    assert.deepEqual(sent.map(x=>[x.timestamp-origin,x.numberOfFrames]),[[0,288],[6000,480],[16000,481]])
+    assert.deepEqual(sent[0].data,new Float32Array(288*2))
+})
+
 test('the microphone follows the stage clock after a missing buffer and slow clock drift',()=>{
     const origin=2000000
     const clock=new AudioClock(origin)
     const encoder={count:0,encode(x) {this.count+=x.numberOfFrames}}
-    globalThis.AudioData=class {
-        constructor(data) {Object.assign(this,data)}
-        close() {}
-    }
     function process(i) {
         clock.encode(encoder,{timestamp:origin+i*10001,numberOfChannels:2,sampleRate:48000,
             numberOfFrames:480,copyTo:samples=>samples.fill(.2)})
