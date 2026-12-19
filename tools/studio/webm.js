@@ -280,22 +280,45 @@ export class ProgramEncoder {
             this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
             this.source.join(this)
             this.video=this.source.encoder
-            if (mic) this.readAudio().catch(error)
+            const reader=this.reader
+            if (reader) {
+                this.reading=this.readAudio(reader)
+                this.reading.catch(cause=>{if (reader===this.reader) error(cause)})
+            }
         } catch (error) {
             this.close()
             throw error
         }
     }
-    async readAudio() {
-        while (this.state==='recording') {
-            const {done,value}=await this.reader.read()
+    async readAudio(reader) {
+        const {audio}=this
+        // AudioClock may submit silence and the mic block together. Leave both slots
+        // free before pulling another block from the bounded track processor.
+        const full=()=>audio.encodeQueueSize+2>100
+        while (reader===this.reader) {
+            if (full()) {
+                await new Promise(resolve=>{
+                    const resume=()=>{
+                        clearTimeout(timer)
+                        audio.ondequeue=this.resumeAudio=null
+                        resolve()
+                    }
+                    // AudioClock can bridge up to one second of missing input.
+                    const timer=setTimeout(resume,1000)
+                    this.resumeAudio=resume
+                    audio.ondequeue=()=>{if (!full()) resume()}
+                })
+                if (reader!==this.reader) return
+                if (full()) throw Error('Audio encoder stalled')
+            }
+            const {done,value}=await reader.read()
             if (done) {
-                if (this.state==='recording') throw Error('Microphone mix stopped')
-                break
+                if (reader===this.reader) throw Error('Microphone mix stopped')
+                return
             }
             try {
-                if (this.audio.encodeQueueSize>100) throw Error('Audio encoder stalled')
-                this.clock.encode(this.audio,value)
+                // Save a block delivered just before cancellation, but never encode after discard.
+                if (audio===this.audio && this.state!=='inactive') this.clock.encode(audio,value)
             } finally {
                 value.close()
             }
@@ -334,14 +357,21 @@ export class ProgramEncoder {
         this.header=[]
         this.ondataavailable({data})
     }
+    async cancelAudio() {
+        const reader=this.reader
+        this.reader=null
+        this.resumeAudio?.()
+        await reader?.cancel()
+    }
     close() {
         this.state='inactive'
-        this.reader?.cancel().catch(()=>{})
+        this.cancelAudio().catch(()=>{})
         this.source?.leave(this)
         if (this.audio && this.audio.state!=='closed') this.audio.close()
     }
     async drain() {
-        await this.reader?.cancel()
+        await Promise.all([this.cancelAudio(),this.reading])
+        if (this.state!=='stopping') return
         await Promise.all([this.video.flush(),this.audio?.flush()])
     }
     async stop(discard=false) {
