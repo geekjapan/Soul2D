@@ -52,6 +52,10 @@ Check the three previews saved from the reopened INX. In Studio try a slow turn,
 while talking and looking toward each edge. Inspect eyelashes, the rims of glasses, strands
 crossing the brows, corners of the lips and the neckline.
 
+In the editor, leave one eye open at 1. Move the other eye's `ParamEyeLOpen` or `ParamEyeROpen`
+through 0.5 and 0.24 to 0. The lashes should meet without dragging nearby hair. Repeat on the other
+side. If a strand crosses the lid, trace it as a separate foreground part and check the new draft.
+
 | File | Use |
 | --- | --- |
 | `portrait.inx` | Edit the meshes, bindings and per-part shapes or perform in [Studio](06-vtuber-studio.md). |

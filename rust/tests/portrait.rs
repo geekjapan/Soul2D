@@ -95,6 +95,66 @@ fn reviewed_rig_roundtrips_with_independent_eyes_lips_and_foreground() {
 }
 
 #[test]
+fn half_blink_moves_both_lashes_but_keeps_the_outer_skin_in_place() {
+    let (folder, guide) = fixture("half-blink");
+    let source = folder.join("art.png");
+    let mut art = image::open(&source).unwrap().to_rgba8();
+    let strand = Rgba([23, 137, 152, 255]);
+    let lash = Rgba([13, 8, 22, 255]);
+    let eyes = [("ParamEyeLOpen", 117, 159), ("ParamEyeROpen", 232, 162)];
+    for (_, center, upper) in eyes {
+        for x in center - 4..=center + 4 {
+            for y in (upper - 14..upper - 9).chain(196..200) {
+                art.put_pixel(x, y, strand);
+            }
+            for y in (upper - 1..=upper + 1).chain(190..193) {
+                art.put_pixel(x, y, lash);
+            }
+        }
+    }
+    art.save(&source).unwrap();
+    let rig = folder.join("rig");
+    generate(&source, &store(&folder, &guide), &rig).unwrap();
+    let mut session = Session::new();
+    let opened = session.handle_request(&json!({"op":"open","path":rig.join("portrait.inx")}));
+    assert_eq!(opened["succeeded"], true, "{opened}");
+    let model = session.snapshot();
+    let params = model["model"]["param"].as_array().unwrap();
+    let open = image::open(rig.join("neutral.png")).unwrap().to_rgba8();
+    for (name, x, upper) in eyes {
+        let eye = params.iter().find(|p| p["name"] == name).unwrap();
+        // Both lashes approach the common closure line at y=184. The right upper rim starts three pixels lower.
+        let halfway = if x == 117 { 171 } else { 172 };
+        for (amount, top, bottom) in [(0.5, halfway, 188), (0.24, 177, 186)] {
+            let path = folder.join(format!("{name}-{amount}.png"));
+            let rendered = session.handle_request(&json!({"op":"render","width":352,"height":512,
+                "bounds":[-176,-256,176,256],"values":{(eye["uuid"].to_string()):[amount,0]},"path":path}));
+            assert_eq!(rendered["succeeded"], true, "{rendered}");
+            let blink = image::open(path).unwrap().to_rgba8();
+            for y in [upper - 12, 198] {
+                assert_eq!(*open.get_pixel(x, y), strand);
+                assert_eq!(*blink.get_pixel(x, y), strand, "{name} at {amount}, strand y={y}");
+            }
+            // A bilinear edge can land between samples. Require a solid core within one texel of each target.
+            for (before, after) in [(upper, top), (191, bottom)] {
+                assert_eq!(*open.get_pixel(x, before), lash);
+                assert_ne!(*blink.get_pixel(x, before), lash);
+                assert!(
+                    (after - 1..=after + 1).any(|y| *blink.get_pixel(x, y) == lash),
+                    "{name} at {amount}, expected lash near {after}"
+                );
+            }
+            let thickness = (145..200).filter(|&y| *blink.get_pixel(x, y) == lash).count();
+            assert!((2..=6).contains(&thickness), "{name} at {amount}, thickness={thickness}");
+            let other = eyes[0].1 + eyes[1].1 - x;
+            for y in 140..201 {
+                assert_eq!(blink.get_pixel(other, y), open.get_pixel(other, y), "{name} moved the other eye");
+            }
+        }
+    }
+}
+
+#[test]
 fn tilted_blink_keeps_the_wisp_and_lifts_both_lash_tips_off_dark_skin() {
     let (folder, mut guide) = fixture("tilted");
     guide["eyes"][0]["rim"] = json!([[90, 160], [117, 163], [145, 185], [117, 183]]);

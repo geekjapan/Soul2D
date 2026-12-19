@@ -187,7 +187,8 @@ pub(super) fn build(guide: &Guide, layers: &[Layer]) -> Result<model_import::Mer
             if let Some(mask) = super::clip_base(layers, i)? {
                 node["masks"] = json!([{"source":project.created[mask],"mode":"Mask"}]);
             }
-            eye(&mut part, &guide.eyes[usize::from(side == "R")], kind, side == "L");
+            let guide_eye = &guide.eyes[usize::from(side == "R")];
+            eye(&mut part, guide_eye, layer, kind, side == "L");
         }
     }
     project.model["param"] = Value::Array(
@@ -336,6 +337,9 @@ fn mesh(guide: &Guide, layer: &Layer, node: &mut Value) -> Result<Vec<Point>, St
             .round()
             .max(guide.size[0].max(guide.size[1]) as f64 / 60.0)
             .ceil() as u32
+    } else if layer.name.starts_with("UpperLid.") || layer.name.starts_with("LowerLid.") {
+        // Resolve the narrow bend between the moving lash and the stationary edge.
+        side.div_ceil(32).max(2)
     } else {
         side.div_ceil(16).max(2)
     };
@@ -391,7 +395,35 @@ fn head(part: &mut Part, guide: &Guide) {
     });
 }
 
-fn eye(part: &mut Part, eye: &Eye, kind: &str, left: bool) {
+fn lid_shift(eye: &Eye, layer: &Layer, upper: bool, [x, y]: Point) -> f64 {
+    let [l, t, r, b] = eye.rim;
+    let width = r[0] - l[0];
+    let (tip, sign) = if upper { (t, 1.0) } else { (b, -1.0) };
+    let rim = paint::curve([l, tip, r], x);
+    let distance = sign * (rim - y);
+    let shift = paint::shut_y(eye, x) - rim + (rim - y) * 0.4;
+    // A corner can travel away from the opening. Tapering that motion could invert a thin strip.
+    if sign * shift <= 0.0 || distance <= 0.0 {
+        return shift;
+    }
+
+    // Anchor the painted edge even when a brow or fringe shortens this column.
+    let column = (x as u32).saturating_sub(layer.left).min(layer.image.width() - 1);
+    let mut covered = (0..layer.image.height()).filter(|&row| layer.image.get_pixel(column, row)[3] != 0);
+    let outer = if upper {
+        covered.next()
+    } else {
+        covered.next_back().map(|row| row + 1)
+    };
+    let depth = outer.map_or(0.0, |row| sign * (rim - f64::from(layer.top + row)));
+    let span = (0.88 * depth.min(0.5 * width)).max(1.0);
+    let lash = (width * if upper { 0.15 } else { 0.07 }).min(0.55 * span);
+    // Keep the lashes together. Spread the stretch across the skin with a mostly linear taper.
+    let t = ((span - distance) / (span - lash)).clamp(0.0, 1.0);
+    shift * (0.8 * t + 0.2 * smooth(t))
+}
+
+fn eye(part: &mut Part, eye: &Eye, layer: &Layer, kind: &str, left: bool) {
     let open = if left { "ParamEyeLOpen" } else { "ParamEyeROpen" };
     let width = eye.rim[2][0] - eye.rim[0][0];
     match kind {
@@ -410,16 +442,17 @@ fn eye(part: &mut Part, eye: &Eye, kind: &str, left: bool) {
                 part.scalar("ParamEyeBallX", "transform.t.y", |k| k * tilt * 0.093);
                 part.scalar("ParamEyeBallY", "transform.t.y", |k| -k * width * 0.056);
             } else {
-                let [l, t, r, b] = eye.rim;
+                let [l, _, r, _] = eye.rim;
                 part.deform(open, |[x, y], k| {
-                    let edge = match kind {
-                        "UpperLid" => paint::curve([l, t, r], x),
-                        "LowerLid" => paint::curve([l, b, r], x),
-                        _ => y,
+                    if k == 1.0 {
+                        return [0.0, 0.0];
+                    }
+                    let shift = match kind {
+                        "UpperLid" | "LowerLid" => lid_shift(eye, layer, kind == "UpperLid", [x, y]),
+                        _ => paint::shut_y(eye, x) - y,
                     };
-                    let anchor = edge + (y - edge) * 0.37;
                     let falloff = 1.0 - smooth(((x - l[0]).min(r[0] - x).min(0.0)).abs() / (0.30 * width));
-                    [0.0, (paint::shut_y(eye, x) - anchor) * (1.0 - k) * 0.97 * falloff]
+                    [0.0, shift * (1.0 - k) * 0.97 * falloff]
                 });
             }
         }

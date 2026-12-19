@@ -25,6 +25,10 @@ Clip each moving iris to its eye opening. Keep foreground masks separate from bo
 Fit the eyelid cut to both corners and the iris. Estimate the skin gradient from nearby patches
 and preserve hair color where the margins above and below a lash agree. Other holes use nearby
 edges. An artist can supply full-canvas corrections.
+
+During a partial blink, keep the lash strip with the eye opening and taper the displacement toward
+the outer edge of each painted column. Use a finer grid on the two lids. Check each side independently
+at 0.24 and 0.5, including a tilted eye, a foreground strand and the opposite eye at rest.
 Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
 The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
 
