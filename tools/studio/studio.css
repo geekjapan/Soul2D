@@ -27,6 +27,14 @@ summary {cursor:pointer}
 #bindings select {width:64%}
 input[type=range] {width:49%}
 #notice {color:#ffd69c;overflow-wrap:anywhere}
+.detail {display:block;overflow-wrap:anywhere}
+#cameraId,#microphoneId {max-width:min(100%,300px)}
+#volume {vertical-align:middle;width:130px}
+#livePanel>label {display:grid;grid-template-columns:96px 1fr;align-items:center;margin:8px 0}
+#livePanel input {border:1px solid #35465d;border-radius:7px;background:#121e2e;padding:8px 10px;font:inherit;min-width:0}
+#liveStatus[data-state=live] {color:#ffaba6;font-weight:600}
+#liveStatus[data-state=failed],#liveStatus[data-state=retrying],#liveStatus[data-state=stalled] {color:#ffd69c}
+button.live {background:#ff817d;color:#271017;border-color:transparent}
 p {color:#98aaca}
 #rate {font-variant-numeric:tabular-nums}
 @media(max-width:890px){.layout{grid-template-columns:1fr}header{gap:12px}}

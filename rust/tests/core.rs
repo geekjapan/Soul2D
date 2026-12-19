@@ -8285,6 +8285,51 @@ fn render_packet_projects_effective_vertices_and_reciprocal_welds() {
 }
 
 #[test]
+fn studio_pipe_matches_png_and_keeps_headers_aligned() {
+    use image::ImageEncoder;
+    use std::io::{BufRead, Read};
+
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(&[10, 20, 30, 128], 1, 1, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    let mut part = packet_part(9, 0.0, json!([0,0, 1,0, 0,1]), json!([0,1,2]), [0.0; 3]);
+    part["textures"] = json!([0, u32::MAX, u32::MAX]);
+    part["mesh"]["uvs"] = json!([0,0, 1,0, 0,1]);
+    let path = temp_dir().join("studio.inx");
+    let source = inp(&packet_model(json!([part])), &texture_tail(&[(0, png)]));
+    fs::write(&path, &source).unwrap();
+    let open = json!({"op":"open","path":path});
+    let draw = json!({"op":"render","width":32,"height":32,"bounds":[0,0,1,1]});
+    let mut session = Session::new();
+    result(&request(&mut session, open.clone()));
+    let render = request(&mut session, draw.clone());
+    let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD,
+        result(&render)["png"].as_str().unwrap()).unwrap();
+    let reference = image::load_from_memory(&png).unwrap().into_rgba8().into_raw();
+    assert!(reference.iter().any(|&v| v != 0));
+
+    let input = format!("{open}\n{draw}\n{draw}\n");
+    let mut output = Vec::new();
+    soul2d_core::studio::serve(input.as_bytes(), &mut output).unwrap();
+    let mut stream = output.as_slice();
+    let header = |stream: &mut &[u8]| {
+        let mut text = String::new();
+        stream.read_line(&mut text).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    assert_eq!(header(&mut stream)["succeeded"], true);
+    for _ in 0..2 {
+        assert_eq!(header(&mut stream)["result"]["bytes"], reference.len());
+        let mut pixels = vec![0; reference.len()];
+        stream.read_exact(&mut pixels).unwrap();
+        assert_eq!(pixels, reference);
+    }
+    assert!(stream.is_empty());
+    assert_eq!(fs::read(path).unwrap(), source);
+}
+
+#[test]
 fn render_packet_decodes_raw_textures_and_tracks_runtime_without_revision() {
     use image::ImageEncoder;
 

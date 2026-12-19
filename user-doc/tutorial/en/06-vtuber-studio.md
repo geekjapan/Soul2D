@@ -13,8 +13,8 @@ Use **Stop Studio** to close that session. To start from a terminal in the repos
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
-For one performer on a multicore machine, try `--studio --workers 4 model.inx`, render size 384
-and a target of 60 fps. Each worker loads a separate copy of the model. Choose 1–4 workers.
+For one performer on a multicore machine, try `--studio --workers 4 --height 1080 model.inx`.
+Start at 384 px per model and 30 fps. Each worker loads a separate copy of the model. Choose 1 to 4 workers.
 The default is 1 and two performers require 1. More workers can improve throughput at the cost of
 memory and input latency. Check the viewer and reduce the render size if motion lags.
 
@@ -37,30 +37,87 @@ python3 -I tools/studio/fetch.py out/tracking
 ./out/rust/release/soul2d-editor --studio --assets out/tracking model.inx
 ```
 
-Select **Camera**, optionally **Shoulders & hands**, and/or **Microphone**. Press **Start devices**
-and allow the browser prompt. Face straight ahead and press **Set neutral**. Raise **Filter** for noisy
+Select **Camera**, **Microphone**, or both. Add **Shoulders & hands** if needed. Press **Start devices**
+and allow the browser prompt. Click **Refresh devices** to see device names after permission.
+Select the camera and microphone for this performer and press **Start devices** to switch inputs.
+Face straight ahead and press **Set neutral**. Raise **Filter** for noisy
 input or lower it for less lag. **Lead** predicts small changes. With the microphone active, its level
 controls mouth opening. It does not identify phonemes. Turn off **Auto blink** to use only tracked blinks.
 **Hair spring** adds a procedural response to head movement. It does not evaluate a Cubism physics file.
 A missing face relaxes toward idle. **Stop** releases the local devices. **Away** covers a performer but
-keeps devices active. Input images and microphone samples stay in the local browser.
+keeps devices active. Camera images stay in the browser. A recording includes the live microphone mix.
+
+Use **Mic mix** to set program volume. Check the level meter, then toggle **Mute mix** to silence
+the program. **Lip sensitivity** sets mouth response independently. Press **Stop** on each performer
+to release that performer's devices.
 
 ## Output
 
-Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source
-at 960 × 540. Keep the control page running. Select transparent, green, blue or dark backgrounds.
+Choose 960 × 540 or 1920 × 1080 under **Program**. **Model** sets the resolution of each square avatar
+layer. A 384 px layer scales up on a 1080p canvas. Raise **Model** to 1080 for full resolution if the
+viewer keeps up. Check **Face** and **Body** for detector updates per second. The fps display counts
+completed program frames.
+
+Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
+Match its width and height to **Program**. Keep the control page running. Select transparent, green,
+blue, or dark backgrounds.
 The control URL grants control for the session. Keep both URLs private and update OBS after restarting.
-**Record WebM** saves the composed canvas without audio in supported browsers. The recording stops
-automatically around 128 MiB. The fps control is a target. Use smaller render sizes for slower machines.
+The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
 
 For a virtual camera, install NumPy and pyvirtualcam into the launching Python environment and configure
 an OS camera backend such as v4l2loopback or OBS Virtual Camera. Run the host directly with that Python.
-Choose a solid background. The device receives RGB at 960 × 540 and repeats the latest frame at 30 fps.
+Choose a solid background. The camera repeats the latest RGB frame at 30 fps. Use `--height 1080` for
+1920 × 1080 or omit it for 960 × 540. Restart Studio to change the camera resolution.
 
 ```sh
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx
 ```
+
+## Broadcast directly
+
+Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders, plus
+matching shared libraries for libavformat 59–62 and libavutil. For RTMPS, use a GnuTLS build
+and the system trust store. Studio rejects OpenSSL and external librtmp builds for RTMPS.
+
+1. Select a solid background and check the program resolution. Start the microphones that should
+   be heard. A broadcast started with no active microphone stays video-only. **Away** leaves
+   audio live. Use **Mute mix** for silence.
+2. Open **Direct broadcast**. Paste the server address, for example `rtmps://host/live`, and
+   the provider's stream key in separate fields. Use RTMPS to protect the key and program in
+   transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
+3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
+   The rate measures data leaving the sender. Only the receiver can confirm playback.
+4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
+   clears the key. Stopping the microphone alone leaves the broadcast running. A simultaneous
+   local recording has its own stop button and needs extra CPU.
+
+The OBS browser source remains available throughout. Close the session with **Quit**.
+
+## Record and edit a take
+
+For synchronized audio, use a recent Chromium browser and choose a solid background. WebM uses
+opaque video. Use the OBS browser source for transparency. Other browsers may stop the video
+early if their recorder falls behind. Test a short recording before a live session.
+
+1. Start the microphones you want to record. Check the mix and choose the program resolution.
+2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
+   A microphone you disconnect leaves silence until you reconnect it. If you start a video-only
+   recording, stop it before you add a microphone.
+3. Click **Stop recording**. Wait for the saved frame count and folder. Use **Download WebM** for
+   another copy. Studio saves each recording under `~/Videos/Soul2D`. Use `--recordings PATH` to
+   change the parent folder at launch. Interrupted writes leave partial files in that folder.
+   To make shorter copies, choose a clip length and click **Save WebM clips**. FFmpeg splits at
+   video keyframes and saves the exact cut times in `times.csv`. Allow space for a second copy.
+4. Click **Make editable INX**. Audio conversion needs FFmpeg on PATH. Open a new project and
+   select **Studio Take** on the timeline. The name has a number if the original already used it.
+5. Change the mouth keys. Export the animation to video with the linked audio. Keep the WAV next
+   to the project at its original path. If you move it, relink the audio before export.
+
+Studio records visible parameter values at presentation time. It makes separate projects for each
+performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera
+changes, backgrounds, and stage effects. The INX keeps the original cameras or adds one at the
+initial framing. The original projects stay unchanged.
 
 ## External controls and two performers
 
@@ -72,7 +129,7 @@ Choose the performer before changing its source. Use **External tracker** for lo
 OSC, VMC and the optional phone bridge are described in the [protocol](../../../doc/vtuber-studio-spec.md).
 The local receiver is unauthenticated and accepts events from other applications on this computer.
 Omit the port if unused. A second performer can play a clip or use a different source.
-Camera and gamepad inputs are shared. **Gamepad** uses the first connected browser controller.
+Choose devices for each performer. **Gamepad** uses the first connected browser controller.
 Left stick controls head direction, right stick tilt and gaze, shoulder buttons eyelids and right trigger mouth.
 
 With the control page focused and outside an input, keys **1–5** select neutral, smile, surprise, sad and

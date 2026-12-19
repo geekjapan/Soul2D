@@ -1,5 +1,6 @@
 """Local presentation host. Only explicitly selected files are opened by the Rust core."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
 import http.server
@@ -9,6 +10,7 @@ import os
 import queue
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -18,13 +20,18 @@ import webbrowser
 if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from signals import Receiver
+from recording import MAX_CHUNK, Recording
+from broadcast import MAX_MEDIA, Broadcast
 
-WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js")
+WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js",
+       "audio.js", "media.js", "webm.js", "live.js")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript", "mjs": "text/javascript",
          "css": "text/css", "wasm": "application/wasm", "task": "application/octet-stream"}
 VISION = {"vision_bundle.mjs", "face_landmarker.task", "hand_landmarker.task", "pose_landmarker_lite.task"}
 VISION.update("wasm/vision_wasm" + variant + "_internal." + ext
               for variant in ("", "_nosimd") for ext in ("js", "wasm"))
+PROGRAM = {540: 960, 1080: 1920}
+LAYER_SIZES = (256, 384, 512, 704, 960, 1080)
 
 
 def number(value, low, high):
@@ -45,7 +52,7 @@ class Actor:
     def __init__(self, core, path):
         if path.suffix.lower() not in (".inx", ".inp") or not path.is_file():
             raise ValueError("Select a saved INX or INP file")
-        self.proc = subprocess.Popen([core], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.proc = subprocess.Popen([core, "--studio-pipe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         try:
             opened = self.call("open", path=str(path.resolve()))
             model = opened["model"]
@@ -82,6 +89,14 @@ class Actor:
         reply = json.loads(self.proc.stdout.readline())
         if not reply["succeeded"]:
             raise ValueError(reply.get("message", "Core refused the operation"))
+        if op == "render":
+            length = 4 * args["width"] * args["height"]
+            if reply["result"]["bytes"] != length:
+                raise ValueError("Unexpected frame size")
+            pixels = self.proc.stdout.read(length)
+            if len(pixels) != length:
+                raise ValueError("Incomplete frame")
+            return pixels
         return reply["result"]
 
     def frame(self, request, size):
@@ -90,7 +105,8 @@ class Actor:
         if clip:
             length = self.clips[clip]["length"]
             frame = number(request["frame"], 0, length)
-            self.call("animation.seek", name=clip, frame=frame, compact=True)
+            preview = self.call("animation.seek", name=clip, frame=frame, compact=True)
+            request["values"] = preview.get("values", {})
             self.playing = True
         else:
             for uid, pair in request["values"].items():
@@ -108,18 +124,19 @@ class Actor:
         x = (x0+x1-side)/2
         y = (y0+y1-side)/2 + offset*(y1-y0)/2
         options = {} if clip else {"values": values}
-        return self.call("render", width=size, height=size, bounds=[x, y, x+side, y+side], **options)["png"]
+        return self.call("render", width=size, height=size, bounds=[x, y, x+side, y+side], **options)
 
 
 class VirtualCamera:
     """Keep the most recent RGB frame. Optional device dependencies are loaded only on request."""
-    def __init__(self, factory=None):
+    def __init__(self, factory=None, height=540):
         if factory is None:
             import pyvirtualcam
             factory = pyvirtualcam.Camera
         import numpy as np
-        self.device = factory(width=960, height=540, fps=30)
-        self.blank = np.zeros((540, 960, 3), dtype=np.uint8)
+        self.height, self.width = height, PROGRAM[height]
+        self.device = factory(width=self.width, height=height, fps=30)
+        self.blank = np.zeros((height, self.width, 3), dtype=np.uint8)
         self.frame = (0, self.blank)
         self.closed = False
         self.error = None
@@ -141,7 +158,8 @@ class VirtualCamera:
         import numpy as np
         if self.error:
             raise ValueError(self.error)
-        self.frame = (time.monotonic(), np.frombuffer(data, dtype=np.uint8).reshape(540, 960, 4)[:, :, :3].copy())
+        pixels = np.frombuffer(data, dtype=np.uint8).reshape(self.height, self.width, 4)
+        self.frame = (time.monotonic(), pixels[:, :, :3].copy())
 
     def close(self):
         self.closed = True
@@ -149,53 +167,90 @@ class VirtualCamera:
 
 
 class Studio:
-    def __init__(self, actors, receiver=None, camera=None, replicas=()):
+    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None):
         self.actors = actors
         self.receiver = receiver
         self.camera = camera
+        self.height = height
+        self.recording = recording
+        self.broadcast = Broadcast(sender) if sender else None
         self.control = secrets.token_urlsafe(32)
         self.program = secrets.token_urlsafe(32)
-        self.pool = queue.Queue()
+        self.pool = queue.Queue(1 + len(replicas))
+        self.second = ThreadPoolExecutor(max_workers=1) if len(actors) == 2 else None
         self.workers = 1 + len(replicas)
         for group in [actors, *replicas]:
             self.pool.put(group)
         self.ready = threading.Condition()
-        self.issued = self.completed = 0
+        self.issued = self.epoch = 0
         self.latest = (0, 0, b"")
+
+    def close(self):
+        if self.broadcast:
+            self.broadcast.close()
+        if self.recording:
+            self.recording.abort()
+        if self.second:
+            self.second.shutdown()
 
     def render(self, req):
         if len(req["actors"]) != len(self.actors):
             raise ValueError("Actor count")
         size = req["size"]
-        if type(size) is not int or size not in (256, 384, 512, 704, 960):
+        if type(size) is not int or size not in LAYER_SIZES:
             raise ValueError("Unknown size")
+        height = req.get("height", self.height)
+        if type(height) is not int or height not in PROGRAM or (self.camera and height != self.height):
+            raise ValueError("Unknown or locked program height")
         background = req["background"]
         if background not in ("alpha", "green", "blue", "dark"):
             raise ValueError("Background")
+        effects = [command.get("effect") for command in req["actors"]]
+        if any(effect not in ("", "heart", "confetti", "away") for effect in effects):
+            raise ValueError("Effect")
         with self.ready:
-            self.issued += 1
-            ticket = self.issued
-        group = self.pool.get()
-        data = None
+            seq = req.get("seq", self.issued + 1)
+            epoch = req.get("epoch", 0)
+            if type(seq) is not int or type(epoch) is not int or not 0 <= epoch < seq < 2**53:
+                raise ValueError("Frame sequence")
+            if seq <= self.latest[0] or epoch < self.epoch:
+                return None
+            try:
+                group = self.pool.get_nowait()
+            except queue.Empty:
+                raise ValueError("All render workers are busy") from None
+            self.issued = max(seq, self.issued)
+            if epoch > self.epoch:
+                self.epoch = epoch
+                self.latest = (epoch, 0, b"")
+                self.ready.notify_all()
+
+        def layer(i):
+            if effects[i] == "away":
+                req["actors"][i]["values"] = {}
+                return b""
+            return group[i].frame(req["actors"][i], size)
+
         try:
-            layers = []
-            for actor, command in zip(group, req["actors"]):
-                effect = command.get("effect")
-                if effect not in ("", "heart", "confetti", "away"):
-                    raise ValueError("Effect")
-                image = actor.frame(command, size) if effect != "away" else None
-                layers.append(dict(image=image, effect=effect))
-            data = json.dumps(dict(layers=layers, background=background)).encode()
-            return data
+            extra = self.second.submit(layer, 1) if self.second else None
+            try:
+                first = layer(0)
+            finally:
+                second = extra.result() if extra else b""
+            stamp = time.monotonic()
+            header = dict(seq=seq, size=size, height=height, width=PROGRAM[height], background=background,
+                          effects=effects, phase=int(stamp * 1000) % 3000)
+            data = b"".join((json.dumps(header).encode(), b"\n", first, second))
+            with self.ready:
+                if epoch != self.epoch or seq <= self.latest[0]:
+                    return None
+                if self.recording:
+                    self.recording.remember(seq, req["actors"])
+                self.latest = (seq, stamp, data)
+                self.ready.notify_all()
+                return data
         finally:
             self.pool.put(group)
-            # A slow frame cannot overwrite a newer pose. Failed requests also retire.
-            with self.ready:
-                self.ready.wait_for(lambda: self.completed == ticket - 1)
-                self.completed = ticket
-                if data is not None:
-                    self.latest = (ticket, time.monotonic(), data)
-                self.ready.notify_all()
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -223,6 +278,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.allowed():
             return self.reply(status=403)
         name = self.path[1:] or "index.html"
+        if name.startswith("download/") and self.server.studio.recording:
+            try:
+                with self.server.studio.recording.file(name[9:]) as video:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/webm")
+                    self.send_header("Content-Length", str(os.fstat(video.fileno()).st_size))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Disposition", 'attachment; filename="Soul2D.webm"')
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.end_headers()
+                    shutil.copyfileobj(video, self.wfile, 256*1024)
+                return
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True
+                return
+            except (OSError, ValueError):
+                return self.reply(status=404)
         if name in WEB:
             return self.reply(self.server.web[name], mime=TYPES[name.split(".")[-1]])
         if self.server.assets and name.startswith("vision/") and name[7:] in VISION:
@@ -236,32 +308,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not self.allowed() or not secrets.compare_digest(auth.encode(), ("Bearer " + token).encode()):
             return self.reply(status=403)
         try:
-            limit = 960*540*4 if self.path == "/camera" else 65536
+            limit = PROGRAM[app.height]*app.height*4 if self.path == "/camera" else 65536
+            if self.path == "/record/chunk":
+                limit = MAX_CHUNK
+            if self.path == "/live/chunk":
+                limit = MAX_MEDIA+256
             n = int(self.headers.get("Content-Length", "0"))
             if not 0 <= n <= limit:
                 return self.reply(status=413)
             body = self.rfile.read(n)
+            if len(body) != n:
+                raise ValueError("Incomplete upload")
             if self.path == "/info":
                 info = dict(actors=[a.info for a in app.actors], output=app.program, workers=app.workers,
+                            recordings=str(app.recording.root) if app.recording else None,
+                            height=app.height, program=PROGRAM, sizes=LAYER_SIZES, seq=app.issued,
                             vision=bool(self.server.assets), external=bool(app.receiver), camera=bool(app.camera))
                 return self.reply(json.dumps(info).encode())
             if self.path == "/signals" and app.receiver:
                 return self.reply(json.dumps(app.receiver.read()).encode())
+            if self.path.startswith("/record/") and app.recording:
+                result = self.record(app, body)
+                return self.reply(json.dumps(result).encode())
+            if self.path.startswith("/live/") and app.broadcast:
+                result = self.live(app.broadcast,body)
+                return self.reply(json.dumps(result).encode())
             if self.path == "/render":
-                return self.reply(app.render(json.loads(body)))
+                frame = app.render(json.loads(body))
+                if frame is None:
+                    return self.reply(status=204)
+                return self.reply(frame, mime="application/octet-stream")
             if self.path == "/camera" and app.camera:
                 app.camera.send(body)
                 return self.reply(status=204)
             if self.path == "/view":
                 with app.ready:
-                    if body == str(app.latest[0]).encode():
+                    if body == str(app.latest[0]).encode() and app.latest[1]:
                         app.ready.wait_for(lambda: body != str(app.latest[0]).encode(), timeout=.1)
                     seq, stamp, data = app.latest
-                if time.monotonic()-stamp > 3:
+                if not stamp or time.monotonic()-stamp > 3:
                     return self.reply(status=205)
                 if body == str(seq).encode():
                     return self.reply(status=204)
-                return self.reply(str(seq).encode()+b"\n"+data, mime="text/plain")
+                return self.reply(data, mime="application/octet-stream")
             if self.path == "/quit":
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return self.reply(status=204)
@@ -270,6 +359,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(json.dumps({"error": str(error)[:256]}).encode(), 400)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True
+        except OSError:
+            return self.reply(b'{"error":"Check recording folder permissions and disk space."}', 500)
+
+    def live(self, broadcast, body):
+        if self.path == "/live/chunk":
+            return broadcast.append(body)
+        try:
+            request = json.loads(body)
+            if not isinstance(request, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise ValueError("Invalid broadcast request.") from None
+        if self.path == "/live/start":
+            return broadcast.start(request)
+        if self.path == "/live/retry":
+            return broadcast.retry(request)
+        if self.path == "/live/stop":
+            return broadcast.stop(request)
+        raise ValueError("Unknown broadcast operation.")
+
+    def record(self, app, body):
+        recording = app.recording
+        if self.path == "/record/chunk":
+            return recording.append(body)
+        if self.path == "/record/export":
+            return recording.export()
+        if self.path == "/record/clips":
+            minutes = json.loads(body)["minutes"]
+            if type(minutes) is not int:
+                raise ValueError("Invalid clip length")
+            return recording.export(clip_minutes=minutes)
+        if self.path == "/record/download":
+            return recording.ticket()
+        req = json.loads(body)
+        if self.path == "/record/start":
+            with app.ready:
+                if not app.latest[1] or time.monotonic()-app.latest[1] > 3:
+                    raise ValueError("Wait for program output before recording")
+                return dict(recording.start(req["height"], req["audio"]), after=app.issued)
+        if self.path == "/record/finish":
+            return recording.finish(req)
+        if self.path == "/record/abort":
+            with recording.lock:
+                recording.require(req)
+                recording.abort()
+            return {}
+        raise ValueError("Unknown recording operation")
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -283,15 +419,19 @@ class Server(http.server.ThreadingHTTPServer):
         return conn, addr
 
 
-def main(web=None, managed=False):
+def main(web=None, managed=False, sender=None):
     parser = argparse.ArgumentParser(prog="Soul2D Studio", description=__doc__)
     parser.add_argument("models", type=Path, nargs="+")
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--height", type=int, choices=PROGRAM, default=540,
+                        help="Initial program height. Fixed while the virtual camera is open.")
     parser.add_argument("--osc-port", type=int)
     parser.add_argument("--virtual-camera", action="store_true")
+    parser.add_argument("--recordings", type=Path, default=Path.home()/"Videos"/"Soul2D",
+                        help="Parent directory for program recordings and editable performances")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     if len(args.models) > 2:
@@ -301,10 +441,13 @@ def main(web=None, managed=False):
     with contextlib.ExitStack() as stack:
         actors = [stack.enter_context(contextlib.closing(Actor(args.core.resolve(), p))) for p in args.models]
         receiver = stack.enter_context(contextlib.closing(Receiver(args.osc_port))) if args.osc_port else None
-        camera = stack.enter_context(contextlib.closing(VirtualCamera())) if args.virtual_camera else None
+        camera = stack.enter_context(contextlib.closing(VirtualCamera(height=args.height))) if args.virtual_camera else None
         replicas = [[stack.enter_context(contextlib.closing(Actor(args.core.resolve(), args.models[0])))]
                     for _ in range(args.workers-1)]
-        app = Studio(actors, receiver, camera, replicas)
+        recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
+        sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
+        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender)
+        app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app
         server.web = web or {k: Path(__file__).with_name(k).read_bytes() for k in WEB}

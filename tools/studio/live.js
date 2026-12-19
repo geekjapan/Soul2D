@@ -1,0 +1,133 @@
+import {post,stage} from './stage.js'
+import {encoder,programTrack,release} from './media.js'
+
+async function send(path,data) {
+    const body=data instanceof Blob?data:JSON.stringify(data)
+    const response=await post('live/'+path,body,6500)
+    return response.json()
+}
+
+export class Broadcast {
+    constructor(mixer,changed) {
+        this.mixer=mixer
+        this.changed=changed
+    }
+    start(server,key,bitrate) {
+        if (this.session) return
+        const track=programTrack(this.mixer)
+        const config={server,key,bitrate,height:stage.height,audio:!!track}
+        const session=this.session={cancelled:false,config,track}
+        session.finished=this.run(session)
+    }
+    async run(session) {
+        let failure
+        try {
+            const {config}=session
+            this.changed('connecting','Connecting to the stream server…')
+            try {
+                session.handle=await send('start',config)
+            } finally {
+                config.key=config.server=''
+            }
+            let failures=0
+            while (!session.cancelled) {
+                if (await this.publish(session)) failures=0
+                if (session.cancelled) break
+                if (++failures>5) throw Error('Could not reconnect. Check the destination and stream key.')
+                const seconds=Math.min(2**(failures-1),8)
+                this.changed('retrying','Signal lost · retry '+failures+'/5 in '+seconds+' s')
+                await new Promise(resolve=>{
+                    const timer=setTimeout(resolve,1000*seconds)
+                    session.cancel=()=>{clearTimeout(timer);resolve()}
+                })
+                if (session.cancelled) break
+                this.changed('connecting','Reconnecting…')
+                session.handle=await send('retry',session.handle)
+            }
+        } catch (error) {
+            failure=error
+        } finally {
+            if (session.handle) {
+                try {
+                    await send('stop',session.handle)
+                } catch {
+                    failure=Error('No host confirmation. Check the receiver. The sender times out without media.')
+                }
+            }
+            this.session=null
+            if (failure) this.changed('failed',failure.message)
+            else this.changed('idle','Broadcast stopped.')
+        }
+    }
+    async publish(session) {
+        const {config,handle}=session
+        const recording=encoder(session.track,Math.max(2000,config.bitrate))
+        let close,reject
+        const completed=new Promise((resolve,fail)=>{close=resolve;reject=fail})
+        const input=config.audio?'Mic mix':'Video only'
+        let index=0,uploads=0,pending=0,live=0,sent=0
+        let queue=Promise.resolve()
+        let deadline
+        const reset=()=>{
+            clearTimeout(deadline)
+            deadline=setTimeout(()=>reject(Error('Live encoder stalled. Reduce the program resolution.')),9000)
+        }
+        const active=()=>this.encoder===recording && !session.cancelled
+        try {
+            this.encoder=recording
+            session.cancel=close
+            session.fail=reject
+            recording.onstop=()=>{if (active()) reject(Error('Live encoder stopped.'))}
+            recording.onerror=()=>{if (active()) reject(Error('Live encoding failed. Check the browser codecs.'))}
+            recording.ondataavailable=event=>{
+                if (!active() || !event.data.size) return
+                const chunk=new Blob([JSON.stringify({...handle,index:index++})+'\n',event.data])
+                if (uploads>=5 || pending+chunk.size>12*1024*1024)
+                    return reject(Error('The live encoder cannot keep up. Reduce the program resolution.'))
+                pending+=chunk.size
+                uploads++
+                queue=queue.then(async()=>{
+                    if (!active()) return
+                    const {state,kbps,bytes}=await send('chunk',chunk)
+                    if (!active()) return
+                    if (state==='lost') return close()
+                    reset()
+                    if (state==='stalled') this.changed('stalled','No sender progress · 0 kb/s')
+                    if (state==='live') {
+                        if (bytes>sent) live++
+                        sent=bytes
+                        this.changed('live','Live · '+input+' · '+kbps+' kb/s · '+(bytes/1048576).toFixed(1)+' MiB')
+                    }
+                }).catch(reject).finally(()=>{pending-=chunk.size;uploads--})
+            }
+            reset()
+            recording.start(300)
+            await completed
+            return live>=30
+        } finally {
+            clearTimeout(deadline)
+            this.encoder=null
+            try {
+                if (recording.close) recording.close()
+                else if (recording.state!=='inactive') recording.stop()
+            } finally {
+                release(recording.stream)
+            }
+        }
+    }
+    frame() {
+        try {
+            this.encoder?.present()
+        } catch {
+            this.session.fail(Error('The program frame could not be encoded.'))
+        }
+    }
+    stop() {
+        if (!this.session) return
+        const session=this.session
+        this.changed('stopping','Stopping broadcast…')
+        session.cancelled=true
+        session.cancel?.()
+        return session.finished
+    }
+}

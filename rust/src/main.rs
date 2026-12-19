@@ -33,6 +33,13 @@ fn main() {
         [flag, path, check] if flag == "--export-command-manifest" && check == "--check" => run_manifest(path, true),
         [check, flag, path] if check == "--check" && flag == "--export-command-manifest" => run_manifest(path, true),
         [] => run_jsonl(local),
+        [flag] if flag == "--studio-pipe" => {
+            if let Err(error) = soul2d_core::studio::serve(io::stdin().lock(), io::stdout().lock()) {
+                if error.kind() != io::ErrorKind::BrokenPipe {
+                    fail(&error.to_string(), 1);
+                }
+            }
+        }
         [flag] if flag == "--mcp" => run_mcp(local),
         [flag] if flag == "--help" || flag == "-h" => print!("{USAGE}"),
         _ => run_http(args, local),

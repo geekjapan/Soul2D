@@ -1,5 +1,7 @@
 """Run against saved INX fixtures in Chromium with virtual media devices and a loopback sender."""
 import argparse
+import array
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -54,15 +56,45 @@ def until(page, expression, timeout=20):
     raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
 
 
-def loopback(recording, tone):
-    """Emulate an external encoder and a local receiver. No service credentials or devices."""
+def stream_destination():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"rtmp://127.0.0.1:{sock.getsockname()[1]}/live"
+
+
+@contextmanager
+def receiver(server, path):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-listen", "1", "-timeout", "35",
+           "-analyzeduration", "500000", "-i", server, "-map", "0:v:0", "-map", "0:a:0",
+           "-c", "copy", "-flush_packets", "1", path]
+    with subprocess.Popen(cmd, stderr=subprocess.DEVNULL) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+def loopback(recording):
     ffmpeg = ["ffmpeg", "-nostdin", "-v", "error", "-xerror"]
+    samples = array.array("h",subprocess.check_output([*ffmpeg, "-i", recording, "-vn", "-ac", "1",
+        "-ar", "16000", "-f", "s16le", "-"],timeout=15))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    peaks = [max(map(abs,samples[i:i+320])) for i in range(0,len(samples),320)]
+    spans = [i for i in range(3,len(peaks)-11) if max(peaks[i:i+9])<100
+             and max(peaks[:i])>500 and max(peaks[i+9:])>500]
+    assert spans and spans[-1]-spans[0]>12, "Expected two silent gaps between audible microphone tones"
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         listener.settimeout(10)
         address = "tcp://127.0.0.1:" + str(listener.getsockname()[1])
-        cmd = [*ffmpeg, "-i", recording, "-i", tone, "-t", "1", "-c:v", "mpeg2video",
+        cmd = [*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
                "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", address]
         with subprocess.Popen(cmd) as sender:
             try:
@@ -81,7 +113,7 @@ def loopback(recording, tone):
                                        "-map", "0:a:0", "-f", "framemd5", "-"], input=data, timeout=15)
     for index in (b"0,", b"1,"):
         assert sum(line.startswith(index) for line in decoded.splitlines()) >= 5
-    print("PASS local transport and decode of video and synthetic audio", flush=True)
+    print("PASS local transport and decode of program video and microphone", flush=True)
 
 
 def run(page, url, port, args, folder):
@@ -140,6 +172,8 @@ def run(page, url, port, args, folder):
     page.set_input_files("#file", path)
     until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
     assert float(page.input_value("#zoom")) == 2.7
+    for name, value in (("zoom", 1), ("offset", 0)):
+        page.locator("#"+name).evaluate("(e, v)=>{e.value=v;e.dispatchEvent(new Event('input'))}", value)
     page.evaluate("""()=>{window.stick=-1;navigator.getGamepads=()=>[{axes:[stick,0,0,0],buttons:[]}]}""")
     page.select_option("#source","pad")
     frames(6)
@@ -165,6 +199,17 @@ def run(page, url, port, args, folder):
     assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
         Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
     page.bring_to_front()
+    for height in (1080, 540):
+        page.select_option("#height", str(height))
+        for target in (page, viewer):
+            until(target, f"""(()=>{{const c=document.getElementById('stage')
+                if (c.height!=={height} || c.width!=={height*16//9}) return false
+                const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data
+                for(let i=3;i<data.length;i+=64) if (data[i]>32) return true
+                return false}})()""")
+    page.select_option("#size","1080")
+    frames(2)
+    page.select_option("#size","384")
     if args.benchmark:
         page.select_option("#fps","60")
         page.wait_for_timeout(1000)
@@ -221,19 +266,49 @@ def run(page, url, port, args, folder):
     if args.output:
         page.screenshot(path=str(args.output))
     rates.append(page.inner_text("#rate"))
-    page.click("#stop")
-    assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
-    page.select_option("#source","demo")
     if args.loopback:
         assert page.locator("#capture").is_enabled()
     if page.locator("#capture").is_enabled():
         page.click("#capture")
-        page.wait_for_timeout(1300)
+        until(page, "document.getElementById('capture').textContent==='Stop recording'")
+        assert page.locator("#height").is_disabled()
+        page.wait_for_timeout(1200)
+        page.check("#mute")
+        until(page, "document.getElementById('level').value===0")
+        page.wait_for_timeout(350)
+        page.uncheck("#mute")
+        until(page, "document.getElementById('level').value>0")
+        page.wait_for_timeout(300)
+        page.evaluate("deviceTracks.find(t=>t.kind==='audio'&&t.readyState==='live').dispatchEvent(new Event('ended'))")
+        until(page, "document.getElementById('mixState').textContent==='No live mic'")
+        page.wait_for_timeout(350)
+        page.click("#start")
+        until(page, "document.getElementById('level').value>.01")
+        page.wait_for_timeout(350)
+        page.click("#capture")
+        until(page, "!document.getElementById('download').disabled")
         with page.expect_download() as out:
-            page.click("#capture")
-        assert out.value.path().stat().st_size>1024
+            page.click("#download")
+        saved = list((folder/"recordings").glob("*/program.webm"))
+        assert len(saved)==1 and saved[0].stat().st_size>1024 and digest(out.value.path())==digest(saved[0])
+        take = saved[0].parent
+        info = json.loads((take / "session.json").read_text())
+        rows = [json.loads(line) for line in (take/"poses.jsonl").read_text().splitlines()]
+        assert info["audio"] and info["frames"]==len(rows)>1
+        assert rows[0]["ms"]==0
+        assert all(0<=r["ms"]<=info["durationMs"] and len(r["actors"])==len(args.models) for r in rows)
+        assert all(a["ms"]<=b["ms"] for a,b in zip(rows,rows[1:]))
         if args.loopback:
-            loopback(out.value.path(), folder/"voice.wav")
+            loopback(saved[0])
+            page.click("#split")
+            until(page, "document.getElementById('recordStatus').textContent.includes('WebM clip(s)')")
+            assert len(list(take.glob("clips-*/clip-*.webm")))==1
+        if args.take:
+            page.click("#editable")
+            until(page, "document.getElementById('recordStatus').textContent.includes('INX project(s)')",60)
+            assert len(list(take.glob("takes-*/*.inx")))==len(args.models)
+    page.click("#stop")
+    assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
     page.click("#quit")
@@ -249,6 +324,7 @@ def main():
     parser.add_argument("--embedded",action="store_true")
     parser.add_argument("--workers",type=int,choices=range(1,5),default=1)
     parser.add_argument("--loopback",action="store_true",help="Check the recording over local TCP with FFmpeg")
+    parser.add_argument("--take",action="store_true",help="Export editable performance projects with WAV audio")
     parser.add_argument("--benchmark",action="store_true",help="Measure a single actor in the separate viewer")
     args = parser.parse_args()
     if (args.workers > 1 or args.benchmark) and len(args.models) != 1:
@@ -265,6 +341,7 @@ def main():
         cmd.extend(["--assets",args.assets])
     cmd.extend(["--workers",str(args.workers),"--osc-port",str(port),"--no-browser",*args.models])
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
+        cmd.extend(["--recordings", Path(temp)/"recordings"])
         browser = pw.chromium.launch(args=media(Path(temp),args.inputs))
         with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=log, text=True) as proc:

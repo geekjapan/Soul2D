@@ -2,6 +2,10 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 pub(crate) const MAX_ANIMATION_LENGTH: i64 = 1_000_000;
+pub(crate) const MAX_TAKE_DURATION_MS: u64 = 60_000;
+pub(crate) const MAX_TAKE_FPS: u64 = 60;
+pub(crate) const MAX_TAKE_SAMPLES: usize = 7_201;
+const MAX_TAKE_KEYS: usize = 250_000;
 const MAX_TIMESTEP: f32 = 60.0;
 /// Most characters of a marker's text.
 const MAX_MARKER_TEXT: usize = 256;
@@ -1500,6 +1504,70 @@ fn bounded(value: &Value, name: &str, max: f64) -> Result<f64, String> {
         .ok_or_else(|| format!("{name} must be a number from 0 to {max}"))
 }
 
+type LinearLane = (u32, usize, Vec<(i32, f32)>);
+
+pub(crate) fn import_take(model: &Value, request: &Value) -> Result<(Value, Value), String> {
+    let name = animation_name(request, "name")?;
+    if model["animations"].get(name).is_some() {
+        return Err(format!("animation {name:?} already exists"));
+    }
+    let fps = match request.get("fps") {
+        None => 30,
+        Some(value) => value.as_u64().filter(|n| (1..=MAX_TAKE_FPS).contains(n))
+            .ok_or_else(|| format!("fps must be an integer between 1 and {MAX_TAKE_FPS}"))?,
+    };
+    let duration = request["durationMs"].as_u64().filter(|n| (1..=MAX_TAKE_DURATION_MS).contains(n))
+        .ok_or_else(|| format!("durationMs must be an integer between 1 and {MAX_TAKE_DURATION_MS}"))?;
+    let samples = request["samples"].as_array().filter(|list| (1..=MAX_TAKE_SAMPLES).contains(&list.len()))
+        .ok_or_else(|| format!("samples must contain 1 to {MAX_TAKE_SAMPLES} entries"))?;
+    let length = (duration * fps).div_ceil(1000);
+    let parameters: BTreeMap<_, _> = plain_parameters(model).into_iter()
+        .filter_map(|p| Some((p["uuid"].as_u64().and_then(crate::valid_id)?, p)))
+        .collect();
+    let mut lanes: BTreeMap<(u32, usize), Vec<(i32, f32)>> = BTreeMap::new();
+    let mut previous = 0;
+    let mut inputs = 0;
+    for (index, sample) in samples.iter().enumerate() {
+        let ms = sample["ms"].as_u64().filter(|ms| (previous..=duration).contains(ms))
+            .ok_or_else(|| format!("samples[{index}].ms must be an integer between {previous} and {duration}"))?;
+        previous = ms;
+        let values = sample["values"].as_object()
+            .ok_or_else(|| format!("samples[{index}].values must be an object keyed by parameter UUID"))?;
+        if sample.as_object().is_none_or(|fields| fields.len() != 2) {
+            return Err(format!("samples[{index}] must contain only ms and values"));
+        }
+        let frame = ((ms * fps + 500) / 1000).min(length - 1) as i32;
+        for (key, raw) in values {
+            let id = key.parse::<u64>().ok().and_then(crate::valid_id).filter(|id| id.to_string() == *key)
+                .ok_or_else(|| format!("samples[{index}] has an invalid parameter UUID"))?;
+            let parameter = parameters.get(&id).ok_or_else(|| format!("parameter {id} was not found"))?;
+            let axes = if parameter_is_vec2(parameter, "parameter")? { 2 } else { 1 };
+            inputs += axes;
+            if inputs > MAX_TAKE_KEYS {
+                return Err(format!("a take accepts at most {MAX_TAKE_KEYS} input axis values"));
+            }
+            let pair = crate::parse_pair(raw, "parameter value")?;
+            if axes == 1 && pair[1] != 0.0 {
+                return Err(format!("1D parameter {id} requires zero on its unused Y axis"));
+            }
+            let pair = pair_f32(crate::checked_value_in_range(parameter, id, pair)?, "parameter value")?;
+            for (axis, value) in pair.into_iter().take(axes).enumerate() {
+                let keys = lanes.entry((id, axis)).or_default();
+                if let Some(last) = keys.last_mut().filter(|last| last.0 == frame) {
+                    last.1 = value;
+                } else {
+                    keys.push((frame, value));
+                }
+            }
+        }
+    }
+    let lanes: Vec<LinearLane> = lanes.into_iter().map(|((id, axis), keys)| (id, axis, keys)).collect();
+    let keys: usize = lanes.iter().map(|lane| lane.2.len()).sum();
+    let mut candidate = model.clone();
+    write_linear_animation(&mut candidate, name, length as i64, 1.0 / fps as f32, &lanes)?;
+    Ok((candidate, json!({"name": name, "length": length, "keys": keys, "lanes": lanes.len()})))
+}
+
 /// Creates or replaces animation `request.animation` with one Forced, linear lane per entry of `lanes`: (parameter,
 /// axis, keys as (frame, value)). The animation lasts until the last key of the first lane and is stepped at
 /// `timestep` seconds per frame. Returns its `{name, length, timestep}`.
@@ -1507,19 +1575,31 @@ pub(crate) fn replace_with_lanes(
     model: &mut Value,
     request: &Value,
     timestep: f32,
-    lanes: &[(u32, usize, Vec<(i32, f32)>)],
+    lanes: &[LinearLane],
 ) -> Result<Value, String> {
-    let name = animation_name(request, "animation")?.to_owned();
+    let name = animation_name(request, "animation")?;
     let length = lanes.first().and_then(|lane| lane.2.last()).map_or(1, |(frame, _)| *frame as i64 + 1);
+    write_linear_animation(model, name, length, timestep, lanes)?;
+    Ok(json!({ "name": name, "length": length, "timestep": timestep }))
+}
+
+fn write_linear_animation(
+    model: &mut Value,
+    name: &str,
+    length: i64,
+    timestep: f32,
+    lanes: &[LinearLane],
+) -> Result<(), String> {
     let lanes: Vec<Value> = lanes
         .iter()
         .map(|(parameter_id, axis, keys)| {
             let keyframes: Vec<Value> =
                 keys.iter().map(|(frame, value)| json!({ "frame": frame, "value": value, "tension": 0.5 })).collect();
-            json!({
+            let mut lane = json!({
                 "uuid": parameter_id, "target": axis, "interpolation": "Linear", "merge_mode": "Forced",
-                "keyframes": keyframes,
-            })
+            });
+            lane["keyframes"] = Value::Array(keyframes);
+            lane
         })
         .collect();
     let mut animation = json!({
@@ -1529,10 +1609,10 @@ pub(crate) fn replace_with_lanes(
         "animationWeight": 1.0,
         "leadIn": -1,
         "leadOut": -1,
-        "lanes": lanes,
     });
+    animation["lanes"] = Value::Array(lanes);
     // A clip made again keeps the eye blinking of the old one, the keys that still fit in it.
-    let old = model.get("animations").and_then(|animations| animations.get(&name));
+    let old = model.get("animations").and_then(|animations| animations.get(name));
     if let Some(mut blink) = old.and_then(|old| old.get("eyeBlink")).filter(|blink| blink.is_object()).cloned() {
         if let Some(keys) = blink.get_mut("keyframes").and_then(Value::as_array_mut) {
             keys.retain(|key| key["frame"].as_i64().is_some_and(|frame| frame < length));
@@ -1559,8 +1639,8 @@ pub(crate) fn replace_with_lanes(
     }
     let length = validate_animation_header(&animation)?;
     validate_animation_keyframes(&animation, length)?;
-    animations_mut(model, true)?.insert(name.clone(), animation);
-    Ok(json!({ "name": name, "length": length, "timestep": timestep }))
+    animations_mut(model, true)?.insert(name.to_owned(), animation);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

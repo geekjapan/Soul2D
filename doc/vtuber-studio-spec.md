@@ -6,7 +6,8 @@
 
 Studio is a performance mode for one or two saved INX or INP projects. Launching it does not save the
 editor or discard drafts. Each performer uses its own Rust Session. Input modifies transient values only.
-The browser cannot issue arbitrary core requests, open paths, write a project or start another program.
+The browser cannot issue arbitrary core requests or choose local paths or executables.
+Only the operator can ask the host to create a recording or convert it into new project files.
 Use local loopback with per-run capabilities for the operator and read-only program output. Never place
 device images, microphone samples or a control token in the program feed. Stop clears capture tracks.
 Do not request media permission on page load. No cloud inference, analytics or automatic asset downloads.
@@ -43,8 +44,16 @@ name alone cannot prove visible motion. Hardware sign-off follows the final matr
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
 receive separate random capabilities in URL fragments. POST requests use the corresponding Bearer value.
 Only the operator can retrieve the model control schema, send poses or end the session. The viewer can
-only poll the most recent rendered PNG layers and display instructions. It clears the canvas when frames
+only poll the most recent rendered RGBA layers and display instructions. It clears the canvas when frames
 are over three seconds old. No URL accepts a model path. Keep the operator tab open during capture.
+
+The local `--studio-pipe` process writes one JSON reply per request. A successful render appends
+`result.bytes` bytes of straight RGBA. The host publishes a separate JSON line with `seq`, `width`,
+`height`, `size`, `background`, `effects`, and `phase`. One square RGBA layer follows for each visible
+performer. An away card has no pixels. The host and desk discard superseded frames. A source or framing
+change advances the minimum accepted sequence. Face and body tracking each allow one outstanding frame.
+Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program output independently of
+the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
@@ -77,6 +86,47 @@ Stop the helper with Ctrl+C and stop transmission on the phone.
 python3 -I tools/studio/phone.py 192.168.1.7 --osc-port 39540 --actor 0
 ```
 
+## Direct broadcast
+
+The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
+400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
+An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
+FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
+The output cadence can include duplicate frames. The sender uses a separate Python process with
+the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
+through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
+
+Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
+Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
+the measured transfer rate and flag two seconds without progress. When delivery fails, discard the
+old upload queue and request a new container and connection. Retry after 1, 2, 4, 8 and 8 seconds.
+Stop revokes all attempts for the session. Twelve seconds without uploads releases both processes
+and discards the key even if the browser disappeared. The viewer has no broadcast capability.
+
+## Recording and editable performances
+
+The operator selects inputs per performer and controls the program mix with gain and mute.
+The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
+microphone audio nor the editable journal. A disconnected microphone contributes silence.
+
+On Chromium, timestamp video and microphone samples against the same clock. Encode VP8 and Opus
+and drain both encoders before finalizing. The [streaming WebM](https://www.matroska.org/technical/streaming.html)
+has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
+every two seconds. Drop intermediate images if two are queued. A browser lacking the WebCodecs path
+can use MediaRecorder when it supports WebM. Its encoder controls the final frame timing.
+
+Write chunks in sequence to a new directory under the configured recordings root. Allow up to six
+uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
+renders. Refuse missing poses, interrupted chunks and out-of-order data. Publish `session.json`
+last. A one-use download ticket expires after 60 seconds and grants access to `program.webm` only.
+
+Check the original project hashes before conversion. Resample the poses at 30 fps, holding through
+gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
+boundaries for both performers. Each new INX contains a separate clip with editable linear lanes,
+an optional linked 48 kHz mono WAV and the original model. Use the first framing to add a camera if
+the original has none. Backgrounds, stage effects and framing changes remain in the program video.
+The MCP tool `animation_take_import` adds one segment as a single undoable edit.
+
 ## Reproduce
 
 Use a saved portrait with animated face parameters and a second INX with visible geometry. Run the unit
@@ -87,14 +137,22 @@ photographs must be legally usable. Do not include test photographs in a distrib
 
 ```sh
 ./tools/build-rust-core.sh --locked --release --features gui --bins
-python3 -I tools/studio/test_studio.py
+python3 -I -m unittest discover -s tools/studio -p 'test_*.py'
+node --test tools/studio/test_*.mjs
 python3 -I tools/studio/fetch.py out/tracking
 mkdir -p out/tracker-inputs
 for name in portrait pose right_hands; do
     curl -fSL "https://storage.googleapis.com/mediapipe-assets/$name.jpg" -o "out/tracker-inputs/$name.jpg"
 done
 python3 -I tools/studio/verify.py --embedded --assets out/tracking --inputs out/tracker-inputs first.inx second.inx
-python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback first.inx
+python3 -I tools/studio/verify.py --embedded --workers 4 --benchmark --loopback --take first.inx
+python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
+    --inputs out/tracker-inputs --output out/live-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
+    --seconds 12 --output out/recording-check first.inx
+python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
+    --recording out/recording-check/Studio-* first.inx
 ```
 
 For a single performer, `--workers 1` through `--workers 4` start independent core processes.
@@ -105,8 +163,14 @@ model and texture cache, so the default remains one. Use the same saved model fo
 
 `--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with
-four. `--loopback` takes the captured WebM, supplies the synthetic microphone tone separately,
-and checks video and audio decoding after MPEG-TS transport over loopback TCP.
+four. `--loopback` checks video and microphone audio from the same WebM after MPEG-TS transport over
+loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the beginning, middle and
+end. Check their decoded onsets within 80 ms and the track ends within 250 ms. Set `--seconds 3600`
+and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
+portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
+The live tests publish only to a local receiver. Check two captures with distinct backgrounds before
+and after a forced interruption, the simultaneous local recording and the absence of the dummy key
+in logs, profiles, media and Linux process arguments. The listener accepts any stream name.
 This exercises local recording and transport. Physical acceptance still requires checking
 tracking, unplugging and reconnecting each device, OBS transparency and lip sync, a private
 stream to the intended destination, and release of both devices on shutdown.
