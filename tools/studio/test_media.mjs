@@ -49,10 +49,11 @@ const {Broadcast}=await import('./live.js')
 function fixture(mixer={inputs:0},response=()=>({})) {
     videos.length=submissions.length=0
     const requests=[],states=[]
-    globalThis.fetch=async (path,{body})=>{
+    globalThis.fetch=async (path,{body,signal})=>{
         const req=JSON.parse(body instanceof Blob?(await body.text()).split('\n')[0]:body)
         requests.push([path,req,body])
-        return {ok:true,json:async()=>({after:2,id:requests.length,frames:1,directory:'folder',bytes:42,...response(path)})}
+        const result=await response(path,signal)
+        return {ok:true,json:async()=>({after:2,id:requests.length,frames:1,directory:'folder',bytes:42,...result})}
     }
     return {requests,states,recorder:new Recorder(mixer,s=>states.push(s))}
 }
@@ -247,6 +248,45 @@ test('saving retains queued capture times and covers a long pause without displa
     await live.stop()
     assert.equal(take.latest[1],360)
     assert.deepEqual(submissions.map(([us])=>us),[4000000,4040000,4360000,4394000])
+})
+
+test('only the final save waits beyond the usual request timeout for slow storage',async t=>{
+    t.mock.timers.enable({apis:['setTimeout']})
+    const timeout=t.mock.method(AbortSignal,'timeout',ms=>{
+        const controller=new AbortController()
+        setTimeout(()=>controller.abort(),ms)
+        return controller.signal
+    })
+    const {recorder,states,requests}=fixture(undefined,(path,signal)=>{
+        if (path==='/record/finish') return new Promise((resolve,reject)=>{
+            signal.addEventListener('abort',()=>reject(signal.reason))
+            setTimeout(resolve,22500)
+        })
+    })
+    await recorder.start()
+    recorder.frame(3)
+    const saving=recorder.stop()
+    await tick()
+    t.mock.timers.tick(20000)
+    await tick()
+    assert.equal(states.at(-1),'stopping')
+    t.mock.timers.tick(2500)
+    await saving
+    assert.equal(states.at(-1),'saved')
+    assert.deepEqual(requests.map(([path])=>path),['/record/start','/record/chunk','/record/finish'])
+    assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]),[20000,20000,60000])
+})
+
+test('a storage error fails the take immediately without retrying the final write',async()=>{
+    const {recorder,states,requests}=fixture(undefined,path=>{
+        if (path==='/record/finish') throw Error('Cannot finalize recording')
+    })
+    await recorder.start()
+    recorder.frame(3)
+    await recorder.stop()
+    assert.equal(states.at(-1),'failed')
+    assert.deepEqual(requests.map(([path])=>path),['/record/start','/record/chunk','/record/finish','/record/abort'])
+    assert.equal(requests.at(-1)[1].id,requests.at(-2)[1].id)
 })
 
 test('failed first frame closes encoders and late callbacks cannot abort the next take',async()=>{
