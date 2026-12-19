@@ -198,12 +198,15 @@ class TestStudio(unittest.TestCase):
         self.addCleanup(worker.join,3)
         self.addCleanup(server.shutdown)
 
-        def post(route, body, *, with_away=False, token=None):
+        def post(route, body, *, with_away=False, token=None, declared_length=None):
             if token is None:
                 token = app.program if route == "view" else app.control
             client = http.client.HTTPConnection(server.address, timeout=5)
             try:
-                client.request("POST", "/" + route, body, {"Authorization": "Bearer " + token})
+                headers = {"Authorization": "Bearer " + token}
+                if declared_length is not None:
+                    headers["Content-Length"] = str(declared_length)
+                client.request("POST", "/" + route, body, headers)
                 response = client.getresponse()
                 result = response.status, response.read()
                 return (*result, response.getheader("X-Studio-Away")) if with_away else result
@@ -339,12 +342,15 @@ class TestStudio(unittest.TestCase):
                      layers=[dict(clip=str(i),targets=targets) for i in range(4)])
         data = json.dumps(dict(size=256,background="alpha",actors=[actor,actor])).encode()
         self.assertGreater(len(data),65536)
-        for route, body, expected in [("render",data,200), ("signals",data,413),
-                                      ("render",b"x"*(host.MAX_PIPE_REQUEST*2+4097),413)]:
-            status, data = post(route, body)
-            self.assertEqual(status, expected)
-            if expected == 200:
-                self.assertTrue(data.endswith(b"actoractor"))
+        status, result = post("render", data)
+        self.assertEqual(status, 200)
+        self.assertTrue(result.endswith(b"actoractor"))
+        # The host rejects oversized requests from the headers. Sending the body
+        # can race the connection close and mask the actual 413 with a broken pipe.
+        for route, limit in [("signals", 65536), ("render", host.MAX_PIPE_REQUEST * 2 + 4096)]:
+            with self.subTest(route=route):
+                status, _ = post(route, b"", declared_length=limit + 1)
+                self.assertEqual(status, 413)
 
     def test_local_event_controls_accept_only_the_sixteen_cue_numbers(self):
         for n in (0,1,16,17):
