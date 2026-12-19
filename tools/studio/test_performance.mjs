@@ -39,6 +39,23 @@ test('an interrupted crossfade remains continuous, leaves speech alone and relea
     near(sample(5,.8)[3][0],1)
 })
 
+test('editing the active expression fades between definitions even when the name stays the same',()=>{
+    const {performance:p,model,map}=actor()
+    const item=value=>expression(model,{...blush,fade:1,values:{'3:0':value}})
+    const sample=t=>p.apply({3:[.2,0]},t)[3][0]
+    p.expressions=[item(.92)]
+    p.select(blush.name,0,map)
+    near(sample(1),.92)
+    p.expressions[0]=item(.08)
+    p.select(blush.name,1,map)
+    near(sample(1.001),.92)
+    near(sample(1.5),.5)
+    p.select(blush.name,1.5,map)
+    near(sample(1.5),.5)
+    near(sample(2.5),.08)
+    assert.equal(p.fading.length,1)
+})
+
 test('cue masks, eased first and last frames, loops and the four-clip limit are per actor',()=>{
     const {performance:p,model}=actor()
     p.mixes=[mix(model,wave),...Array.from({length:5},(_,i)=>mix(model,{...wave,name:'Loop '+i,loop:true}))]
@@ -153,4 +170,8 @@ test('a versioned profile restores a whole performance or nothing and upgrades e
     assert.ok(!b.map.mouthWidth)
     const pose=mapPose({mouth:.9,mouthWidth:0},b.map,b.model.params)
     near(pose[6][0],.8)
+    b.map.mouth='2:0'
+    const migrated=JSON.parse(profile(b))
+    restore(b,migrated)
+    assert.equal(b.map.mouthWidth,'')
 })

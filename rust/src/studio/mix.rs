@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Pose {
     pub values: BTreeMap<u32, [f64; 2]>,
+    pub targets: BTreeSet<u32>,
     pub forms: form::Sample,
 }
 
@@ -62,6 +63,7 @@ impl Layer<'_> {
 pub(super) fn sample(model: &Value, mut values: BTreeMap<u32, [f64; 2]>, layers: &Value) -> Result<Pose, String> {
     let layers = layers.as_array().filter(|layers| layers.len() <= 4).ok_or("expected up to four Studio layers")?;
     let mut forms = form::Sample::default();
+    let mut targets = BTreeSet::new();
     for raw in layers {
         if !raw["mode"].is_string() {
             return Err("Studio layer mode must be a string".into());
@@ -98,6 +100,7 @@ pub(super) fn sample(model: &Value, mut values: BTreeMap<u32, [f64; 2]>, layers:
             let default = parameter["defaults"][axis].as_f64().unwrap_or(0.0);
             let current = values.get_mut(&id).ok_or("missing parameter value")?;
             current[axis] = layer.blend(current[axis], sampled[&id][axis], default).clamp(min, max);
+            targets.insert(id);
         }
         if let Some(target) = layer.targets.first() {
             return Err(format!("animation {:?} has no keyed axis {target}", layer.clip));
@@ -108,5 +111,5 @@ pub(super) fn sample(model: &Value, mut values: BTreeMap<u32, [f64; 2]>, layers:
             layer.blend_forms(&mut forms, &sampled)?;
         }
     }
-    Ok(Pose { values, forms })
+    Ok(Pose { values, targets, forms })
 }

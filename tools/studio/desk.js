@@ -102,7 +102,6 @@ async function run() {
         slot.start=now()
         slot.paused=null
         slot.motion.reset()
-        slot.motion.origin={}
         slot.performance.reset()
         slot.gesture=new Gesture()
         slot.raw={}
@@ -233,7 +232,12 @@ async function run() {
         slot.effect=''
         setSource(slot,slot.source==='remote'?'remote':'idle')
     }
-    $('reset').onclick=()=>{resetPose(active());active().away=false;refresh()}
+    $('reset').onclick=()=>{
+        active().motion.origin={}
+        resetPose(active())
+        active().away=false
+        refresh()
+    }
     $('start').onclick=()=>{
         if (!$('webcam').checked&&!$('mic').checked) return notice('Select camera or microphone first.')
         setSource(active(),'device')
@@ -262,7 +266,6 @@ async function run() {
         slot.loading=true
         try {
             await loadProfile(slot,file,post)
-            slot.gesture=new Gesture()
             invalidate()
             if (slot===active()) {
                 slot.loading=false
@@ -350,7 +353,7 @@ async function run() {
         slot.raw=slot.source==='demo'?demo(t-slot.start):slot.source==='device'?device.read():
             slot.source==='external'?slot.external:slot.source==='pad'?gamepad():{}
         if (slot.source==='device') {
-            const edge=slot.gesture.sample(device.gestureTime(t),slot.raw)
+            const edge=slot.gesture.sample(device.gestureTime(t),slot.raw,slot.wardrobe.links)
             if (edge) wardrobe.trigger(slot,edge)
         }
         const mix=slot.performance

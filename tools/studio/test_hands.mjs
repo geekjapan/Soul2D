@@ -197,6 +197,18 @@ test('gestures tolerate a short dropout but require a fresh hold after release o
     assert.equal(gesture.sample(2.2,raw),'peaceR')
 })
 
+test('only linked gestures can claim the cooldown and reloading links preserves the latch',()=>{
+    const gesture=new Gesture(),both={...sample('open'),...sample('point','R')}
+    const links={pointR:'away'}
+    assert.equal(gesture.sample(0,both,links),null)
+    assert.equal(gesture.sample(.2,both,links),'pointR')
+    for (let t=.3;t<1.3;t+=.1) assert.equal(gesture.sample(t,both,{...links,openL:'away'}),null)
+    assert.equal(gesture.sample(1.4,{},links),null)
+    assert.equal(gesture.sample(1.65,{},links),null)
+    assert.equal(gesture.sample(1.7,both,links),null)
+    assert.equal(gesture.sample(1.9,both,links),'pointR')
+})
+
 test('each actor has its own cooldown and the second hand can change while the first holds',()=>{
     const a=new Gesture(),b=new Gesture()
     const left=sample('fist'),both={...left,...sample('point','R')}

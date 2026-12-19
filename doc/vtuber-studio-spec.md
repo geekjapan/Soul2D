@@ -71,10 +71,12 @@ camera data, device identities, network credentials and play state.
 1. On local input, sample a 2048-point waveform. Choose camera mouth, microphone amplitude or a
    blend of five Japanese vowel shapes. The estimator measures broad bands of the spectrum and
    compares them to defaults and optional learned spectra. Keep one normalized 19-band vector for
-   each learned vowel. Silence relaxes the mouth. Loss of microphone input releases it to the face.
+   each learned vowel. Silence relaxes the mouth. Loss of microphone input releases it to the face
+   without stopping the camera or other performers.
 2. Apply neutral offsets, prediction and per-channel filtering. Solve damped oscillators in order.
    They follow head or torso velocity, individual rotation axes or earlier strands. An explicit
    external hair or cloth value takes precedence. Each output maps to a real parameter axis.
+   Preserve neutral offsets when changing sources or restarting devices. Reset pose clears them.
 3. Fade toward selected expression values or add their difference from rest. A new expression
    starts from the current weights, including during an interrupted fade. Preserve live axes left
    out of the expression.
@@ -84,8 +86,9 @@ camera data, device identities, network credentials and play state.
    each layer. Retain native local and world form order. A gesture can leave eye and speech lanes
    live even when the source clip keys those controls. A damaged clip falls back to live inputs or
    idle for that actor. Only the desk receives the failure signal.
-5. Record the resolved parameters with the displayed sequence. Per-vertex form offsets remain
-   in the original animation and are visible in program video. The take adds parameter lanes.
+5. Record the resolved live controls and keyed clip parameters with the displayed sequence.
+   Keep unrelated model defaults out of the journal. Per-vertex form offsets remain in the
+   original animation and are visible in program video.
 
 ## Hands, clothing and shortcuts
 
@@ -103,7 +106,9 @@ pinch attenuates spread and index and thumb curl. A closed fist suppresses pinch
 
 Only fresh local camera samples can fire hand triggers. Require a held open palm, fist, peace sign,
 point or pinch for 180 ms. Require a release or changed pose before repeating. A 500 ms cooldown
-limits accidental repeats. Each performer maps 10 gestures and 16 local cues to a saved expression,
+limits accidental repeats. Unassigned gestures leave the cooldown available to the other hand.
+Loading a profile while holding a pose does not retrigger it. Each performer maps 10 gestures
+and 16 local cues to a saved expression,
 layered playback, stop layers, outfit, original visibility, prop toggle, visual effect or away toggle.
 Importing a profile cannot start devices or transmit media.
 
