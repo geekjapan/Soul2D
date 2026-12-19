@@ -172,8 +172,10 @@ the meter responds before starting a take that needs sound.
 2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
    A microphone you disconnect leaves silence until you reconnect it. If you start a video-only
    recording, stop it before you add a microphone.
-3. Click **Stop recording**. Wait for the saved frame count and folder. Use **Download WebM** for
-   another copy. Studio saves each recording under `~/Videos/Soul2D`. Use `--recordings PATH` to
+3. Click **Stop recording**. Keep Studio open until you see the saved frame count and folder.
+   Studio waits up to a minute for final confirmation. You can stop the broadcast separately
+   while it saves. Use **Download WebM** for another copy.
+   Studio saves each recording under `~/Videos/Soul2D`. Use `--recordings PATH` to
    change the parent folder at launch. Interrupted writes leave partial files in that folder.
    To make shorter copies, choose a clip length and click **Save WebM clips**. FFmpeg splits at
    video keyframes and saves the exact cut times in `times.csv`. Allow space for a second copy.

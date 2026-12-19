@@ -159,7 +159,8 @@ export class Recorder {
         await this.queue
         try {
             if (this.failure) throw this.failure
-            const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index})
+            // The host syncs both the video and the pose journal to disk before replying.
+            const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index},60000)
             this.status('saved',saved.frames+' frames · '+saved.directory)
         } catch (error) {
             if (this.session) await control('abort',{id:this.session.id}).catch(()=>{})

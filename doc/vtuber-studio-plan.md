@@ -114,6 +114,26 @@ decoding. The video gap fell from 246 to 46 ms. These are media timestamp gaps i
 transcoder. Network and player buffering add delay. The warning measures the host input queue,
 so check the receiver before stopping even when the warning is clear.
 
+### Slow recording storage (#70 and #71)
+
+Exercise the Python host and the release renderer in Chromium with a loopback RTMP receiver.
+Use Navi-light, 1080p30, a 384 px layer, four workers, virtual camera input and the sync tone.
+Inject one wait per trial and inspect stage publication, the viewer, the journal and both decoded
+videos. Repeat with the same wait after moving pose capture off the file lock.
+
+| Operation held | Duration | Before | After |
+| --- | ---: | --- | --- |
+| Open the recording folder | 1.45 s | Zero frames published during the wait | 44 published. Away also passed a separate concurrent request test. |
+| Flush the WebM file after two seconds | 1.45 s | 1,482.5 ms viewer gap, 9/10 local and 10/11 received markers | 41.0 ms maximum gap, 10/10 and 11/11 markers |
+| Sync the final file with independent pose capture enabled | 22.5 s | The browser timed out. The take appeared on disk without a download button. | Save confirmed in 22.57 s. The downloaded WebM matched the file and all 248 pose timestamps were in order. |
+
+For the flush trial use `verify_media.py --both --seconds 12 --markers 10`. Repeat without
+`--both` for the local-only case. The local-only test also recovered its missing marker. The
+delays above were injected at the file operations. A separate 26-second run at 660407d on busy
+storage missed a pulse without instrumentation. Its cause was not independently established.
+Sustained slow storage can still exceed the upload or pose limits. Check capacity and write speed
+on the intended recording volume.
+
 ## Portrait checks
 
 Use a reviewed guide for each image. Test frontal portraits, an oblique face, glasses, braids and

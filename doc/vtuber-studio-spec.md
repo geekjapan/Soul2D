@@ -312,10 +312,19 @@ and exclude late frames from an earlier take.
 A shared video encoder failure affects both outputs. A browser lacking the WebCodecs path can use separate
 MediaRecorder instances when it supports WebM. Their encoders control the final frame timing.
 
-Write chunks in sequence to a new directory under the configured recordings root. Allow up to six
-uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
-renders. Refuse missing poses, interrupted chunks and out-of-order data. Publish `session.json`
-last. A one-use download ticket expires after 60 seconds and grants access to `program.webm` only.
+Check program freshness before opening a recording directory. Keep the viewer and Away controls
+responsive during that operation. Admit only frames issued after the directory opens.
+Write chunks in sequence to the new directory under the configured recordings root. Allow up to
+six uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
+renders. Snapshot the requested poses before writing. Keep the pose cache available to the
+renderer while writing or syncing either file. If a pose exceeds 128 KiB, reject the take on
+the next authenticated recording request. Clear the cache between takes. Refuse missing poses,
+interrupted chunks and out-of-order data. Publish `session.json` last.
+
+Allow up to 60 seconds for the host to confirm final storage of the video and pose journal.
+Ordinary requests retain their 20-second timeout. Do not retry a final write. Keep live output
+independently stoppable while saving and enable download only after confirmation. A one-use
+download ticket expires after 60 seconds and grants access to `program.webm` only.
 
 Check the original project hashes before conversion. Resample the poses at 30 fps, holding through
 gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
