@@ -258,6 +258,10 @@ second and discard superseded samples under backpressure. Unmapped channels use 
 Revert to idle 450 ms after the echoed identifier was issued, on guest pause, on full clip playback
 or on Away. Discard late packets even if their sequence number is new. Clocks need no synchronization
 for pose freshness. Both systems need correct wall clocks for invitation expiry.
+Only accept an invitation when the guest clock is in the five-minute window ending at the
+host's expiry time. Include the start and exclude the expiry. For a well-formed data-only
+invitation, distinguish a future start from an expired code and suggest checking both clocks.
+Reject either case before starting WebRTC. Do not queue an automatic retry or echo the code.
 Keep the receiver local during interruption. Allow a short recovery window, then require a fresh
 invitation. Both sides can end the connection. Revoke codes, detach callbacks and drop queued
 motion on disconnect, Quit and page exit.
@@ -275,10 +279,17 @@ through a private pipe and sets the RTMP play path in memory. The CLI never rece
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. The host queues up to five WebM
-chunks for the transcoder. If two or more are waiting when another arrives, include `backlog: true`
-in the upload response. Display a warning alongside the rate until the queue recovers. A full
-queue reports loss with the same flag. An exited process or expired progress deadline reports
+the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
+and 12 MiB pending. At capacity the browser can combine up to four consecutive inputs in its
+last waiting slot, up to 4 MiB of media. At the host, queue at most 20 uploads and 20 MiB
+for the transcoder, whichever limit comes first. Keep the active write immutable and release
+the queue lock before writing to FFmpeg. If the browser loses a response, retry the same upload once after
+900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
+without queueing it twice or extending the session deadline.
+
+If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
+Display a warning alongside the rate until the queue recovers. When no more media fits, report
+loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
 When delivery fails, discard the old upload queue and request a new container and connection.
 Retry after 1, 2, 4, 8 and 8 seconds. Stop revokes all attempts for the session without waiting
@@ -348,8 +359,8 @@ packets in the last unsent upload. Preserve their byte and pose order. Limit que
 timeout or a network error. Acknowledge an exact repeat of the most recent committed upload without
 appending it again. Never retry an explicit storage failure or a final save. Match each displayed
 sequence to its resolved values in the last 240 renders. Snapshot the requested poses before writing.
-Keep the pose cache available to the
-renderer while writing or syncing either file. If a pose exceeds 128 KiB, reject the take on
+Keep the pose cache available to the renderer while writing or syncing either file.
+If a pose exceeds 128 KiB, reject the take on
 the next authenticated recording request. Clear the cache between takes. Refuse missing poses,
 interrupted chunks and out-of-order data. Publish `session.json` last.
 
@@ -361,7 +372,9 @@ download ticket expires after 60 seconds and grants access to `program.webm` onl
 Check the original project hashes before conversion. Resample the poses at 30 fps, holding through
 gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
 boundaries for both performers. Each new INX contains a separate clip with editable linear lanes,
-an optional linked 48 kHz mono WAV and the original model. Use the first framing to add a camera if
+an optional linked 48 kHz mono WAV and the original model. Keep decoded audio on the program
+timeline from zero. Preserve silence before a late input and exclude Opus decoder pre-roll.
+Use the first framing to add a camera if
 the original has none. Lock this camera to the original root so a body roll cannot tilt the camera
 during export. Preserve cameras supplied by the artist. The exporter requires an axis-aligned,
 unmirrored camera. Backgrounds, stage effects, props and framing changes remain in the program video.
@@ -404,9 +417,9 @@ python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
 ```
 
 Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
-Use `--drop-record-reply` with recording to withhold a real chunk acknowledgement until timeout.
-The retry must receive the same stored byte and pose counts. The resulting media still has to pass
-the flash and tone checks.
+Use `--drop-record-reply` with recording or `--drop-live-reply` with broadcasting to withhold a real
+chunk acknowledgement until timeout. The retry must receive the same reply for the same bytes.
+Pass both flags with `--both` to exercise the two paths together.
 The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
 Only the receiver must contain a fourth flash and tone after the recording stops.
 

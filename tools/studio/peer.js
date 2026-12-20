@@ -15,15 +15,17 @@ function dataOnly(sdp) {
 }
 
 function parseCode(text,type) {
-    if (typeof text!=='string' || text.length>maxCode || new TextEncoder().encode(text).length>maxCode) return null
+    if (typeof text!=='string' || text.length>maxCode || new TextEncoder().encode(text).length>maxCode) return {}
     let code
-    try {code=JSON.parse(text)} catch {return null}
-    const now=Date.now()
+    try {code=JSON.parse(text)} catch {return {}}
     if (code?.v!==1 || code.type!==type || Object.keys(code).length!==5
         || typeof code.id!=='string' || !/^[0-9a-f]{32}$/.test(code.id)
-        || !Number.isSafeInteger(code.expires) || code.expires<=now || code.expires>now+inviteLifetime
-        || !dataOnly(code.sdp)) return null
-    return code
+        || !Number.isSafeInteger(code.expires) || !dataOnly(code.sdp)) return {}
+    // Only diagnose clock differences for a structurally valid data-only code.
+    const now=Date.now()
+    if (code.expires<=now) return {timing:'expired'}
+    if (code.expires>now+inviteLifetime) return {timing:'early'}
+    return {code}
 }
 
 // Network byte order. Only the host sends ticks. The guest echoes the latest ID without sending a clock.
@@ -167,8 +169,12 @@ export class Peer {
         return this.#create(null,ice)
     }
     async join(text,ice={}) {
-        const offer=parseCode(text,'offer')
-        if (!offer) throw this.#error('Invalid or expired invitation.')
+        const {code:offer,timing}=parseCode(text,'offer')
+        if (timing==='early')
+            throw this.#error('Invitation not valid yet. Check both computer clocks and ask for a new invitation.')
+        if (timing==='expired')
+            throw this.#error('Invitation expired. Check both computer clocks and ask for a new invitation.')
+        if (!offer) throw this.#error('Invalid invitation. Paste the full invitation from the host.')
         return this.#create(offer,ice)
     }
     async #create(offer,ice) {
@@ -213,7 +219,7 @@ export class Peer {
             }
             const {id,expires}=session,{type,sdp}=pc.localDescription
             const code=JSON.stringify({v:1,id,expires,type,sdp})
-            if (!parseCode(code,offer?'answer':'offer')) throw Error()
+            if (!parseCode(code,offer?'answer':'offer').code) throw Error()
             if (offer) this.#status('replying','Send your reply privately to the host.',code)
             else this.#status('inviting','Send your invitation privately to the guest.',code)
         } catch {
@@ -226,7 +232,7 @@ export class Peer {
     async accept(text) {
         const session=this.#session
         if (this.state!=='inviting' || !this.#active(session)) throw this.#error('Create an invitation first.')
-        const reply=parseCode(text,'answer')
+        const {code:reply}=parseCode(text,'answer')
         if (!reply || reply.id!==session.id || reply.expires!==session.expires)
             throw this.#error('Invalid or expired reply. Use the reply to this invitation.')
         const code=this.code

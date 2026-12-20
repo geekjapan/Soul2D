@@ -102,11 +102,18 @@ def connect(host, guest, old=None, reject=False, port=None):
         guest.fill("#iceUser", "fake")
         guest.fill("#icePassword", "test")
         guest.check("#relay")
-        invalid = [dict(data, expires=1), dict(data, sdp=data["sdp"]+"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n")]
-        for code in invalid:
+        invalid = [
+            (dict(data, expires=1), "Invitation expired"),
+            (dict(data, expires=guest.evaluate("Date.now()+435000")), "Invitation not valid yet"),
+            (dict(data, sdp=data["sdp"]+"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"), "Invalid invitation"),
+        ]
+        for code, reason in invalid:
             guest.fill("#peerInput", json.dumps(code))
             guest.click("#join")
             until(guest, "document.querySelector('#peerError').textContent.length>0")
+            message = guest.inner_text("#peerError")
+            assert message.startswith(reason) and code["id"] not in message
+            assert not guest.input_value("#peerInput") and not guest.input_value("#peerCode")
             assert guest.evaluate("track.pcs.length===0")
             assert guest.is_checked("#relay") and guest.input_value("#iceUser") == "fake"
         guest.uncheck("#relay")

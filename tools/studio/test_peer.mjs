@@ -109,6 +109,33 @@ test('a single negotiated data channel connects only after private offer and ans
     await assert.rejects(host.accept(reply))
 })
 
+test('a future invitation explains the clock mismatch without joining or extending the window',async t=>{
+    const connections=browser(t)
+    const guest=new Peer(()=>{})
+    const start=Date.now()+135000
+    const offer={v:1,id:'ab'.repeat(16),type:'offer',expires:start+300000,sdp}
+    const code=JSON.stringify(offer)
+    await assert.rejects(guest.join(code),/not valid yet.*clocks/i)
+    assert.ok(!guest.message.includes(offer.id) && !guest.message.includes('ice-pwd'))
+    assert.equal(guest.role,null)
+    assert.equal(guest.code,'')
+    for (const change of [{id:'X'},{sdp:sdp+'m=video 9 RTP/AVP 0\r\n'},{expires:String(offer.expires)}])
+        await assert.rejects(guest.join(JSON.stringify({...offer,...change})),/invalid invitation/i)
+    t.mock.timers.tick(134999)
+    await assert.rejects(guest.join(code),/not valid yet/i)
+    t.mock.timers.tick(1)
+    assert.equal(connections.length,0)
+    await guest.join(code)
+    assert.equal(connections.length,1)
+    assert.equal(JSON.parse(guest.code).expires,offer.expires)
+    assert.equal(guest.sharing,false)
+    t.mock.timers.tick(300000)
+    assert.equal(guest.code,'')
+    assert.equal(connections[0].connectionState,'closed')
+    await assert.rejects(guest.join(code),/invitation expired/i)
+    assert.equal(connections.length,1)
+})
+
 test('invalid, expired and media codes never reach WebRTC and a wrong reply leaves the invite open',async t=>{
     const connections=browser(t)
     const host=new Peer(()=>{}),guest=new Peer(()=>{})

@@ -66,14 +66,14 @@ pulses=>{
 """
 
 LOST_REPLY = """
-()=>{
+channel=>{
     const original=window.fetch.bind(window)
     let sent=0,lost=null
     window.fetch=async (path,options)=>{
-        if (path!=='/record/chunk') return original(path,options)
+        if (path!=='/'+channel+'/chunk') return original(path,options)
         const response=await original(path,options)
         if (++sent===3 && response.ok) {
-            // Drop a real acknowledgement after the host committed both files.
+            // Withhold a real reply after the host has accepted the media.
             lost={body:options.body,result:await response.json()}
             const {signal}=options
             if (!signal.aborted) await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
@@ -81,8 +81,8 @@ LOST_REPLY = """
         }
         if (sent===4 && lost && response.ok) {
             const result=await response.clone().json()
-            fixture.recovered=options.body===lost.body && result.frames===lost.result.frames &&
-                result.bytes===lost.result.bytes
+            fixture[channel+'Recovered']=options.body===lost.body &&
+                JSON.stringify(result)===JSON.stringify(lost.result)
             lost=null
         }
         return response
@@ -202,7 +202,9 @@ def capture(args, browser, url, destination=None):
             verify.until(desk, "document.getElementById('status').textContent.includes('Face live')", 40)
         desk.evaluate(MARKERS, pulses)
         if args.drop_record_reply:
-            desk.evaluate(LOST_REPLY)
+            desk.evaluate(LOST_REPLY, "record")
+        if args.drop_live_reply:
+            desk.evaluate(LOST_REPLY, "live")
         with desk.expect_popup() as out:
             desk.click("#output")
         viewer = out.value
@@ -210,6 +212,13 @@ def capture(args, browser, url, destination=None):
         viewer.evaluate(benchmark.VIEWER, 1)
         desk.bring_to_front()
         if destination:
+            desk.evaluate("""()=>{
+                const status=document.getElementById('liveStatus')
+                fixture.retries=0
+                new MutationObserver(()=>{
+                    if (status.dataset.state==='retrying') fixture.retries++
+                }).observe(status,{attributes:true,attributeFilter:['data-state']})
+            }""")
             desk.evaluate("document.getElementById('livePanel').open=true")
             desk.fill("#server", destination)
             desk.fill("#streamKey", "sync-test")
@@ -251,7 +260,7 @@ def capture(args, browser, url, destination=None):
             verify.until(desk, "!document.getElementById('capture').disabled", 30)
             assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
             if args.drop_record_reply:
-                assert desk.evaluate("fixture.recovered"), "Lost recording reply did not recover exactly once"
+                assert desk.evaluate("fixture.recordRecovered"), "Lost recording reply did not recover exactly once"
         if args.both:
             # A missed pulse during the take cannot be replaced by the live-only marker.
             recorded = desk.evaluate("fixture.events.length")
@@ -259,16 +268,24 @@ def capture(args, browser, url, destination=None):
             verify.until(desk, f"fixture.events.length>{recorded} && performance.now()-fixture.start>fixture.events.at(-1)+1500")
             assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
         if destination:
+            if args.drop_live_reply:
+                assert desk.evaluate("fixture.liveRecovered"), "Lost live reply did not recover exactly once"
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
+            retries = desk.evaluate("fixture.retries")
+            assert retries == 0, "Broadcast reconnected during capture"
         events = desk.evaluate("fixture.events")
         desk.click("#stop")
         assert not errors, errors
         viewer.close()
         verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        if destination:
+            result["broadcast_retries"] = retries
         if args.drop_record_reply:
             result["record_reply_recovered"] = True
+        if args.drop_live_reply:
+            result["live_reply_recovered"] = True
         if args.both:
             result["recorded_markers"] = recorded
         return result
@@ -297,7 +314,11 @@ def main():
     parser.add_argument("--selected-mic",action="store_true",help="Route the marker tone through a named microphone")
     parser.add_argument("--drop-record-reply",action="store_true",
                         help="Withhold a committed upload response until timeout and verify the retry")
+    parser.add_argument("--drop-live-reply",action="store_true",
+                        help="Withhold a live upload response until timeout and verify the retry")
     args = parser.parse_args()
+    if args.drop_live_reply and not (args.broadcast or args.both):
+        parser.error("--drop-live-reply requires --broadcast or --both")
     if args.drop_record_reply and args.broadcast:
         parser.error("--drop-record-reply requires recording. Use --both to include the broadcast.")
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):

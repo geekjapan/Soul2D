@@ -1,6 +1,7 @@
+from collections import deque
+import hashlib
 import ipaddress
 import json
-import queue
 import re
 import secrets
 import shutil
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 from recording import WEBM
 
 MAX_MEDIA = 4 * 1024 * 1024
+MAX_PENDING_BYTES = 5 * MAX_MEDIA
+MAX_PENDING_CHUNKS = 20
 DEADLINE = 12
 
 
@@ -77,8 +80,10 @@ class Connection:
         self.progress = self.sample = time.monotonic()
         self.sent = self.previous = self.kbps = self.index = 0
         self.prefix = bytearray()
-        self.pending = queue.Queue(5)
-        self.stopped = threading.Event()
+        self.pending = deque()
+        self.pending_bytes = 0
+        self.available = threading.Condition()
+        self.stopped = False
         self.failed = threading.Event()
         self.threads = []
         try:
@@ -101,10 +106,14 @@ class Connection:
     def feed(self):
         try:
             with self.encoder.stdin as stream:
-                while not self.stopped.is_set():
-                    block = self.pending.get()
-                    if block is None:
-                        return
+                while True:
+                    with self.available:
+                        self.available.wait_for(lambda: self.pending or self.stopped)
+                        if self.stopped:
+                            return
+                        block = self.pending.popleft()
+                        self.pending_bytes -= len(block)
+                    # The pipe may stall. Keep accepting bounded uploads and allow Stop.
                     stream.write(block)
                     stream.flush()
         except OSError:
@@ -140,11 +149,17 @@ class Connection:
         if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
-        backlog = self.pending.qsize() >= 2
-        try:
-            self.pending.put_nowait(data)
-        except queue.Full:
-            return dict(state="lost", backlog=True)
+        # Count small packets and bytes independently. A few small arrivals should
+        # not reserve the entire space available for full-size WebM chunks.
+        with self.available:
+            if self.stopped:
+                return dict(state="lost")
+            backlog = len(self.pending) >= 2
+            if len(self.pending) >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
+                return dict(state="lost", backlog=True)
+            self.pending.append(data)
+            self.pending_bytes += len(data)
+            self.available.notify()
         self.index += 1
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
@@ -154,9 +169,11 @@ class Connection:
         return status
 
     def close(self):
-        self.stopped.set()
-        if not self.pending.full():
-            self.pending.put_nowait(None)
+        with self.available:
+            self.stopped = True
+            self.pending.clear()
+            self.pending_bytes = 0
+            self.available.notify()
         reap(self.encoder,.65)
         reap(self.sender,.65)
         for worker in self.threads:
@@ -182,6 +199,7 @@ class Broadcast:
             self.connection = Connection(self.source,config)
             self.config = config
             self.token = secrets.token_urlsafe(24)
+            self.last_chunk = None
             self.attempt = 0
             self.updated = time.monotonic()
             self.done = threading.Event()
@@ -204,15 +222,22 @@ class Broadcast:
         if split<=0:
             raise ValueError("Missing live program header.")
         header = json.loads(body[:split])
+        fingerprint = hashlib.sha256(body).digest()
         with self.lock:
             self.require(header)
             if not self.connection:
                 return dict(state="lost")
+            # Return the last acknowledgement if its HTTP response never arrived.
+            # It must not enqueue the media again or renew the progress deadline.
+            if self.last_chunk == fingerprint:
+                return self.last_reply
             self.updated = time.monotonic()
             status = self.connection.send(header["index"],body[split+1:])
             if status["state"]=="lost":
                 self.connection.close()
                 self.connection = None
+            else:
+                self.last_chunk, self.last_reply = fingerprint, status
             return status
 
     def retry(self, request):
@@ -222,6 +247,7 @@ class Broadcast:
                 self.connection.close()
                 self.connection = None
             self.connection = Connection(self.source, self.config)
+            self.last_chunk = None
             self.updated = time.monotonic()
             self.attempt += 1
             return dict(id=self.token,attempt=self.attempt)

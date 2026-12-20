@@ -515,6 +515,71 @@ for (const backlog of [true,false]) {
     })
 }
 
+test('delayed live writes retain ordered packets and retry only the interrupted request',async t=>{
+    const {live,chunk,requests,updates}=await broadcast(t)
+    const gate=Promise.withResolvers(), packets=[]
+    const encoded=live.encoder.ondataavailable
+    live.encoder.ondataavailable=e=>{packets.push(e.data);encoded(e)}
+    const online={state:'live',bytes:700,kbps:2000}
+    const delayed=gate.promise
+    for (let i=0;i<8;i++) await chunk(i===0?delayed:online)
+    assert.ok(packets.length>5)
+    assert.equal(requests.filter(([p])=>p==='/live/chunk').length,1)
+    gate.reject(new DOMException('Interrupted acknowledgement','TimeoutError'))
+    for (let i=0;i<8;i++) await tick()
+    const posts=requests.filter(([p])=>p==='/live/chunk')
+    assert.deepEqual(posts.map(([,r])=>r.index),[0,0,1,2,3,4])
+    assert.equal(posts[0][2],posts[1][2])
+    const received=await Promise.all(posts.slice(1).map(async ([,,blob])=>{
+        const data=Buffer.from(await blob.arrayBuffer())
+        return data.subarray(data.indexOf(10)+1)
+    }))
+    assert.deepEqual(Buffer.concat(received),Buffer.from(await new Blob(packets).arrayBuffer()))
+    assert.equal(updates.at(-1).state,'live')
+    await chunk(online)
+    assert.equal(requests.at(-1)[1].index,5)
+    await live.stop()
+    assert.equal(updates.at(-1).state,'idle')
+})
+
+test('Stop prevents a lost live acknowledgement from resending discarded output',async t=>{
+    const {live,chunk,requests,updates}=await broadcast(t)
+    const gate=Promise.withResolvers()
+    await chunk(gate.promise)
+    await live.stop()
+    gate.reject(TypeError('Disconnected'))
+    await tick()
+    assert.equal(updates.at(-1).state,'idle')
+    assert.deepEqual(requests.map(([path])=>path),['/live/start','/live/chunk','/live/stop'])
+})
+
+for (const limit of ['packets','single upload','all uploads']) {
+    test('live congestion fails safely at the limit for '+limit,async t=>{
+        const {live,chunk,requests,updates}=await broadcast(t)
+        const gate=Promise.withResolvers()
+        await chunk(gate.promise)
+        const encode=bytes=>live.encoder.ondataavailable({data:new Blob([new Uint8Array(bytes)])})
+        const mib=1024*1024
+        if (limit==='packets') {
+            for (let i=0;i<7;i++) encode(1)
+        } else if (limit==='single upload') {
+            for (let i=0;i<3;i++) encode(1)
+            encode(4*mib)
+        } else {
+            encode(4*mib)
+            encode(4*mib)
+        }
+        await tick()
+        assert.equal(live.encoder.state,'recording')
+        encode(limit==='all uploads'?4*mib:1)
+        await tick()
+        gate.resolve({state:'live'})
+        await tick()
+        assert.equal(updates.at(-1).state,'failed')
+        assert.deepEqual(requests.map(([path])=>path),['/live/start','/live/chunk','/live/stop'])
+    })
+}
+
 test('stopping a delayed broadcast drops queued uploads immediately',async t=>{
     const {live,chunk,requests,updates}=await broadcast(t)
     await chunk({state:'live',backlog:true,kbps:3200})
