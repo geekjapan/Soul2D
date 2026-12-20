@@ -24,8 +24,10 @@ pull in nearby hair. Open `portrait.inx` in Studio for 17 controls, including in
 gaze, brows, mouth, torso and hair. The helper mirrors the eye location and estimates rectangular
 cuts. It cannot reconstruct occluded artwork or infer a side view. Review the result before performing.
 
-`--verify` checks individual responses, blink coverage and reopening. `--psd` adds 11 raster
-layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
+`--verify` checks individual responses, blink coverage, reopening and gaps in the opaque interior
+at 384 px. The INX overlaps solid pixels along cuts so filtering at smaller sizes keeps the background
+out of the face. Rebuild the portrait to apply this to an older export. `--psd` adds 11 non-overlapping
+raster layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
 the visible pixels. Rig bindings and generated strokes stay in INX. Cubism acceptance is unverified.
 Compile runtime files in Cubism Editor after editing and rigging the layers there.
 
