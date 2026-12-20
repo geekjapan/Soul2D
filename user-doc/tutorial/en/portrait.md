@@ -131,8 +131,19 @@ example looks like this.
 - `paints` maps names in `parts.csv` to full-size replacement PNGs. Use paths inside the guide
   folder for all corrections. The guide can use 1 MiB and its correction PNGs 128 MiB combined.
 
-For a Cubism handoff, import the layered PSD, inspect transparency and registration,
-then recreate meshes, parameters and physics in Cubism with the two tables as references.
+## Open the artwork in Cubism Editor
+
+1. Open `layers.psd` and choose to create a new model. If an earlier PSD fails to open,
+   regenerate from the original image, guide and corrections into a new folder. Keep the
+   original INX with its Studio profile and preserve any hand-edited PSD separately.
+2. Compare the layer stack with `parts.csv` (bottom to top). Check the transparent background,
+   hidden closed eyes, blush and mouth interior. The neutral pose should have open eyes.
+3. Check the **Clipping** field of each iris in the Inspector. On macOS, Cubism Editor
+   5.3.04 FREE opened our 45-layer example but left that field empty. Copy the **ID** of
+   `Sclera.L` from the Inspector into **Clipping** on `Iris.L`. Repeat for the right eye
+   using `Sclera.R` and `Iris.R`. Use the IDs assigned to this model by Cubism.
+4. Adjust the meshes and recreate parameters and physics using the two CSV files as references.
+
 INX bindings stay in Soul2D. Use Cubism for the official runtime export and
 [check the result in the target player](https://github.com/geekjapan/Soul2D/issues/27).
 See [the format decision](../../../doc/adr/0004-no-moc3-writer.md).

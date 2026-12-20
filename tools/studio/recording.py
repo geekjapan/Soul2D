@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from datetime import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -94,6 +95,7 @@ class Recording:
             self.key = secrets.token_urlsafe(24)
             self.updated = self.start_time = time.monotonic()
             self.index = self.size = 0
+            self.last_chunk = None
             self.last_seq = self.last_ms = -1
             self.failure = ""
             with self.pose_lock:
@@ -115,9 +117,15 @@ class Recording:
         if split < 0 or len(body) > MAX_CHUNK:
             raise ValueError("Invalid recording chunk")
         header = json.loads(body[:split])
+        fingerprint = hashlib.sha256(body).digest()
         with self.lock:
             self.require(header)
-            if integer(header["index"], 0, 2**53) != self.index:
+            index = integer(header["index"], 0, 2**53)
+            # A response can be lost after both files are flushed. Only acknowledge
+            # the last exact upload again, including its original pose timestamps.
+            if index == self.index-1 and fingerprint == self.last_chunk:
+                return dict(bytes=self.size, frames=self.info["frames"])
+            if index != self.index:
                 raise ValueError("Recording chunk out of order")
             data = memoryview(body)[split+1:]
             prefix = WEBM[self.size:self.size+len(data)]
@@ -147,6 +155,7 @@ class Recording:
             self.last_seq, self.last_ms = previous, last
             self.info["frames"] += len(rows)
             self.size += len(data)
+            self.last_chunk = fingerprint
             self.index += 1
             return dict(bytes=self.size, frames=self.info["frames"])
 

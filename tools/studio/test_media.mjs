@@ -250,6 +250,96 @@ test('saving retains queued capture times and covers a long pause without displa
     assert.deepEqual(submissions.map(([us])=>us),[4000000,4040000,4360000,4394000])
 })
 
+test('a delayed first upload preserves every encoded byte and pose through Stop with only six requests',async t=>{
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const gate=Promise.withResolvers()
+    const {recorder,requests,states}=fixture(undefined,path=>path==='/record/chunk'?gate.promise:undefined)
+    await recorder.start()
+    const packets=[]
+    const encoded=recorder.recorder.ondataavailable
+    recorder.recorder.ondataavailable=e=>{packets.push(e.data); encoded(e)}
+    const poses=[]
+    for (let seq=3;seq<=12;seq++) {
+        recorder.frame(seq)
+        poses.push([now-4000,seq])
+        now+=500
+        await tick()
+    }
+    const saving=recorder.stop()
+    await tick()
+    assert.ok(packets.length>6)
+    assert.equal(recorder.pending,6)
+    assert.equal(requests.filter(([path])=>path==='/record/chunk').length,1)
+    assert.equal(states.at(-1),'stopping')
+    const queued=recorder.queued
+    gate.resolve()
+    await saving
+    const chunks=requests.filter(([path])=>path==='/record/chunk')
+    assert.equal(states.at(-1),'saved')
+    assert.deepEqual(chunks.map(([,r])=>r.index),[0,1,2,3,4,5])
+    assert.deepEqual(chunks.flatMap(([,r])=>r.frames),poses)
+    assert.equal(chunks.reduce((sum,[,,body])=>sum+body.size,0),queued)
+    const payloads=await Promise.all(chunks.map(async ([,,body])=>{
+        const bytes=Buffer.from(await body.arrayBuffer())
+        return bytes.subarray(bytes.indexOf(10)+1)
+    }))
+    assert.deepEqual(Buffer.concat(payloads),Buffer.from(await new Blob(packets).arrayBuffer()))
+    assert.equal(requests.at(-1)[1].chunks,6)
+    assert.equal(recorder.queued,0)
+    assert.equal(recorder.pending,0)
+})
+
+test('a persistent backlog cannot bypass the byte, pose or packet bounds, or poison a new take',async()=>{
+    for (const limit of ['bytes','poses','packets']) {
+        const gate=Promise.withResolvers()
+        const {recorder,requests,states}=fixture(undefined,path=>path==='/record/chunk'?gate.promise:undefined)
+        await recorder.start()
+        recorder.frame(3)
+        for (let i=0;i<6;i++) recorder.upload(new Blob(['x']))
+        await tick()
+        assert.equal(recorder.pending,6)
+        if (limit==='poses') recorder.frames=Array.from({length:240},(_,i)=>[i+1,i+4])
+        if (limit==='packets') for (let i=0;i<5;i++) recorder.upload(new Blob(['y']))
+        assert.equal(recorder.failure,null)
+        recorder.upload(new Blob([limit==='bytes'?new Uint8Array(16*1024*1024):'z']))
+        assert.match(recorder.failure.message,/storage is too slow/)
+        assert.ok(recorder.queued<=16*1024*1024)
+        gate.resolve()
+        await recorder.finished
+        assert.equal(states.at(-1),'failed')
+        assert.deepEqual(requests.map(([path])=>path),['/record/start','/record/chunk','/record/abort'])
+        assert.deepEqual([recorder.pending,recorder.queued,recorder.queuedFrames],[0,0,0])
+        await recorder.start()
+        recorder.frame(4)
+        await recorder.stop()
+        assert.equal(states.at(-1),'saved')
+        assert.deepEqual(requests.at(-2)[1].frames,[[0,4]])
+    }
+})
+
+test('a lost recording response retries the identical upload once, never an explicit storage error',async()=>{
+    for (const reason of ['timeout','disconnect','repeated timeout','rejected']) {
+        let attempts=0
+        const {recorder,requests,states}=fixture(undefined,path=>{
+            if (path!=='/record/chunk') return
+            attempts++
+            if (reason==='rejected') throw Error('Recording write failed')
+            if (attempts===1 && reason==='disconnect') throw TypeError('Failed to fetch')
+            if (attempts===1 || reason==='repeated timeout') throw new DOMException('Lost response','TimeoutError')
+        })
+        await recorder.start()
+        recorder.frame(3)
+        await recorder.stop()
+        assert.equal(attempts,reason==='rejected'?1:2)
+        if (attempts===2) assert.equal(requests[1][2],requests[2][2])
+        const saved=reason==='timeout' || reason==='disconnect'
+        assert.equal(states.at(-1),saved?'saved':'failed')
+        assert.equal(requests.at(-1)[0],saved?'/record/finish':'/record/abort')
+        if (saved) assert.equal(requests.at(-1)[1].chunks,1)
+    }
+})
+
 test('only the final save waits beyond the usual request timeout for slow storage',async t=>{
     t.mock.timers.enable({apis:['setTimeout']})
     const timeout=t.mock.method(AbortSignal,'timeout',ms=>{
@@ -274,7 +364,7 @@ test('only the final save waits beyond the usual request timeout for slow storag
     await saving
     assert.equal(states.at(-1),'saved')
     assert.deepEqual(requests.map(([path])=>path),['/record/start','/record/chunk','/record/finish'])
-    assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]),[20000,20000,60000])
+    assert.deepEqual(timeout.mock.calls.map(call=>call.arguments[0]),[20000,2000,60000])
 })
 
 test('a storage error fails the take immediately without retrying the final write',async()=>{

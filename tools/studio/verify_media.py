@@ -65,6 +65,31 @@ pulses=>{
 }
 """
 
+LOST_REPLY = """
+()=>{
+    const original=window.fetch.bind(window)
+    let sent=0,lost=null
+    window.fetch=async (path,options)=>{
+        if (path!=='/record/chunk') return original(path,options)
+        const response=await original(path,options)
+        if (++sent===3 && response.ok) {
+            // Drop a real acknowledgement after the host committed both files.
+            lost={body:options.body,result:await response.json()}
+            const {signal}=options
+            if (!signal.aborted) await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+            throw signal.reason
+        }
+        if (sent===4 && lost && response.ok) {
+            const result=await response.clone().json()
+            fixture.recovered=options.body===lost.body && result.frames===lost.result.frames &&
+                result.bytes===lost.result.bytes
+            lost=null
+        }
+        return response
+    }
+}
+"""
+
 
 def flash_times(path):
     command = ["ffmpeg","-nostdin","-hide_banner","-nostats","-xerror","-copyts","-i",path,
@@ -176,6 +201,8 @@ def capture(args, browser, url, destination=None):
         if args.inputs:
             verify.until(desk, "document.getElementById('status').textContent.includes('Face live')", 40)
         desk.evaluate(MARKERS, pulses)
+        if args.drop_record_reply:
+            desk.evaluate(LOST_REPLY)
         with desk.expect_popup() as out:
             desk.click("#output")
         viewer = out.value
@@ -223,6 +250,8 @@ def capture(args, browser, url, destination=None):
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled", 30)
             assert desk.is_enabled("#download"), desk.inner_text("#recordStatus")
+            if args.drop_record_reply:
+                assert desk.evaluate("fixture.recovered"), "Lost recording reply did not recover exactly once"
         if args.both:
             # A missed pulse during the take cannot be replaced by the live-only marker.
             recorded = desk.evaluate("fixture.events.length")
@@ -238,6 +267,8 @@ def capture(args, browser, url, destination=None):
         viewer.close()
         verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        if args.drop_record_reply:
+            result["record_reply_recovered"] = True
         if args.both:
             result["recorded_markers"] = recorded
         return result
@@ -264,7 +295,11 @@ def main():
     parser.add_argument("--inputs",type=Path)
     parser.add_argument("--assets",type=Path)
     parser.add_argument("--selected-mic",action="store_true",help="Route the marker tone through a named microphone")
+    parser.add_argument("--drop-record-reply",action="store_true",
+                        help="Withhold a committed upload response until timeout and verify the retry")
     args = parser.parse_args()
+    if args.drop_record_reply and args.broadcast:
+        parser.error("--drop-record-reply requires recording. Use --both to include the broadcast.")
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
         parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")
     try:

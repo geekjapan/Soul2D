@@ -112,6 +112,25 @@ class TestRecording(unittest.TestCase):
             self.chunk(2, [])
         self.assertEqual(self.model.read_bytes(), b"stage")
 
+    def test_only_an_exact_retry_of_the_last_committed_chunk_is_idempotent(self):
+        self.pose(1)
+        first = self.chunk(0, [[0,1]])
+        # On a lost response the client may retry after the pose left the render cache.
+        for seq in range(2, MAX_PENDING+2):
+            self.pose(seq)
+        self.assertEqual(self.chunk(0, [[0,1]]), first)
+        for stamps, payload in [([[1,1]], FIRST), ([[0,1]], FIRST+b"x")]:
+            with self.assertRaisesRegex(ValueError, "out of order"):
+                self.chunk(0, stamps, payload)
+        second = self.chunk(1, [[25,2]], b"next")
+        self.assertEqual(self.chunk(1, [[25,2]], b"next"), second)
+        with self.assertRaisesRegex(ValueError, "out of order"):
+            self.chunk(0, [[0,1]])
+        saved = self.stop(2)
+        self.assertEqual(saved["frames"], 2)
+        self.assertEqual((self.writer.folder/"program.webm").read_bytes(), FIRST+b"next")
+        self.assertEqual(len((self.writer.folder/"poses.jsonl").read_bytes().splitlines()), 2)
+
     def test_out_of_order_or_missing_data_does_not_finalize(self):
         self.pose(1)
         for index, frames, data in [(1, [], FIRST), (0, [[0,2]], FIRST), (0, [], b"bad"),

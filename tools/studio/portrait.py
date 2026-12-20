@@ -251,7 +251,7 @@ def rig(call, parts, size, eye, brow, mouth):
 
 
 def layered_psd(path, composite, layers):
-    """Write a PSD v1 with raw RGB and transparency planes for disjoint normal layers."""
+    """Write a PSD v1 with RGB and transparency planes for disjoint normal layers."""
     def pack(fmt, *values):
         return struct.pack(">"+fmt, *values)
 
@@ -261,22 +261,44 @@ def layered_psd(path, composite, layers):
     def planes(image):
         return [channel.tobytes() for channel in image.split()]
 
+    def encode_plane(data, width, height):
+        if len(data) % 2 == 0:
+            return bytes(2) + data
+        # Match the native writer. Odd rows use an odd number of PackBits
+        # literal packets so both Cubism and Pillow see even, unpadded planes.
+        packets = ((width + 127) // 128) | 1
+        base, extra = divmod(width, packets)
+        encoded = bytearray(pack("H", 1) + pack("H", width + packets) * height)
+        offset = 0
+        for _ in range(height):
+            for index in range(packets):
+                size = base + (index < extra)
+                encoded.append(size - 1)
+                encoded.extend(data[offset:offset + size])
+                offset += size
+        return encoded
+
     records = bytearray(pack("h", -len(layers)))
     pixels = bytearray()
     for name, layer in layers:
         left, top, right, bottom = layer.getbbox()
         records.extend(pack("4iH", top, left, bottom, right, 4))
         for channel, data in zip((0, 1, 2, -1), planes(layer.crop((left, top, right, bottom)))):
-            records.extend(pack("hI", channel, 2+len(data)))
-            pixels.extend(b"\0\0" + data)
+            encoded = encode_plane(data, right-left, bottom-top)
+            records.extend(pack("hI", channel, len(encoded)))
+            pixels.extend(encoded)
         label = pack("B", len(name)) + name.encode("ascii")
         label += bytes(-len(label) % 4)
         records.extend(b"8BIMnorm" + bytes([255, 0, 0, 0]) + block(bytes(8) + label))
     info = records + pixels
     info += bytes(len(info) % 2)
+    # Cubism Editor 5.3 requires a resource signature. Match the native writer's
+    # ResolutionInfo resource (1005), with both axes at 72 ppi in 16.16 format.
+    resolution = pack("IHH", 72 << 16, 1, 1)
+    resources = b"8BIM" + pack("H2x", 1005) + block(resolution * 2)
     with path.open("xb") as f:
         f.write(b"8BPS" + pack("H6xHIIHH", 1, 4, composite.height, composite.width, 8, 3))
-        f.write(bytes(8) + block(block(info) + bytes(4)))
+        f.write(bytes(4) + block(resources) + block(block(info) + bytes(4)))
         f.write(bytes(2))
         for plane in planes(composite):
             f.write(plane)

@@ -1,4 +1,4 @@
-//! Uncompressed 8-bit RGB PSD v1. Layer records follow the painting order, background first.
+//! 8-bit RGB PSD v1. Layer records follow the painting order, background first.
 
 use super::Layer;
 use crate::psd::{CHANNEL_B, CHANNEL_G, CHANNEL_R, CHANNEL_TRANSPARENCY_MASK, LAYER_FLAG_HIDDEN};
@@ -28,7 +28,12 @@ pub(super) fn encode([width, height]: [u32; 2], layers: &[Layer]) -> Result<Vec<
         }
         let base = super::clip_base(layers, index)?.map(|i| &layers[i]);
         bases.push(base);
-        let channel_length = 2 + (w * h).next_multiple_of(2);
+        let packets = literal_packets(w, h);
+        let channel_length = if packets == 0 {
+            2 + w * h
+        } else {
+            2 + (2 + w + packets) * h
+        };
         write_record(&mut records, layer, channel_length, base.is_some());
         channel_bytes += 4 * u64::from(channel_length);
     }
@@ -41,7 +46,8 @@ pub(super) fn encode([width, height]: [u32; 2], layers: &[Layer]) -> Result<Vec<
     bytes.extend(width.to_be_bytes());
     bytes.extend(8u16.to_be_bytes());
     bytes.extend(3u16.to_be_bytes());
-    bytes.extend([0; 8]); // Empty color mode data and image resources.
+    bytes.extend([0; 4]); // Empty color mode data for RGB.
+    write_resolution(&mut bytes);
 
     // Four equal-length channels keep the layer info even, as PSD requires.
     let info_len = records.len() as u64 + channel_bytes;
@@ -58,17 +64,60 @@ pub(super) fn encode([width, height]: [u32; 2], layers: &[Layer]) -> Result<Vec<
     bytes.extend(records);
     for layer in layers {
         for channel in 0..4 {
-            bytes.extend([0; 2]); // Raw layer channel.
-            bytes.extend(layer.image.pixels().map(|pixel| pixel[channel]));
-            if bytes.len() % 2 != 0 {
-                bytes.push(0);
-            }
+            write_channel(&mut bytes, layer, channel);
         }
     }
     bytes.extend([0; 4]); // No global layer mask.
     bytes.extend([0; 2]); // Raw merged image.
     write_merged(&mut bytes, width, pixels as usize, layers, &bases);
     Ok(bytes)
+}
+
+// Cubism reads consecutive raw planes, while Pillow rounds each one up to an
+// even offset. For odd areas, an odd number of PackBits literal packets per
+// row gives an even length with no padding. Each packet holds 1..=128 bytes.
+fn literal_packets(width: u32, height: u32) -> u32 {
+    if width * height % 2 == 0 {
+        0
+    } else {
+        width.div_ceil(128) | 1
+    }
+}
+
+fn write_channel(bytes: &mut Vec<u8>, layer: &Layer, channel: usize) {
+    let (w, h) = layer.image.dimensions();
+    let packets = literal_packets(w, h);
+    let mut samples = layer.image.pixels().map(|pixel| pixel[channel]);
+    if packets == 0 {
+        bytes.extend(0u16.to_be_bytes());
+        bytes.extend(samples);
+        return;
+    }
+    bytes.extend(1u16.to_be_bytes()); // PackBits, with a byte count for each row.
+    for _ in 0..h {
+        bytes.extend(((w + packets) as u16).to_be_bytes());
+    }
+    for _ in 0..h {
+        for index in 0..packets {
+            let count = w / packets + u32::from(index < w % packets);
+            bytes.push((count - 1) as u8);
+            bytes.extend(samples.by_ref().take(count as usize));
+        }
+    }
+}
+
+fn write_resolution(bytes: &mut Vec<u8>) {
+    // Cubism Editor 5.3 expects a resource signature even when no metadata is needed.
+    bytes.extend(28u32.to_be_bytes()); // One resource with a 12-byte header.
+    bytes.extend(b"8BIM");
+    bytes.extend(1005u16.to_be_bytes()); // ResolutionInfo
+    bytes.extend([0; 2]); // Padded empty Pascal name.
+    bytes.extend(16u32.to_be_bytes());
+    for _ in 0..2 {
+        bytes.extend((72u32 << 16).to_be_bytes()); // 16.16 pixels per inch.
+        bytes.extend(1u16.to_be_bytes()); // Display resolution in pixels per inch.
+        bytes.extend(1u16.to_be_bytes()); // Display dimensions in inches.
+    }
 }
 
 fn write_record(bytes: &mut Vec<u8>, layer: &Layer, channel_length: u32, clipped: bool) {
@@ -184,8 +233,10 @@ mod tests {
             0, 0, 255, 19, 255, 111, 154, 250, 255, 51, 255, 156, 128, 194, 255, 67, 255, 219, 156, 180, 0, 255, 0,
             153, 187, 85,
         ];
-        let section_len = u32::from_be_bytes(bytes[34..38].try_into().unwrap()) as usize;
-        assert_eq!(&bytes[38 + section_len..], &merged);
+        let resources_len = u32::from_be_bytes(bytes[30..34].try_into().unwrap()) as usize;
+        let section = 34 + resources_len;
+        let section_len = u32::from_be_bytes(bytes[section..section + 4].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[section + 4 + section_len..], &merged);
     }
 
     #[test]
@@ -199,11 +250,49 @@ mod tests {
         assert!(!doc.layers[0].clipped);
         assert!(doc.layers[1].clipped);
         assert_eq!(doc.layer_rgba(1).unwrap(), layers[1].image.as_raw().as_slice());
-        assert!(doc.layers[1].channels.iter().all(|c| c.offset % 2 == 0));
+        // A three-pixel row is one four-byte packet with no trailing pad byte.
+        let channels = &doc.layers[1].channels;
+        assert!(channels.iter().all(|c| c.length == 8));
+        assert!(channels.windows(2).all(|pair| pair[0].offset + 8 == pair[1].offset));
+        for (channel, sample) in channels.iter().zip([18, 130, 64, 255]) {
+            assert_eq!(
+                &bytes[channel.offset..channel.offset + 8],
+                &[0, 1, 0, 4, 2, sample, sample, sample]
+            );
+        }
         let imported = model_import::import_psd(&bytes, &Default::default(), &limits).unwrap();
         let parts = &imported.model["nodes"]["children"];
         assert_eq!(parts[1]["masks"][0]["source"], parts[0]["uuid"]);
         assert_eq!(&bytes[bytes.len() - 6..], &[0, 0, 0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn odd_scanlines_round_trip_across_packbits_boundaries_followed_by_raw_planes() {
+        for width in [1, 3, 127, 129, 255, 257, 385, 971, 29_999] {
+            let mut odd = layer("odd", 0, [0; 4], true);
+            odd.image = RgbaImage::from_fn(width, 3, |x, y| Rgba([x as u8, (x >> 8) as u8, y as u8, 255]));
+            let layers = [odd, layer("even", 0, [10, 20, 30, 40], true)];
+            let bytes = encode([width.max(2), 4], &layers).unwrap();
+            let doc = psd::parse(&bytes, &psd::Limits::default()).unwrap();
+            for (index, original) in layers.iter().enumerate() {
+                assert_eq!(&doc.layer_rgba(index).unwrap(), original.image.as_raw());
+                for plane in &doc.layers[index].channels {
+                    assert_eq!(plane.offset % 2, 0);
+                    assert_eq!(plane.length % 2, 0);
+                    assert_eq!(bytes[plane.offset + 1], u8::from(index == 0));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cubism_can_read_the_resolution_resource_before_the_layer_records() {
+        let bytes = encode([2, 2], &[layer("face", 0, [1; 4], true)]).unwrap();
+        assert_eq!(&bytes[26..34], &[0, 0, 0, 0, 0, 0, 0, 28]);
+        assert_eq!(&bytes[34..46], b"8BIM\x03\xed\0\0\0\0\0\x10");
+        assert_eq!(&bytes[46..54], &[0, 72, 0, 0, 0, 1, 0, 1]);
+        assert_eq!(&bytes[54..62], &bytes[46..54]);
+        assert_eq!(&bytes[70..72], &(-1i16).to_be_bytes());
     }
 
     #[test]

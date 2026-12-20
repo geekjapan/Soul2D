@@ -56,7 +56,8 @@ export class Recorder {
         this.status('starting','Opening recording folder…')
         this.finished=new Promise(resolve=>{this.resolve=resolve})
         this.stopRequested=false
-        this.bytes=this.queued=this.index=this.pending=0
+        this.bytes=this.queued=this.queuedFrames=this.index=this.pending=0
+        this.tail=null
         this.frames=[]
         this.failure=this.session=null
         this.queue=Promise.resolve()
@@ -114,22 +115,49 @@ export class Recorder {
     }
     upload(data) {
         if (this.failure || (!data.size && !this.frames.length)) return
-        const head={id:this.session.id,index:this.index++,frames:this.frames}
-        this.frames=[]
-        const chunk=new Blob([JSON.stringify(head)+'\n',data])
-        if (this.pending>=6 || this.queued+chunk.size>16*1024*1024)
+        // A brief stall can fill all six slots with small packets. Only extend a waiting
+        // request, never the one already on the wire. Preserve both WebM and pose order.
+        const merge=this.pending>=6
+        const job=merge?this.tail:{index:this.index,parts:[],frames:[],payload:0,size:0}
+        if (!job || job.parts.length>=6 || this.queuedFrames+this.frames.length>240)
             return this.fail(Error('Recording storage is too slow'))
-        this.queued+=chunk.size
+        const frames=job.frames.concat(this.frames)
+        const header=JSON.stringify({id:this.session.id,index:job.index,frames})+'\n'
+        // The session token is URL-safe ASCII and all pose entries are numeric.
+        const size=header.length+job.payload+data.size
+        const queued=this.queued-job.size+size
+        if (header.length>16384 || queued>16*1024*1024)
+            return this.fail(Error('Recording storage is too slow'))
+        this.queued=queued
+        this.queuedFrames+=this.frames.length
+        job.frames=frames
+        job.header=header
+        job.size=size
+        job.payload+=data.size
+        job.parts.push(data)
+        this.frames=[]
+        if (merge) return
+        this.tail=job
+        this.index++
         this.pending++
         this.queue=this.queue.then(async()=>{
+            if (this.tail===job) this.tail=null
             if (this.failure) return
-            const result=await (await post('record/chunk',chunk)).json()
+            const chunk=new Blob([job.header,...job.parts])
+            const send=async timeout=>(await post('record/chunk',chunk,timeout)).json()
+            // Resolve an interrupted local request before the host evicts its poses.
+            // A write failure reported by the host is final.
+            const result=await send(2000).catch(error=>{
+                if (this.failure || !['TimeoutError','AbortError','TypeError'].includes(error.name)) throw error
+                return send()
+            })
             this.bytes=result.bytes
             if (this.state==='recording')
                 this.status('recording',this.source+' · '+Math.floor(this.ms()/1000)+' s · '+(this.bytes/1048576).toFixed(1)+' MiB')
         }).catch(error=>this.fail(error)).finally(()=>{
             this.pending--
-            this.queued-=chunk.size
+            this.queued-=job.size
+            this.queuedFrames-=job.frames.length
         })
     }
     fail(error) {
