@@ -75,13 +75,14 @@ class ProgramReader {
     constructor(mixer,track) {
         this.mixer=mixer
         this.track=track
-        this.source=mixer.singleMic()
+        this.switchTo(mixer.singleMic())
         mixer.readers.add(this)
     }
     switchTo(source) {
         this.reader?.cancel().catch(()=>{})
         this.reader=null
         this.source=source
+        this.since=Math.round(performance.now()*1000)
     }
     async read() {
         while (!this.closed) {
@@ -89,7 +90,10 @@ class ProgramReader {
             try {
                 if (!reader) this.reader=reader=trackReader(this.source??this.track)
                 const {value,done}=await reader.read()
-                if (reader!==this.reader) {
+                // A new reader can deliver buffered audio from the previous input setup.
+                // Discard whole expired blocks before they reach either output clock.
+                if (reader!==this.reader || (!done &&
+                    value.timestamp+value.numberOfFrames*1e6/value.sampleRate<=this.since)) {
                     value?.close()
                     continue
                 }

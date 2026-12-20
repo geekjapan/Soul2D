@@ -307,7 +307,9 @@ Encode microphone audio with Opus. With one active 48 kHz mono or stereo microph
 use its capture timestamps and apply the program gain and mute to the recorded channels.
 Keep the level meter and mouth analysis active. Use the Web Audio mix when multiple inputs
 are active or a device needs resampling. Each output subscribes separately and ignores
-samples from before its start, the latest input change or unmute. Trim partial input blocks
+samples from before its start, the latest input change or unmute. When switching between one
+microphone and the mix, discard whole blocks from before the switch before checking clock
+continuity. Keep the one-second interruption limit for current audio. Trim partial input blocks
 and supply silence if the first block starts late. An input still opening cannot opt a new
 output into audio.
 
