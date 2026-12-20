@@ -256,7 +256,7 @@ def run(page, url, port, args, folder):
     with page.expect_download() as profile:
         page.click("#save")
     path = profile.value.path()
-    mapping = json.loads(path.read_text())["map"]
+    mapping = json.loads(path.read_bytes())["map"]
     page.locator("#zoom").evaluate("e=>{e.value=1;e.dispatchEvent(new Event('input'))}")
     page.set_input_files("#file", path)
     until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
@@ -382,8 +382,8 @@ def run(page, url, port, args, folder):
         saved = list((folder/"recordings").glob("*/program.webm"))
         assert len(saved)==1 and saved[0].stat().st_size>1024 and digest(out.value.path())==digest(saved[0])
         take = saved[0].parent
-        info = json.loads((take / "session.json").read_text())
-        rows = [json.loads(line) for line in (take/"poses.jsonl").read_text().splitlines()]
+        info = json.loads((take / "session.json").read_bytes())
+        rows = [json.loads(line) for line in (take/"poses.jsonl").read_bytes().splitlines()]
         assert info["audio"] and info["frames"]==len(rows)>1
         assert rows[0]["ms"]==0
         assert all(0<=r["ms"]<=info["durationMs"] and len(r["actors"])==len(args.models) for r in rows)

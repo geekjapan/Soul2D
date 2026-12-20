@@ -18,7 +18,7 @@ from verify import digest, media, until
 
 
 def prepare(core, model, out):
-    with subprocess.Popen([core, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen([core, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as proc:
         try:
             call = Client(proc)
             opened = call("open", path=str(model))
@@ -96,14 +96,14 @@ def operator(args, temp, project, *extra):
     if args.assets:
         command.extend(["--assets", args.assets])
     command.extend([*extra, project])
-    with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+    with subprocess.Popen(command, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
         try:
             remote = Client(app)
             tools = remote.rpc("tools/list", {})["tools"]
             assert {row["name"] for row in tools} == {"studio_status", "studio_play"}
             assert not remote("studio_status")["connected"]
             check_private_handoff(handoff)
-            yield remote, handoff.read_text().strip()
+            yield remote, handoff.read_text(encoding="ascii").strip()
         finally:
             app.stdin.close()
             try:
@@ -145,7 +145,8 @@ def configure(page, ids):
     with page.expect_download() as item:
         page.click("#save")
     profile = item.value.path()
-    data = json.loads(profile.read_text())
+    data = json.loads(profile.read_bytes())
+    assert data["performance"]["expressions"][0]["name"] == "照れ"
     assert data["version"] in (2, 3) and data["performance"]["strands"]["cloth"]["frequency"] == 2.65
     assert data["performance"]["expressions"][0]["values"][str(ids["Cheek"])+":0"] == .84
     assert data["performance"]["mixes"][0]["targets"] == selected
@@ -213,7 +214,7 @@ def perform(page, remote, args):
     until(page, "!document.querySelector('#editable').disabled")
     with page.expect_download() as after:
         page.click("#save")
-    assert json.loads(after.value.path().read_text())["origin"]["yaw"]==.125
+    assert json.loads(after.value.path().read_bytes())["origin"]["yaw"]==.125
     if args.inputs:
         until(page, "document.querySelector('#status').textContent.includes('Face live')", 45)
         page.evaluate("""()=>{
@@ -239,8 +240,8 @@ def perform(page, remote, args):
 
 def check_take(args, ids, live_values):
     recording, = args.output.glob("Studio-*")
-    info = json.loads((recording/"session.json").read_text())
-    rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_text().splitlines()]
+    info = json.loads((recording/"session.json").read_bytes())
+    rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_bytes().splitlines()]
     assert info["audio"] and info["frames"] == len(rows)
     def positions(name):
         return [row[str(ids[name])][0] for row in rows]

@@ -33,7 +33,7 @@ def edit(core, source, clip, output):
 
     project = output/"mouth-edit.inx"
     video = output/"mouth-edit.mp4"
-    with subprocess.Popen([core,"--mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as proc:
+    with subprocess.Popen([core,"--mcp"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,encoding="utf-8") as proc:
         try:
             call = Client(proc)
             call("open",path=str(source))

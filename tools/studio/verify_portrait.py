@@ -22,7 +22,7 @@ def check_pose(png, side):
 
 
 def grid(call, root, side):
-    guide = json.loads((root / "guide.json").read_text())
+    guide = json.loads((root / "guide.json").read_bytes())
     w, h = guide["size"]
     left, right = [eye["iris"] for eye in guide["eyes"]]
     x = (left[0] + right[0] - w) / 2
@@ -74,7 +74,7 @@ def grid(call, root, side):
         assert len({r["sha256"] for r in results}) == 27
     assert check_pose(call("render", **view), side) == neutral_hash
     assert hashlib.sha256(path.read_bytes()).digest() == before
-    (output / "poses.json").write_text(json.dumps(results, indent=2) + "\n")
+    (output / "poses.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
     return dict(layers=len(children), controls=len(parameters), poses=len(results),
                 vertices=sum(len(n["mesh"]["verts"]) // 2 for n in children))
 
@@ -90,7 +90,7 @@ def main():
     if bool(args.source) != bool(args.guide):
         parser.error("Specify --source and --guide together")
     root = args.output.resolve()
-    with subprocess.Popen([args.core, "--mcp"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen([args.core, "--mcp"], encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             call = Client(proc)
             start = time.monotonic()

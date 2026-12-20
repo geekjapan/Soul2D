@@ -121,7 +121,7 @@ def broadcast(args, context, app, url, key):
         wait("live", proc, first)
         with desk.expect_download() as profile:
             desk.click("#save")
-        assert key not in profile.value.path().read_text(), "Stream key in saved profile"
+        assert key not in profile.value.path().read_text(encoding="utf-8"), "Stream key in saved profile"
         with desk.expect_popup() as popup:
             desk.click("#output")
         viewer = popup.value
