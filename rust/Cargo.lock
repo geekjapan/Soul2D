@@ -2570,6 +2570,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "libc",
+ "libm",
  "rfd",
  "roxmltree",
  "serde",

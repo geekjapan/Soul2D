@@ -1,3 +1,6 @@
+//! Use portable libm functions for curves, texture edges and deformations. Studio
+//! identifies a copied portrait by all its INX bytes, including the last digit of each key.
+
 mod gloves;
 mod paint;
 mod psd;

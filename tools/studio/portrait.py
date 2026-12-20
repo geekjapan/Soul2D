@@ -9,8 +9,6 @@ from pathlib import Path
 import struct
 import subprocess
 
-from PIL import Image, ImageChops
-
 
 class Client:
     def __init__(self, proc):
@@ -76,7 +74,30 @@ def split(call, path, size, eye, brow, mouth, out):
     if plan["unclaimedPixels"] or plan["multiplyClaimedPixels"]:
         raise ValueError("Masks must partition the visible portrait")
     (out / "masks.png").write_bytes(call("split_overlay"))
-    return call("split_apply", expectedRevision=rev, automesh=dict(algorithm="grid"))["created"]
+    return rev, plan["plan"]
+
+
+def runtime_plan(plan):
+    # Filtering two disjoint textures independently can expose the background, even
+    # when their grids meet exactly. Extend only the solid side of each cut in INX.
+    size = plan["source"]["width"]
+    margin = math.ceil(size / 512)
+    parts, cuts = [], []
+    for part in plan["parts"]:
+        if part["name"] == "Head":
+            # Keep the original remainder. Referring to the expanded masks would
+            # move the seams to the outside of the overlap.
+            steps = [dict(op="alpha"), *cuts]
+        else:
+            box, = part["steps"]
+            x, y, w, h = box["rect"]
+            left, top = max(0, x-margin), max(0, y-margin)
+            right, bottom = min(size, x+w+margin), min(size, y+h+margin)
+            steps = [dict(op="box", rect=[left, top, right-left, bottom-top]),
+                     dict(op="alpha", threshold=249, mode="intersect"), box]
+            cuts.append(dict(box, mode="subtract"))
+        parts.append(dict(part, steps=steps))
+    return dict(plan, parts=parts)
 
 
 def ease(value):
@@ -262,6 +283,8 @@ def layered_psd(path, composite, layers):
 
 
 def build(args, call):
+    from PIL import Image, ImageChops, ImageFilter
+
     out = args.output.resolve()
     with Image.open(args.source) as image:
         size = image.width
@@ -270,7 +293,7 @@ def build(args, call):
         source = image.convert("RGBA")
     out.mkdir()
     landmarks = size, args.eye, args.brow, args.mouth
-    parts = split(call, args.source.resolve(), *landmarks, out)
+    rev, plan = split(call, args.source.resolve(), *landmarks, out)
     view = dict(width=size, height=size, bounds=[-size//2, -size//2, size//2, size//2])
 
     def render(**options):
@@ -280,6 +303,7 @@ def build(args, call):
         return Image.open(io.BytesIO(data)).convert("RGBA")
 
     if args.psd:
+        parts = call("split_apply", expectedRevision=rev, automesh=dict(algorithm="grid"))["created"]
         layers = [(part["name"], rgba(render(solo=[part["id"]]))) for part in parts]
         composite = Image.new("RGBA", source.size)
         for _, layer in layers:
@@ -288,6 +312,9 @@ def build(args, call):
             raise ValueError("The split layers do not reproduce the input")
         layered_psd(out / "layers.psd", composite, layers)
         del layers
+        rev = call("new")["revision"]
+    parts = call("split_apply", expectedRevision=rev, plan=runtime_plan(plan),
+                 automesh=dict(algorithm="grid"))["created"]
     params = rig(call, parts, *landmarks)
     path = str(out / "portrait.inx")
     neutral = render()
@@ -301,6 +328,12 @@ def build(args, call):
         values = {str(params[key]["uuid"]): [value, 0] for key, value in settings.items()}
         (out / (name+".png")).write_bytes(render(values=values))
     if args.verify:
+        # Studio fits the whole model, so a layer typically samples across many source
+        # texels. Inspect the solid interior separately from the transparent outline.
+        preview = rgba(call("render", **dict(view, width=384, height=384)))
+        solid = source.getchannel("A").resize(preview.size, Image.BOX).filter(ImageFilter.MinFilter(5))
+        if any(a < 235 and b >= 250 for a, b in zip(preview.getchannel("A").tobytes(), solid.tobytes())):
+            raise ValueError("Studio layer exposes the background inside the portrait")
         for key, param in params.items():
             extreme = param["min" if param["defaults"][0] else "max"][0]
             frame = render(values={str(param["uuid"]): [extreme, 0]})

@@ -5,7 +5,7 @@ pub(super) fn curve([a, b, c]: Curve, x: f64) -> f64 {
     let t = ((x - a[0]) / (c[0] - a[0])).clamp(0.0, 1.0);
     let m = ((b[0] - a[0]) / (c[0] - a[0])).clamp(0.05, 0.95);
     let bow = b[1] - a[1] * (1.0 - m) - c[1] * m;
-    a[1] * (1.0 - t) + c[1] * t + bow * (t * (1.0 - t) / (m * (1.0 - m))).powf(0.76)
+    a[1] * (1.0 - t) + c[1] * t + bow * libm::pow(t * (1.0 - t) / (m * (1.0 - m)), 0.76)
 }
 
 #[derive(Clone, Copy)]
@@ -285,7 +285,7 @@ fn brow(base: &mut RgbaImage, points: Curve, suffix: &str) -> Result<Layer, Stri
     let skin = skin_sample(base, [points[1][0], points[1][1] + width * 0.2], width);
     let image = lift(base, area, skin, |[x, y]| {
         let dx = (points[0][0] - x).max(x - points[2][0]).max(0.0);
-        dx.hypot(y - curve(points, x)) < 0.095 * width
+        libm::hypot(dx, y - curve(points, x)) < 0.095 * width
     });
     cropped(&format!("Brow.{suffix}"), &image, area.left, area.top, true)
 }
@@ -505,7 +505,7 @@ fn eye_parts(base: &mut RgbaImage, eye: &Eye, suffix: &str, parts: &mut Vec<Laye
 pub(super) fn lip_shape(points: Curve, x: f64) -> (f64, f64) {
     let width = points[2][0] - points[0][0];
     let t = 2.0 * (x - points[0][0]) / width - 1.0;
-    (curve(points, x), width * (1.0 - t * t).max(0.0).powf(0.75))
+    (curve(points, x), width * libm::pow((1.0 - t * t).max(0.0), 0.75))
 }
 
 fn lips(base: &mut RgbaImage, mouth: Curve, parts: &mut Vec<Layer>) -> Result<(), String> {

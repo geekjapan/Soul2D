@@ -153,6 +153,11 @@ pixels. Bad clips and invalid wardrobes recover independently. No node overrides
 into the editable parameter take. The profile includes sanitized PNG images, up to 48 MiB total
 including encoded images and settings. Versions 1 and 2 restore without props.
 
+Version 3 permits relocation when the model file's SHA-256 matches. In-place edits keep the
+path-and-controls check. Portrait generation uses portable math for persisted deformations and
+texture edges so that regenerating the same inputs with this build on another OS preserves the
+file ID. A profile saved against an older export can still travel with its original INX.
+
 ## Local protocol
 
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
