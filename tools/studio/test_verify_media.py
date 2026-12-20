@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_media
@@ -20,6 +21,53 @@ class MarkerScheduleTest(unittest.TestCase):
         for count in [2,19]:
             with self.assertRaises(ValueError):
                 verify_media.schedule(20,count)
+
+
+class ReceiverClockTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.progress = Path(folder.name)/"progress"
+        self.page = Mock()
+
+    def test_last_complete_timestamp_in_a_growing_progress_file(self):
+        self.assertIsNone(verify_media.receiver_position(self.progress))
+        self.progress.write_bytes(b"out_time_us=N/A\r\nout_time_us=819")
+        self.assertIsNone(verify_media.receiver_position(self.progress))
+        self.progress.write_bytes(b"frame=123\n"*500 + b"out_time_us=990000\nout_time_us=181521999\r\n"
+                                  b"out_time_ms=181521999\r\nout_time_us=183000000")
+        self.assertEqual(verify_media.receiver_position(self.progress), 181521)
+
+    def test_stop_waits_until_the_local_receiver_passes_the_marker(self):
+        self.progress.write_bytes(b"out_time_us=181521000\n")
+        def advance(delay):
+            self.assertEqual(delay, 100)
+            with self.progress.open("ab") as stream:
+                stream.write(b"out_time_us=182180000\n")
+        self.page.wait_for_timeout.side_effect = advance
+        receipt = verify_media.wait_for_receiver(self.page, self.progress, 182180)
+        self.page.wait_for_timeout.assert_called_once_with(100)
+        self.assertEqual(receipt["first_ms"], 181521)
+        self.assertEqual(receipt["position_ms"], receipt["target_ms"])
+        self.page.wait_for_timeout.reset_mock()
+        verify_media.wait_for_receiver(self.page, self.progress, 182160)
+        self.page.wait_for_timeout.assert_not_called()
+
+    def test_stalled_receiver_times_out_with_last_known_position(self):
+        self.progress.write_bytes(b"out_time_us=1540000\n")
+        with patch.object(verify_media.time, "monotonic", side_effect=[0, 0, 12]):
+            with self.assertRaisesRegex(AssertionError, "1800 ms.*1540 ms"):
+                verify_media.wait_for_receiver(self.page, self.progress, 1800)
+        self.page.wait_for_timeout.assert_called_once_with(100)
+
+    def test_a_receipt_cannot_substitute_for_an_absent_flash_or_tone(self):
+        report = dict(streams=[dict(codec_type="video",height=1080,width=1920)],
+                      pulses_ms=[1000,3000], tones=[1,3], flashes=[1,3], audio_minus_video_ms=[0,0],
+                      audio_seconds=4, video_seconds=4, receiver_stop=dict(target_ms=3600,position_ms=4000))
+        verify_media.check(report, 1080, 2)
+        for key in ("tones","flashes"):
+            with self.assertRaises(AssertionError):
+                verify_media.check({**report, key:[1]}, 1080, 2)
 
 
 class TrackingTest(unittest.TestCase):

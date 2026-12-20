@@ -70,10 +70,12 @@ def stream_destination():
 
 
 @contextmanager
-def receiver(server, path):
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-listen", "1", "-timeout", "35",
-           "-analyzeduration", "500000", "-i", server, "-map", "0:v:0", "-map", "0:a:0",
-           "-c", "copy", "-flush_packets", "1", path]
+def receiver(server, path, progress=None):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error"]
+    if progress is not None:
+        cmd.extend(["-stats_period", "0.25", "-progress", progress])
+    cmd.extend(["-listen", "1", "-timeout", "35", "-analyzeduration", "500000", "-i", server,
+                "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-flush_packets", "1", path])
     with subprocess.Popen(cmd, stderr=subprocess.DEVNULL) as proc:
         try:
             yield proc

@@ -497,7 +497,12 @@ four. `--loopback` checks video and microphone audio from the same WebM after MP
 loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the beginning, middle and
 end. Use `--markers 16 --seconds 20` for frequent timing checks under load. Leave at least
 one second between marks. With `--both` the stream has an additional signal after recording
-stops. Count displayed signals, decoded flashes and tones separately. For each tone, use
+stops. The loopback test checks the receiver's FFmpeg output timestamp before clicking Stop.
+Measure from before the broadcast click to the final displayed marker plus 600 ms. This
+covers the 440 ms flash and leaves a 160 ms margin. Wait up to 12 seconds for the receiver
+to reach this position. Save the target, first and final receiver positions and the added
+wait in `receiver_stop`. The operator's Stop still discards queued pictures immediately.
+Count displayed signals, decoded flashes and tones separately. For each tone, use
 the audio frame timestamp and the first 48 kHz sample over the detection threshold. Compare
 against the video frame timestamp in milliseconds. Require offsets of at most 80 ms and
 a difference of less than 250 ms between track ends. Set `--seconds 3600`

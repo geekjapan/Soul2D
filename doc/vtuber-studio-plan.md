@@ -171,6 +171,20 @@ the 30 fps render limit, return to the selected target and cancellation on stop.
 uninterrupted one-hour capture preserves every audio and video marker. Report any limit intervals
 alongside measured display speed. Keep the hard queue bounds and reconnect checks.
 
+### Last signal before stopping the receiver (#100)
+
+In a 180 s Windows trial with simultaneous recording, broadcasting and a simulated 1080p
+RGB camera, the recording contained all 12 markers. The desk drew a 13th marker after
+recording stopped. The last received video timestamp was 181.521 s, shortly before that
+marker would have appeared at about 181.58 s. A fixed delay before Stop can end the
+test while the last marker is still queued.
+
+Delay one FFmpeg input write after the recording stops. Check that the test keeps sending
+until the receiver passes the final signal, then stops without reconnecting. Check the
+received file for all 13 flashes and tones in the 180 s case and keep the 80 ms sync
+limit. Separately verify that a stalled receiver fails within the test deadline and that
+pressing Stop still cancels pending sends.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023
