@@ -163,6 +163,11 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
 2. Open **Direct broadcast**. Paste the server address, for example `rtmps://host/live`, and
    the provider's stream key in separate fields. Use RTMPS to protect the key and program in
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
+   Under **Rate control**, **Variable (limit)** saves bandwidth on scenes with little movement.
+   Studio uses the video setting as a rate limit over a two-second buffer. Short bursts, audio and
+   container data can raise the displayed rate above that value. **Average target** keeps the
+   previous, lighter encoder preset and aims for the specified average. Neither mode guarantees
+   a constant bitrate. Stop the broadcast to change modes.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
    **Falling behind** means program data is waiting for the sender. With a 60 fps target, the desk

@@ -36,24 +36,32 @@ def settings(data):
         if not url.path.strip("/") or any(p in (".","..") for p in url.path.split("/")):
             raise ValueError
         bitrate, height, audio = data["bitrate"], data["height"], data["audio"]
+        # Older desks supplied only an average video target.
+        rate_control = data.get("rateControl", "average")
+        if rate_control not in ("capped", "average"):
+            raise ValueError
         if type(bitrate) is not int or not 400 <= bitrate <= 16000:
             raise ValueError
         if type(height) is not int or height not in (540,1080) or type(audio) is not bool:
             raise ValueError
-        return dict(server=server.rstrip("/"), key=key, bitrate=bitrate, height=height, audio=audio)
+        return dict(server=server.rstrip("/"), key=key, bitrate=bitrate, height=height, audio=audio,
+                    rate_control=rate_control)
     except (ValueError, TypeError, KeyError):
         raise ValueError("Check the RTMP(S) server, stream key and bitrate.") from None
 
 
-def command(ffmpeg, height, bitrate, audio):
+def command(ffmpeg, height, bitrate, audio, rate_control="average"):
     rate = str(bitrate)+"k"
+    # Spend less bandwidth on quiet scenes while retaining the same VBV limit during motion.
+    capped = rate_control == "capped"
+    control = ["-crf", "22"] if capped else ["-b:v", rate]
     # Frame threading delays both FLV tracks by one input frame when the stage renders slowly.
     args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
             "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
             "-flags:v", "+low_delay", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
             "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
-            "-c:v", "libx264", "-threads", "3", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-g", "60", "-sc_threshold", "0", "-b:v", rate, "-maxrate", rate,
+            "-c:v", "libx264", "-threads", "3", "-preset", "veryfast" if capped else "ultrafast",
+            "-tune", "zerolatency", "-g", "60", "-sc_threshold", "0", *control, "-maxrate", rate,
             "-bufsize", str(bitrate*2)+"k"]
     if audio:
         args.extend(["-map", "0:a:0", "-af", "aresample=48000:async=250:first_pts=0",
@@ -92,7 +100,8 @@ class Connection:
             address = {k:config[k] for k in ("server", "key")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
-            self.encoder = subprocess.Popen(command(exe,config["height"],config["bitrate"],config["audio"]),
+            args = command(exe,config["height"],config["bitrate"],config["audio"],config["rate_control"])
+            self.encoder = subprocess.Popen(args,
                 stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL)
             self.sender.stdin.close()
             for method in (self.feed,self.measure):

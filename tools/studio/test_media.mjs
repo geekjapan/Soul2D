@@ -437,6 +437,7 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
     mixer.inputs=1
     await tick()
     assert.equal(requests[0][1].audio,false)
+    assert.equal(requests[0][1].rateControl,'capped')
     assert.equal(live.encoder.pending.length,0)
     live.frame()
     assert.equal(live.encoder.pending.length,1)
@@ -449,9 +450,11 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
 test('cancelling a new live connection still closes its server session',async()=>{
     const {requests}=fixture()
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',2000)
+    live.start('rtmps://studio.invalid/live','test',2000,'average')
     await live.stop()
     assert.equal(live.session,null)
+    assert.equal(requests[0][1].rateControl,'average')
+    assert.equal(requests[0][1].bitrate,2000)
     assert.deepEqual(requests.map(([p])=>p),['/live/start','/live/stop'])
 })
 

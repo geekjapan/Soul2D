@@ -301,7 +301,7 @@ async function run() {
         $('liveStatus').textContent=message
         $('broadcast').classList.toggle('live',liveBusy)
         $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
-        for (const id of ['server','streamKey','bitrate']) $(id).disabled=liveBusy
+        for (const id of ['server','streamKey','bitrate','rateControl']) $(id).disabled=liveBusy
         lockOutput()
         if (state==='failed') $('liveStatus').scrollIntoView({block:'nearest'})
     }
@@ -316,7 +316,7 @@ async function run() {
             return showBroadcast('failed','Enter your stream server and key.')
         }
         $('streamKey').value=$('server').value=''
-        broadcast.start(server,key,Number($('bitrate').value))
+        broadcast.start(server,key,Number($('bitrate').value),$('rateControl').value)
     }
     const recorder=new Recorder(mixer,(state,message)=>{
         recordState=state

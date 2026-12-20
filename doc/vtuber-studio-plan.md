@@ -166,6 +166,12 @@ the receiver fell over six seconds behind before the connection closed. In a sep
 of 12 s of test footage, transcoding to FLV took about 0.8 s, and delivery through the loopback
 receiver took 8–9 s including the transcode. Measure both parts before attributing a delay to drawing.
 
+The preview limit alone passed ten minutes but lost the Windows stream at 494.826 s in a longer
+run on 6d0cf21. Compare the variable and average video modes on the same input. Keep the
+3,200 kb/s video setting, 1080p resolution, 30 fps output and audio. Measure decoded similarity
+inside the face and performer crops so a flat background cannot conceal lost detail. Check the
+selected mode after reconnect and verify that an older request still gets the average target.
+
 Repeat with a two-second or longer pause in a disposable copy of the host's FFmpeg writer. Check
 the 30 fps render limit, return to the selected target and cancellation on stop. Verify that an
 uninterrupted one-hour capture preserves every audio and video marker. Report any limit intervals

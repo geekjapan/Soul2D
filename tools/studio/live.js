@@ -15,10 +15,10 @@ export class Broadcast {
         this.mixer=mixer
         this.changed=changed
     }
-    start(server,key,bitrate) {
+    start(server,key,bitrate,rateControl='capped') {
         if (this.session) return
         const track=programTrack(this.mixer)
-        const config={server,key,bitrate,height:stage.height,audio:!!track}
+        const config={server,key,bitrate,rateControl,height:stage.height,audio:!!track}
         const session=this.session={cancelled:false,config,track,catchUpUntil:0}
         session.finished=this.run(session)
     }

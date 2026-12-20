@@ -304,11 +304,17 @@ def capture(args, browser, url, destination=None, progress=None):
                 fixture.catchUp=()=>({episodes,ms:Math.round(elapsed+(entered===null?0:performance.now()-entered))})
             }""")
             desk.evaluate("document.getElementById('livePanel').open=true")
+            if args.rate_control:
+                desk.select_option("#rateControl", args.rate_control)
+            rate_control = desk.input_value("#rateControl")
+            assert rate_control == (args.rate_control or "capped")
+            video_kbps = int(desk.input_value("#bitrate"))
             desk.fill("#server", destination)
             desk.fill("#streamKey", "sync-test")
             desk.evaluate("fixture.beforeStream=performance.now()")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='live'")
+            assert desk.is_disabled("#rateControl") and desk.is_disabled("#bitrate")
         if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled")
@@ -368,6 +374,7 @@ def capture(args, browser, url, destination=None, progress=None):
             catch_up = desk.evaluate("fixture.catchUp()")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
+            assert desk.is_enabled("#rateControl") and desk.is_enabled("#bitrate")
             retries = desk.evaluate("fixture.retries")
             assert retries == 0, "Broadcast reconnected during capture"
         events = desk.evaluate("fixture.events")
@@ -377,6 +384,8 @@ def capture(args, browser, url, destination=None, progress=None):
         verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
         if destination:
+            result["rate_control"] = rate_control
+            result["video_kbps"] = video_kbps
             result["broadcast_retries"] = retries
             if progress is not None:
                 result["receiver_stop"] = receipt
@@ -402,6 +411,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
     mode.add_argument("--both",action="store_true",help="Record locally during a loopback RTMP broadcast")
+    parser.add_argument("--rate-control", choices=("capped","average"), help="Override the desk's video rate control")
     parser.add_argument("--fps",type=int,choices=(15,30,60),default=30)
     parser.add_argument("--seconds",type=int,default=12)
     parser.add_argument("--markers",type=int,default=3,
@@ -423,6 +433,8 @@ def main():
         parser.error("--drop-face-reply requires --inputs and at least 12 seconds")
     if args.drop_live_reply and not (args.broadcast or args.both):
         parser.error("--drop-live-reply requires --broadcast or --both")
+    if args.rate_control and not (args.broadcast or args.both):
+        parser.error("--rate-control requires --broadcast or --both")
     if args.drop_record_reply and args.broadcast:
         parser.error("--drop-record-reply requires recording. Use --both to include the broadcast.")
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):

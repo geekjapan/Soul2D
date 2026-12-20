@@ -293,7 +293,13 @@ motion on disconnect, Quit and page exit.
 ## Direct broadcast
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
-400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
+400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
+The desk defaults to `rateControl: "capped"`. Use x264 veryfast at CRF 22 for this mode.
+For `"average"` or an older request without this field, retain the ultrafast preset with a
+video bitrate target. Reject other values before launching either process. Both modes use
+the selected maximum video rate, two seconds of VBV buffer and zero-latency tuning. Instantaneous
+transfer rates can include bursts, audio and container data. Lock rate control during the session
+and retain it on retry. Leave local recording settings alone.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
 Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
@@ -316,7 +322,8 @@ Display a warning alongside the rate until the queue recovers. While catching up
 the broadcast rate of 30 fps. Do not raise a lower target or change the selected target, model size,
 program resolution or bitrate. Show the temporary limit beside the desk rate. Allow seven seconds
 after the last backlog notification for pending writes to drain. Stop cancels the limit immediately.
-The media test records the number and cumulative duration of limited intervals in `render_limit`.
+The media test records `rate_control`, `video_kbps` and the number and cumulative duration of
+limited intervals in `render_limit`. Pass `--rate-control average` to repeat a run with the earlier preset.
 When no more media fits, report
 loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
