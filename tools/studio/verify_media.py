@@ -236,7 +236,7 @@ def capture(args, browser, url, destination=None):
         desk.click("#stop")
         assert not errors, errors
         viewer.close()
-        desk.click("#quit")
+        verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
         if args.both:
             result["recorded_markers"] = recorded

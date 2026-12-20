@@ -136,6 +136,7 @@ def exercise(page, url, remote, port, args):
     with page.expect_popup() as popup:
         page.click("#output")
     view = popup.value
+    view.wait_for_selector("#stage")
     if args.headed:
         # Playwright forces document.hasFocus() in every tab. Verify the foreground window on X11.
         page.evaluate("document.title='Soul2D Test Desk'")

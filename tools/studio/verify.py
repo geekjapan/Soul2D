@@ -56,6 +56,12 @@ def until(page, expression, timeout=20):
     raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
 
 
+def quit_studio(page):
+    # The click starts asynchronous cleanup. Closing the context here can cancel the Quit request.
+    page.click("#quit")
+    page.wait_for_url("about:blank", timeout=10000)
+
+
 def stream_destination():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -95,17 +101,25 @@ def loopback(recording):
         listener.settimeout(10)
         address = "tcp://127.0.0.1:" + str(listener.getsockname()[1])
         cmd = [*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
-               "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", address]
-        with subprocess.Popen(cmd) as sender:
+               "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts",
+               "-protocol_whitelist", "tee,tcp,pipe", f"tee:{address}|pipe:1"]
+        with tempfile.TemporaryFile() as reference, subprocess.Popen(cmd, stdout=reference) as sender:
             try:
                 conn, _ = listener.accept()
                 with conn:
                     conn.settimeout(10)
                     data = bytearray()
-                    while chunk := conn.recv(65536):
-                        data.extend(chunk)
-                        assert len(data) < 16*1024*1024
+                    try:
+                        while chunk := conn.recv(65536):
+                            data.extend(chunk)
+                            assert len(data) < 16*1024*1024
+                    except ConnectionResetError as error:
+                        # Winsock can report a reset after FFmpeg sends the complete stream.
+                        if getattr(error, "winerror", None) != 10054:
+                            raise
                 assert sender.wait(timeout=10) == 0
+                reference.seek(0)
+                assert data and data == reference.read(), "Incomplete MPEG-TS transfer"
             finally:
                 if sender.poll() is None:
                     sender.kill()
@@ -279,6 +293,7 @@ def run(page, url, port, args, folder):
     with page.expect_popup() as popup:
         page.click("#output")
     viewer = popup.value
+    viewer.wait_for_selector("#stage")
     until(viewer, "document.querySelector('#stage').toDataURL().length>12000")
     assert viewer.locator("#desk").is_hidden()
     assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
@@ -404,7 +419,7 @@ def run(page, url, port, args, folder):
         disconnected_inputs(page)
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
-    page.click("#quit")
+    quit_studio(page)
 
 
 def main():
