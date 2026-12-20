@@ -342,8 +342,13 @@ MediaRecorder instances when it supports WebM. Their encoders control the final 
 Check program freshness before opening a recording directory. Keep the viewer and Away controls
 responsive during that operation. Admit only frames issued after the directory opens.
 Write chunks in sequence to the new directory under the configured recordings root. Allow up to
-six uploads and 16 MiB pending. Match each displayed sequence to its resolved values in the last 240
-renders. Snapshot the requested poses before writing. Keep the pose cache available to the
+six uploads and 16 MiB pending. When all slots are busy, combine up to six consecutive encoder
+packets in the last unsent upload. Preserve their byte and pose order. Limit queued uploads to
+240 pose timestamps in total. During a lost response, retry the same upload once after a two-second
+timeout or a network error. Acknowledge an exact repeat of the most recent committed upload without
+appending it again. Never retry an explicit storage failure or a final save. Match each displayed
+sequence to its resolved values in the last 240 renders. Snapshot the requested poses before writing.
+Keep the pose cache available to the
 renderer while writing or syncing either file. If a pose exceeds 128 KiB, reject the take on
 the next authenticated recording request. Clear the cache between takes. Refuse missing poses,
 interrupted chunks and out-of-order data. Publish `session.json` last.
@@ -399,6 +404,9 @@ python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
 ```
 
 Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
+Use `--drop-record-reply` with recording to withhold a real chunk acknowledgement until timeout.
+The retry must receive the same stored byte and pose counts. The resulting media still has to pass
+the flash and tone checks.
 The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
 Only the receiver must contain a fourth flash and tone after the recording stops.
 
