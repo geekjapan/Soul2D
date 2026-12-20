@@ -427,6 +427,16 @@ class Studio:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def handle_one_request(self):
+        # Chromium can discard a speculative connection before sending a request line.
+        self.raw_requestline = b""
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError):
+            if self.raw_requestline:
+                raise
+            self.close_connection = True
+
     def log_message(self, *args):
         pass
 
