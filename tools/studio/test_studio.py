@@ -206,9 +206,9 @@ class TestStudio(unittest.TestCase):
     def serve(self, app):
         self.addCleanup(app.close)
         server = host.Server(("127.0.0.1",0),host.Handler)
+        self.address = server.address = "127.0.0.1:"+str(server.server_port)
         self.addCleanup(server.server_close)
         server.studio = app
-        server.address = "127.0.0.1:"+str(server.server_port)
         worker = threading.Thread(target=server.serve_forever,args=(.01,))
         worker.start()
         self.addCleanup(worker.join,3)
@@ -229,6 +229,44 @@ class TestStudio(unittest.TestCase):
             finally:
                 client.close()
         return post
+
+    def test_frame_connection_reauthorizes_every_request_and_honors_close(self):
+        app = host.Studio([Mock()])
+        self.serve(app)
+        client = http.client.HTTPConnection(self.address, timeout=3)
+        self.addCleanup(client.close)
+        client.connect()
+        original = client.sock
+        headers = {"Authorization": "Bearer "+app.program}
+        for _ in range(3):
+            client.request("POST", "/view", b"", headers)
+            response = client.getresponse()
+            self.assertEqual((response.status, response.read()), (205, b""))
+            self.assertIs(client.sock, original)
+        client.request("POST", "/render", b"{}", headers)
+        denied = client.getresponse()
+        self.assertEqual((denied.status, denied.read()), (403, b""))
+        self.assertIsNone(client.sock)
+        client.request("POST", "/view", b"", dict(headers, Connection="close"))
+        closing = client.getresponse()
+        self.assertEqual((closing.status, closing.read()), (205, b""))
+        self.assertIsNone(client.sock)
+
+    def test_frame_connection_rejects_ambiguous_body_lengths(self):
+        app = host.Studio([Mock()])
+        self.serve(app)
+        for extra in (("Content-Length", "0"), ("Transfer-Encoding", "chunked")):
+            client = http.client.HTTPConnection(self.address, timeout=3)
+            self.addCleanup(client.close)
+            client.putrequest("POST", "/view")
+            client.putheader("Authorization", "Bearer "+app.program)
+            client.putheader("Content-Length", "0")
+            client.putheader(*extra)
+            client.endheaders()
+            response = client.getresponse()
+            self.assertEqual(response.status, 400)
+            response.read()
+            self.assertIsNone(client.sock)
 
     def viewer(self, start=None):
         class Actor:
