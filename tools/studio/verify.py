@@ -350,9 +350,16 @@ def run(page, url, port, args, folder):
     if args.inputs:
         until(page, "['face','pose','hands'].every(k=>reads.includes(k))", timeout=45)
         signals.update(page.evaluate("reads"))
-        until(page, "document.getElementById('status').textContent.includes('Face live')")
-        page.evaluate("document.getElementById('calibrate').click()")
-        assert page.inner_text("#notice") == "Neutral pose set."
+        # The fixture alternates faces, poses and hands. A tracker update between two
+        # Playwright calls can invalidate a previously live face.
+        until(page, """()=>{
+            if (!document.getElementById('status').textContent.includes('Face live')) return false
+            document.getElementById('calibrate').click()
+            const message=document.getElementById('notice').textContent
+            if (message==='Wait for a tracked face before setting neutral.') return false
+            if (message!=='Neutral pose set.') throw Error('Calibration failed: '+message)
+            return true
+        }""")
     if args.output:
         page.screenshot(path=str(args.output))
     rates.append(page.inner_text("#rate"))
@@ -442,7 +449,8 @@ def main():
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         cmd.extend(["--recordings", Path(temp)/"recordings"])
         browser = pw.chromium.launch(args=media(Path(temp),args.inputs))
-        with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
+        # The embedded host can inherit a different console encoding from this test.
+        with tempfile.TemporaryFile() as log, subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=log, text=True) as proc:
             try:
                 url=proc.stdout.readline().strip()
@@ -453,7 +461,7 @@ def main():
                 status = proc.wait(timeout=12)
                 log.seek(0)
                 errors = log.read()
-                assert status == 0 and "Traceback" not in errors and "Fatal Python error" not in errors, errors
+                assert status == 0 and b"Traceback" not in errors and b"Fatal Python error" not in errors, errors
             finally:
                 if proc.poll() is None:
                     proc.terminate()
