@@ -427,11 +427,36 @@ class Studio:
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    disable_nagle_algorithm = True
+
+    def parse_request(self):
+        # The short idle timeout must not apply to a subsequent upload.
+        self.connection.settimeout(5)
+        return super().parse_request()
+
+    def handle_one_request(self):
+        # Chromium can discard a speculative connection before sending a request line.
+        self.raw_requestline = b""
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError):
+            if self.raw_requestline:
+                raise
+            self.close_connection = True
+
     def log_message(self, *args):
         pass
 
     def reply(self, data=b"", status=200, mime="application/json", skipped=(), away=0):
         self.send_response(status)
+        # Opt in only after accepting a complete, authorized frame request. BaseHTTPRequestHandler
+        # defaults to closing HTTP/1.0 responses and checks the headers again on the next request.
+        reuse = (self.command == "POST" and status < 300 and self.request_version == "HTTP/1.1"
+                 and self.path in ("/render", "/view", "/live/chunk", "/record/chunk")
+                 and "close" not in self.headers.get("Connection", "").lower())
+        if reuse:
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Keep-Alive", "timeout=1")
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
@@ -444,8 +469,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(data)
+        # Closing a tab or worker can cancel a pending asset, including its response headers.
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+            return
+        if reuse:
+            self.connection.settimeout(1)
 
     def allowed(self):
         return (self.headers.get("Host") == self.server.address
@@ -467,7 +499,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     shutil.copyfileobj(video, self.wfile, 256*1024)
                 return
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 self.close_connection = True
                 return
             except (OSError, ValueError):
@@ -484,6 +516,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         token = app.program if self.path == "/view" else app.control
         if not self.allowed() or not secrets.compare_digest(auth.encode(), ("Bearer " + token).encode()):
             return self.reply(status=403)
+        lengths = self.headers.get_all("Content-Length", ["0"])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not lengths[0].isdigit():
+            return self.reply(status=400)
         try:
             limit = PROGRAM[app.height]*app.height*4 if self.path == "/camera" else 65536
             if self.path == "/render":
@@ -494,7 +529,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 limit = MAX_PROP_BODY
             if self.path == "/live/chunk":
                 limit = MAX_MEDIA+256
-            n = int(self.headers.get("Content-Length", "0"))
+            n = int(lengths[0])
             if not 0 <= n <= limit:
                 return self.reply(b'{"error":"Studio request exceeds the size limit."}', status=413)
             body = self.rfile.read(n)

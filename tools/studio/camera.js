@@ -1,5 +1,5 @@
 import {clamp} from './motion.js'
-import {rms} from './audio.js'
+import {rms,selectedMicrophone} from './audio.js'
 import {limbSignals} from './hands.js'
 
 export function signals(data) {
@@ -124,9 +124,10 @@ class Detector {
 }
 
 export class Capture {
-    constructor(changed,mixer) {
+    constructor(changed,mixer,devicesChanged) {
         this.changed=changed
         this.mixer=mixer
+        this.devicesChanged=devicesChanged
         this.version=0
         this.stop()
     }
@@ -150,6 +151,8 @@ export class Capture {
         this.changed('Off')
     }
     stopAudio() {
+        this.selected?.close()
+        this.selected=null
         this.source?.disconnect()
         this.analyser?.disconnect()
         this.wave?.samples.fill(0)
@@ -184,21 +187,30 @@ export class Capture {
             let lostMic=false
             for (const track of stream.getTracks()) track.onended=()=>{
                 if (id!==this.version) return
+                this.devicesChanged?.()
                 if (track.kind!=='audio' || !video) return fail('Device disconnected')
-                this.stopAudio()
+                track.onended=null
+                track.stop()
                 lostMic=true
+                this.stopAudio()
                 this.changed('Mic disconnected')
             }
             if (audio) {
+                let mic=stream.getTracks().find(t=>t.kind==='audio')
+                if (!mic) throw Error('Microphone unavailable')
+                if (microphoneId) {
+                    this.selected=selectedMicrophone(mic,microphoneId,mic.onended)
+                    mic=this.selected.track
+                }
                 this.context=this.mixer?.acquire()??new AudioContext()
                 this.analyser=this.context.createAnalyser()
                 this.analyser.fftSize=2048
                 this.wave={samples:new Float32Array(this.analyser.fftSize),sampleRate:this.context.sampleRate}
-                this.source=this.context.createMediaStreamSource(stream)
+                this.source=this.context.createMediaStreamSource(this.selected?new MediaStream([mic]):stream)
                 this.source.connect(this.analyser)
                 await this.context.resume()
                 if (id!==this.version) return
-                if (!lostMic) this.mixer?.attach(this.analyser,stream.getTracks().find(t=>t.kind==='audio'))
+                if (!lostMic) this.mixer?.attach(this.analyser,mic)
             }
             if (!video) { this.changed('Mic live'); return }
             this.video=document.createElement('video')

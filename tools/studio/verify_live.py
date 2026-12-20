@@ -121,10 +121,11 @@ def broadcast(args, context, app, url, key):
         wait("live", proc, first)
         with desk.expect_download() as profile:
             desk.click("#save")
-        assert key not in profile.value.path().read_text(), "Stream key in saved profile"
+        assert key not in profile.value.path().read_text(encoding="utf-8"), "Stream key in saved profile"
         with desk.expect_popup() as popup:
             desk.click("#output")
         viewer = popup.value
+        viewer.wait_for_selector("#stage")
         verify.until(viewer, "document.querySelector('#stage').dataset.sequence>0")
         assert viewer.evaluate("""async()=> (await fetch('/live/stop',{method:'POST',body:'{}',headers:{
             Authorization:'Bearer '+location.hash.split('=')[1]}})).status""")==403
@@ -149,7 +150,7 @@ def broadcast(args, context, app, url, key):
     assert desk.is_enabled("#download") and desk.is_enabled("#height"), desk.inner_text("#recordStatus")
     viewer.close()
     desk.click("#stop")
-    desk.click("#quit")
+    verify.quit_studio(desk)
     return dict(states=states, processes_checked=checks)
 
 

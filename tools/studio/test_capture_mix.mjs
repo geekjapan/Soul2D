@@ -76,13 +76,16 @@ globalThis.VideoEncoder=class {
     close() {}
 }
 
-async function fixture(t) {
+async function fixture(t,inputs) {
     let now=1000
     t.mock.method(performance,'now',()=>now)
-    navigator.mediaDevices={getUserMedia:async()=>new MediaStream([new Track()])}
+    navigator.mediaDevices={getUserMedia:async({audio})=>{
+        const mic=Object.assign(new Track(),{requested:audio.deviceId?.exact})
+        return new MediaStream([mic])
+    }}
     const mixer=new Mixer(),stage={width:960,height:540}
     const first=new Capture(()=>{},mixer),second=new Capture(()=>{},mixer)
-    await first.start(false,true,false)
+    await first.start(false,true,false,inputs)
     const mixed=mixer.track(),raw=first.stream.getAudioTracks()[0],errors=[]
     function start() {
         const output=new ProgramEncoder(stage,mixed,3500,mixer)
@@ -94,6 +97,95 @@ async function fixture(t) {
     }
     return {mixer,first,second,mixed,raw,start,errors,advance:ms=>now+=ms}
 }
+
+function selectableMic(t) {
+    t.mock.timers.enable({apis:['setTimeout']})
+    globalThis.MediaStreamTrackGenerator=class extends Track {
+        writable=new WritableStream({write:block=>{
+            for (const sink of this.sinks) sink.enqueue(new AudioData({...block}))
+        }})
+    }
+    t.after(()=>delete globalThis.MediaStreamTrackGenerator)
+    return {microphoneId:'stage'}
+}
+
+test('a sound server moving an open mic cannot send the replacement to either output',async t=>{
+    const {first,raw,mixed,mixer,start,errors,advance}=await fixture(t,selectableMic(t))
+    t.after(()=>first.stop())
+    const mic={kind:'audioinput',deviceId:'stage'}
+    assert.equal(raw.requested,'stage')
+    navigator.mediaDevices.enumerateDevices=async()=>[mic]
+    const take=start(),live=start()
+    raw.send(1000,[.25])
+    await tick()
+    t.mock.timers.tick(100)
+    await tick()
+    for (const output of [take,live]) assert.deepEqual(output.audio.sent,[[1000,.25,.25]])
+    advance(10)
+    const check=Promise.withResolvers()
+    navigator.mediaDevices.enumerateDevices=()=>check.promise
+    raw.send(1010,[.875])
+    await tick()
+    t.mock.timers.tick(100)
+    await tick()
+    assert.equal(raw.readyState,'live')
+    check.resolve([{kind:'videoinput',deviceId:'stage'},{kind:'audioinput',deviceId:'other'}])
+    await tick()
+    assert.equal(raw.readyState,'ended')
+    assert.equal(mixer.inputs,0)
+    mixed.send(1010,[.875,.875])
+    await tick()
+    for (const output of [take,live]) assert.deepEqual(output.audio.sent,[[1000,.25,.25],[1010,0,0]])
+    assert.deepEqual(errors,[])
+})
+
+for (const reason of ['timeout','denied','reassigned']) {
+    test('selected microphone closes without releasing queued samples on '+reason,async t=>{
+        const {first,raw,mixer,start}=await fixture(t,selectableMic(t))
+        t.after(()=>first.stop())
+        const check=Promise.withResolvers()
+        const available=[{kind:'audioinput',deviceId:'stage'}]
+        navigator.mediaDevices.enumerateDevices=()=>check.promise
+        const take=start()
+        raw.send(1000,[.75])
+        await tick()
+        t.mock.timers.tick(100)
+        if (reason==='timeout') t.mock.timers.tick(500)
+        if (reason==='denied') check.reject(Error('Permission revoked'))
+        if (reason==='reassigned') raw.getSettings=()=>({deviceId:'replacement'})
+        check.resolve(available)
+        await tick()
+        assert.equal(raw.readyState,'ended')
+        assert.equal(mixer.inputs,0)
+        assert.equal(first.waveform(),undefined)
+        assert.deepEqual(take.audio.sent,[])
+    })
+}
+
+test('a device check covers only the samples already received and the mic that started it',async t=>{
+    const {first,raw,mixer,start}=await fixture(t,selectableMic(t))
+    t.after(()=>first.stop())
+    const check=Promise.withResolvers()
+    navigator.mediaDevices.enumerateDevices=()=>check.promise
+    const take=start()
+    t.mock.timers.tick(100)
+    await tick()
+    raw.send(1000,[.875])
+    await tick()
+    check.resolve([{kind:'audioinput',deviceId:'stage'}])
+    await tick()
+    assert.deepEqual(take.audio.sent,[])
+    const late=Promise.withResolvers()
+    navigator.mediaDevices.enumerateDevices=()=>late.promise
+    t.mock.timers.tick(100)
+    await tick()
+    await first.start(false,true,false)
+    late.resolve([])
+    await tick()
+    assert.equal(mixer.inputs,1)
+    assert.equal(first.stream.getAudioTracks()[0].readyState,'live')
+    assert.deepEqual(take.audio.sent,[])
+})
 
 test('a delayed Web Audio mix cannot shift a single mic or expose samples captured while muted',async t=>{
     const {mixer,raw,mixed,start,advance,errors}=await fixture(t)
@@ -154,6 +246,34 @@ test('a second mic, disconnection and rejoin switch both outputs without replayi
     assert.equal(next.readyState,'live')
     assert.equal(next.sinks.size+mixed.sinks.size+raw.sinks.size,0)
     assert.deepEqual(errors,[])
+})
+
+test('buffered mic and mix blocks from before a duet switch cannot interrupt the program clocks',async t=>{
+    const {first,second,raw,mixed,start,advance,errors}=await fixture(t)
+    t.after(()=>{first.stop();second.stop()})
+    await second.start(false,true,false)
+    const take=start(),live=start()
+    for (let ms=1000;ms<3400;ms+=10) {
+        mixed.send(ms,[.25,.5])
+        advance(10)
+    }
+    await tick()
+    second.stop()
+    await tick()
+    raw.send(1080,[.875])
+    raw.send(3400,[.125])
+    await tick()
+    advance(10)
+    await second.start(false,true,false)
+    await tick()
+    mixed.send(1010,[.875,.875])
+    mixed.send(3410,[.5,.25])
+    await tick()
+    assert.deepEqual(errors,[])
+    for (const output of [take,live]) {
+        assert.equal(output.audio.sent.length,242)
+        assert.deepEqual(output.audio.sent.slice(-2),[[3400,.125,.125],[3410,.5,.25]])
+    }
 })
 
 test('a standby track does not count as a live mic while a replacement input is opening',async t=>{

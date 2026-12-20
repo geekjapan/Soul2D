@@ -29,7 +29,14 @@ navigator.mediaDevices.getUserMedia=async options=>{
         gate.connect(dest)
         wave.start()
         await ctx.resume()
-        media.addTrack(dest.stream.getAudioTracks()[0])
+        const track=dest.stream.getAudioTracks()[0]
+        // Present the oscillator as the requested test device instead of a Web Audio UUID.
+        const deviceId=options.audio.deviceId?.exact
+        if (deviceId) {
+            const settings=track.getSettings.bind(track)
+            track.getSettings=()=>({...settings(),deviceId})
+        }
+        media.addTrack(track)
         Object.assign(fixture,{ctx,gate})
     }
     return media
@@ -156,6 +163,11 @@ def capture(args, browser, url, destination=None):
         desk.select_option("#size", str(args.size))
         desk.select_option("#fps", str(args.fps))
         desk.select_option("#background", "dark")
+        if args.selected_mic:
+            desk.evaluate("""()=>{navigator.mediaDevices.enumerateDevices=async()=>[
+                {kind:'audioinput',deviceId:'tone',label:'Marker tone'}]}""")
+            desk.click("#devices")
+            desk.select_option("#microphoneId", "tone")
         desk.check("#mic")
         if args.inputs:
             desk.check("#webcam")
@@ -224,7 +236,7 @@ def capture(args, browser, url, destination=None):
         desk.click("#stop")
         assert not errors, errors
         viewer.close()
-        desk.click("#quit")
+        verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
         if args.both:
             result["recorded_markers"] = recorded
@@ -251,6 +263,7 @@ def main():
     parser.add_argument("--workers",type=int,choices=range(1,5),default=4)
     parser.add_argument("--inputs",type=Path)
     parser.add_argument("--assets",type=Path)
+    parser.add_argument("--selected-mic",action="store_true",help="Route the marker tone through a named microphone")
     args = parser.parse_args()
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
         parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")

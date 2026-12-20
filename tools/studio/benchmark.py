@@ -246,7 +246,8 @@ def main():
     builds = {"candidate": (args.bin, args.embedded)}
     if args.baseline_bin:
         builds = {"baseline": (args.baseline_bin, True), **builds}
-    hashes = {side: {name: verify.digest(folder/name) for name in
+    suffix = ".exe" if os.name == "nt" else ""
+    hashes = {side: {name: verify.digest(folder/(name+suffix)) for name in
                      (["soul2d-core", "soul2d-editor"] if embedded else ["soul2d-core"])}
               for side, (folder, embedded) in builds.items()}
     models = list(map(verify.digest, args.models))

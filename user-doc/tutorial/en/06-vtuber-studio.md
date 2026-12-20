@@ -41,6 +41,13 @@ python3 -I tools/studio/fetch.py out/tracking
 Select **Camera**, **Microphone**, or both. Add **Body & fingers** if needed. Press **Start devices**
 and allow the browser prompt. Click **Refresh devices** to see device names after permission.
 Select the camera and microphone for this performer and press **Start devices** to switch inputs.
+
+**Default microphone** follows the system default, which can change when you unplug a device.
+To stay on a particular input, choose it by name in a recent Chromium browser. Studio stops that
+microphone if it disappears from the browser's device list or the check fails. Other microphones
+stay live. After reconnecting, press **Refresh devices**, check the selection for this performer
+and press **Start devices** again.
+
 Face straight ahead and press **Set neutral**. Your neutral pose stays in effect when you switch
 sources or restart devices. **Reset pose** clears it. If the microphone disconnects, the camera
 continues tracking your face and takes over mouth movement. Raise **Filter** for noisy
@@ -174,7 +181,7 @@ the meter responds before starting a take that needs sound.
 
 1. Start the microphones you want to record. Check the mix and choose the program resolution.
 2. Click **Record WebM**. The status shows the input, elapsed seconds, and bytes written.
-   A microphone you disconnect leaves silence until you reconnect it. If you start a video-only
+   A disconnected named microphone stays silent until you restart it. If you start a video-only
    recording, stop it before you add a microphone.
 3. Click **Stop recording**. Keep Studio open until you see the saved frame count and folder.
    Studio waits up to a minute for final confirmation. You can stop the broadcast separately

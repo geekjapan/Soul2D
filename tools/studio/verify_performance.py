@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -17,7 +18,7 @@ from verify import digest, media, until
 
 
 def prepare(core, model, out):
-    with subprocess.Popen([core, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen([core, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as proc:
         try:
             call = Client(proc)
             opened = call("open", path=str(model))
@@ -60,6 +61,33 @@ def vowels(path):
                 audio.writeframes(b"\0\0"*13440 + b"".join(struct.pack("<h", sample(t)) for t in range(frames)))
 
 
+def check_private_handoff(path):
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
+        return
+    # Windows exposes synthetic POSIX mode bits. Inspect the file's inherited read grants
+    # in the private temporary directory. The URL itself must stay out of the command.
+    shell = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    check = """
+    $ErrorActionPreference = 'Stop'
+    $acl = [IO.File]::GetAccessControl($env:STUDIO_TEST_HANDOFF)
+    $sid = [Security.Principal.SecurityIdentifier]
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($acl.GetOwner($sid).Value -ne $user) { exit 1 }
+    # Current user, owner rights, local system and administrators.
+    $allowed = @($user, 'S-1-3-4', 'S-1-5-18', 'S-1-5-32-544')
+    $readers = $acl.GetAccessRules($true, $true, $sid) | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band 1)
+    }
+    if (!$readers) { exit 1 }
+    foreach ($entry in $readers) {
+        if ($entry.IdentityReference.Value -notin $allowed) { exit 1 }
+    }
+    """
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", check],
+                   env=dict(os.environ, STUDIO_TEST_HANDOFF=str(path.resolve())), timeout=10, check=True)
+
+
 @contextmanager
 def operator(args, temp, project, *extra):
     handoff = temp/"desk"
@@ -68,14 +96,14 @@ def operator(args, temp, project, *extra):
     if args.assets:
         command.extend(["--assets", args.assets])
     command.extend([*extra, project])
-    with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+    with subprocess.Popen(command, encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
         try:
             remote = Client(app)
             tools = remote.rpc("tools/list", {})["tools"]
             assert {row["name"] for row in tools} == {"studio_status", "studio_play"}
             assert not remote("studio_status")["connected"]
-            assert handoff.stat().st_mode & 0o077 == 0
-            yield remote, handoff.read_text().strip()
+            check_private_handoff(handoff)
+            yield remote, handoff.read_text(encoding="ascii").strip()
         finally:
             app.stdin.close()
             try:
@@ -117,7 +145,8 @@ def configure(page, ids):
     with page.expect_download() as item:
         page.click("#save")
     profile = item.value.path()
-    data = json.loads(profile.read_text())
+    data = json.loads(profile.read_bytes())
+    assert data["performance"]["expressions"][0]["name"] == "照れ"
     assert data["version"] in (2, 3) and data["performance"]["strands"]["cloth"]["frequency"] == 2.65
     assert data["performance"]["expressions"][0]["values"][str(ids["Cheek"])+":0"] == .84
     assert data["performance"]["mixes"][0]["targets"] == selected
@@ -185,7 +214,7 @@ def perform(page, remote, args):
     until(page, "!document.querySelector('#editable').disabled")
     with page.expect_download() as after:
         page.click("#save")
-    assert json.loads(after.value.path().read_text())["origin"]["yaw"]==.125
+    assert json.loads(after.value.path().read_bytes())["origin"]["yaw"]==.125
     if args.inputs:
         until(page, "document.querySelector('#status').textContent.includes('Face live')", 45)
         page.evaluate("""()=>{
@@ -211,8 +240,8 @@ def perform(page, remote, args):
 
 def check_take(args, ids, live_values):
     recording, = args.output.glob("Studio-*")
-    info = json.loads((recording/"session.json").read_text())
-    rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_text().splitlines()]
+    info = json.loads((recording/"session.json").read_bytes())
+    rows = [json.loads(r)["actors"][0]["values"] for r in (recording/"poses.jsonl").read_bytes().splitlines()]
     assert info["audio"] and info["frames"] == len(rows)
     def positions(name):
         return [row[str(ids[name])][0] for row in rows]

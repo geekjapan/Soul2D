@@ -136,6 +136,7 @@ def exercise(page, url, remote, port, args):
     with page.expect_popup() as popup:
         page.click("#output")
     view = popup.value
+    view.wait_for_selector("#stage")
     if args.headed:
         # Playwright forces document.hasFocus() in every tab. Verify the foreground window on X11.
         page.evaluate("document.title='Soul2D Test Desk'")
@@ -203,9 +204,10 @@ def exercise(page, url, remote, port, args):
     with page.expect_download() as saved:
         page.click("#save")
     profile=saved.value.path()
-    data=json.loads(profile.read_text())
+    contents=profile.read_bytes()
+    data=json.loads(contents)
     assert data["version"]==3 and len(data["pictures"])==1 and data["pictures"][0]["url"].startswith("data:image/png;")
-    assert "props" in data["wardrobe"] and "propVersion" not in profile.read_text()
+    assert "props" in data["wardrobe"] and b"propVersion" not in contents
     page.select_option("#actor","1")
     assert page.locator("#prop option").count()==0
     assert page.locator("#looks button").count()==0 and page.locator("#linked button").count()==0
@@ -240,7 +242,7 @@ def exercise(page, url, remote, port, args):
         until(page,"document.querySelector('#triggerStatus').textContent.includes('smile')",45)
         wait(lambda a,b:a.get("effect")=="away" and b.get("effect")!="away")
         assert remote("studio_status")["actors"][1]["expression"]=="neutral"
-        reloaded=json.loads(profile.read_text())
+        reloaded=json.loads(profile.read_bytes())
         reloaded["wardrobe"]["links"]["openL"]="away"
         page.set_input_files("#file",dict(name="held.json",mimeType="application/json",buffer=json.dumps(reloaded).encode()))
         until(page,"document.querySelector('#profileStatus').textContent==='Profile loaded.'")
@@ -261,7 +263,7 @@ def exercise(page, url, remote, port, args):
     with page.expect_download() as edited:
         page.click("#save")
     changed=edited.value.path()
-    links=json.loads(changed.read_text())["wardrobe"]["links"]
+    links=json.loads(changed.read_bytes())["wardrobe"]["links"]
     assert links=={"cue1":"prop/"+name,"openL":"expression/smile"}
     page.set_input_files("#file",changed)
     until(page,"document.querySelector('#profileStatus').textContent==='Profile loaded.'")

@@ -1,6 +1,7 @@
 """Run against saved INX fixtures in Chromium with virtual media devices and a loopback sender."""
 import argparse
 import array
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -56,6 +57,12 @@ def until(page, expression, timeout=20):
     raise AssertionError((expression, page.inner_text("body")[:650], page.evaluate("window.reads?.slice(-10)")))
 
 
+def quit_studio(page):
+    # The click starts asynchronous cleanup. Closing the context here can cancel the Quit request.
+    page.click("#quit")
+    page.wait_for_url("about:blank", timeout=10000)
+
+
 def stream_destination():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -89,26 +96,23 @@ def loopback(recording):
     spans = [i for i in range(3,len(peaks)-11) if max(peaks[i:i+9])<100
              and max(peaks[:i])>500 and max(peaks[i+9:])>500]
     assert spans and spans[-1]-spans[0]>12, "Expected two silent gaps between audible microphone tones"
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
+    packet = subprocess.check_output([*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
+        "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", "pipe:1"], timeout=15)
+    assert 0 < len(packet) < 16*1024*1024
+    # On Windows, exiting the sender process can reset TCP with bytes still in flight.
+    # Own both endpoints until the receiver has consumed the entire FFmpeg output.
+    with socket.create_server(("127.0.0.1", 0)) as listener, \
+            socket.create_connection(listener.getsockname(), timeout=10) as sender:
         listener.settimeout(10)
-        address = "tcp://127.0.0.1:" + str(listener.getsockname()[1])
-        cmd = [*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
-               "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", address]
-        with subprocess.Popen(cmd) as sender:
-            try:
-                conn, _ = listener.accept()
-                with conn:
-                    conn.settimeout(10)
-                    data = bytearray()
-                    while chunk := conn.recv(65536):
-                        data.extend(chunk)
-                        assert len(data) < 16*1024*1024
-                assert sender.wait(timeout=10) == 0
-            finally:
-                if sender.poll() is None:
-                    sender.kill()
+        conn, _ = listener.accept()
+        with conn, ThreadPoolExecutor(max_workers=1) as pool:
+            conn.settimeout(10)
+            sent = pool.submit(sender.sendall, packet)
+            data = bytearray()
+            while len(data) < len(packet) and (chunk := conn.recv(65536)):
+                data.extend(chunk)
+            sent.result()
+            assert data == packet, "Incomplete MPEG-TS transfer"
     decoded = subprocess.check_output([*ffmpeg, "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0",
                                        "-map", "0:a:0", "-f", "framemd5", "-"], input=data, timeout=15)
     for index in (b"0,", b"1,"):
@@ -144,6 +148,61 @@ def rapid_capture(page, folder):
         stream = json.loads(probe)["streams"][0]
         height = int(page.input_value("#height"))
         assert int(stream["nb_read_frames"]) > 1 and (stream["width"], stream["height"]) == (height*16//9, height)
+
+
+def missing_microphone(page):
+    # A sound server can move an open stream without ending the track or raising devicechange.
+    page.click("#devices")
+    until(page, "document.getElementById('microphoneId').options.length>1")
+    page.select_option("#microphoneId", index=1)
+    tracking = page.is_checked("#webcam")
+    page.check("#mic")
+    page.click("#start")
+    until(page, "document.getElementById('level').value>.01")
+    # Staging a different input must not change which device is being monitored.
+    page.select_option("#microphoneId", "")
+    page.evaluate("""()=>{
+        const list=navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices)
+        navigator.mediaDevices.enumerateDevices=async()=>(await list()).filter(d=>d.kind!=='audioinput')
+    }""")
+    until(page, "deviceTracks.every(t=>t.kind!=='audio'||t.readyState==='ended')", 3)
+    until(page, "document.getElementById('mixState').textContent==='No live mic'")
+    assert "disconnected" in page.inner_text("#status").lower()
+    page.evaluate("delete navigator.mediaDevices.enumerateDevices")
+    if tracking:
+        assert page.evaluate("deviceTracks.some(t=>t.kind==='video'&&t.readyState==='live')")
+        page.evaluate("reads.length=0")
+        until(page, "reads.includes('face')")
+    page.click("#stop")
+    assert page.evaluate("deviceTracks.every(t=>t.readyState==='ended')")
+
+
+def disconnected_inputs(page):
+    page.evaluate("""()=>{
+        navigator.mediaDevices.enumerateDevices=async()=>[0,1].flatMap(i=>[
+            {kind:'audioinput',deviceId:'microphone'+i},
+            {kind:'videoinput',deviceId:'camera'+i}
+        ])
+    }""")
+    page.click("#devices")
+    for actor in ("0", "1"):
+        page.select_option("#actor", actor)
+        for name in ("microphone", "camera"):
+            page.select_option("#"+name+"Id", name+actor)
+    page.evaluate("()=>{navigator.mediaDevices.enumerateDevices=async()=>[]}")
+    page.click("#devices")
+    until(page, "document.querySelector('#microphoneId option:checked')?.text==='Disconnected microphone'")
+    for actor in ("0", "1"):
+        page.select_option("#actor", actor)
+        for name in ("microphone", "camera"):
+            select = page.locator("#"+name+"Id")
+            assert select.input_value() == name+actor, (name, actor, select.input_value())
+            assert select.locator("option:checked").inner_text() == "Disconnected "+name
+            assert select.locator("option").count() == 2
+            select.select_option("")
+            assert select.locator("option").count() == 1
+    page.evaluate("delete navigator.mediaDevices.enumerateDevices")
+    page.select_option("#actor", "0")
 
 
 def run(page, url, port, args, folder):
@@ -197,7 +256,7 @@ def run(page, url, port, args, folder):
     with page.expect_download() as profile:
         page.click("#save")
     path = profile.value.path()
-    mapping = json.loads(path.read_text())["map"]
+    mapping = json.loads(path.read_bytes())["map"]
     page.locator("#zoom").evaluate("e=>{e.value=1;e.dispatchEvent(new Event('input'))}")
     page.set_input_files("#file", path)
     until(page, "document.querySelector('#notice').textContent==='Profile loaded.'")
@@ -224,6 +283,7 @@ def run(page, url, port, args, folder):
     with page.expect_popup() as popup:
         page.click("#output")
     viewer = popup.value
+    viewer.wait_for_selector("#stage")
     until(viewer, "document.querySelector('#stage').toDataURL().length>12000")
     assert viewer.locator("#desk").is_hidden()
     assert viewer.evaluate("""async()=> (await fetch('/info',{method:'POST',headers:{
@@ -290,9 +350,16 @@ def run(page, url, port, args, folder):
     if args.inputs:
         until(page, "['face','pose','hands'].every(k=>reads.includes(k))", timeout=45)
         signals.update(page.evaluate("reads"))
-        until(page, "document.getElementById('status').textContent.includes('Face live')")
-        page.evaluate("document.getElementById('calibrate').click()")
-        assert page.inner_text("#notice") == "Neutral pose set."
+        # The fixture alternates faces, poses and hands. A tracker update between two
+        # Playwright calls can invalidate a previously live face.
+        until(page, """()=>{
+            if (!document.getElementById('status').textContent.includes('Face live')) return false
+            document.getElementById('calibrate').click()
+            const message=document.getElementById('notice').textContent
+            if (message==='Wait for a tracked face before setting neutral.') return false
+            if (message!=='Neutral pose set.') throw Error('Calibration failed: '+message)
+            return true
+        }""")
     if args.output:
         page.screenshot(path=str(args.output))
     rates.append(page.inner_text("#rate"))
@@ -322,8 +389,8 @@ def run(page, url, port, args, folder):
         saved = list((folder/"recordings").glob("*/program.webm"))
         assert len(saved)==1 and saved[0].stat().st_size>1024 and digest(out.value.path())==digest(saved[0])
         take = saved[0].parent
-        info = json.loads((take / "session.json").read_text())
-        rows = [json.loads(line) for line in (take/"poses.jsonl").read_text().splitlines()]
+        info = json.loads((take / "session.json").read_bytes())
+        rows = [json.loads(line) for line in (take/"poses.jsonl").read_bytes().splitlines()]
         assert info["audio"] and info["frames"]==len(rows)>1
         assert rows[0]["ms"]==0
         assert all(0<=r["ms"]<=info["durationMs"] and len(r["actors"])==len(args.models) for r in rows)
@@ -344,9 +411,12 @@ def run(page, url, port, args, folder):
     assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
     if args.rapid:
         rapid_capture(page, folder/"recordings")
+    missing_microphone(page)
+    if len(args.models)==2:
+        disconnected_inputs(page)
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
-    page.click("#quit")
+    quit_studio(page)
 
 
 def main():
@@ -379,7 +449,8 @@ def main():
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         cmd.extend(["--recordings", Path(temp)/"recordings"])
         browser = pw.chromium.launch(args=media(Path(temp),args.inputs))
-        with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
+        # The embedded host can inherit a different console encoding from this test.
+        with tempfile.TemporaryFile() as log, subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=log, text=True) as proc:
             try:
                 url=proc.stdout.readline().strip()
@@ -390,7 +461,7 @@ def main():
                 status = proc.wait(timeout=12)
                 log.seek(0)
                 errors = log.read()
-                assert status == 0 and "Traceback" not in errors and "Fatal Python error" not in errors, errors
+                assert status == 0 and b"Traceback" not in errors and b"Fatal Python error" not in errors, errors
             finally:
                 if proc.poll() is None:
                     proc.terminate()

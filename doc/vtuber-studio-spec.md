@@ -287,6 +287,16 @@ The operator selects inputs per performer and controls the program mix with gain
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
 microphone audio nor the editable journal. A disconnected microphone contributes silence.
 
+Bind a named microphone to the input ID accepted at **Start devices**. Staging the next selection
+or switching performers leaves that binding intact. Some sound servers move an open track to a
+default input without an ended event. For a named input, hold up to 50 audio blocks before analysis
+and mixing. Check the browser device list every 40 ms after each batch. Release only the blocks
+collected before the check, with their capture timestamps, while the ID is present and the track
+reports no conflicting ID. Discard queued blocks and release the input on loss, error or a 500 ms
+timeout. Keep the other performer and an active camera running. A device hidden behind an unchanged
+OS or browser ID cannot be distinguished. The default microphone follows the OS route.
+Use `verify_media.py --selected-mic --both` to check the named input's A/V sync on both outputs.
+
 On Chromium, timestamp video and microphone samples against the same clock. On the operator
 page, check [WebCodecs support](https://www.w3.org/TR/webcodecs/#dom-videoencoder-isconfigsupported)
 for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 1920 × 1080,
@@ -297,7 +307,9 @@ Encode microphone audio with Opus. With one active 48 kHz mono or stereo microph
 use its capture timestamps and apply the program gain and mute to the recorded channels.
 Keep the level meter and mouth analysis active. Use the Web Audio mix when multiple inputs
 are active or a device needs resampling. Each output subscribes separately and ignores
-samples from before its start, the latest input change or unmute. Trim partial input blocks
+samples from before its start, the latest input change or unmute. When switching between one
+microphone and the mix, discard whole blocks from before the switch before checking clock
+continuity. Keep the one-second interruption limit for current audio. Trim partial input blocks
 and supply silence if the first block starts late. An input still opening cannot opt a new
 output into audio.
 
@@ -392,6 +404,12 @@ The desk bounds the number of outstanding frames by the worker count. The host r
 results, including work from earlier scene changes. The viewer fetches the latest completed pose
 and can skip intermediate frames. Measure throughput and input latency separately. Each worker holds
 its own model and texture cache, so the default remains one. Use the same saved model for every worker.
+
+The browser can reuse a local connection for successful render, view, recording chunk and live
+chunk requests. Allow one second between requests, then close the idle connection. Check the
+origin, authorization and length separately for each request, including when a client switches
+between operator and viewer routes. Reject ambiguous body lengths. A dropped preconnection
+before the request line has no effect on the desk or the output.
 
 While an expression or input change is rendering, an existing viewer can keep a recent frame it
 already holds (HTTP 204). Do not send the previous picture to a new viewer or start a recording
