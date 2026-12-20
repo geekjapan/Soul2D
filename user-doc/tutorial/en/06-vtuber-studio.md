@@ -78,6 +78,9 @@ to release that performer's devices.
    strength reverses motion. Check for an unmapped target. These are Studio springs independent of Cubism.
 5. Use **Save profile** for each performer. The profile remembers calibration, looks and cues for this
    model. Editing a clip or its controls can invalidate a stored mask. Save a new profile after changes.
+   When moving to another computer, copy the INX and profile together. You can also rebuild a
+   portrait with the same Soul2D version, source image, guide and correction images. Keep the original
+   INX with profiles made in earlier versions. A model that looks identical can have a different file ID.
 
 ## Hands, outfits and shortcuts
 

@@ -242,7 +242,7 @@ fn glove(
             });
         }
         part.deform(wrist, |[u, v], k| {
-            let (s, c) = (k * 0.77).sin_cos();
+            let (s, c) = libm::sincos(k * 0.77);
             let (a, b) = ((u - x) * follow(v), (v - y) * follow(v));
             [(c - 1.0) * a - s * b, s * a + (c - 1.0) * b]
         });
@@ -367,7 +367,7 @@ fn head(part: &mut Part, guide: &Guide) {
     let [yaw, pitch, roll] = guide.angles;
     let follow = |y: f64| 1.0 - smooth((y - cy + d * 0.12) / (1.32 * d));
     let dome = |x: f64, y: f64| {
-        let r = ((x - mx) / d).hypot((y - my) / (1.3 * d));
+        let r = libm::hypot((x - mx) / d, (y - my) / (1.3 * d));
         1.0 - smooth((r - 0.1) / 1.9)
     };
     part.deform("ParamAngleX", |[x, y], k| {
@@ -387,7 +387,7 @@ fn head(part: &mut Part, guide: &Guide) {
     });
     part.deform("ParamAngleZ", |[x, y], k| {
         let angle = 0.175 * k * roll * follow(y);
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = libm::sincos(angle);
         [
             (x - cx) * (cos - 1.0) - (y - cy) * sin,
             (y - cy) * (cos - 1.0) + (x - cx) * sin,

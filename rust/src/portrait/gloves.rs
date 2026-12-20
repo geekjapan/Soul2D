@@ -126,13 +126,14 @@ impl Gloves {
         let t = (along / length).clamp(0., 1.);
         let [bx, by] = d.base;
         let (dx, dy) = (target[0] - bx, target[1] - by);
-        let start = dy.atan2(dx) - turn * 0.5;
-        let radius = 0.5 * dx.hypot(dy) / (turn * 0.5).sin();
+        let start = libm::atan2(dy, dx) - turn * 0.5;
+        let radius = 0.5 * libm::hypot(dx, dy) / libm::sin(turn * 0.5);
         // Rotate each cross section with the arc so the bent fingertip retains its thickness.
-        let (sin, cos) = (start + t * turn).sin_cos();
+        let (sin, cos) = libm::sincos(start + t * turn);
+        let (start_sin, start_cos) = libm::sincos(start);
         let cap = along - length * t;
-        let u = bx + radius * (sin - start.sin()) + cap * cos + across * sin;
-        let v = by + radius * (start.cos() - cos) + cap * sin - across * cos;
+        let u = bx + radius * (sin - start_sin) + cap * cos + across * sin;
+        let v = by + radius * (start_cos - cos) + cap * sin - across * cos;
         [sign * (u - point[0]) * scale * amount, (point[1] - v) * scale * amount]
     }
 
@@ -154,8 +155,8 @@ impl Gloves {
         let [bx, by] = d.base;
         let k = amount.clamp(0., 1.);
         let [u, v] = if digit == "Thumb" {
-            let angle = (d.pad[1] - by).atan2(d.pad[0] - bx) - 1.98 * k;
-            let (sin, cos) = angle.sin_cos();
+            let angle = libm::atan2(d.pad[1] - by, d.pad[0] - bx) - 1.98 * k;
+            let (sin, cos) = libm::sincos(angle);
             let reach = along * (1. - 0.36 * k);
             [bx + cos * reach + sin * across, by + sin * reach - cos * across]
         } else {
@@ -198,7 +199,7 @@ impl Digit {
         let [a, b] = self.base;
         let dx = self.pad[0] - a;
         let dy = self.pad[1] - b;
-        let length = dx.hypot(dy);
+        let length = libm::hypot(dx, dy);
         [
             ((x - a) * dx + (y - b) * dy) / length,
             ((x - a) * dy - (y - b) * dx) / length,
@@ -213,7 +214,7 @@ impl Digit {
         let x = across - 4. * self.bow * t * (1. - t);
         let swell = if thumb { 6. * (1. - t).powi(5) } else { 0. };
         let radius = self.radius * (1. - 0.23 * t) + swell;
-        let edge = radius - x.hypot(along - length * t);
+        let edge = radius - libm::hypot(x, along - length * t);
         let u = x / radius;
         let shadow = (u + 0.18).powi(2) * 0.39 + 0.24 * coverage(4. - edge, px);
         let mut cloth = mix(IVORY, SHADE, shadow);
@@ -239,12 +240,12 @@ fn palm([x, y]: Point, px: f64) -> Rgba<u8> {
     let top = 118. - 0.0047 * (x + 11.).powi(2) - 0.000055 * x.max(0.).powi(3) - y;
     let side = width - x.abs();
     let mut edge = if side < 11. && top < 11. {
-        11. - (11. - side).hypot(11. - top)
+        11. - libm::hypot(11. - side, 11. - top)
     } else {
         side.min(top)
     };
     for d in &DIGITS[..4] {
-        edge = edge.max(d.radius - (x - d.base[0]).hypot(y - d.base[1]));
+        edge = edge.max(d.radius - libm::hypot(x - d.base[0], y - d.base[1]));
     }
     let shadow = 0.35 * (x / width + 0.18).powi(2) + 0.28 * coverage(6. - edge, px);
     let mut cloth = mix(IVORY, SHADE, shadow + 0.25 * (1. - flare));
@@ -263,25 +264,25 @@ fn cuff([x, y]: Point, px: f64) -> Rgba<u8> {
     let trim = (depth - 13.).abs();
     let band = (39. - u + depth * 0.08).min(15. - trim);
     let sleeve = (33. + depth * 0.13 - u).min(depth - 12.);
-    let pleat = (x * 0.38 / (1. + depth * 0.004) + 0.014 * depth).cos();
+    let pleat = libm::cos(x * 0.38 / (1. + depth * 0.004) + 0.014 * depth);
     let hem = u / (33. + depth * 0.13);
     let fold = 0.22 * pleat + 0.16 * pleat.powi(2) + 0.38 * hem.powi(3);
     let mut cloth = mix(IVORY, SHADE, 0.11 + fold + 0.35 * coverage(33. - depth, 9.));
-    let brass = mix([135., 69., 23.], GOLD, 0.60 + 0.37 * (x * 0.16).cos());
+    let brass = mix([135., 69., 23.], GOLD, 0.60 + 0.37 * libm::cos(x * 0.16));
     let mut ribbon = mix([63., 56., 43.], [116., 109., 69.], 1. - u / 38.);
     ribbon = mix(ribbon, brass, coverage(trim - 8., px));
     ribbon = mix(ribbon, GOLD, coverage(0.85 - (trim - 11.7).abs(), px));
     let vein = depth - 13. + (u - 21.) * 0.35;
-    let leaf = (u - 21.).hypot(vein * 2.3);
+    let leaf = libm::hypot(u - 21., vein * 2.3);
     ribbon = mix(ribbon, brass, coverage(6.5 - leaf, px));
     ribbon = mix(ribbon, GOLD, coverage(0.8 - vein.abs(), px) * coverage(5. - leaf, px));
-    ribbon = mix(ribbon, GOLD, coverage(1.8 - (u - 32.).hypot(depth - 13.), px));
-    let jewel = (x * 1.24).hypot(depth - 13.);
+    ribbon = mix(ribbon, GOLD, coverage(1.8 - libm::hypot(u - 32., depth - 13.), px));
+    let jewel = libm::hypot(x * 1.24, depth - 13.);
     ribbon = mix(ribbon, brass, coverage(13.5 - jewel, px));
     ribbon = mix(ribbon, INK, coverage(10.9 - jewel, px));
     let amber = mix([121., 40., 16.], [255., 170., 39.], (depth - 6.) / 14.);
     ribbon = mix(ribbon, amber, coverage(9.5 - jewel, px));
-    ribbon = mix(ribbon, IVORY, coverage(2.1 - (x + 2.8).hypot(depth - 9.4), px));
+    ribbon = mix(ribbon, IVORY, coverage(2.1 - libm::hypot(x + 2.8, depth - 9.4), px));
     cloth = mix(cloth, INK, coverage(band, px));
     cloth = mix(cloth, ribbon, coverage(band - 1.55, px));
     let fade = ((96. - depth) / 31.).clamp(0., 1.);

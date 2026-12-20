@@ -266,6 +266,13 @@ fn generated_gloves_are_optional_independent_and_animated_after_reopen() {
     assert_eq!(opened["succeeded"], true);
     let snapshot = session.snapshot();
     let parameters = snapshot["model"]["param"].as_array().unwrap();
+    // A portable Studio profile identifies the model by its bytes. A visually identical
+    // deformation with a platform-dependent last digit still breaks profile reuse.
+    let fingerprints = ["AngleX", "AngleY", "AngleZ", "WristL", "PinchR"].map(|key| {
+        let axis = parameters.iter().find(|p| p["name"] == format!("Param{key}")).unwrap();
+        crc32fast::hash(&serde_json::to_vec(&axis["bindings"]).unwrap())
+    });
+    assert_eq!(fingerprints, [0xcb31_762b, 0xe032_c9c0, 0x37a6_ff8e, 0x0f20_9db6, 0x245b_0883]);
     let id = |key: &str| parameters.iter().find(|p| p["name"] == format!("Param{key}")).unwrap()["uuid"].to_string();
     let mut values = json!({});
     for side in ["L", "R"] {
