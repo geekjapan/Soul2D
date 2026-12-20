@@ -43,6 +43,51 @@ navigator.mediaDevices.getUserMedia=async options=>{
 }
 """
 
+TRACKING = """
+async drop=>{
+    const {Capture}=await import('/camera.js')
+    const read=Capture.prototype.read
+    const stats={sent:0,replies:0,used:0,withheld:false,recovered_ms:null}
+    let last=0,stamp=-Infinity,gap=0,stalled=0,camera
+    Capture.prototype.read=function(){
+        const sample=read.call(this)
+        camera=this.video
+        // Observe new poses actually read by the desk, including gaps across interval boundaries.
+        if (fixture.start && this.face.stamp>=fixture.start && this.face.stamp>stamp && Number.isFinite(sample.yaw)) {
+            const now=performance.now()
+            stamp=this.face.stamp
+            stats.used++
+            gap=Math.max(gap,now-(last||fixture.start))
+            last=now
+            if (stats.withheld && stats.recovered_ms===null) stats.recovered_ms=now-stalled
+        }
+        return sample
+    }
+    window.Worker=class extends Worker {
+        constructor(url,...args) {
+            super(url,...args)
+            this.addEventListener('message',event=>{
+                const {data}=event
+                if (!fixture.start || data?.group!=='face' || !(data.t>=fixture.start)) return
+                stats.replies++
+                if (drop && !stats.withheld && data.t>=fixture.start+1000) {
+                    event.stopImmediatePropagation()
+                    stats.withheld=true
+                    stalled=performance.now()
+                }
+            })
+        }
+        postMessage(data,...args) {
+            if (data?.init) this.group=data.group
+            if (fixture.start && this.group==='face' && data?.image && data.t>=fixture.start) stats.sent++
+            return super.postMessage(data,...args)
+        }
+    }
+    fixture.tracking=()=>({...stats,video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
+        max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))})
+}
+"""
+
 MARKERS = """
 pulses=>{
     fixture.pulses=pulses
@@ -195,6 +240,7 @@ def capture(args, browser, url, destination=None):
             desk.select_option("#microphoneId", "tone")
         desk.check("#mic")
         if args.inputs:
+            desk.evaluate(TRACKING, args.drop_face_reply)
             desk.check("#webcam")
         desk.click("#start")
         verify.until(desk, "fixture.gate && document.getElementById('mixState').textContent.includes('live')")
@@ -248,6 +294,8 @@ def capture(args, browser, url, destination=None):
             row = dict(seconds=round(duration/1000,2), frames=len(draws), fps=round(len(draws)*1000/duration,2),
                        p95_ms=benchmark.p95(intervals), max_ms=round(max(intervals),2),
                        detector=desk.inner_text("#cadence"))
+            if args.inputs:
+                row["tracking"] = desk.evaluate("fixture.tracking()")
             if before and after:
                 ticks = sum(t-before[1].get(pid, 0) for pid,t in after[1].items())
                 row["cpu_percent"] = round(100*ticks/os.sysconf("SC_CLK_TCK")/(after[0]-before[0]),1)
@@ -316,7 +364,11 @@ def main():
                         help="Withhold a committed upload response until timeout and verify the retry")
     parser.add_argument("--drop-live-reply",action="store_true",
                         help="Withhold a live upload response until timeout and verify the retry")
+    parser.add_argument("--drop-face-reply",action="store_true",
+                        help="Withhold one detector result and require a fresh pose during virtual camera input")
     args = parser.parse_args()
+    if args.drop_face_reply and (not args.inputs or args.seconds<12):
+        parser.error("--drop-face-reply requires --inputs and at least 12 seconds")
     if args.drop_live_reply and not (args.broadcast or args.both):
         parser.error("--drop-live-reply requires --broadcast or --both")
     if args.drop_record_reply and args.broadcast:
@@ -371,6 +423,20 @@ def main():
         extra = int(args.both and result["file"]==program.name)
         check(result, args.height, args.markers+extra)
     print("PASS all markers within 80 ms",flush=True)
+    if args.inputs:
+        check_tracking(results[0]["runs"],args.drop_face_reply)
+        print("PASS continuous virtual face tracking",flush=True)
+
+
+def check_tracking(runs, drop):
+    # The fixture cycles through 90 pictures at 25 Hz. Allow three complete cycles plus scheduling slack.
+    last = runs[-1]["tracking"]
+    assert last["used"]>0, ("No fresh face pose after recording started", last)
+    for row in runs:
+        stats = row["tracking"]
+        assert stats["max_gap_ms"]<=12000, ("Virtual face tracking stalled", stats)
+    if drop:
+        assert last["withheld"] and last["recovered_ms"] is not None, ("Face reply recovery missing", last)
 
 
 def check(report, height, expected):

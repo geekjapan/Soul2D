@@ -29,7 +29,7 @@ function setup({raf=false}={}) {
     Object.assign(globalThis,{Worker,performance:{now:()=>now},document:{createElement:()=>video},
         requestAnimationFrame:schedule,cancelAnimationFrame:cancel,createImageBitmap:async()=>({close(){}})})
     const capture=new Capture(s=>status=s)
-    return {capture,workers,track,stream,options:()=>options,status:()=>status,scheduled:()=>!!callback,
+    return {capture,workers,track,stream,options:()=>options,status:()=>status,scheduled:()=>callback,
         async frame(at,captured=at) {
             now=at
             video.currentTime=captured/1000
@@ -174,6 +174,120 @@ test('an expired bitmap is closed before copying the newest video frame',async()
     await Promise.resolve()
     assert.deepEqual(workers.face.frames,[500])
     capture.stop()
+})
+
+test('a lost face reply restarts only that detector on fresh input and rejects the late reply',async()=>{
+    const {capture,workers,frame,track,status}=setup()
+    await capture.start(true,false,true)
+    const {face,body}=workers
+    const count={totalVideoFrames:1}
+    capture.video.getVideoPlaybackQuality=()=>count
+    await frame(10)
+    body.reply(bodyData)
+    await frame(2300)
+    assert.equal(workers.face,face)
+    count.totalVideoFrames++
+    await frame(2400,1700)
+    assert.equal(workers.face,face)
+    await frame(2500)
+    assert.ok(face.closed && workers.face!==face)
+    assert.ok(!track.ended && !body.closed && workers.body===body)
+    body.reply(bodyData)
+    count.totalVideoFrames++
+    await frame(2550)
+    face.reply({...faceData,t:2550})
+    assert.equal(capture.read().mouth,undefined)
+    workers.face.reply(faceData)
+    assert.equal(status(),'Face live')
+    assert.equal(capture.read().mouth,.8)
+    assert.equal(capture.stats().face.dropped,1)
+    capture.stop()
+})
+
+test('a stuck bitmap can recover once, closes late and cannot spawn unbounded workers',async()=>{
+    const {capture,workers,frame,status,track}=setup()
+    await capture.start(true,false,false)
+    const copies=[]
+    globalThis.createImageBitmap=()=>new Promise(done=>copies.push(done))
+    await frame(10)
+    const first=workers.face
+    await frame(2050)
+    const second=workers.face
+    assert.ok(first.closed && first!==second)
+    await frame(2100)
+    await frame(4200)
+    await frame(8300)
+    assert.equal(workers.face,second)
+    assert.equal(copies.length,2)
+    assert.match(status(),/Restart capture/)
+    assert.ok(!track.ended)
+    let closed=0
+    for (const resolve of copies) resolve({close(){closed++}})
+    await Promise.resolve()
+    assert.equal(closed,2)
+    assert.deepEqual(second.frames,[])
+    await frame(8400)
+    copies.at(-1)({close(){}})
+    await Promise.resolve()
+    second.reply(faceData)
+    assert.equal(status(),'Face live')
+    assert.deepEqual(second.frames,[8400])
+    capture.stop()
+})
+
+test('each recovered body reply permits a later independent restart without interrupting face',async()=>{
+    const {capture,workers,frame,track}=setup({raf:true})
+    await capture.start(true,false,true)
+    const face=workers.face
+    for (const time of [30,2300]) {
+        const old=workers.body
+        await frame(time)
+        face.reply(faceData)
+        await frame(time+1999)
+        face.reply(faceData)
+        assert.equal(old,workers.body)
+        await frame(time+2000)
+        assert.ok(old.closed && workers.body!==old)
+        assert.ok(face===workers.face && !face.closed && !track.ended)
+        face.reply(faceData)
+        await frame(time+2100)
+        face.reply(faceData)
+        workers.body.reply(bodyData)
+        assert.equal(capture.read().bodyX,.5)
+        assert.equal(capture.read().mouth,.8)
+    }
+    capture.stop()
+})
+
+test('a missing camera callback is rearmed without inventing a picture or restarting after Stop',async t=>{
+    const {capture,workers,frame,scheduled,status}=setup()
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+    t.mock.method(performance,'now',()=>Date.now())
+    await capture.start(true,false,false)
+    const count={totalVideoFrames:1}
+    capture.video.getVideoPlaybackQuality=()=>count
+    t.mock.timers.tick(10)
+    await frame(10)
+    workers.face.reply(faceData)
+    const lost=scheduled()
+    t.mock.timers.tick(2000)
+    assert.equal(status(),'Face lost')
+    assert.deepEqual(workers.face.frames,[10])
+    const replacement=scheduled()
+    assert.ok(replacement && replacement!==lost)
+    lost(2010,{captureTime:2010})
+    assert.equal(scheduled(),replacement)
+    await frame(2010)
+    assert.deepEqual(workers.face.frames,[10])
+    count.totalVideoFrames++
+    t.mock.timers.tick(40)
+    await frame(2050)
+    workers.face.reply(faceData)
+    assert.equal(status(),'Face live')
+    capture.stop()
+    t.mock.timers.tick(5000)
+    assert.equal(scheduled(),null)
+    assert.equal(status(),'Off')
 })
 
 test('animation frame fallback skips duplicates and a failed face worker releases the device',async()=>{

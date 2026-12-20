@@ -121,6 +121,11 @@ browsers, repeated images can inflate the detector rate. **Face lost** appears w
 face sample is 450 ms old. Tracking resumes automatically when a face is detected again. Check the microphone
 separately if you still see **Mic disconnected**.
 
+If fresh pictures keep arriving while a detector is stuck, Studio restarts that detector once
+after two seconds. The microphone and other detector stay active. If **Tracker stalled. Restart
+capture.** persists, choose **Stop** and then **Start devices**. This interrupts both camera
+and microphone input, so switch to a break scene first if you are live.
+
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
 Keep the control page running. Choose **Transparent** and check the edges of the hair over a light

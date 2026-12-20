@@ -71,6 +71,10 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
 - Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
   one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.
+- Re-arm a missing video callback after two seconds. Only camera frames can supply new poses.
+  If fresh pictures arrive while a bitmap copy or detector reply has been pending for two seconds,
+  restart that detector once. Keep the stream, microphone and other detector running. Discard late
+  results and close late bitmaps. Allow another restart only after a fresh response.
 - Use idle breathing, automatic blinking and damped secondary movement. Distinguish procedural signals from
   authored physics. Keep per-model settings local. Each model can follow a different source.
 - A keyboard or external event can select a preset or clear it. Accept only known channels and actions.
@@ -411,6 +415,8 @@ python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --ou
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
+    --both --drop-face-reply --drop-live-reply --drop-record-reply --seconds 20 --output out/recovery-check first.inx
+python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --both --height 1080 --fps 30 --seconds 3600 --output out/combined-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
     --recording out/recording-check/Studio-* first.inx
@@ -470,7 +476,17 @@ stops. Count displayed signals, decoded flashes and tones separately. For each t
 the audio frame timestamp and the first 48 kHz sample over the detection threshold. Compare
 against the video frame timestamp in milliseconds. Require offsets of at most 80 ms and
 a difference of less than 250 ms between track ends. Set `--seconds 3600`
-and use a fresh output directory for an endurance test. `verify_take.py` changes one mouth key on a
+and use a fresh output directory for an endurance test.
+
+With `--inputs`, check that the desk uses new face poses throughout the recording. The virtual
+camera repeats 90 pictures at 25 Hz, including stretches without a face. Fail on a gap longer
+than 12 seconds, including gaps across measurement boundaries or at either end. Each interval in
+the JSON report includes cumulative counts of camera pictures, face requests, replies and distinct
+poses used by the desk. `--drop-face-reply` withholds one result and requires another fresh pose.
+The test writes the timing results before checking tracking so a tracking failure can be diagnosed
+independently of A/V sync. The 12-second limit is specific to the test images.
+
+`verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
 It fails after 240 seconds without an increase in the completed frame count. It decodes both
 streams and checks the number of video frames against the export plan. For a performance comparison,

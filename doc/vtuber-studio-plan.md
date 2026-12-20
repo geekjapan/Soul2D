@@ -124,6 +124,25 @@ and restart capture. The correction showed **Face lost** 450.0–453.4 ms after 
 across eight pauses. Each recovered on new pictures. The microphone warning persisted when
 appropriate, and the stopped desk remained **Off**.
 
+### Tracking progress during long takes (#93)
+
+In a macOS trial at a 30 fps display target, the viewer continued to draw around 29 fps.
+At each minute boundary from minute 48 through 60 the desk showed **Face 0 Hz**. The WebM
+and the RTMP receiver still passed every A/V timing check. Those samples alone cannot identify
+where tracking stopped.
+
+To isolate possible causes, use a repeating 25 Hz virtual camera with a live test microphone.
+Suppress one camera callback, delay a bitmap for ten seconds, or withhold one face worker reply.
+On the build from #91, new pictures arrived in all three cases but the detector was still at
+0 Hz after 7.8 seconds. With the recovery logic, each case processed new images again while
+keeping the same camera and microphone stream. Check both that stale poses expire and that
+recovery uses fresh input. Repeated hangs must not spawn workers indefinitely.
+
+Use `verify_media.py --inputs` with the test pictures to monitor actual pose consumption.
+Include `--drop-face-reply` to test recovery during recording. Check the cumulative counters
+and the longest gap alongside the A/V result. An occasional low rate and a missing face while
+the hand test picture is on screen are different from a detector that has stopped responding.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

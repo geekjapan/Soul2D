@@ -24,11 +24,13 @@ export function signals(data) {
 }
 
 const maxAge=450
+const stallMs=2000
 
 class Detector {
     constructor(group) {
         this.group=group
         this.frames=this.dropped=0
+        this.retried=false
         this.times=[]
         this.warning=''
         this.stop()
@@ -44,6 +46,10 @@ class Detector {
         this.sample={}
     }
     start(changed,failed) {
+        this.restart=()=>{
+            this.stop()
+            this.start(changed,failed)
+        }
         this.fail=error=>{
             this.stop()
             this.warning=String(error)
@@ -62,6 +68,8 @@ class Detector {
                 const now=performance.now()
                 if (now-data.t>=maxAge) this.dropped++
                 else {
+                    this.retried=false
+                    this.warning=''
                     this.sample=signals(data)
                     this.stamp=data.t
                     this.frames++
@@ -82,7 +90,7 @@ class Detector {
     }
     async submit(video,t) {
         if (!this.ready) return
-        if (this.pending!==null) {
+        if (this.pending!==null && t-this.pending<stallMs) {
             this.latest={video,t}
             return
         }
@@ -95,6 +103,18 @@ class Detector {
         try { picture=video.getVideoPlaybackQuality?.()?.totalVideoFrames }
         catch { picture=0 }
         if (picture>0 && picture===this.lastPicture) return
+        if (this.pending!==null) {
+            // A missing bitmap or worker reply must not block every later picture.
+            // Replace only this detector, once until it answers with a fresh result.
+            if (this.retried) {
+                this.warning='Tracker stalled. Restart capture.'
+                return
+            }
+            this.retried=true
+            this.dropped++
+            this.restart()
+            return
+        }
         this.lastPicture=picture
         this.pending=t
         const worker=this.worker
@@ -134,7 +154,9 @@ export class Capture {
     stop() {
         this.version++
         clearTimeout(this.faceExpiry)
+        clearTimeout(this.callbackWatch)
         this.faceExpiry=null
+        this.callbackWatch=null
         if (this.frameId!=null) {
             if (this.video?.cancelVideoFrameCallback) this.video.cancelVideoFrameCallback(this.frameId)
             else cancelAnimationFrame(this.frameId)
@@ -232,7 +254,7 @@ export class Capture {
                         report()
                     },Math.ceil(maxAge-(now-this.face.stamp)))
                 }
-                const label=!this.face.ready?'Loading local tracker':live?'Face live':'Face lost'
+                const label=this.face.warning || (!this.face.ready?'Loading local tracker':live?'Face live':'Face lost')
                 const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
                 const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+warning
                 if (message!==status) this.changed(status=message)
@@ -241,17 +263,25 @@ export class Capture {
             this.face.start(report,fail)
             if (id!==this.version) return
             if (body) this.body.start(report,report)
+            let current,lastCallback=performance.now()
             const schedule=()=>{
-                this.frameId=this.video.requestVideoFrameCallback?.(tick)??requestAnimationFrame(tick)
+                this.frameId=this.video.requestVideoFrameCallback?.(current)??requestAnimationFrame(current)
             }
-            const tick=(_,metadata)=>{
-                if (id!==this.version) return
+            const arm=()=>{
+                const callback=(_,metadata)=>{
+                    if (id!==this.version || current!==callback) return
+                    tick(metadata)
+                }
+                current=callback
+                schedule()
+            }
+            const tick=metadata=>{
+                lastCallback=performance.now()
                 schedule()
                 if (this.video.readyState<2 || (!metadata && this.video.currentTime===last)) return
                 last=this.video.currentTime
-                const now=performance.now()
                 const stamp=metadata?.captureTime??metadata?.presentationTime
-                const t=Number.isFinite(stamp)?Math.min(now,stamp):now
+                const t=Number.isFinite(stamp)?Math.min(lastCallback,stamp):lastCallback
                 // MediaPipe requires increasing timestamps even after a result expires.
                 if (t<=acquired) return
                 acquired=t
@@ -259,7 +289,21 @@ export class Capture {
                 if (body) this.body.submit(this.video,t)
                 report()
             }
-            schedule()
+            arm()
+            if (this.video.requestVideoFrameCallback && this.video.cancelVideoFrameCallback) {
+                // Re-arm a lost one-shot callback. Only real camera callbacks submit images.
+                const watch=()=>{
+                    if (id!==this.version) return
+                    const now=performance.now()
+                    if (now-lastCallback>=stallMs) {
+                        this.video.cancelVideoFrameCallback(this.frameId)
+                        lastCallback=now
+                        arm()
+                    }
+                    this.callbackWatch=setTimeout(watch,Math.ceil(stallMs-(now-lastCallback)))
+                }
+                this.callbackWatch=setTimeout(watch,stallMs)
+            }
         } catch(e) { fail(e) }
     }
     read() {
