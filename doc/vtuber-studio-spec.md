@@ -405,6 +405,12 @@ results, including work from earlier scene changes. The viewer fetches the lates
 and can skip intermediate frames. Measure throughput and input latency separately. Each worker holds
 its own model and texture cache, so the default remains one. Use the same saved model for every worker.
 
+The browser can reuse a local connection for successful render, view, recording chunk and live
+chunk requests. Allow one second between requests, then close the idle connection. Check the
+origin, authorization and length separately for each request, including when a client switches
+between operator and viewer routes. Reject ambiguous body lengths. A dropped preconnection
+before the request line has no effect on the desk or the output.
+
 While an expression or input change is rendering, an existing viewer can keep a recent frame it
 already holds (HTTP 204). Do not send the previous picture to a new viewer or start a recording
 until a frame for the new settings has arrived. Clear on loss of access or when the displayed
