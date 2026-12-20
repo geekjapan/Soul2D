@@ -26,6 +26,12 @@ export function signals(data) {
 const maxAge=450
 const stallMs=2000
 
+function pictureNumber(video) {
+    // A detached element can count every camera picture as dropped. Use the total.
+    try { return video.getVideoPlaybackQuality?.()?.totalVideoFrames || 0 }
+    catch { return 0 }
+}
+
 class Detector {
     constructor(group) {
         this.group=group
@@ -88,7 +94,8 @@ class Detector {
         this.latest=null
         if (next) this.submit(next.video,next.t)
     }
-    async submit(video,t) {
+    // Re-read the counter at copy time for a picture queued behind a busy detector.
+    async submit(video,t,picture=pictureNumber(video)) {
         if (!this.ready) return
         if (this.pending!==null && t-this.pending<stallMs) {
             this.latest={video,t}
@@ -98,10 +105,6 @@ class Detector {
             this.dropped++
             return
         }
-        // A detached video can mark every new camera frame as dropped. Read the total at copy time.
-        let picture
-        try { picture=video.getVideoPlaybackQuality?.()?.totalVideoFrames }
-        catch { picture=0 }
         if (picture>0 && picture===this.lastPicture) return
         if (this.pending!==null) {
             // A missing bitmap or worker reply must not block every later picture.
@@ -241,7 +244,7 @@ export class Capture {
             this.video.srcObject=stream
             await this.video.play()
             if (id!==this.version) return
-            let last=-1,acquired=-Infinity,status=''
+            let last=-1,acquired=-Infinity,status='',stalled=false,attempted=false
             const report=()=>{
                 if (id!==this.version) return
                 const now=performance.now()
@@ -256,14 +259,15 @@ export class Capture {
                 }
                 const label=this.face.warning || (!this.face.ready?'Loading local tracker':live?'Face live':'Face lost')
                 const warning=this.body.warning?' · Body unavailable. '+this.body.warning:''
-                const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+warning
+                const camera=stalled?' · Camera stalled. Check the camera or restart capture.':''
+                const message=(lostMic?'Mic disconnected · ':audio?'Mic · ':'')+label+camera+warning
                 if (message!==status) this.changed(status=message)
             }
             report()
             this.face.start(report,fail)
             if (id!==this.version) return
             if (body) this.body.start(report,report)
-            let current,lastCallback=performance.now()
+            let current,lastFrame=performance.now(),lastPicture=0
             const schedule=()=>{
                 this.frameId=this.video.requestVideoFrameCallback?.(current)??requestAnimationFrame(current)
             }
@@ -276,34 +280,48 @@ export class Capture {
                 schedule()
             }
             const tick=metadata=>{
-                lastCallback=performance.now()
                 schedule()
                 if (this.video.readyState<2 || (!metadata && this.video.currentTime===last)) return
                 last=this.video.currentTime
+                const now=performance.now()
                 const stamp=metadata?.captureTime??metadata?.presentationTime
-                const t=Number.isFinite(stamp)?Math.min(lastCallback,stamp):lastCallback
+                const t=Number.isFinite(stamp)?Math.min(now,stamp):now
                 // MediaPipe requires increasing timestamps even after a result expires.
                 if (t<=acquired) return
                 acquired=t
-                this.face.submit(this.video,t)
-                if (body) this.body.submit(this.video,t)
+                const picture=pictureNumber(this.video)
+                if (now-t<maxAge && (!picture || picture!==lastPicture)) {
+                    lastFrame=now
+                    lastPicture=picture
+                    stalled=attempted=false
+                }
+                this.face.submit(this.video,t,picture)
+                if (body) this.body.submit(this.video,t,picture)
                 report()
             }
             arm()
-            if (this.video.requestVideoFrameCallback && this.video.cancelVideoFrameCallback) {
-                // Re-arm a lost one-shot callback. Only real camera callbacks submit images.
-                const watch=()=>{
-                    if (id!==this.version) return
-                    const now=performance.now()
-                    if (now-lastCallback>=stallMs) {
+            const watch=()=>{
+                if (id!==this.version) return
+                const remaining=stallMs-(performance.now()-lastFrame)
+                if (remaining<=0) {
+                    stalled=true
+                    // Re-arm a lost callback. Never use the watchdog as an image source.
+                    if (this.video.requestVideoFrameCallback && this.video.cancelVideoFrameCallback) {
                         this.video.cancelVideoFrameCallback(this.frameId)
-                        lastCallback=now
                         arm()
                     }
-                    this.callbackWatch=setTimeout(watch,Math.ceil(stallMs-(now-lastCallback)))
+                    // A paused element can leave the original camera and microphone running.
+                    // Try playback once per interruption without requesting either device again.
+                    const track=stream.getVideoTracks?.()[0]
+                    if (!attempted && this.video.paused && track?.readyState==='live' && !track.muted && track.enabled) {
+                        attempted=true
+                        this.video.play().catch(()=>{}) // Keep the warning until pictures actually resume.
+                    }
+                    report()
                 }
-                this.callbackWatch=setTimeout(watch,stallMs)
+                if (id===this.version) this.callbackWatch=setTimeout(watch,remaining>0?Math.ceil(remaining):stallMs)
             }
+            this.callbackWatch=setTimeout(watch,stallMs)
         } catch(e) { fail(e) }
     }
     read() {

@@ -143,6 +143,27 @@ Include `--drop-face-reply` to test recovery during recording. Check the cumulat
 and the longest gap alongside the A/V result. An occasional low rate and a missing face while
 the hand test picture is on screen are different from a detector that has stopped responding.
 
+### Camera input and playback (#101)
+
+On Windows at e29a805, the video element reported 27,248 pictures at minutes 19 and 20.
+The face worker answered all 27,195 requests. The viewer still drew 32–33 fps. Inspect
+`source_frames` and `delivered_frames` on browsers with track statistics, plus `camera_muted`,
+`paused`, `video_frames`, worker requests and replies and actual pose use in each interval.
+The original run lacked track statistics, so its counters alone cannot establish the cause.
+
+Use two independent faults with a virtual microphone. Pause only the video element while the
+camera continues to deliver pictures. Then, in a new session, stop requesting pictures on a
+canvas capture track while it remains live. Require pose expiry, a camera warning after two
+seconds, no extra device request, uninterrupted microphone input and recovery on new frames.
+Keep the pose gap limit of 12 seconds and all recording and receiver sync checks.
+
+Also test the file-backed Chromium camera outside Studio. On macOS with Chromium 160, holding
+15 video frames for about 1.3 seconds twice stopped the source, even after releasing every frame.
+Using shared memory for the virtual camera let the source keep advancing in both trials.
+The Windows and Linux tests held four frames and recovered on both paths. Use
+`--disable-video-capture-use-gpu-memory-buffer` for the Y4M fixture. Leave the renderer, camera
+driver and normal Studio launch settings unchanged.
+
 ### Virtual camera picture rate (#95)
 
 Use Fenn-Live with Demo, a 512 px layer, four workers, green background and a 30 fps target.

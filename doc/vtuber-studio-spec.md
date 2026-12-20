@@ -71,7 +71,10 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
 - Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
   one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.
-- Re-arm a missing video callback after two seconds. Only camera frames can supply new poses.
+- After two seconds without a fresh picture, show **Camera stalled** and re-arm a missing video
+  callback. When playback is paused and the original track is live, enabled and unmuted, try to play
+  the same stream once per interruption. Keep the microphone running. Never open another device
+  automatically. Only new camera pictures can clear the warning or supply new poses.
   If fresh pictures arrive while a bitmap copy or detector reply has been pending for two seconds,
   restart that detector once. Keep the stream, microphone and other detector running. Discard late
   results and close late bitmaps. Allow another restart only after a fresh response.

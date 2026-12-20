@@ -44,7 +44,10 @@ def media(folder, inputs):
                     dest.write(header+b"\n")
                 for _ in range(30):
                     dest.write(data)
-        args.append("--use-file-for-fake-video-capture=" + str(file))
+        # The file-backed camera can stop producing frames after a GPU buffer shortage.
+        # Use shared memory only for this fixture. Keep browser rendering unchanged.
+        args.extend(["--use-file-for-fake-video-capture=" + str(file),
+                     "--disable-video-capture-use-gpu-memory-buffer"])
     return args
 
 

@@ -84,8 +84,14 @@ async drop=>{
             return super.postMessage(data,...args)
         }
     }
-    fixture.tracking=()=>({...stats,video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
-        max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))})
+    fixture.tracking=()=>{
+        const track=camera?.srcObject?.getVideoTracks()[0]
+        const input=track?.stats
+        return {...stats,source_frames:input?.totalFrames,delivered_frames:input?.deliveredFrames,
+            camera_muted:track?.muted,paused:camera?.paused,
+            video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
+            max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))}
+    }
 }
 """
 
