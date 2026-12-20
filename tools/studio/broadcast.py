@@ -1,7 +1,7 @@
+from collections import deque
 import hashlib
 import ipaddress
 import json
-import queue
 import re
 import secrets
 import shutil
@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from recording import WEBM
 
 MAX_MEDIA = 4 * 1024 * 1024
+MAX_PENDING_BYTES = 5 * MAX_MEDIA
+MAX_PENDING_CHUNKS = 20
 DEADLINE = 12
 
 
@@ -78,10 +80,10 @@ class Connection:
         self.progress = self.sample = time.monotonic()
         self.sent = self.previous = self.kbps = self.index = 0
         self.prefix = bytearray()
-        self.pending = queue.Queue(5)
-        self.batch_lock = threading.Lock()
-        self.tail = None
-        self.stopped = threading.Event()
+        self.pending = deque()
+        self.pending_bytes = 0
+        self.available = threading.Condition()
+        self.stopped = False
         self.failed = threading.Event()
         self.threads = []
         try:
@@ -104,18 +106,16 @@ class Connection:
     def feed(self):
         try:
             with self.encoder.stdin as stream:
-                while not self.stopped.is_set():
-                    batch = self.pending.get()
-                    if batch is None:
-                        return
-                    with self.batch_lock:
-                        if batch is self.tail:
-                            self.tail = None
-                    for block in batch:
-                        if self.stopped.is_set():
+                while True:
+                    with self.available:
+                        self.available.wait_for(lambda: self.pending or self.stopped)
+                        if self.stopped:
                             return
-                        stream.write(block)
-                        stream.flush()
+                        block = self.pending.popleft()
+                        self.pending_bytes -= len(block)
+                    # The pipe may stall. Keep accepting bounded uploads and allow Stop.
+                    stream.write(block)
+                    stream.flush()
         except OSError:
             self.failed.set()
 
@@ -149,17 +149,17 @@ class Connection:
         if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
-        # The producer may only extend the last queued batch. Seal it before the
-        # first pipe write and never hold the lock while waiting on FFmpeg.
-        with self.batch_lock:
-            backlog = self.pending.qsize() >= 2
-            if self.pending.full():
-                if not self.tail or len(self.tail)>=4 or sum(map(len,self.tail))+len(data)>MAX_MEDIA:
-                    return dict(state="lost", backlog=True)
-                self.tail.append(data)
-            else:
-                self.tail = [data]
-                self.pending.put_nowait(self.tail)
+        # Count small packets and bytes independently. A few small arrivals should
+        # not reserve the entire space available for full-size WebM chunks.
+        with self.available:
+            if self.stopped:
+                return dict(state="lost")
+            backlog = len(self.pending) >= 2
+            if len(self.pending) >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
+                return dict(state="lost", backlog=True)
+            self.pending.append(data)
+            self.pending_bytes += len(data)
+            self.available.notify()
         self.index += 1
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
@@ -169,9 +169,11 @@ class Connection:
         return status
 
     def close(self):
-        self.stopped.set()
-        if not self.pending.full():
-            self.pending.put_nowait(None)
+        with self.available:
+            self.stopped = True
+            self.pending.clear()
+            self.pending_bytes = 0
+            self.available.notify()
         reap(self.encoder,.65)
         reap(self.sender,.65)
         for worker in self.threads:

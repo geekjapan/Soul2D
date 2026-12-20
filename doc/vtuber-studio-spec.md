@@ -276,9 +276,10 @@ through a private pipe and sets the RTMP play path in memory. The CLI never rece
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
 the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
-and 12 MiB pending. The host queues up to five WebM writes for the transcoder. At capacity each
-side can combine up to four consecutive inputs in its last waiting slot, up to 4 MiB of media.
-Keep the active write immutable. If the browser loses a response, retry the same upload once after
+and 12 MiB pending. At capacity the browser can combine up to four consecutive inputs in its
+last waiting slot, up to 4 MiB of media. At the host, queue at most 20 uploads and 20 MiB
+for the transcoder, whichever limit comes first. Keep the active write immutable and release
+the queue lock before writing to FFmpeg. If the browser loses a response, retry the same upload once after
 900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
 without queueing it twice or extending the session deadline.
 
