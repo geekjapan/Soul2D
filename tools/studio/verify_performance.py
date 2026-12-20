@@ -3,6 +3,7 @@ import argparse
 from contextlib import contextmanager
 import json
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -60,6 +61,33 @@ def vowels(path):
                 audio.writeframes(b"\0\0"*13440 + b"".join(struct.pack("<h", sample(t)) for t in range(frames)))
 
 
+def check_private_handoff(path):
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o077 == 0
+        return
+    # Windows exposes synthetic POSIX mode bits. Inspect the file's inherited read grants
+    # in the private temporary directory. The URL itself must stay out of the command.
+    shell = Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
+    check = """
+    $ErrorActionPreference = 'Stop'
+    $acl = [IO.File]::GetAccessControl($env:STUDIO_TEST_HANDOFF)
+    $sid = [Security.Principal.SecurityIdentifier]
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    if ($acl.GetOwner($sid).Value -ne $user) { exit 1 }
+    # Current user, owner rights, local system and administrators.
+    $allowed = @($user, 'S-1-3-4', 'S-1-5-18', 'S-1-5-32-544')
+    $readers = $acl.GetAccessRules($true, $true, $sid) | Where-Object {
+        $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band 1)
+    }
+    if (!$readers) { exit 1 }
+    foreach ($entry in $readers) {
+        if ($entry.IdentityReference.Value -notin $allowed) { exit 1 }
+    }
+    """
+    subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", check],
+                   env=dict(os.environ, STUDIO_TEST_HANDOFF=str(path.resolve())), timeout=10, check=True)
+
+
 @contextmanager
 def operator(args, temp, project, *extra):
     handoff = temp/"desk"
@@ -74,7 +102,7 @@ def operator(args, temp, project, *extra):
             tools = remote.rpc("tools/list", {})["tools"]
             assert {row["name"] for row in tools} == {"studio_status", "studio_play"}
             assert not remote("studio_status")["connected"]
-            assert handoff.stat().st_mode & 0o077 == 0
+            check_private_handoff(handoff)
             yield remote, handoff.read_text().strip()
         finally:
             app.stdin.close()
