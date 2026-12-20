@@ -287,6 +287,16 @@ The operator selects inputs per performer and controls the program mix with gain
 The pre-mix microphone drives mouth movement even when muted. The viewer receives neither
 microphone audio nor the editable journal. A disconnected microphone contributes silence.
 
+Bind a named microphone to the input ID accepted at **Start devices**. Staging the next selection
+or switching performers leaves that binding intact. Some sound servers move an open track to a
+default input without an ended event. For a named input, hold up to 50 audio blocks before analysis
+and mixing. Check the browser device list every 40 ms after each batch. Release only the blocks
+collected before the check, with their capture timestamps, while the ID is present and the track
+reports no conflicting ID. Discard queued blocks and release the input on loss, error or a 500 ms
+timeout. Keep the other performer and an active camera running. A device hidden behind an unchanged
+OS or browser ID cannot be distinguished. The default microphone follows the OS route.
+Use `verify_media.py --selected-mic --both` to check the named input's A/V sync on both outputs.
+
 On Chromium, timestamp video and microphone samples against the same clock. On the operator
 page, check [WebCodecs support](https://www.w3.org/TR/webcodecs/#dom-videoencoder-isconfigsupported)
 for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 1920 × 1080,

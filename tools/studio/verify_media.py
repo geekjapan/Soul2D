@@ -29,7 +29,14 @@ navigator.mediaDevices.getUserMedia=async options=>{
         gate.connect(dest)
         wave.start()
         await ctx.resume()
-        media.addTrack(dest.stream.getAudioTracks()[0])
+        const track=dest.stream.getAudioTracks()[0]
+        // Present the oscillator as the requested test device instead of a Web Audio UUID.
+        const deviceId=options.audio.deviceId?.exact
+        if (deviceId) {
+            const settings=track.getSettings.bind(track)
+            track.getSettings=()=>({...settings(),deviceId})
+        }
+        media.addTrack(track)
         Object.assign(fixture,{ctx,gate})
     }
     return media

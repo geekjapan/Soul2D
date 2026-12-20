@@ -8,6 +8,67 @@ export function trackReader(track) {
     return new MediaStreamTrackProcessor({track,maxBufferSize:50}).readable.getReader()
 }
 
+// Some audio servers move a live track to another input on unplug. Check the named
+// device after receiving samples, before the analyser, recording or broadcast hears them.
+export function selectedMicrophone(input,deviceId,disconnected) {
+    if (!globalThis.MediaStreamTrackProcessor || !globalThis.MediaStreamTrackGenerator)
+        throw Error('Use a recent Chromium browser to select a specific microphone.')
+    const track=new MediaStreamTrackGenerator({kind:'audio'})
+    const writer=track.writable.getWriter()
+    const pending=[]
+    let reader,timer,closed=false
+    function close() {
+        if (closed) return
+        closed=true
+        clearTimeout(timer)
+        reader?.cancel().catch(()=>{})
+        writer.close().catch(()=>{})
+        track.stop()
+        for (const block of pending) block.close()
+        pending.length=0
+    }
+    function lost() {
+        if (!closed) disconnected()
+    }
+    async function collect() {
+        while (!closed) {
+            const {value,done}=await reader.read()
+            if (done) return lost()
+            if (closed || pending.length>=50) value.close()
+            else pending.push(value)
+        }
+    }
+    async function confirm() {
+        // Samples arriving during enumeration belong to the next check.
+        const count=pending.length
+        timer=setTimeout(lost,500)
+        const devices=await navigator.mediaDevices.enumerateDevices()
+        if (closed) return
+        const current=input.getSettings().deviceId
+        if ((current && current!==deviceId) ||
+            !devices.some(d=>d.kind==='audioinput' && d.deviceId===deviceId)) return lost()
+        for (let i=0;i<count && !closed;i++) {
+            const block=pending.shift()
+            try {await writer.write(block)}
+            finally {block.close()}
+        }
+        if (!closed) schedule()
+    }
+    function schedule() {
+        clearTimeout(timer)
+        timer=setTimeout(()=>confirm().catch(lost),40)
+    }
+    try {
+        reader=trackReader(input)
+        collect().catch(lost)
+        schedule()
+        return {track,close}
+    } catch (error) {
+        close()
+        throw error
+    }
+}
+
 // A single mic already has capture timestamps. A second AudioContext clock can
 // drift behind it, so reserve the Web Audio output for mixing and resampling.
 class ProgramReader {

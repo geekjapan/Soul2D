@@ -70,22 +70,31 @@ async function run() {
         slot.device=new Capture(message=>{
             slot.status=message
             if (slot===active()) $('status').textContent=message
-        },mixer)
+        },mixer,listDevices)
     }
     for (const id of ['webcam','body','mic']) $(id).onchange=()=>active().inputs[id]=$(id).checked
-    for (const id of ['cameraId','microphoneId']) $(id).onchange=()=>active().inputs[id]=$(id).value
+    const deviceKinds=[['cameraId','videoinput','camera'],['microphoneId','audioinput','microphone']]
+    let devices=[]
+    for (const [id] of deviceKinds) $(id).onchange=()=>{
+        active().inputs[id]=$(id).value
+        showDevices()
+    }
+    function showDevices() {
+        for (const [id,kind,name] of deviceKinds) {
+            const select=$(id),chosen=active().inputs[id]
+            // Chromium on Windows exposes a second OS alias for the communications default.
+            const choices=devices.filter(i=>i.kind===kind && i.deviceId && !['default','communications'].includes(i.deviceId))
+            select.replaceChildren(new Option('Default '+name,''))
+            for (const item of choices)
+                select.add(new Option(item.label||name+' '+select.length,item.deviceId))
+            if (chosen && !choices.some(i=>i.deviceId===chosen)) select.add(new Option('Disconnected '+name,chosen))
+            select.value=chosen
+        }
+    }
     async function listDevices() {
         try {
-            const list=await navigator.mediaDevices.enumerateDevices()
-            for (const [id,kind,name] of [['cameraId','videoinput','camera'],['microphoneId','audioinput','microphone']]) {
-                const select=$(id)
-                select.replaceChildren(new Option('Default '+name,''))
-                for (const item of list.filter(i=>i.kind===kind && i.deviceId && i.deviceId!=='default'))
-                    select.add(new Option(item.label||name+' '+select.length,item.deviceId))
-                const chosen=active().inputs[id]
-                if (chosen && !list.some(i=>i.deviceId===chosen)) select.add(new Option('Disconnected '+name,chosen))
-                select.value=chosen
-            }
+            devices=await navigator.mediaDevices.enumerateDevices()
+            showDevices()
         } catch { notice('Device names may require browser permission.') }
     }
     $('devices').onclick=listDevices
@@ -159,7 +168,7 @@ async function run() {
         $('source').disabled=$('calibrate').disabled=remote
         $('start').disabled=remote || !running
         for (const id of ['webcam','body','mic']) $(id).checked=slot.inputs[id]
-        for (const id of ['cameraId','microphoneId']) $(id).value=slot.inputs[id]
+        showDevices()
         $('status').textContent=slot.status
         $('source').querySelector('[value=external]').disabled=!info.external
         $('source').querySelector('[value=clip]').disabled=!slot.clip
