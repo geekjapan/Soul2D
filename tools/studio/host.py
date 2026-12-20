@@ -469,8 +469,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data:; "
                          "object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(data)
+        # Closing a tab or worker can cancel a pending asset, including its response headers.
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+            return
         if reuse:
             self.connection.settimeout(1)
 
@@ -494,7 +499,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     shutil.copyfileobj(video, self.wfile, 256*1024)
                 return
-            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
                 self.close_connection = True
                 return
             except (OSError, ValueError):

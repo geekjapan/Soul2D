@@ -203,6 +203,24 @@ class TestStudio(unittest.TestCase):
                     handle(io.BytesIO(b"POST /info HTTP/1.0\r\n\r\n"))
                 command.assert_called_once()
 
+    def test_cancelled_asset_writes_close_the_connection(self):
+        server = Mock(address="localhost", web={"index.html": b"hello"})
+
+        def send(failure, after_headers):
+            conn = Mock()
+            conn.makefile.return_value = io.BytesIO(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            conn.sendall.side_effect = [None, failure] if after_headers else failure
+            handler = host.Handler(conn, ("127.0.0.1", 1), server)
+            self.assertTrue(handler.close_connection)
+            self.assertEqual(conn.sendall.call_count, 2 if after_headers else 1)
+
+        for error in (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            for after_headers in (False, True):
+                with self.subTest(error=error, after_headers=after_headers):
+                    send(error, after_headers)
+        with self.assertRaises(OSError):
+            send(OSError("unexpected failure"), True)
+
     def serve(self, app):
         self.addCleanup(app.close)
         server = host.Server(("127.0.0.1",0),host.Handler)
