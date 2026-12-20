@@ -22,6 +22,30 @@ class MarkerScheduleTest(unittest.TestCase):
                 verify_media.schedule(20,count)
 
 
+class TrackingTest(unittest.TestCase):
+    def interval(self, used=1, gap=4000, withheld=False, recovered=None):
+        return dict(tracking=dict(used=used, max_gap_ms=gap, withheld=withheld, recovered_ms=recovered))
+
+    def test_rejects_missing_poses_even_when_the_tracker_replies(self):
+        row = self.interval(used=0)
+        row["tracking"].update(sent=150, replies=150)
+        with self.assertRaisesRegex(AssertionError, "No fresh face pose"):
+            verify_media.check_tracking([row], False)
+
+    def test_checks_both_middle_and_tail_gaps(self):
+        ok = self.interval(gap=12000)
+        verify_media.check_tracking([ok,ok], False)
+        for runs in [[ok,self.interval(gap=12000.01),ok], [ok,self.interval(gap=15000)]]:
+            with self.assertRaisesRegex(AssertionError, "tracking stalled"):
+                verify_media.check_tracking(runs, False)
+
+    def test_requires_a_pose_after_the_withheld_reply(self):
+        for last in [self.interval(), self.interval(withheld=True)]:
+            with self.assertRaisesRegex(AssertionError, "recovery missing"):
+                verify_media.check_tracking([self.interval(),last], True)
+        verify_media.check_tracking([self.interval(withheld=True,recovered=3300)], True)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Needs FFmpeg and ffprobe")
 class MediaSyncTest(unittest.TestCase):
     def clip(self, flash_ms, shift_ms=-14, *, tail_gap_ms=0, frame_size=960, onset=13712, samples=24000):
