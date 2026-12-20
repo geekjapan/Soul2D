@@ -12,13 +12,14 @@ class Signal {
     }
 }
 
-const track=()=>({readyState:'live',stop(){this.readyState='ended'}})
+const track=()=>({kind:'audio',readyState:'live',stop(){this.readyState='ended'}})
 
 function devices() {
     const contexts=[],streams=[]
-    navigator.mediaDevices={getUserMedia:async({audio})=>{
+    let fail=false
+    navigator.mediaDevices={getUserMedia:async()=>{
         const mic=track()
-        const stream={mic,device:audio.deviceId?.exact,volume:.25,getTracks:()=>[mic]}
+        const stream={mic,volume:.25,getTracks:()=>[mic]}
         streams.push(stream)
         return stream
     }}
@@ -28,7 +29,10 @@ function devices() {
         constructor() {contexts.push(this)}
         get destination() {throw Error('Microphones must not connect to speakers')}
         createMediaStreamSource(stream) {
-            if (stream.device==='failed') throw Error('Cannot open input')
+            if (fail) {
+                fail=false
+                throw Error('Cannot open input')
+            }
             return Object.assign(new Signal(),{value:()=>stream.mic.readyState==='live'?stream.volume:0})
         }
         createAnalyser() {
@@ -50,18 +54,17 @@ function devices() {
         async resume() {this.state='running'}
         close() {this.state='closed'}
     }
-    return {contexts,streams}
+    return {contexts,streams,failNext:()=>{fail=true}}
 }
 
 test('program gain and mute leave the raw waveform and mouth level independent',async()=>{
-    const {contexts,streams}=devices()
+    const {contexts}=devices()
     const mixer=new Mixer(), mic=new Capture(()=>{},mixer)
     mixer.set(.5,false)
     assert.equal(mixer.track(),null)
     assert.equal(mixer.level(),0)
     assert.equal(contexts.length,0)
-    await mic.start(false,true,false,{microphoneId:'vocal'})
-    assert.equal(streams[0].device,'vocal')
+    await mic.start(false,true,false)
     const program=mixer.track()
     assert.equal(program.value(),.125)
     assert.equal(mixer.level(),.125)
@@ -83,7 +86,7 @@ test('program gain and mute leave the raw waveform and mouth level independent',
 })
 
 test('two performers can stop, disconnect and rejoin without replacing the recording track',async()=>{
-    const {contexts,streams}=devices()
+    const {contexts,streams,failNext}=devices()
     const mixer=new Mixer(), first=new Capture(()=>{},mixer)
     let status
     const second=new Capture(s=>status=s,mixer)
@@ -105,7 +108,8 @@ test('two performers can stop, disconnect and rejoin without replacing the recor
     assert.equal(mixer.track(),program)
     assert.equal(program.value(),0)
     mixer.set(.5,false)
-    await second.start(false,true,false,{microphoneId:'failed'})
+    failNext()
+    await second.start(false,true,false)
     assert.match(status,/Cannot open input/)
     assert.equal(streams.at(-1).mic.readyState,'ended')
     assert.equal(program.value(),.125)
@@ -118,14 +122,15 @@ test('two performers can stop, disconnect and rejoin without replacing the recor
 })
 
 test('late permission and failed audio startup release inputs without a stray program track',async()=>{
-    const {contexts,streams}=devices()
+    const {contexts,streams,failNext}=devices()
     const mixer=new Mixer(), mic=new Capture(()=>{},mixer)
     const permission=mic.start(false,true,false)
     mic.stop()
     await permission
     assert.equal(streams[0].mic.readyState,'ended')
     assert.equal(contexts.length,0)
-    await mic.start(false,true,false,{microphoneId:'failed'})
+    failNext()
+    await mic.start(false,true,false)
     assert.equal(contexts[0].state,'closed')
     assert.equal(mixer.track(),null)
     const resume=Promise.withResolvers()

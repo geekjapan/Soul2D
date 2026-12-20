@@ -156,6 +156,11 @@ def capture(args, browser, url, destination=None):
         desk.select_option("#size", str(args.size))
         desk.select_option("#fps", str(args.fps))
         desk.select_option("#background", "dark")
+        if args.selected_mic:
+            desk.evaluate("""()=>{navigator.mediaDevices.enumerateDevices=async()=>[
+                {kind:'audioinput',deviceId:'tone',label:'Marker tone'}]}""")
+            desk.click("#devices")
+            desk.select_option("#microphoneId", "tone")
         desk.check("#mic")
         if args.inputs:
             desk.check("#webcam")
@@ -251,6 +256,7 @@ def main():
     parser.add_argument("--workers",type=int,choices=range(1,5),default=4)
     parser.add_argument("--inputs",type=Path)
     parser.add_argument("--assets",type=Path)
+    parser.add_argument("--selected-mic",action="store_true",help="Route the marker tone through a named microphone")
     args = parser.parse_args()
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
         parser.error("Enable assertions, use at least 6 seconds and provide --assets with --inputs")

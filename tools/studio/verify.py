@@ -146,6 +146,61 @@ def rapid_capture(page, folder):
         assert int(stream["nb_read_frames"]) > 1 and (stream["width"], stream["height"]) == (height*16//9, height)
 
 
+def missing_microphone(page):
+    # A sound server can move an open stream without ending the track or raising devicechange.
+    page.click("#devices")
+    until(page, "document.getElementById('microphoneId').options.length>1")
+    page.select_option("#microphoneId", index=1)
+    tracking = page.is_checked("#webcam")
+    page.check("#mic")
+    page.click("#start")
+    until(page, "document.getElementById('level').value>.01")
+    # Staging a different input must not change which device is being monitored.
+    page.select_option("#microphoneId", "")
+    page.evaluate("""()=>{
+        const list=navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices)
+        navigator.mediaDevices.enumerateDevices=async()=>(await list()).filter(d=>d.kind!=='audioinput')
+    }""")
+    until(page, "deviceTracks.every(t=>t.kind!=='audio'||t.readyState==='ended')", 3)
+    until(page, "document.getElementById('mixState').textContent==='No live mic'")
+    assert "disconnected" in page.inner_text("#status").lower()
+    page.evaluate("delete navigator.mediaDevices.enumerateDevices")
+    if tracking:
+        assert page.evaluate("deviceTracks.some(t=>t.kind==='video'&&t.readyState==='live')")
+        page.evaluate("reads.length=0")
+        until(page, "reads.includes('face')")
+    page.click("#stop")
+    assert page.evaluate("deviceTracks.every(t=>t.readyState==='ended')")
+
+
+def disconnected_inputs(page):
+    page.evaluate("""()=>{
+        navigator.mediaDevices.enumerateDevices=async()=>[0,1].flatMap(i=>[
+            {kind:'audioinput',deviceId:'microphone'+i},
+            {kind:'videoinput',deviceId:'camera'+i}
+        ])
+    }""")
+    page.click("#devices")
+    for actor in ("0", "1"):
+        page.select_option("#actor", actor)
+        for name in ("microphone", "camera"):
+            page.select_option("#"+name+"Id", name+actor)
+    page.evaluate("()=>{navigator.mediaDevices.enumerateDevices=async()=>[]}")
+    page.click("#devices")
+    until(page, "document.querySelector('#microphoneId option:checked')?.text==='Disconnected microphone'")
+    for actor in ("0", "1"):
+        page.select_option("#actor", actor)
+        for name in ("microphone", "camera"):
+            select = page.locator("#"+name+"Id")
+            assert select.input_value() == name+actor, (name, actor, select.input_value())
+            assert select.locator("option:checked").inner_text() == "Disconnected "+name
+            assert select.locator("option").count() == 2
+            select.select_option("")
+            assert select.locator("option").count() == 1
+    page.evaluate("delete navigator.mediaDevices.enumerateDevices")
+    page.select_option("#actor", "0")
+
+
 def run(page, url, port, args, folder):
     errors, poses, signals, rates = [], [], set(), []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -344,6 +399,9 @@ def run(page, url, port, args, folder):
     assert page.evaluate("deviceTracks.length>0 && deviceTracks.every(t=>t.readyState==='ended')")
     if args.rapid:
         rapid_capture(page, folder/"recordings")
+    missing_microphone(page)
+    if len(args.models)==2:
+        disconnected_inputs(page)
     assert not errors,errors
     print("PASS",len(poses),"requests",sorted(signals),rates,flush=True)
     page.click("#quit")
