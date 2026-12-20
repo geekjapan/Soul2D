@@ -248,6 +248,34 @@ test('a second mic, disconnection and rejoin switch both outputs without replayi
     assert.deepEqual(errors,[])
 })
 
+test('buffered mic and mix blocks from before a duet switch cannot interrupt the program clocks',async t=>{
+    const {first,second,raw,mixed,start,advance,errors}=await fixture(t)
+    t.after(()=>{first.stop();second.stop()})
+    await second.start(false,true,false)
+    const take=start(),live=start()
+    for (let ms=1000;ms<3400;ms+=10) {
+        mixed.send(ms,[.25,.5])
+        advance(10)
+    }
+    await tick()
+    second.stop()
+    await tick()
+    raw.send(1080,[.875])
+    raw.send(3400,[.125])
+    await tick()
+    advance(10)
+    await second.start(false,true,false)
+    await tick()
+    mixed.send(1010,[.875,.875])
+    mixed.send(3410,[.5,.25])
+    await tick()
+    assert.deepEqual(errors,[])
+    for (const output of [take,live]) {
+        assert.equal(output.audio.sent.length,242)
+        assert.deepEqual(output.audio.sent.slice(-2),[[3400,.125,.125],[3410,.5,.25]])
+    }
+})
+
 test('a standby track does not count as a live mic while a replacement input is opening',async t=>{
     const {mixer,first,mixed}=await fixture(t)
     first.stop()
