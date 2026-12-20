@@ -189,9 +189,11 @@ def segments(poses, rigs):
 
 
 def audio_reader(folder, duration):
+    # Keep program time zero. Rebasing on the container start can add Opus pre-roll
+    # to the decoded audio or remove a real delay before the first sample.
     filters = (f"aresample={RATE}:async=1:first_pts=0,apad=pad_dur={RECORDER_DRAIN_SECONDS},"
                f"atrim=end_sample={duration * RATE // 1000}")
-    return process(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
+    return process(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-copyts", "-protocol_whitelist", "file",
                     "-f", "matroska", "-i", str(folder / "program.webm"), "-map", "0:a:0", "-af", filters,
                     "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"], "FFmpeg")
 

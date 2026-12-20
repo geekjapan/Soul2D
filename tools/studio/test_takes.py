@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -214,6 +215,23 @@ class TestTakes(unittest.TestCase):
             self.export()
         self.assertNotIn("private path", str(error.exception))
         self.assertFalse(list(self.folder.glob("takes-*")))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is optional for silent takes")
+    def test_take_wav_uses_the_program_clock_including_a_delayed_start(self):
+        self.recording(400, [(0, actor())], audio=True)
+        for delay in (0, 120):
+            with self.subTest(delay_ms=delay):
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i",
+                                "sine=frequency=440:sample_rate=48000:duration=0.2",
+                                "-af", f"asetpts=PTS+{delay}/1000/TB", "-c:a", "libopus",
+                                str(self.folder / "program.webm")], check=True)
+                project, = self.export()
+                with wave.open(str(project.with_suffix(".wav"))) as audio:
+                    self.assertEqual(audio.getnframes(), 19200)
+                    pcm = audio.readframes(19200)
+                onset = next(i for i, (sample,) in enumerate(struct.iter_unpack("<h", pcm)) if abs(sample) > 160)
+                # Allow for the millisecond timestamps of the WebM container.
+                self.assertAlmostEqual(onset / 48, delay, delta=2)
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is optional for silent takes")
     def test_decode_webm_audio_and_reject_an_invalid_stream(self):

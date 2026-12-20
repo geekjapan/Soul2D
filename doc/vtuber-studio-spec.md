@@ -367,7 +367,9 @@ download ticket expires after 60 seconds and grants access to `program.webm` onl
 Check the original project hashes before conversion. Resample the poses at 30 fps, holding through
 gaps. Split the performance at 60 seconds or 250,000 axis keys, whichever comes first. Keep the same
 boundaries for both performers. Each new INX contains a separate clip with editable linear lanes,
-an optional linked 48 kHz mono WAV and the original model. Use the first framing to add a camera if
+an optional linked 48 kHz mono WAV and the original model. Keep decoded audio on the program
+timeline from zero. Preserve silence before a late input and exclude Opus decoder pre-roll.
+Use the first framing to add a camera if
 the original has none. Lock this camera to the original root so a body roll cannot tilt the camera
 during export. Preserve cameras supplied by the artist. The exporter requires an axis-aligned,
 unmirrored camera. Backgrounds, stage effects, props and framing changes remain in the program video.
