@@ -243,6 +243,8 @@ movement if you map the same controls on both sides.
    only with a trusted person. Keep the desk URL private and out of recordings.
 3. The guest pastes the invitation, clicks **Prepare reply as performer 1** and sends the reply
    back privately. The host pastes it and clicks **Accept reply** within five minutes of inviting.
+   If Studio says the invitation is not valid yet or has already expired, check the time on both
+   computers. Ask the host for a new invitation once the clocks agree.
    Connecting stops performer 2's local devices, including that performer's microphone.
 4. The guest checks the host's plans to record or broadcast, then clicks **Share movement**.
    Check **2 · Live** on the host. Only mapped movement and expressions are sent. Camera images,

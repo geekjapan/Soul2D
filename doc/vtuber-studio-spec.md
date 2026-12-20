@@ -258,6 +258,10 @@ second and discard superseded samples under backpressure. Unmapped channels use 
 Revert to idle 450 ms after the echoed identifier was issued, on guest pause, on full clip playback
 or on Away. Discard late packets even if their sequence number is new. Clocks need no synchronization
 for pose freshness. Both systems need correct wall clocks for invitation expiry.
+Only accept an invitation when the guest clock is in the five-minute window ending at the
+host's expiry time. Include the start and exclude the expiry. For a well-formed data-only
+invitation, distinguish a future start from an expired code and suggest checking both clocks.
+Reject either case before starting WebRTC. Do not queue an automatic retry or echo the code.
 Keep the receiver local during interruption. Allow a short recovery window, then require a fresh
 invitation. Both sides can end the connection. Revoke codes, detach callbacks and drop queued
 motion on disconnect, Quit and page exit.
