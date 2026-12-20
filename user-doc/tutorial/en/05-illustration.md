@@ -28,7 +28,9 @@ cuts. It cannot reconstruct occluded artwork or infer a side view. Review the re
 at 384 px. The INX overlaps solid pixels along cuts so filtering at smaller sizes keeps the background
 out of the face. Rebuild the portrait to apply this to an older export. `--psd` adds 11 non-overlapping
 raster layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
-the visible pixels. Rig bindings and generated strokes stay in INX. Cubism acceptance is unverified.
+the visible pixels. Rig bindings and generated strokes stay in INX. We opened an 11-layer export in
+Cubism Editor 5.3.04 FREE on macOS. If an older PSD fails to open, repeat the command with the original
+image and landmarks in a fresh output folder. Keep your existing projects and edited artwork.
 Compile runtime files in Cubism Editor after editing and rigging the layers there.
 
 ## Propose a split

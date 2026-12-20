@@ -30,6 +30,10 @@ During a partial blink, keep the lash strip with the eye opening and taper the d
 the outer edge of each painted column. Use a finer grid on the two lids. Check each side independently
 at 0.24 and 0.5, including a tilted eye, a foreground strand and the opposite eye at rest.
 Preserve straight RGBA in the editable PSD layers and put the model's control assignments in CSV.
+Both portrait writers include a 72 ppi ResolutionInfo resource for Cubism Editor 5.3.
+Keep the channel payloads contiguous and even in length. Use PackBits literal packets on
+odd pixel counts so readers that align each channel agree with those that read the next
+compression word immediately. Keep the merged preview and the original layer bounds.
 The [Cubism handoff](adr/0004-no-moc3-writer.md) requires reauthoring in the official tool.
 
 Run `python3 tools/studio/verify_portrait.py --source art.png --guide guide.json out/new-rig` with
