@@ -1,6 +1,7 @@
 """Run against saved INX fixtures in Chromium with virtual media devices and a loopback sender."""
 import argparse
 import array
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -95,34 +96,23 @@ def loopback(recording):
     spans = [i for i in range(3,len(peaks)-11) if max(peaks[i:i+9])<100
              and max(peaks[:i])>500 and max(peaks[i+9:])>500]
     assert spans and spans[-1]-spans[0]>12, "Expected two silent gaps between audible microphone tones"
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
+    packet = subprocess.check_output([*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
+        "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts", "pipe:1"], timeout=15)
+    assert 0 < len(packet) < 16*1024*1024
+    # On Windows, exiting the sender process can reset TCP with bytes still in flight.
+    # Own both endpoints until the receiver has consumed the entire FFmpeg output.
+    with socket.create_server(("127.0.0.1", 0)) as listener, \
+            socket.create_connection(listener.getsockname(), timeout=10) as sender:
         listener.settimeout(10)
-        address = "tcp://127.0.0.1:" + str(listener.getsockname()[1])
-        cmd = [*ffmpeg, "-i", recording, "-t", "1", "-c:v", "mpeg2video",
-               "-r", "25", "-pix_fmt", "yuv420p", "-c:a", "mp2", "-f", "mpegts",
-               "-protocol_whitelist", "tee,tcp,pipe", f"tee:{address}|pipe:1"]
-        with tempfile.TemporaryFile() as reference, subprocess.Popen(cmd, stdout=reference) as sender:
-            try:
-                conn, _ = listener.accept()
-                with conn:
-                    conn.settimeout(10)
-                    data = bytearray()
-                    try:
-                        while chunk := conn.recv(65536):
-                            data.extend(chunk)
-                            assert len(data) < 16*1024*1024
-                    except ConnectionResetError as error:
-                        # Winsock can report a reset after FFmpeg sends the complete stream.
-                        if getattr(error, "winerror", None) != 10054:
-                            raise
-                assert sender.wait(timeout=10) == 0
-                reference.seek(0)
-                assert data and data == reference.read(), "Incomplete MPEG-TS transfer"
-            finally:
-                if sender.poll() is None:
-                    sender.kill()
+        conn, _ = listener.accept()
+        with conn, ThreadPoolExecutor(max_workers=1) as pool:
+            conn.settimeout(10)
+            sent = pool.submit(sender.sendall, packet)
+            data = bytearray()
+            while len(data) < len(packet) and (chunk := conn.recv(65536)):
+                data.extend(chunk)
+            sent.result()
+            assert data == packet, "Incomplete MPEG-TS transfer"
     decoded = subprocess.check_output([*ffmpeg, "-f", "mpegts", "-i", "pipe:0", "-map", "0:v:0",
                                        "-map", "0:a:0", "-f", "framemd5", "-"], input=data, timeout=15)
     for index in (b"0,", b"1,"):
