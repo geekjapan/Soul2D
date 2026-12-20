@@ -1,13 +1,12 @@
 import {post,stage} from './stage.js'
-import {encoder,programTrack,release} from './media.js'
+import {encoder,programTrack,release,sendMedia} from './media.js'
 
 const connecting='Connecting to the stream server…'
 const reconnecting='Reconnecting…'
 const backlogHelp='Lower the model size or check your connection.'
 
 async function send(path,data) {
-    const body=data instanceof Blob?data:JSON.stringify(data)
-    const response=await post('live/'+path,body,6500)
+    const response=await post('live/'+path,JSON.stringify(data),6500)
     return response.json()
 }
 
@@ -74,7 +73,7 @@ export class Broadcast {
         const input=config.audio?'Mic mix':'Video only'
         let index=0,uploads=0,pending=0,live=0,sent=0
         let queue=Promise.resolve()
-        let deadline
+        let deadline,tail
         const reset=()=>{
             clearTimeout(deadline)
             deadline=setTimeout(()=>reject(Error('Live encoder stalled. Reduce the program resolution.')),9000)
@@ -88,14 +87,25 @@ export class Broadcast {
             recording.onerror=()=>{if (active()) reject(Error('Live encoding failed. Check the browser codecs.'))}
             recording.ondataavailable=event=>{
                 if (!active() || !event.data.size) return
-                const chunk=new Blob([JSON.stringify({...handle,index:index++})+'\n',event.data])
-                if (uploads>=5 || pending+chunk.size>12*1024*1024)
+                const merge=uploads>=5
+                const header=merge?'':JSON.stringify({...handle,index})+'\n'
+                const size=header.length+event.data.size
+                const job=merge?tail:{header,parts:[],bytes:0}
+                if (!job || job.parts.length>=4 || job.bytes+event.data.size>4*1024*1024 ||
+                    pending+size>12*1024*1024)
                     return reject(Error('The live encoder cannot keep up. Reduce the program resolution.'))
-                pending+=chunk.size
+                job.parts.push(event.data)
+                job.bytes+=event.data.size
+                pending+=size
+                if (merge) return
+                tail=job
+                index++
                 uploads++
                 queue=queue.then(async()=>{
+                    if (tail===job) tail=null
                     if (!active()) return
-                    const {state,kbps,bytes,backlog}=await send('chunk',chunk)
+                    const chunk=new Blob([job.header,...job.parts])
+                    const {state,kbps,bytes,backlog}=await sendMedia('live/chunk',chunk,900,active,6500)
                     if (!active()) return
                     if (state==='lost') return close(backlog===true)
                     reset()
@@ -108,7 +118,7 @@ export class Broadcast {
                         const rate=kbps+' kb/s · '+(bytes/1048576).toFixed(1)+' MiB'
                         this.changed(state,'Live · '+input+' · '+rate+warning)
                     }
-                }).catch(reject).finally(()=>{pending-=chunk.size;uploads--})
+                }).catch(reject).finally(()=>{pending-=job.header.length+job.bytes;uploads--})
             }
             reset()
             recording.start(300)

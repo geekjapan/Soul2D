@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import json
 import queue
@@ -78,6 +79,8 @@ class Connection:
         self.sent = self.previous = self.kbps = self.index = 0
         self.prefix = bytearray()
         self.pending = queue.Queue(5)
+        self.batch_lock = threading.Lock()
+        self.tail = None
         self.stopped = threading.Event()
         self.failed = threading.Event()
         self.threads = []
@@ -102,11 +105,17 @@ class Connection:
         try:
             with self.encoder.stdin as stream:
                 while not self.stopped.is_set():
-                    block = self.pending.get()
-                    if block is None:
+                    batch = self.pending.get()
+                    if batch is None:
                         return
-                    stream.write(block)
-                    stream.flush()
+                    with self.batch_lock:
+                        if batch is self.tail:
+                            self.tail = None
+                    for block in batch:
+                        if self.stopped.is_set():
+                            return
+                        stream.write(block)
+                        stream.flush()
         except OSError:
             self.failed.set()
 
@@ -140,11 +149,17 @@ class Connection:
         if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
-        backlog = self.pending.qsize() >= 2
-        try:
-            self.pending.put_nowait(data)
-        except queue.Full:
-            return dict(state="lost", backlog=True)
+        # The producer may only extend the last queued batch. Seal it before the
+        # first pipe write and never hold the lock while waiting on FFmpeg.
+        with self.batch_lock:
+            backlog = self.pending.qsize() >= 2
+            if self.pending.full():
+                if not self.tail or len(self.tail)>=4 or sum(map(len,self.tail))+len(data)>MAX_MEDIA:
+                    return dict(state="lost", backlog=True)
+                self.tail.append(data)
+            else:
+                self.tail = [data]
+                self.pending.put_nowait(self.tail)
         self.index += 1
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
@@ -182,6 +197,7 @@ class Broadcast:
             self.connection = Connection(self.source,config)
             self.config = config
             self.token = secrets.token_urlsafe(24)
+            self.last_chunk = None
             self.attempt = 0
             self.updated = time.monotonic()
             self.done = threading.Event()
@@ -204,15 +220,22 @@ class Broadcast:
         if split<=0:
             raise ValueError("Missing live program header.")
         header = json.loads(body[:split])
+        fingerprint = hashlib.sha256(body).digest()
         with self.lock:
             self.require(header)
             if not self.connection:
                 return dict(state="lost")
+            # Return the last acknowledgement if its HTTP response never arrived.
+            # It must not enqueue the media again or renew the progress deadline.
+            if self.last_chunk == fingerprint:
+                return self.last_reply
             self.updated = time.monotonic()
             status = self.connection.send(header["index"],body[split+1:])
             if status["state"]=="lost":
                 self.connection.close()
                 self.connection = None
+            else:
+                self.last_chunk, self.last_reply = fingerprint, status
             return status
 
     def retry(self, request):
@@ -222,6 +245,7 @@ class Broadcast:
                 self.connection.close()
                 self.connection = None
             self.connection = Connection(self.source, self.config)
+            self.last_chunk = None
             self.updated = time.monotonic()
             self.attempt += 1
             return dict(id=self.token,attempt=self.attempt)

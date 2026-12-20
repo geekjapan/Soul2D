@@ -275,10 +275,16 @@ through a private pipe and sets the RTMP play path in memory. The CLI never rece
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. The host queues up to five WebM
-chunks for the transcoder. If two or more are waiting when another arrives, include `backlog: true`
-in the upload response. Display a warning alongside the rate until the queue recovers. A full
-queue reports loss with the same flag. An exited process or expired progress deadline reports
+the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
+and 12 MiB pending. The host queues up to five WebM writes for the transcoder. At capacity each
+side can combine up to four consecutive inputs in its last waiting slot, up to 4 MiB of media.
+Keep the active write immutable. If the browser loses a response, retry the same upload once after
+900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
+without queueing it twice or extending the session deadline.
+
+If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
+Display a warning alongside the rate until the queue recovers. When no more media fits, report
+loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
 When delivery fails, discard the old upload queue and request a new container and connection.
 Retry after 1, 2, 4, 8 and 8 seconds. Stop revokes all attempts for the session without waiting
@@ -348,8 +354,8 @@ packets in the last unsent upload. Preserve their byte and pose order. Limit que
 timeout or a network error. Acknowledge an exact repeat of the most recent committed upload without
 appending it again. Never retry an explicit storage failure or a final save. Match each displayed
 sequence to its resolved values in the last 240 renders. Snapshot the requested poses before writing.
-Keep the pose cache available to the
-renderer while writing or syncing either file. If a pose exceeds 128 KiB, reject the take on
+Keep the pose cache available to the renderer while writing or syncing either file.
+If a pose exceeds 128 KiB, reject the take on
 the next authenticated recording request. Clear the cache between takes. Refuse missing poses,
 interrupted chunks and out-of-order data. Publish `session.json` last.
 
@@ -404,9 +410,9 @@ python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
 ```
 
 Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
-Use `--drop-record-reply` with recording to withhold a real chunk acknowledgement until timeout.
-The retry must receive the same stored byte and pose counts. The resulting media still has to pass
-the flash and tone checks.
+Use `--drop-record-reply` with recording or `--drop-live-reply` with broadcasting to withhold a real
+chunk acknowledgement until timeout. The retry must receive the same reply for the same bytes.
+Pass both flags with `--both` to exercise the two paths together.
 The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
 Only the receiver must contain a fourth flash and tone after the recording stops.
 

@@ -41,6 +41,18 @@ const control=async (path,params={},timeout)=>(
     await post('record/'+path,JSON.stringify(params),timeout)
 ).json()
 
+// Only media chunks are idempotent. A host error is final, and a stopped
+// broadcast must not resend an old packet into a new connection.
+export async function sendMedia(path,chunk,timeout,active,retryTimeout) {
+    const send=async limit=>(await post(path,chunk,limit)).json()
+    try {
+        return await send(timeout)
+    } catch (error) {
+        if (!active() || !['TimeoutError','AbortError','TypeError'].includes(error.name)) throw error
+        return send(retryTimeout)
+    }
+}
+
 export class Recorder {
     constructor(mixer,changed) {
         this.mixer=mixer
@@ -144,13 +156,8 @@ export class Recorder {
             if (this.tail===job) this.tail=null
             if (this.failure) return
             const chunk=new Blob([job.header,...job.parts])
-            const send=async timeout=>(await post('record/chunk',chunk,timeout)).json()
             // Resolve an interrupted local request before the host evicts its poses.
-            // A write failure reported by the host is final.
-            const result=await send(2000).catch(error=>{
-                if (this.failure || !['TimeoutError','AbortError','TypeError'].includes(error.name)) throw error
-                return send()
-            })
+            const result=await sendMedia('record/chunk',chunk,2000,()=>!this.failure)
             this.bytes=result.bytes
             if (this.state==='recording')
                 this.status('recording',this.source+' · '+Math.floor(this.ms()/1000)+' s · '+(this.bytes/1048576).toFixed(1)+' MiB')

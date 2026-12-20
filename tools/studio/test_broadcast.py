@@ -114,7 +114,9 @@ class BroadcastTest(unittest.TestCase):
         for index in range(5):
             status = self.stream.append(self.packet(first, broadcast.WEBM, index))
             self.assertEqual(status, live if index<2 else dict(live, backlog=True))
-        self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, 5)), dict(state="lost", backlog=True))
+        for index in range(5,8):
+            self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, index)), dict(live, backlog=True))
+        self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, 8)), dict(state="lost", backlog=True))
 
         second = self.stream.retry(first)
         status = self.stream.append(self.packet(second, broadcast.WEBM))
@@ -124,6 +126,40 @@ class BroadcastTest(unittest.TestCase):
         # A failed sender takes precedence even when the queue is also full.
         self.stream.connection.failed.set()
         self.assertEqual(self.stream.append(self.packet(second, broadcast.WEBM, 5)), dict(state="lost"))
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_small_live_packets_share_only_the_last_waiting_write_and_obey_its_byte_limit(self, launch):
+        launch.return_value.poll.return_value = None
+        first = self.stream.start(CONFIG)
+        pending = self.stream.connection.pending
+        packets = [broadcast.WEBM, b"1", b"2", b"3", b"four", b"five", b"six"]
+        with patch.object(broadcast,"MAX_MEDIA",11):
+            for index, packet in enumerate(packets):
+                self.assertEqual(self.stream.append(self.packet(first, packet, index))["state"], "connecting")
+            self.assertEqual(pending.qsize(), 5)
+            self.assertEqual(self.stream.append(self.packet(first,b"7",7)), dict(state="lost",backlog=True))
+        self.assertEqual([pending.get_nowait() for _ in range(5)], [[p] for p in packets[:4]]+[packets[4:]])
+
+    @patch.object(broadcast,"Connection",Endpoint)
+    def test_only_the_same_live_chunk_can_recover_its_acknowledgement_in_this_attempt(self):
+        first = self.stream.start(CONFIG)
+        packet = self.packet(first,b"one")
+        result = self.stream.append(packet)
+        self.assertEqual(self.stream.append(packet),result)
+        self.assertEqual(self.stream.connection.index,1)
+        with self.assertRaises(ValueError):
+            self.stream.append(self.packet(first,b"changed"))
+        self.stream.append(self.packet(first,b"two",1))
+        with self.assertRaises(ValueError):
+            self.stream.append(packet)
+        second = self.stream.retry(first)
+        with self.assertRaises(ValueError):
+            self.stream.append(packet)
+        self.stream.append(self.packet(second,b"one"))
+        self.assertEqual(self.stream.connection.index,1)
 
     @patch.object(broadcast,"Connection",Endpoint)
     def test_retry_requires_current_handle_and_releases_the_previous_encoder(self):
