@@ -143,6 +143,20 @@ Include `--drop-face-reply` to test recovery during recording. Check the cumulat
 and the longest gap alongside the A/V result. An occasional low rate and a missing face while
 the hand test picture is on screen are different from a detector that has stopped responding.
 
+### Virtual camera picture rate (#95)
+
+Use Fenn-Live with Demo, a 512 px layer, four workers, green background and a 30 fps target.
+Measure desk paints, completed uploads and new RGB buffers consumed by a simulated 30 Hz device
+separately. Test both resolutions in alternating order on the two builds. Check color and full-width
+rows, effects, interruption, Away and shutdown.
+
+On Windows, also capture the installed OBS Virtual Camera using a separate DirectShow reader.
+At 7cd814f, both 20.033 s captures decoded 601 frames. During 3.7 s of movement, 18 of 111
+adjacent pairs at 1080p and 47 at 540p showed substantial motion. Scale to 480 × 270 luma, then
+check the 156 × 176 rectangle at (162, 32). Count pairs with at least 0.75% of pixels changing by
+15 levels or more. Exclude transitions and static cards. This estimates visible motion. Check
+the actual device clock, repeated pictures and post-disconnect black separately.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

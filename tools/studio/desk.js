@@ -1,4 +1,4 @@
-import {isView,paint,readFrame,stage,post,view} from './stage.js'
+import {isView,paint,readFrame,stage,post,view,cameraOutput} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -287,6 +287,7 @@ async function run() {
     }
     let running=true,recordBusy=false,liveBusy=false,recordState='idle'
     const programReady=()=>shown>epoch && stage.height===Number($('height').value)
+    const sendCamera=info.camera?cameraOutput(()=>running && programReady()):null
     function lockOutput() {
         $('height').disabled=info.camera || recordBusy || liveBusy
         const startingBlocked=!supportsMedia || !programReady()
@@ -380,7 +381,7 @@ async function run() {
     refresh()
     let frames=0,last=now()
     const pending=new Set()
-    let next=now(),failure,sending=false
+    let next=now(),failure
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
         const first=!programReady()
@@ -411,11 +412,7 @@ async function run() {
         guest.tick()
         $('level').value=mixer.level()
         $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
-        if (info.camera && !sending) {
-            sending=true
-            const pixels=stage.getContext('2d').getImageData(0,0,stage.width,stage.height).data
-            post('camera',pixels).catch(e=>{failure=e}).finally(()=>{sending=false})
-        }
+        if (sendCamera) sendCamera().catch(e=>notice('Virtual camera · '+e.message))
         frames++
         if (now()-last>=1) {
             $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'

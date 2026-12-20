@@ -183,6 +183,26 @@ Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program 
 the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
+### Virtual camera output
+
+With `--virtual-camera`, the desk reads the composited program canvas. Keep one upload in flight
+and remember only whether a newer paint needs sending. Skip a pending paint after 450 ms, a stop
+or invalidation. The viewer never reads back its canvas for this path.
+
+Only the operator may POST `/camera/rows`. The fixed little-endian header contains the published
+sequence (8 bytes), a corner RGB color (3 bytes) and version 1 (1 byte). For every program
+row from top to bottom, write the first included column and pixel count as two unsigned 16-bit
+integers. Append the indicated RGB spans in row order, including any gaps between performers.
+Fill the omitted margins with the header color. The output has no alpha channel.
+
+Reject out-of-bounds spans, short uploads and trailing bytes. Discard old sequences, frames from a
+retired configuration and images invalidated by Away. The device ticks at 30 Hz. Repeat the latest
+accepted image until three seconds after its original publication, then output black. On a new Away
+request, immediately cover the hidden performer's square, including any overlap. Keep the rest of
+the picture and its original expiry time until the fully composed Away frame is available.
+
+### Local controls and phone input
+
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
 of up to 8192 bytes. Values use the channel names in [motion.js](../tools/studio/motion.js).
 Use 0 to 1 for openness, blink-free eyes (1 is open), breathing, hand openness, hand visibility,

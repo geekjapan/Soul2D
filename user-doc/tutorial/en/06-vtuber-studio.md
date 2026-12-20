@@ -135,10 +135,17 @@ The control URL grants control for the session. Keep both URLs private and updat
 The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
 
-For a virtual camera, install NumPy and pyvirtualcam into the launching Python environment and configure
-an OS camera backend such as v4l2loopback or OBS Virtual Camera. Run the host directly with that Python.
-Choose a solid background. The camera repeats the latest RGB frame at 30 fps. Use `--height 1080` for
-1920 × 1080 or omit it for 960 × 540. Restart Studio to change the camera resolution.
+For a virtual camera, install NumPy and pyvirtualcam in the Python environment used by Studio and
+configure a backend such as v4l2loopback or OBS Virtual Camera. Launch the editor from that environment.
+
+```sh
+./out/rust/release/soul2d-editor --studio --virtual-camera --height 1080 --workers 4 model.inx
+```
+
+Choose a solid background and select the virtual camera in the receiving app. The camera sends
+the latest RGB picture at 30 fps. If the desk updates more slowly, some pictures repeat. After
+three seconds without a fresh picture the camera switches to black. Omit `--height 1080` for
+960 × 540. Restart Studio to change the camera resolution. To run the host directly, use the same Python.
 
 ```sh
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx

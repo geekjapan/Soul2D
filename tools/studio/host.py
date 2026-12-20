@@ -12,6 +12,7 @@ import queue
 from pathlib import Path
 import secrets
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -211,12 +212,17 @@ class Actor:
 
 class VirtualCamera:
     """Keep the most recent RGB frame. Optional device dependencies are loaded only on request."""
+    HEADER = struct.Struct("<Q3sB")  # Published sequence, margin color and format version.
+    ROW = struct.Struct("<HH")  # Left edge and pixel count.
+
     def __init__(self, factory=None, height=540):
         if factory is None:
             import pyvirtualcam
             factory = pyvirtualcam.Camera
         import numpy as np
         self.height, self.width = height, PROGRAM[height]
+        self.header_bytes = self.HEADER.size + height * self.ROW.size
+        self.max_bytes = self.header_bytes + self.width * height * 3
         self.device = factory(width=self.width, height=height, fps=30)
         self.blank = np.zeros((height, self.width, 3), dtype=np.uint8)
         self.frame = (0, self.blank)
@@ -229,7 +235,7 @@ class VirtualCamera:
         try:
             while not self.closed:
                 stamp, image = self.frame
-                self.device.send(image if time.monotonic() - stamp < 3 else self.blank)
+                self.device.send(image if time.monotonic() - stamp < FRAME_LIFETIME else self.blank)
                 self.device.sleep_until_next_frame()
         except Exception as error:
             self.error = str(error)
@@ -242,6 +248,50 @@ class VirtualCamera:
             raise ValueError(self.error)
         pixels = np.frombuffer(data, dtype=np.uint8).reshape(self.height, self.width, 4)
         self.frame = (time.monotonic(), pixels[:, :, :3].copy())
+
+    def decode_rows(self, data):
+        import numpy as np
+        if self.error:
+            raise ValueError(self.error)
+        offset = self.header_bytes
+        if not offset <= len(data) <= self.max_bytes:
+            raise ValueError("Invalid camera frame length")
+        seq, color, version = self.HEADER.unpack_from(data)
+        if version != 1 or not 0 < seq < 2**53:
+            raise ValueError("Invalid camera frame header")
+        rgb = np.empty((self.height, self.width, 3), dtype=np.uint8)
+        # Broadcast a complete margin row so NumPy can copy contiguous blocks.
+        rgb[:] = np.frombuffer(color * self.width, dtype=np.uint8).reshape(self.width, 3)
+        source = memoryview(data)
+        target = memoryview(rgb).cast("B")
+        for y, (left, count) in enumerate(self.ROW.iter_unpack(source[self.HEADER.size:offset])):
+            size = count * 3
+            if left + count > self.width or offset + size > len(source):
+                raise ValueError("Invalid camera row")
+            if size:
+                start = (y * self.width + left) * 3
+                target[start:start+size] = source[offset:offset+size]
+                offset += size
+        if offset != len(source):
+            raise ValueError("Unexpected camera pixels")
+        return seq, rgb
+
+    def hide(self, mask, actors, background):
+        stamp, image = self.frame
+        if not stamp or time.monotonic() - stamp >= FRAME_LIFETIME:
+            return
+        # Cover the entire square, including the overlap between two performers. Keep
+        # the rest of the composite until stage.js sends the fully drawn Away card.
+        colors = {"green": (0,255,0), "blue": (0,0,255), "dark": (13,20,32), "alpha": (0,0,0)}
+        rgb = image.copy()
+        scale = self.height // 540
+        half = self.height // 2
+        for i in range(actors):
+            if mask & (1 << i):
+                x = (2*i + 1) * self.width // (2*actors)
+                rgb[:, max(0,x-half):x+half] = colors[background]
+                rgb[half-48*scale:half+48*scale, x-146*scale:x+146*scale] = (15,33,58)
+        self.frame = (stamp, rgb)
 
     def close(self):
         self.closed = True
@@ -257,6 +307,7 @@ class Studio:
         self.remote = remote
         self.receiver = receiver
         self.camera = camera
+        self.camera_seq = 0
         self.height = height
         self.recording = recording
         self.broadcast = Broadcast(sender) if sender else None
@@ -285,6 +336,17 @@ class Studio:
         pending = self.pending_assets[actor]
         if pending and version == pending[0]:
             self.assets[actor], self.pending_assets[actor] = pending, None
+
+    def camera_rows(self, data):
+        seq, rgb = self.camera.decode_rows(data)
+        with self.ready:
+            # Recheck after decoding. An Away, a new desk or a newer upload can win the race.
+            stamp, hidden = self.view_stamps.get(str(seq).encode(), (0, 0))
+            if (seq <= max(self.epoch, self.camera_seq) or hidden or not stamp
+                    or time.monotonic() - stamp >= FRAME_LIFETIME):
+                return
+            self.camera_seq = seq
+            self.camera.frame = (stamp, rgb)
 
     def props(self, body):
         end = body.find(b"\n", 0, 4096)
@@ -354,6 +416,8 @@ class Studio:
                 self.latest = (seq - 1 if newly_away else epoch, 0, b"")
                 if newly_away:
                     # A skipped or failed render must never bring a hidden pose back.
+                    if self.camera:
+                        self.camera.hide(newly_away, len(self.actors), background)
                     for cursor, (stamp, mask) in self.view_stamps.items():
                         self.view_stamps[cursor] = (stamp, mask | newly_away)
                 self.ready.notify_all()
@@ -452,7 +516,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Opt in only after accepting a complete, authorized frame request. BaseHTTPRequestHandler
         # defaults to closing HTTP/1.0 responses and checks the headers again on the next request.
         reuse = (self.command == "POST" and status < 300 and self.request_version == "HTTP/1.1"
-                 and self.path in ("/render", "/view", "/live/chunk", "/record/chunk")
+                 and self.path in ("/render", "/view", "/live/chunk", "/record/chunk", "/camera/rows")
                  and "close" not in self.headers.get("Connection", "").lower())
         if reuse:
             self.send_header("Connection", "keep-alive")
@@ -521,6 +585,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(status=400)
         try:
             limit = PROGRAM[app.height]*app.height*4 if self.path == "/camera" else 65536
+            if self.path == "/camera/rows" and app.camera:
+                limit = app.camera.max_bytes
             if self.path == "/render":
                 limit = len(app.actors) * MAX_PIPE_REQUEST + 4096
             if self.path == "/record/chunk":
@@ -563,6 +629,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(frame, mime="application/octet-stream", skipped=skipped)
             if self.path == "/camera" and app.camera:
                 app.camera.send(body)
+                return self.reply(status=204)
+            if self.path == "/camera/rows" and app.camera:
+                app.camera_rows(body)
                 return self.reply(status=204)
             if self.path == "/view":
                 def changed():

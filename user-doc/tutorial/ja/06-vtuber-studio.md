@@ -140,10 +140,18 @@ OBS の **カスタム CSS** は空にします。操作ページは起動した
 どちらの URL も公開せず、再起動時に OBS の設定を更新してください。
 fps は目標値です。遅い場合は描画サイズを下げます。バックグラウンドのタブは更新頻度が下がる場合があります。
 
-仮想カメラには起動時の Python 環境に NumPy と pyvirtualcam、OS 側に v4l2loopback や
-OBS Virtual Camera などの対応バックエンドが必要です。次のようにホストを直接起動し、単色背景を
-選びます。最新の RGB フレームを 30 fps で繰り返します。`--height 1080` を指定すると 1920 × 1080、
-省略すると 960 × 540 です。仮想カメラの解像度を変更するには Studio を再起動します。
+仮想カメラを使うときは、Studio が使う Python 環境に NumPy と pyvirtualcam を入れ、
+OS 側に v4l2loopback や OBS Virtual Camera などの対応バックエンドを設定します。
+その環境からエディターを起動します。
+
+```sh
+./out/rust/release/soul2d-editor --studio --virtual-camera --height 1080 --workers 4 model.inx
+```
+
+単色背景を選び、受信側のアプリで仮想カメラを選択します。最新の RGB 画像を 30 fps で送ります。
+操作画面の更新が遅いときは同じ画像が繰り返されます。新しい画像が 3 秒間届かないと黒画面に切り替わります。
+`--height 1080` を省略すると 960 × 540 になります。解像度を変えるときは Studio を再起動します。
+ホストを直接起動する場合も同じ Python を使います。
 
 ```sh
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx
