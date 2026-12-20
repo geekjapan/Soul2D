@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import importlib.util
 import http.client
+import io
 import math
 from pathlib import Path
 import socket
@@ -186,6 +187,21 @@ class TestStudio(unittest.TestCase):
         app.render(dict(size=256, background="alpha",
                         actors=[dict(propVersion=empty,effect="",values={}),dict(effect="",values={})]))
         self.assertEqual(app.assets[0],(empty,{}))
+
+    def test_reset_before_request_is_quiet_but_command_failures_propagate(self):
+        def handle(stream):
+            conn = Mock()
+            conn.makefile.return_value = stream
+            host.Handler(conn, ("127.0.0.1", 1), Mock())
+
+        for error in (ConnectionResetError, ConnectionAbortedError):
+            reader = Mock()
+            reader.readline.side_effect = error
+            handle(reader)
+            with patch.object(host.Handler, "do_POST", side_effect=error) as command:
+                with self.assertRaises(error):
+                    handle(io.BytesIO(b"POST /info HTTP/1.0\r\n\r\n"))
+                command.assert_called_once()
 
     def serve(self, app):
         self.addCleanup(app.close)
