@@ -492,6 +492,30 @@ test('broadcast backlog advice preserves the current status and clears on recove
     assert.doesNotMatch(JSON.stringify(updates),/private-test-key|studio\.invalid/)
 })
 
+test('a sender backlog limits excess renders until a quiet interval, stop or a new session',async t=>{
+    const {live,chunk}=await broadcast(t)
+    const ok={state:'live',kbps:3200,bytes:2048}
+    const delayed={...ok,backlog:true}
+    const rates=()=>[15,30,60].map(fps=>live.renderRate(fps))
+    assert.deepEqual(rates(),[15,30,60])
+    await chunk(delayed)
+    assert.deepEqual(rates(),[15,30,30])
+    for (let i=0;i<10;i++) await chunk(ok)
+    await chunk(delayed)
+    for (let i=0;i<22;i++) await chunk(ok)
+    assert.deepEqual(rates(),[15,30,30])
+    await chunk(ok)
+    assert.deepEqual(rates(),[15,30,60])
+    await chunk(delayed)
+    assert.equal(live.renderRate(60),30)
+    const stopped=live.stop()
+    assert.equal(live.renderRate(60),60)
+    await stopped
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    assert.equal(live.renderRate(60),60)
+})
+
 for (const backlog of [true,false]) {
     test('broadcast retries and final error explain '+(backlog?'a full queue':'a lost connection'),async t=>{
         const {chunk,requests}=await broadcast(t)

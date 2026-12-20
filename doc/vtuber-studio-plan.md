@@ -157,6 +157,20 @@ check the 156 × 176 rectangle at (162, 32). Count pairs with at least 0.75% of 
 15 levels or more. Exclude transitions and static cards. This estimates visible motion. Check
 the actual device clock, repeated pictures and post-disconnect black separately.
 
+### Sender backlog with a 60 fps preview (#96)
+
+On Windows, run the 1080p recording and loopback broadcast together at a 60 fps viewer target
+with four workers, a 384 px layer and Fenn-Live. Use the virtual face video and tone. At 7cd814f
+the RTMP receiver stopped at 332.565 s in one run and 76.654 s in a second. In the second run,
+the receiver fell over six seconds behind before the connection closed. In a separate replay
+of 12 s of test footage, transcoding to FLV took about 0.8 s, and delivery through the loopback
+receiver took 8–9 s including the transcode. Measure both parts before attributing a delay to drawing.
+
+Repeat with a two-second or longer pause in a disposable copy of the host's FFmpeg writer. Check
+the 30 fps render limit, return to the selected target and cancellation on stop. Verify that an
+uninterrupted one-hour capture preserves every audio and video marker. Report any limit intervals
+alongside measured display speed. Keep the hard queue bounds and reconnect checks.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

@@ -165,9 +165,11 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
-   **Falling behind** means program data is waiting for the sender. Reduce **Model** to 384 px
-   and check the connection. This keeps the program resolution. If the warning persists, try
-   540p before the next broadcast.
+   **Falling behind** means program data is waiting for the sender. With a 60 fps target, the desk
+   shows **Stream catch-up** and temporarily limits rendering to 30 fps. Your settings stay the same.
+   Studio resumes the selected rate seven seconds after the last warning or when you stop broadcasting.
+   If the warning persists, reduce **Model** to 384 px and check the connection. For the next
+   broadcast, try a lower video bitrate or 540p.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
    clears the key. Unsent audio and pictures can be cut off. At a planned ending, keep the
    closing scene on screen and check that the last words reached the destination before you stop.

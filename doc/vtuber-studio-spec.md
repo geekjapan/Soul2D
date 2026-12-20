@@ -312,7 +312,12 @@ the queue lock before writing to FFmpeg. If the browser loses a response, retry 
 without queueing it twice or extending the session deadline.
 
 If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
-Display a warning alongside the rate until the queue recovers. When no more media fits, report
+Display a warning alongside the rate until the queue recovers. While catching up, cap rendering at
+the broadcast rate of 30 fps. Do not raise a lower target or change the selected target, model size,
+program resolution or bitrate. Show the temporary limit beside the desk rate. Allow seven seconds
+after the last backlog notification for pending writes to drain. Stop cancels the limit immediately.
+The media test records the number and cumulative duration of limited intervals in `render_limit`.
+When no more media fits, report
 loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
 When delivery fails, discard the old upload queue and request a new container and connection.

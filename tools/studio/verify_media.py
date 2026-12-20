@@ -264,6 +264,18 @@ def capture(args, browser, url, destination=None):
                 new MutationObserver(()=>{
                     if (status.dataset.state==='retrying') fixture.retries++
                 }).observe(status,{attributes:true,attributeFilter:['data-state']})
+                const rate=document.getElementById('rate')
+                let entered=null,elapsed=0,episodes=0
+                new MutationObserver(()=>{
+                    if (rate.hasAttribute('data-limited') && entered===null) {
+                        entered=performance.now()
+                        episodes++
+                    } else if (!rate.hasAttribute('data-limited') && entered!==null) {
+                        elapsed+=performance.now()-entered
+                        entered=null
+                    }
+                }).observe(rate,{attributes:true,attributeFilter:['data-limited']})
+                fixture.catchUp=()=>({episodes,ms:Math.round(elapsed+(entered===null?0:performance.now()-entered))})
             }""")
             desk.evaluate("document.getElementById('livePanel').open=true")
             desk.fill("#server", destination)
@@ -296,6 +308,8 @@ def capture(args, browser, url, destination=None):
                        detector=desk.inner_text("#cadence"))
             if args.inputs:
                 row["tracking"] = desk.evaluate("fixture.tracking()")
+            if destination:
+                row["render_limit"] = desk.evaluate("fixture.catchUp()")
             if before and after:
                 ticks = sum(t-before[1].get(pid, 0) for pid,t in after[1].items())
                 row["cpu_percent"] = round(100*ticks/os.sysconf("SC_CLK_TCK")/(after[0]-before[0]),1)
@@ -318,6 +332,7 @@ def capture(args, browser, url, destination=None):
         if destination:
             if args.drop_live_reply:
                 assert desk.evaluate("fixture.liveRecovered"), "Lost live reply did not recover exactly once"
+            catch_up = desk.evaluate("fixture.catchUp()")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
             retries = desk.evaluate("fixture.retries")
@@ -330,6 +345,8 @@ def capture(args, browser, url, destination=None):
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
         if destination:
             result["broadcast_retries"] = retries
+            result["render_limit"] = catch_up
+            print("Broadcast render limit", catch_up, flush=True)
         if args.drop_record_reply:
             result["record_reply_recovered"] = True
         if args.drop_live_reply:
