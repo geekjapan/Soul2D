@@ -122,13 +122,27 @@ fn recovery_names(dir: &Path) -> PathBuf { dir.join("rust-recovery-1.inx") }
 
 // ---------- 3
 #[test] fn item3_slow_reader_bounded() {
+    // Either endpoint can otherwise buffer the entire response before the deadline.
+    #[cfg(unix)]
+    fn small_buffer(stream: &TcpStream, send: bool) {
+        use std::os::fd::AsRawFd;
+        let option = if send { libc::SO_SNDBUF } else { libc::SO_RCVBUF };
+        let size = 4096i32;
+        let len = std::mem::size_of_val(&size) as libc::socklen_t;
+        let result = unsafe {
+            libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, option, (&size as *const i32).cast(), len)
+        };
+        assert_eq!(result, 0, "setsockopt: {}", std::io::Error::last_os_error());
+    }
     #[cfg(windows)]
-    fn socket_buffer(stream: &TcpStream, option: i32, size: i32) {
+    fn small_buffer(stream: &TcpStream, send: bool) {
         use std::os::windows::io::AsRawSocket;
         #[link(name = "Ws2_32")]
         extern "system" {
             fn setsockopt(socket: usize, level: i32, option: i32, value: *const std::ffi::c_char, len: i32) -> i32;
         }
+        let option = if send { 0x1001 } else { 0x1002 }; // SO_SNDBUF or SO_RCVBUF.
+        let size = if send { 0i32 } else { 4096i32 };
         let result = unsafe {
             setsockopt(stream.as_raw_socket() as usize, 0xffff, option,
                 (&size as *const i32).cast(), std::mem::size_of_val(&size) as i32)
@@ -139,14 +153,14 @@ fn recovery_names(dir: &Path) -> PathBuf { dir.join("rust-recovery-1.inx") }
     let port = listener.local_addr().unwrap().port();
     let client = std::thread::spawn(move || {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        #[cfg(windows)]
-        socket_buffer(&s, 0x1002, 4096); // SO_RCVBUF
+        small_buffer(&s, false);
+        s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
         write!(s, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let start = Instant::now();
         let mut total = 0usize;
         let mut buf = [0u8; 1024];
-        // trickle: 1 KiB every 20 ms, for up to 15 s (would need ~13 minutes for the whole body)
+        // Trickle 1 KiB every 20 ms for up to 15 s. The whole body would take over 80 s.
         while start.elapsed() < Duration::from_secs(15) {
             match s.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => total += n }
             std::thread::sleep(Duration::from_millis(20));
@@ -154,10 +168,7 @@ fn recovery_names(dir: &Path) -> PathBuf { dir.join("rust-recovery-1.inx") }
         total
     });
     let (stream, _) = listener.accept().unwrap();
-    // Windows can otherwise buffer the entire response before the slow reader drains it.
-    #[cfg(windows)]
-    socket_buffer(&stream, 0x1001, 0); // SO_SNDBUF: disable send buffering.
-    let mut session = soul2d_core::Session::new();
+    small_buffer(&stream, true);
     let budget = Duration::from_secs(2);
     let big = "x".repeat(4 * 1024 * 1024);
     let t = Instant::now();
@@ -166,10 +177,10 @@ fn recovery_names(dir: &Path) -> PathBuf { dir.join("rust-recovery-1.inx") }
     });
     let elapsed = t.elapsed();
     let got = client.join().unwrap();
-    assert!(result.is_err(), "the bounded slow reader forces the response to time out");
-    let _ = &mut session;
     println!("elapsed={elapsed:?} client received {got} bytes of 4MiB");
+    assert_eq!(result.as_ref().err().map(std::io::Error::kind), Some(std::io::ErrorKind::TimedOut));
     assert!(elapsed < budget + Duration::from_millis(1500) + Duration::from_millis(500), "elapsed {elapsed:?}");
+    assert!(got > 1024, "the slow reader must make repeated progress");
     assert!(got < 4 * 1024 * 1024, "client never got everything, so the cut-off really happened");
 }
 
