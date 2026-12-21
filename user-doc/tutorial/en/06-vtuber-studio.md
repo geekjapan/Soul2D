@@ -131,6 +131,11 @@ after two seconds. The microphone and other detector stay active. If **Tracker s
 capture.** persists, choose **Stop** and then **Start devices**. This interrupts both camera
 and microphone input, so switch to a break scene first if you are live.
 
+If the desk loses one picture from the local renderer, it skips that picture and continues recording
+and broadcasting. If the connection fails again before a newer picture arrives or a render times out,
+Studio stops the devices, recording and broadcast. If you see **Studio disconnected**, reopen Studio
+and restart the devices and outputs you need.
+
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
 Keep the control page running. Choose **Transparent** and check the edges of the hair over a light

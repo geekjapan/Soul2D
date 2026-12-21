@@ -186,6 +186,11 @@ Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program 
 the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
+If the connection breaks during a single `/render` request, the desk skips that picture. It never
+replays the pose because the host may already have published it. A newer, complete picture clears
+the interruption. A late failure for a superseded picture is ignored. A second interruption before
+recovery or a render timeout stops the devices, recording and broadcast.
+
 ### Virtual camera output
 
 With `--virtual-camera`, the desk reads the composited program canvas. Keep one upload in flight
@@ -452,7 +457,8 @@ python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --ou
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
-    --both --drop-face-reply --drop-live-reply --drop-record-reply --seconds 20 --output out/recovery-check first.inx
+    --both --drop-face-reply --drop-live-reply --drop-record-reply --drop-render-reply \
+    --seconds 20 --output out/recovery-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --both --height 1080 --fps 30 --seconds 3600 --output out/combined-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
@@ -463,6 +469,8 @@ Use `--both` to check the same performance in a simultaneous recording and a loo
 Use `--drop-record-reply` with recording or `--drop-live-reply` with broadcasting to withhold a real
 chunk acknowledgement until timeout. The retry must receive the same reply for the same bytes.
 Pass both flags with `--both` to exercise the two paths together.
+Add `--drop-render-reply` to withhold one published picture from the desk and require it to display
+a newer picture while capture continues.
 The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
 Only the receiver must contain a fourth flash and tone after the recording stops.
 

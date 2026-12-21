@@ -1,4 +1,4 @@
-import {isView,paint,readFrame,stage,post,view,cameraOutput} from './stage.js'
+import {isView,paint,createRenderer,stage,post,view,cameraOutput} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -381,6 +381,7 @@ async function run() {
     refresh()
     let frames=0,last=now()
     const pending=new Set()
+    const render=createRenderer()
     let next=now(),failure
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
@@ -478,7 +479,7 @@ async function run() {
             const t=now()
             const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value,
                 seq:++seq,epoch,height:Number($('height').value)}
-            const task=post('render',JSON.stringify(body)).then(readFrame).then(display)
+            const task=render(body).then(display)
                 .catch(error=>{failure=error}).finally(()=>pending.delete(task))
             pending.add(task)
             const target=Number($('fps').value)
