@@ -169,11 +169,10 @@ python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-ca
 ## Studio から直接配信する
 
 新しいデスクトップ版 Chromium 系ブラウザーを使います。libx264 と AAC のエンコーダーを備えた
-FFmpeg が必要です。どの OS でも平文の RTMP は付属のコアから送信します。
-RTMPS 配信には、対応する libavformat 59～62 と libavutil の共有ライブラリーも
-インストールしてください。
-RTMPS には GnuTLS 版とシステムの信頼済み証明書を使います。OpenSSL 版や外部 librtmp を使う
-ビルドでは RTMPS 配信を開始できません。
+FFmpeg が必要です。どの OS でも RTMP と RTMPS は付属のコアから送信します。
+RTMPS では、端末の信頼済みルート証明書を使って配信先の証明書とサーバー名を検証します。
+検証に失敗した場合は配信先のアドレスと信頼済み証明書を確認してください。
+再接続時も暗号化を維持します。既定のポートは RTMPS が 443、RTMP が 1935 です。
 
 1. 単色背景を選び、出力解像度を確認します。配信に使うマイクを起動します。マイクがない状態で
    開始した配信は映像のみです。**Away** にしても音声は流れます。消音には **Mute mix** を使います。

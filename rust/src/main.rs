@@ -26,8 +26,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A private publisher reads a stream key. Do not include its errors in crash reports.
     if args == ["--studio-publish"] {
-        if studio_publish::run(io::stdin().lock(), io::stdout().lock()).is_err() {
-            std::process::exit(1);
+        if let Err(error) = studio_publish::run(io::stdin().lock(), io::stdout().lock()) {
+            std::process::exit(studio_publish::exit_code(error.as_ref()));
         }
         return;
     }

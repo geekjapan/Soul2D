@@ -316,7 +316,7 @@ back both FLV tracks. The output cadence can include duplicate frames. A separat
 the destination and FLV through a private pipe. Never pass the stream key as a command argument
 or log it. Retry uses the same transport and starts a new FLV stream.
 
-Send plain RTMP through `soul2d-core --studio-publish` on all platforms. Negotiate a 4,096-byte outgoing
+Send RTMP and RTMPS through `soul2d-core --studio-publish` on all platforms. Negotiate a 4,096-byte outgoing
 chunk size, independent of the peer's incoming messages. Write each serialized RTMP packet as
 a unit to avoid excessive socket calls. Validate the FLV header and each tag, retain the original
 audio and video timestamps, and report cumulative bytes only after a complete packet is written.
@@ -325,13 +325,17 @@ on EOF so closing the socket does not discard packets already written. The sende
 drain budget after the write half closes. The operator's Stop still discards pending uploads.
 Test compressed H.264 and AAC stream hashes after a local remux, including a burst near EOF.
 
-Use a Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html)
-for RTMPS on every platform. Set the play path in memory.
-Never switch RTMPS to the plain RTMP sender.
+For RTMPS, use rustls with [native trust roots](https://docs.rs/rustls-native-certs/0.8.5/rustls_native_certs/fn.load_native_certs.html).
+Verify the original DNS name or IP before sending any RTMP data. Use port 443 by default for RTMPS
+and 1935 for RTMP. Never downgrade RTMPS on error or retry. Report a certificate failure without
+revealing the endpoint or key. Flush encrypted records before reporting progress. On clean EOF send
+and flush [close_notify](https://docs.rs/rustls/0.23.49/rustls/client/struct.ClientConnection.html#method.send_close_notify)
+before the TCP half-close. Both legs of a test relay must consume pending replies before closing.
+Run `python3 -I tools/studio/verify_rtmps.py --bin out/rust/debug` with OpenSSL and FFmpeg to check
+an untrusted root, a wrong name, TLS shutdown and both compressed tracks. The temporary test root
+is configured only in the test sender's environment.
 
-Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
-Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
+Show the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
 and 12 MiB pending. At capacity the browser can combine up to four consecutive inputs in its
 last waiting slot, up to 4 MiB of media. At the host, queue at most 20 uploads and 20 MiB
 for the transcoder, whichever limit comes first. Keep the active write immutable and release

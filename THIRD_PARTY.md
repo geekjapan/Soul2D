@@ -97,7 +97,9 @@ as the record cited by the license review.
 
 ### Studio RTMP publisher
 
-Studio uses rml_rtmp 0.8.0 and its dependency rml_amf0 0.3.0 for plain RTMP on all platforms.
+Studio uses rml_rtmp 0.8.0 and its dependency rml_amf0 0.3.0 for RTMP and RTMPS on all platforms.
+For RTMPS, rustls uses the aws-lc-rs provider and roots loaded by rustls-native-certs.
+The Rust dependency ledger and license texts above cover these crates.
 The two crates declare MIT and ship without a license file. Their respective upstream
 revisions have the same [rml_rtmp license](https://github.com/KallDrexx/rust-media-libs/blob/a25df6bc35cdc33f21f7a35efc97e700dcc8fa17/LICENSE-MIT)
 and [rml_amf0 license](https://github.com/KallDrexx/rust-media-libs/blob/bbc595788675ebd2b8a2c1f5f5220d55c309583f/LICENSE-MIT).

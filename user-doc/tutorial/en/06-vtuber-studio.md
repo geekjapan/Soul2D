@@ -164,10 +164,10 @@ python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-ca
 ## Broadcast directly
 
 Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders.
-Studio sends plain RTMP through the bundled core on all platforms.
-For RTMPS, install matching shared libraries for libavformat 59–62 and libavutil.
-Use a GnuTLS build and the system trust store.
-Studio rejects OpenSSL and external librtmp builds for RTMPS.
+Studio sends RTMP and RTMPS through the bundled core on all platforms.
+RTMPS checks the server name and certificate against trusted roots on your computer.
+If verification fails, check the server address and trusted certificates. Studio keeps
+the connection encrypted on retry. The default ports are 443 for RTMPS and 1935 for RTMP.
 
 1. Select a solid background and check the program resolution. Start the microphones that should
    be heard. A broadcast started with no active microphone stays video-only. **Away** leaves

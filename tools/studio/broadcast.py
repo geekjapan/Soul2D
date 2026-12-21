@@ -6,7 +6,6 @@ import re
 import secrets
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -154,11 +153,10 @@ class Connection:
             self.prefix.extend(data[:len(WEBM)-len(self.prefix)])
             if not WEBM.startswith(self.prefix):
                 raise ValueError("Live input must start with WebM.")
-        if self.sender.poll()==3:
-            raise ValueError("RTMPS requires FFmpeg with verified hostnames. Use a GnuTLS build.")
-        if self.sender.poll()==2:
-            raise ValueError("RTMP support unavailable. Check the FFmpeg shared libraries.")
-        if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
+        status = self.sender.poll()
+        if status==3:
+            raise ValueError("RTMPS certificate verification failed. Check the server name and trusted certificates.")
+        if (self.failed.is_set() or status is not None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
         # Count small packets and bytes independently. A few small arrivals should
@@ -198,25 +196,18 @@ class Connection:
 
 
 class Broadcast:
-    def __init__(self, source, rtmp_core=None):
-        self.avio = [sys.executable, "-I", "-c", source]
-        self.rtmp_core = rtmp_core
+    def __init__(self, rtmp_core):
+        self.sender_args = [str(rtmp_core), "--studio-publish"]
         self.lock = threading.Lock()
         self.connection = self.config = self.token = None
         self.closed = False
-
-    def connect(self, config):
-        # Always keep RTMPS on the certificate-verifying AVIO path, including on retry.
-        if self.rtmp_core and urlsplit(config["server"]).scheme == "rtmp":
-            return Connection([str(self.rtmp_core), "--studio-publish"], config)
-        return Connection(self.avio, config)
 
     def start(self, request):
         config = settings(request)
         with self.lock:
             if self.closed or self.config:
                 raise ValueError("Another broadcast is active.")
-            self.connection = self.connect(config)
+            self.connection = Connection(self.sender_args, config)
             self.config = config
             self.token = secrets.token_urlsafe(24)
             self.last_chunk = None
@@ -266,7 +257,7 @@ class Broadcast:
             if self.connection:
                 self.connection.close()
                 self.connection = None
-            self.connection = self.connect(self.config)
+            self.connection = Connection(self.sender_args, self.config)
             self.last_chunk = None
             self.updated = time.monotonic()
             self.attempt += 1

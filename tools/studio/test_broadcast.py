@@ -81,13 +81,13 @@ class BroadcastTest(unittest.TestCase):
     @patch.object(broadcast.Connection, "feed", lambda self: None)
     @patch.object(broadcast.Connection, "measure", lambda self: None)
     @patch.object(broadcast.subprocess, "Popen")
-    def test_plain_sender_selection_and_tls_are_preserved_on_retry(self, launch):
+    def test_core_gets_the_original_protocol_and_key_on_the_pipe_even_on_retry(self, launch):
         launch.return_value.poll.return_value = None
         core = Path("Studio Build")/"soul2d-core.exe"
-        for scheme, native in (("rtmp", core), ("RTMP", core), ("rtmps", core), ("rtmp", None)):
-            with self.subTest(scheme=scheme, native=native):
+        for scheme in ("rtmp", "RTMP", "rtmps", "RTMPS"):
+            with self.subTest(scheme=scheme):
                 launch.reset_mock()
-                app = broadcast.Broadcast("sender", native)
+                app = broadcast.Broadcast(core)
                 server = scheme + "://studio.invalid/live"
                 try:
                     handle = app.start(dict(CONFIG, server=server))
@@ -95,9 +95,7 @@ class BroadcastTest(unittest.TestCase):
                 finally:
                     app.close()
                 self.assertEqual(launch.call_count, 4)
-                expected = [sys.executable, "-I", "-c", "sender"]
-                if native and scheme.lower() == "rtmp":
-                    expected = [str(core), "--studio-publish"]
+                expected = [str(core), "--studio-publish"]
                 self.assertEqual([call.args[0] for call in launch.call_args_list[::2]], [expected, expected])
                 for call in launch.call_args_list:
                     self.assertNotIn(CONFIG["key"], " ".join(call.args[0]))
@@ -173,6 +171,19 @@ class BroadcastTest(unittest.TestCase):
 
     def packet(self, handle, data=b"media", index=0):
         return json.dumps(dict(handle,index=index)).encode()+b"\n"+data
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_certificate_error_is_actionable_and_private(self, launch):
+        handle = self.stream.start(CONFIG)
+        launch.return_value.poll.return_value = 3
+        with self.assertRaisesRegex(ValueError, "certificate verification failed") as error:
+            self.stream.append(self.packet(handle, broadcast.WEBM))
+        for value in (CONFIG["server"], CONFIG["key"]):
+            self.assertNotIn(value, str(error.exception))
+        self.assertEqual(launch.call_count, 2)
 
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.Connection, "feed", lambda self: None)

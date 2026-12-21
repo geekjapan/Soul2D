@@ -1,4 +1,4 @@
-//! The Studio publisher for plain RTMP. Send each serialized RTMP packet in
+//! The Studio publisher for RTMP and RTMPS. Send each serialized RTMP packet in
 //! one write even when the peer starts with small chunks. FFmpeg still encodes both tracks.
 use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
 use rml_rtmp::sessions::{
@@ -6,13 +6,26 @@ use rml_rtmp::sessions::{
     StreamMetadata,
 };
 use rml_rtmp::time::RtmpTimestamp;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde::Deserialize;
 use std::io::{BufRead, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Ipv6Addr, Shutdown, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const TIMEOUT: Duration = Duration::from_secs(4);
+
+// The host can show a certificate failure without leaking the server name or stream key.
+pub fn exit_code(error: &(dyn std::error::Error + 'static)) -> i32 {
+    let tls = error
+        .downcast_ref::<rustls::Error>()
+        .or_else(|| error.downcast_ref::<std::io::Error>()?.get_ref()?.downcast_ref::<rustls::Error>());
+    match tls {
+        Some(rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented) => 3,
+        _ => 1,
+    }
+}
 
 #[derive(Deserialize)]
 struct Destination {
@@ -35,40 +48,130 @@ impl Destination {
         Ok(target)
     }
 
-    fn endpoint(&self) -> Result<(String, &str)> {
+    fn endpoint(&self) -> Result<Endpoint<'_>> {
         let (scheme, url) = self.server.split_once("://").ok_or("missing protocol")?;
         let (authority, app) = url.split_once('/').ok_or("missing application")?;
-        if !scheme.eq_ignore_ascii_case("rtmp")
-            || authority.is_empty()
+        let secure = scheme.eq_ignore_ascii_case("rtmps");
+        if (!secure && !scheme.eq_ignore_ascii_case("rtmp"))
             || app.is_empty()
             || authority.contains('@')
             || self.server.contains(['?', '#', '\\'])
         {
             return Err("invalid RTMP endpoint".into());
         }
-        let address = if !authority.contains(':') || authority.ends_with(']') {
-            format!("{authority}:1935")
+        let (host, tail) = if let Some(address) = authority.strip_prefix('[') {
+            let (ip, rest) = address.split_once(']').ok_or("missing IPv6 bracket")?;
+            ip.parse::<Ipv6Addr>()?;
+            (ip, rest)
         } else {
-            authority.to_owned()
+            authority.split_at(authority.find(':').unwrap_or(authority.len()))
         };
-        Ok((address, app))
+        if host.is_empty() || host.contains(['[', ']']) {
+            return Err("missing or invalid hostname".into());
+        }
+        let port = if tail.is_empty() {
+            if secure {
+                443
+            } else {
+                1935
+            }
+        } else {
+            tail.strip_prefix(':').ok_or("invalid port")?.parse::<u16>()?
+        };
+        if port == 0 {
+            return Err("invalid port".into());
+        }
+        Ok(Endpoint { host, port, app, secure })
     }
 }
 
-struct Publisher {
-    socket: TcpStream,
-    session: ClientSession,
+#[derive(Debug, PartialEq)]
+struct Endpoint<'a> {
+    host: &'a str,
+    port: u16,
+    app: &'a str,
+    secure: bool,
 }
 
-impl Publisher {
-    fn connect(target: Destination) -> Result<Self> {
-        let (address, app) = target.endpoint()?;
-        let mut socket = address
+enum Transport {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl Transport {
+    fn connect(endpoint: &Endpoint<'_>) -> Result<Self> {
+        let socket = (endpoint.host, endpoint.port)
             .to_socket_addrs()?
             .find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())
             .ok_or("cannot connect to RTMP server")?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
+        if !endpoint.secure {
+            return Ok(Self::Plain(socket));
+        }
+        // Use the original DNS name or IP for verification, never a resolved address.
+        let name = ServerName::try_from(endpoint.host.to_owned())?;
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        if roots.is_empty() {
+            return Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer).into());
+        }
+        let config = ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let client = ClientConnection::new(config.into(), name)?;
+        Ok(Self::Tls(Box::new(StreamOwned::new(client, socket))))
+    }
+
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Self::Plain(socket) => socket,
+            Self::Tls(stream) => stream.get_ref(),
+        }
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(socket) => socket.read(buf),
+            Self::Tls(stream) => stream.read(buf),
+        }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Plain(socket) => socket.write_all(bytes),
+            Self::Tls(stream) => {
+                stream.write_all(bytes)?;
+                // Report progress only after the encrypted records leave the TLS buffer.
+                stream.flush()
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        let socket = match self {
+            Self::Plain(socket) => socket,
+            Self::Tls(stream) => {
+                stream.conn.send_close_notify();
+                stream.flush()?;
+                stream.get_mut()
+            }
+        };
+        // No more application data is needed. Drain the underlying socket on both paths.
+        drain_replies(socket)
+    }
+}
+
+struct Publisher {
+    socket: Transport,
+    session: ClientSession,
+}
+
+impl Publisher {
+    fn connect(target: Destination) -> Result<Self> {
+        let endpoint = target.endpoint()?;
+        let mut socket = Transport::connect(&endpoint)?;
         let deadline = Instant::now() + TIMEOUT;
         let mut handshake = Handshake::new(PeerType::Client);
         socket.write_all(&handshake.generate_outbound_p0_and_p1()?)?;
@@ -87,7 +190,7 @@ impl Publisher {
         config.tc_url = Some(target.server.clone());
         config.chunk_size = 4096;
         let (mut session, mut replies) = ClientSession::new(config)?;
-        replies.push(session.request_connection(app.to_owned())?);
+        replies.push(session.request_connection(endpoint.app.to_owned())?);
         let mut publisher = Self { socket, session };
         for reply in replies {
             publisher.send(reply)?;
@@ -121,6 +224,7 @@ impl Publisher {
                         code.as_str(),
                         "NetStream.Publish.BadName"
                             | "NetStream.Publish.Denied"
+                            | "NetStream.Publish.Error"
                             | "NetStream.Publish.Failed"
                             | "NetConnection.Connect.Closed"
                     ) =>
@@ -142,9 +246,9 @@ impl Publisher {
     fn poll(&mut self) -> Result<()> {
         // Respond to pings and acknowledgements without blocking media on a quiet peer.
         let mut buf = [0; 8192];
-        self.socket.set_nonblocking(true)?;
+        self.socket.tcp().set_nonblocking(true)?;
         let result = self.socket.read(&mut buf);
-        self.socket.set_nonblocking(false)?;
+        self.socket.tcp().set_nonblocking(false)?;
         match result {
             Ok(0) => return Err("RTMP peer disconnected".into()),
             Ok(n) => {
@@ -160,7 +264,7 @@ impl Publisher {
         for packet in self.session.stop_publishing()? {
             self.send(packet)?;
         }
-        drain_replies(&mut self.socket)
+        self.socket.finish()
     }
 }
 
@@ -185,12 +289,12 @@ fn drain_replies(socket: &mut TcpStream) -> Result<()> {
     Ok(())
 }
 
-fn read_setup(socket: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<usize> {
+fn read_setup(socket: &mut Transport, buf: &mut [u8], deadline: Instant) -> Result<usize> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err("RTMP setup timeout".into());
     }
-    socket.set_read_timeout(Some(left))?;
+    socket.tcp().set_read_timeout(Some(left))?;
     let n = socket.read(buf)?;
     if n == 0 {
         return Err("RTMP setup interrupted".into());
@@ -294,15 +398,29 @@ mod tests {
     }
 
     #[test]
-    fn rejects_tls_and_accepts_default_ports_and_ipv6() {
-        for (server, endpoint) in [
-            ("rtmp://localhost/live", "localhost:1935"),
-            ("RTMP://[::1]/live", "[::1]:1935"),
-            ("rtmp://[::1]:2323/live", "[::1]:2323"),
+    fn selects_transport_and_checks_default_ports_and_ipv6() {
+        for (server, host, port, secure) in [
+            ("rtmp://localhost/live", "localhost", 1935, false),
+            ("RTMP://[::1]/live", "::1", 1935, false),
+            ("rtmp://[::1]:2323/live", "::1", 2323, false),
+            ("rtmps://localhost/live", "localhost", 443, true),
+            ("RTMPS://[::1]:8443/live", "::1", 8443, true),
+            ("rtmps://127.0.0.1:1935/live", "127.0.0.1", 1935, true),
         ] {
-            let mut target = Destination { server: server.into(), key: "token".into(), height: 540 };
-            assert_eq!(target.endpoint().unwrap(), (endpoint.to_string(), "live"));
-            target.server = "rtmps://localhost/live".into();
+            let target = Destination { server: server.into(), key: "token".into(), height: 540 };
+            assert_eq!(target.endpoint().unwrap(), Endpoint { host, port, app: "live", secure });
+        }
+        for server in [
+            "http://test/live",
+            "rtmps://user@test/live",
+            "rtmps://[test]/live",
+            "rtmps://[::1]abc/live",
+            "rtmps://test:0/live",
+            "rtmps://test:65536/live",
+            "rtmps://:1935/live",
+            "rtmps://test:/live",
+        ] {
+            let target = Destination { server: server.into(), key: "token".into(), height: 540 };
             assert!(target.endpoint().is_err());
         }
         assert!(Destination::read(&b"{}"[..]).is_err());
