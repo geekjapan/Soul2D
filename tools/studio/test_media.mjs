@@ -437,6 +437,7 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
     mixer.inputs=1
     await tick()
     assert.equal(requests[0][1].audio,false)
+    assert.equal(requests[0][1].rateControl,'capped')
     assert.equal(live.encoder.pending.length,0)
     live.frame()
     assert.equal(live.encoder.pending.length,1)
@@ -449,9 +450,11 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
 test('cancelling a new live connection still closes its server session',async()=>{
     const {requests}=fixture()
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',2000)
+    live.start('rtmps://studio.invalid/live','test',2000,'average')
     await live.stop()
     assert.equal(live.session,null)
+    assert.equal(requests[0][1].rateControl,'average')
+    assert.equal(requests[0][1].bitrate,2000)
     assert.deepEqual(requests.map(([p])=>p),['/live/start','/live/stop'])
 })
 
@@ -490,6 +493,30 @@ test('broadcast backlog advice preserves the current status and clears on recove
         assert.deepEqual(await chunk(result),{state,message:normal})
     }
     assert.doesNotMatch(JSON.stringify(updates),/private-test-key|studio\.invalid/)
+})
+
+test('a sender backlog limits excess renders until a quiet interval, stop or a new session',async t=>{
+    const {live,chunk}=await broadcast(t)
+    const ok={state:'live',kbps:3200,bytes:2048}
+    const delayed={...ok,backlog:true}
+    const rates=()=>[15,30,60].map(fps=>live.renderRate(fps))
+    assert.deepEqual(rates(),[15,30,60])
+    await chunk(delayed)
+    assert.deepEqual(rates(),[15,30,30])
+    for (let i=0;i<10;i++) await chunk(ok)
+    await chunk(delayed)
+    for (let i=0;i<22;i++) await chunk(ok)
+    assert.deepEqual(rates(),[15,30,30])
+    await chunk(ok)
+    assert.deepEqual(rates(),[15,30,60])
+    await chunk(delayed)
+    assert.equal(live.renderRate(60),30)
+    const stopped=live.stop()
+    assert.equal(live.renderRate(60),60)
+    await stopped
+    live.start('rtmps://studio.invalid/live','test',3200)
+    await tick()
+    assert.equal(live.renderRate(60),60)
 })
 
 for (const backlog of [true,false]) {

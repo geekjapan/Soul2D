@@ -71,7 +71,10 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
 - Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
   one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.
-- Re-arm a missing video callback after two seconds. Only camera frames can supply new poses.
+- After two seconds without a fresh picture, show **Camera stalled** and re-arm a missing video
+  callback. When playback is paused and the original track is live, enabled and unmuted, try to play
+  the same stream once per interruption. Keep the microphone running. Never open another device
+  automatically. Only new camera pictures can clear the warning or supply new poses.
   If fresh pictures arrive while a bitmap copy or detector reply has been pending for two seconds,
   restart that detector once. Keep the stream, microphone and other detector running. Discard late
   results and close late bitmaps. Allow another restart only after a fresh response.
@@ -183,6 +186,26 @@ Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program 
 the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
+### Virtual camera output
+
+With `--virtual-camera`, the desk reads the composited program canvas. Keep one upload in flight
+and remember only whether a newer paint needs sending. Skip a pending paint after 450 ms, a stop
+or invalidation. The viewer never reads back its canvas for this path.
+
+Only the operator may POST `/camera/rows`. The fixed little-endian header contains the published
+sequence (8 bytes), a corner RGB color (3 bytes) and version 1 (1 byte). For every program
+row from top to bottom, write the first included column and pixel count as two unsigned 16-bit
+integers. Append the indicated RGB spans in row order, including any gaps between performers.
+Fill the omitted margins with the header color. The output has no alpha channel.
+
+Reject out-of-bounds spans, short uploads and trailing bytes. Discard old sequences, frames from a
+retired configuration and images invalidated by Away. The device ticks at 30 Hz. Repeat the latest
+accepted image until three seconds after its original publication, then output black. On a new Away
+request, immediately cover the hidden performer's square, including any overlap. Keep the rest of
+the picture and its original expiry time until the fully composed Away frame is available.
+
+### Local controls and phone input
+
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
 of up to 8192 bytes. Values use the channel names in [motion.js](../tools/studio/motion.js).
 Use 0 to 1 for openness, blink-free eyes (1 is open), breathing, hand openness, hand visibility,
@@ -273,7 +296,13 @@ motion on disconnect, Quit and page exit.
 ## Direct broadcast
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
-400–16,000 kb/s video target. Preserve the program resolution and microphone choice until stop.
+400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
+The desk defaults to `rateControl: "capped"`. Use x264 veryfast at CRF 22 for this mode.
+For `"average"` or an older request without this field, retain the ultrafast preset with a
+video bitrate target. Reject other values before launching either process. Both modes use
+the selected maximum video rate, two seconds of VBV buffer and zero-latency tuning. Instantaneous
+transfer rates can include bursts, audio and container data. Lock rate control during the session
+and retain it on retry. Leave local recording settings alone.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
 Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
@@ -292,7 +321,13 @@ the queue lock before writing to FFmpeg. If the browser loses a response, retry 
 without queueing it twice or extending the session deadline.
 
 If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
-Display a warning alongside the rate until the queue recovers. When no more media fits, report
+Display a warning alongside the rate until the queue recovers. While catching up, cap rendering at
+the broadcast rate of 30 fps. Do not raise a lower target or change the selected target, model size,
+program resolution or bitrate. Show the temporary limit beside the desk rate. Allow seven seconds
+after the last backlog notification for pending writes to drain. Stop cancels the limit immediately.
+The media test records `rate_control`, `video_kbps` and the number and cumulative duration of
+limited intervals in `render_limit`. Pass `--rate-control average` to repeat a run with the earlier preset.
+When no more media fits, report
 loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
 When delivery fails, discard the old upload queue and request a new container and connection.
@@ -472,7 +507,12 @@ four. `--loopback` checks video and microphone audio from the same WebM after MP
 loopback TCP. `verify_media.py` uses simultaneous flashes and tones at the beginning, middle and
 end. Use `--markers 16 --seconds 20` for frequent timing checks under load. Leave at least
 one second between marks. With `--both` the stream has an additional signal after recording
-stops. Count displayed signals, decoded flashes and tones separately. For each tone, use
+stops. The loopback test checks the receiver's FFmpeg output timestamp before clicking Stop.
+Measure from before the broadcast click to the final displayed marker plus 600 ms. This
+covers the 440 ms flash and leaves a 160 ms margin. Wait up to 12 seconds for the receiver
+to reach this position. Save the target, first and final receiver positions and the added
+wait in `receiver_stop`. The operator's Stop still discards queued pictures immediately.
+Count displayed signals, decoded flashes and tones separately. For each tone, use
 the audio frame timestamp and the first 48 kHz sample over the detection threshold. Compare
 against the video frame timestamp in milliseconds. Require offsets of at most 80 ms and
 a difference of less than 250 ms between track ends. Set `--seconds 3600`

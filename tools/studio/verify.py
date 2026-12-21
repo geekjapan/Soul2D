@@ -44,7 +44,10 @@ def media(folder, inputs):
                     dest.write(header+b"\n")
                 for _ in range(30):
                     dest.write(data)
-        args.append("--use-file-for-fake-video-capture=" + str(file))
+        # The file-backed camera can stop producing frames after a GPU buffer shortage.
+        # Use shared memory only for this fixture. Keep browser rendering unchanged.
+        args.extend(["--use-file-for-fake-video-capture=" + str(file),
+                     "--disable-video-capture-use-gpu-memory-buffer"])
     return args
 
 
@@ -70,10 +73,12 @@ def stream_destination():
 
 
 @contextmanager
-def receiver(server, path):
-    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-listen", "1", "-timeout", "35",
-           "-analyzeduration", "500000", "-i", server, "-map", "0:v:0", "-map", "0:a:0",
-           "-c", "copy", "-flush_packets", "1", path]
+def receiver(server, path, progress=None):
+    cmd = ["ffmpeg", "-nostdin", "-v", "error"]
+    if progress is not None:
+        cmd.extend(["-stats_period", "0.25", "-progress", progress])
+    cmd.extend(["-listen", "1", "-timeout", "35", "-analyzeduration", "500000", "-i", server,
+                "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", "-flush_packets", "1", path])
     with subprocess.Popen(cmd, stderr=subprocess.DEVNULL) as proc:
         try:
             yield proc

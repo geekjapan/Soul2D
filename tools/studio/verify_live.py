@@ -84,6 +84,8 @@ def broadcast(args, context, app, url, key):
     assert status.evaluate("e=>e.getBoundingClientRect().bottom<=innerHeight+1")
     desk.fill("#streamKey", key)
     desk.fill("#bitrate", "2400")
+    assert desk.input_value("#rateControl")=="capped"
+    desk.select_option("#rateControl","average")
     status.evaluate("""el=>{
         window.states=[el.dataset.state]
         new MutationObserver(records=>{
@@ -107,6 +109,7 @@ def broadcast(args, context, app, url, key):
             checks.append(check_argv(app.pid, key))
             desk.wait_for_timeout(1500)
             assert proc.poll() is None and status.get_attribute("data-state")=="live"
+            assert desk.is_disabled("#rateControl") and desk.input_value("#rateControl")=="average"
         for page in context.pages:
             assert key not in page.content() and key not in page.url, "Stream key in page"
             assert not page.input_value("#streamKey"), "Stream key left in password field"
@@ -145,6 +148,7 @@ def broadcast(args, context, app, url, key):
     states = desk.evaluate("states")
     assert "connecting" in states and "stopping" in states, states
     assert desk.is_disabled("#height") and desk.inner_text("#capture")=="Stop recording"
+    assert desk.is_enabled("#rateControl")
     desk.click("#capture")
     verify.until(desk,"!document.getElementById('capture').disabled")
     assert desk.is_enabled("#download") and desk.is_enabled("#height"), desk.inner_text("#recordStatus")

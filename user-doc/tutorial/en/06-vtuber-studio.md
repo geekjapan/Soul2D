@@ -121,6 +121,11 @@ browsers, repeated images can inflate the detector rate. **Face lost** appears w
 face sample is 450 ms old. Tracking resumes automatically when a face is detected again. Check the microphone
 separately if you still see **Mic disconnected**.
 
+**Camera stalled** means that Studio has received no new picture for two seconds. If playback
+paused while the camera track stayed active, Studio tries to resume it once. It keeps the same
+camera and microphone. Check the camera if the warning persists. If necessary, switch to a break
+scene before stopping and restarting capture.
+
 If fresh pictures keep arriving while a detector is stuck, Studio restarts that detector once
 after two seconds. The microphone and other detector stay active. If **Tracker stalled. Restart
 capture.** persists, choose **Stop** and then **Start devices**. This interrupts both camera
@@ -135,10 +140,17 @@ The control URL grants control for the session. Keep both URLs private and updat
 The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
 
-For a virtual camera, install NumPy and pyvirtualcam into the launching Python environment and configure
-an OS camera backend such as v4l2loopback or OBS Virtual Camera. Run the host directly with that Python.
-Choose a solid background. The camera repeats the latest RGB frame at 30 fps. Use `--height 1080` for
-1920 × 1080 or omit it for 960 × 540. Restart Studio to change the camera resolution.
+For a virtual camera, install NumPy and pyvirtualcam in the Python environment used by Studio and
+configure a backend such as v4l2loopback or OBS Virtual Camera. Launch the editor from that environment.
+
+```sh
+./out/rust/release/soul2d-editor --studio --virtual-camera --height 1080 --workers 4 model.inx
+```
+
+Choose a solid background and select the virtual camera in the receiving app. The camera sends
+the latest RGB picture at 30 fps. If the desk updates more slowly, some pictures repeat. After
+three seconds without a fresh picture the camera switches to black. Omit `--height 1080` for
+960 × 540. Restart Studio to change the camera resolution. To run the host directly, use the same Python.
 
 ```sh
 python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-camera model.inx
@@ -156,11 +168,18 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
 2. Open **Direct broadcast**. Paste the server address, for example `rtmps://host/live`, and
    the provider's stream key in separate fields. Use RTMPS to protect the key and program in
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
+   Under **Rate control**, **Variable (limit)** saves bandwidth on scenes with little movement.
+   Studio uses the video setting as a rate limit over a two-second buffer. Short bursts, audio and
+   container data can raise the displayed rate above that value. **Average target** keeps the
+   previous, lighter encoder preset and aims for the specified average. Neither mode guarantees
+   a constant bitrate. Stop the broadcast to change modes.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
-   **Falling behind** means program data is waiting for the sender. Reduce **Model** to 384 px
-   and check the connection. This keeps the program resolution. If the warning persists, try
-   540p before the next broadcast.
+   **Falling behind** means program data is waiting for the sender. With a 60 fps target, the desk
+   shows **Stream catch-up** and temporarily limits rendering to 30 fps. Your settings stay the same.
+   Studio resumes the selected rate seven seconds after the last warning or when you stop broadcasting.
+   If the warning persists, reduce **Model** to 384 px and check the connection. For the next
+   broadcast, try a lower video bitrate or 540p.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and
    clears the key. Unsent audio and pictures can be cut off. At a planned ending, keep the
    closing scene on screen and check that the last words reached the destination before you stop.

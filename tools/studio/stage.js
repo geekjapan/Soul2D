@@ -1,9 +1,8 @@
 export const stage=document.getElementById('stage')
-const ctx=stage.getContext('2d')
 const scratch=document.createElement('canvas')
 const layer=scratch.getContext('2d')
 const colors={green:'#00ff00',blue:'#0000ff',dark:'#0d1420'}
-export function clear() {
+export function clear(ctx=stage.getContext('2d')) {
     ctx.clearRect(0,0,stage.width,stage.height)
     layer.clearRect(0,0,scratch.width,scratch.height)
 }
@@ -32,7 +31,8 @@ export function paint({layers,background,phase,size,width,height,seq}) {
     if (scratch.width!==size) { scratch.width=size; scratch.height=size }
     const w=960,h=540
     const scale=height/h
-    clear()
+    const ctx=stage.getContext('2d')
+    clear(ctx)
     ctx.save()
     ctx.scale(scale,scale)
     if (colors[background]) {
@@ -64,6 +64,56 @@ export function paint({layers,background,phase,size,width,height,seq}) {
     }
     ctx.restore()
     stage.dataset.sequence=seq
+}
+
+// Store one RGB span per row. Prefer the common corner color for both margins.
+// This also works for a full-width picture and for disjoint performers or effects.
+export function cameraPacket(seq,{data,width,height}) {
+    const words=new Uint32Array(data.buffer,data.byteOffset,data.byteLength/4)
+    const last=words.length-1
+    const corner=words[width-1]===words[last] && words[words.length-width]===words[last]?last:0
+    const fill=words[corner]
+    const header=new DataView(new ArrayBuffer(12+4*height))
+    header.setBigUint64(0,BigInt(seq),true)
+    for (let c=0;c<3;c++) header.setUint8(8+c,data[4*corner+c])
+    header.setUint8(11,1)
+    let end=0
+    for (let y=0;y<height;y++) {
+        const row=y*width
+        let left=row,right=row+width
+        while (left<right && words[left]===fill) left++
+        while (right>left && words[right-1]===fill) right--
+        header.setUint16(12+y*4,left-row,true)
+        header.setUint16(14+y*4,right-left,true)
+        // Compact the private canvas snapshot in place, always behind the unread RGBA.
+        for (let i=left*4;i<right*4;i+=4) {
+            data[end++]=data[i]
+            data[end++]=data[i+1]
+            data[end++]=data[i+2]
+        }
+    }
+    return new Blob([header,data.subarray(0,end)])
+}
+
+export function cameraOutput(active) {
+    // Set the readback hint before the first paint, and only on the camera desk.
+    const ctx=stage.getContext('2d',{willReadFrequently:true})
+    let busy=false,requested=-Infinity
+    return async ()=>{
+        requested=performance.now()
+        if (busy) return
+        busy=true
+        try {
+            // Keep a single pending notification. Read the newest image once the upload finishes.
+            while (active() && performance.now()-requested<450) {
+                requested=-Infinity
+                const image=ctx.getImageData(0,0,stage.width,stage.height)
+                await post('camera/rows',cameraPacket(stage.dataset.sequence,image),3000)
+            }
+        } finally {
+            busy=false
+        }
+    }
 }
 
 const hash = new URLSearchParams(location.hash.slice(1))

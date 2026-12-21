@@ -1,4 +1,4 @@
-import {isView,paint,readFrame,stage,post,view} from './stage.js'
+import {isView,paint,readFrame,stage,post,view,cameraOutput} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -287,6 +287,7 @@ async function run() {
     }
     let running=true,recordBusy=false,liveBusy=false,recordState='idle'
     const programReady=()=>shown>epoch && stage.height===Number($('height').value)
+    const sendCamera=info.camera?cameraOutput(()=>running && programReady()):null
     function lockOutput() {
         $('height').disabled=info.camera || recordBusy || liveBusy
         const startingBlocked=!supportsMedia || !programReady()
@@ -300,7 +301,7 @@ async function run() {
         $('liveStatus').textContent=message
         $('broadcast').classList.toggle('live',liveBusy)
         $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
-        for (const id of ['server','streamKey','bitrate']) $(id).disabled=liveBusy
+        for (const id of ['server','streamKey','bitrate','rateControl']) $(id).disabled=liveBusy
         lockOutput()
         if (state==='failed') $('liveStatus').scrollIntoView({block:'nearest'})
     }
@@ -315,7 +316,7 @@ async function run() {
             return showBroadcast('failed','Enter your stream server and key.')
         }
         $('streamKey').value=$('server').value=''
-        broadcast.start(server,key,Number($('bitrate').value))
+        broadcast.start(server,key,Number($('bitrate').value),$('rateControl').value)
     }
     const recorder=new Recorder(mixer,(state,message)=>{
         recordState=state
@@ -380,7 +381,7 @@ async function run() {
     refresh()
     let frames=0,last=now()
     const pending=new Set()
-    let next=now(),failure,sending=false
+    let next=now(),failure
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
         const first=!programReady()
@@ -411,14 +412,11 @@ async function run() {
         guest.tick()
         $('level').value=mixer.level()
         $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
-        if (info.camera && !sending) {
-            sending=true
-            const pixels=stage.getContext('2d').getImageData(0,0,stage.width,stage.height).data
-            post('camera',pixels).catch(e=>{failure=e}).finally(()=>{sending=false})
-        }
+        if (sendCamera) sendCamera().catch(e=>notice('Virtual camera · '+e.message))
         frames++
         if (now()-last>=1) {
-            $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'
+            const limit=$('rate').hasAttribute('data-limited')?' · Stream catch-up (30 fps limit)':''
+            $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'+limit
             const {face,body}=active().device.stats()
             $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
             last=now()
@@ -483,7 +481,10 @@ async function run() {
             const task=post('render',JSON.stringify(body)).then(readFrame).then(display)
                 .catch(error=>{failure=error}).finally(()=>pending.delete(task))
             pending.add(task)
-            const interval=1/Number($('fps').value)
+            const target=Number($('fps').value)
+            const rate=broadcast.renderRate(target)
+            $('rate').toggleAttribute('data-limited',rate<target)
+            const interval=1/rate
             next=Math.max(start,next)+interval
             if (pending.size>=info.workers) await Promise.race(pending)
         } catch (e) {

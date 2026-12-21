@@ -50,6 +50,40 @@ class BroadcastTest(unittest.TestCase):
             self.assertEqual(args[-1],"pipe:1")
         self.assertNotIn("0:a:0",broadcast.command("ffmpeg",540,700,False))
 
+    def test_rate_control_preserves_the_limit_and_legacy_average_target(self):
+        self.assertEqual(broadcast.settings(CONFIG)["rate_control"], "average")
+        for mode in ("capped", "average"):
+            for rate in (400, 3200, 16000):
+                with self.subTest(mode=mode, bitrate=rate):
+                    cfg = broadcast.settings(dict(CONFIG, bitrate=rate, rateControl=mode))
+                    args = broadcast.command("ffmpeg", 1080, rate, True, cfg["rate_control"])
+                    self.assertEqual(args[args.index("-maxrate")+1], f"{rate}k")
+                    self.assertEqual(args[args.index("-bufsize")+1], f"{2*rate}k")
+                    self.assertEqual(args[args.index("-tune")+1], "zerolatency")
+                    self.assertEqual(args[args.index("-b:a")+1], "128k")
+                    if mode == "capped":
+                        self.assertNotIn("-b:v", args)
+                        self.assertEqual(args[args.index("-crf")+1], "22")
+                        self.assertEqual(args[args.index("-preset")+1], "veryfast")
+                    else:
+                        self.assertEqual(args, broadcast.command("ffmpeg", 1080, rate, True))
+                        self.assertEqual(args[args.index("-b:v")+1], f"{rate}k")
+                        self.assertNotIn("-crf", args)
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_retry_keeps_the_selected_encoder_and_private_key_separate(self, launch):
+        handle = self.stream.start(dict(CONFIG, rateControl="capped"))
+        self.stream.retry(handle)
+        self.assertEqual(launch.call_count, 4)
+        first, retry = [call.args[0] for call in launch.call_args_list[1::2]]
+        self.assertIn("-crf", first)
+        self.assertEqual(first, retry)
+        for call in launch.call_args_list:
+            self.assertNotIn(CONFIG["key"], " ".join(call.args[0]))
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "Needs FFmpeg and ffprobe")
     def test_sparse_video_does_not_hold_back_live_audio_until_eof(self):
         encoders = subprocess.check_output(["ffmpeg", "-hide_banner", "-encoders"])
@@ -91,6 +125,7 @@ class BroadcastTest(unittest.TestCase):
             "rtmp://host/live#test-key", "rtmp://host/live\n", "rtmp://127.0.0.1:0/live")]
         invalid += [dict(key=k) for k in ("", "\ntest-key", "a b", 1, "a"*1025)]
         invalid += [dict(bitrate=rate) for rate in (399, 20000, True, 2400.1)]
+        invalid += [dict(rateControl=mode) for mode in (False, None, [], "cbr", "-preset veryfast")]
         invalid += [dict(height=512),dict(audio=1)]
         with patch.object(broadcast,"Connection") as start:
             for values in invalid:

@@ -271,7 +271,7 @@ test('a missing camera callback is rearmed without inventing a picture or restar
     workers.face.reply(faceData)
     const lost=scheduled()
     t.mock.timers.tick(2000)
-    assert.equal(status(),'Face lost')
+    assert.match(status(),/^Face lost · Camera stalled/)
     assert.deepEqual(workers.face.frames,[10])
     const replacement=scheduled()
     assert.ok(replacement && replacement!==lost)
@@ -279,6 +279,7 @@ test('a missing camera callback is rearmed without inventing a picture or restar
     assert.equal(scheduled(),replacement)
     await frame(2010)
     assert.deepEqual(workers.face.frames,[10])
+    assert.match(status(),/^Face lost · Camera stalled/)
     count.totalVideoFrames++
     t.mock.timers.tick(40)
     await frame(2050)
@@ -288,6 +289,86 @@ test('a missing camera callback is rearmed without inventing a picture or restar
     t.mock.timers.tick(5000)
     assert.equal(scheduled(),null)
     assert.equal(status(),'Off')
+})
+
+test('a paused consumer retries playback once per interruption on the same live stream',async t=>{
+    const {capture,workers,track,stream,frame,status}=setup()
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+    t.mock.method(performance,'now',()=>Date.now())
+    Object.assign(track,{readyState:'live',enabled:true,muted:false})
+    stream.getVideoTracks=()=>[track]
+    const open=t.mock.method(navigator.mediaDevices,'getUserMedia')
+    await capture.start(true,false,false)
+    const video=capture.video
+    let calls=0
+    video.play=async()=>{calls++;throw Error('interrupted')}
+    await frame(0)
+    workers.face.reply(faceData)
+    video.paused=true
+    t.mock.timers.tick(1999)
+    assert.equal(calls,0)
+    assert.equal(status(),'Face lost')
+    t.mock.timers.tick(1)
+    assert.equal(calls,1)
+    t.mock.timers.tick(4000)
+    assert.equal(calls,1)
+    assert.match(status(),/^Face lost · Camera stalled/)
+    assert.deepEqual(capture.read(),{})
+    assert.deepEqual(workers.face.frames,[0])
+    video.paused=false
+    await frame(6000)
+    workers.face.reply(faceData)
+    assert.equal(status(),'Face live')
+    video.paused=true
+    t.mock.timers.tick(2000)
+    assert.equal(calls,2)
+    assert.equal(open.mock.callCount(),1)
+    assert.equal(video.srcObject,stream)
+    assert.ok(!track.ended && !workers.face.closed)
+    capture.stop()
+    t.mock.timers.tick(5000)
+    assert.equal(calls,2)
+    assert.equal(status(),'Off')
+})
+
+test('the camera watchdog respects unavailable, muted and disabled tracks',async t=>{
+    const {capture,track,stream,status}=setup()
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+    t.mock.method(performance,'now',()=>Date.now())
+    stream.getVideoTracks=()=>[track]
+    await capture.start(true,false,false)
+    capture.video.paused=true
+    const play=t.mock.method(capture.video,'play')
+    for (const [readyState,muted,enabled] of [['ended',false,true],['live',true,true],['live',false,false]]) {
+        Object.assign(track,{readyState,muted,enabled})
+        t.mock.timers.tick(2000)
+        assert.match(status(),/Camera stalled/)
+        assert.equal(play.mock.callCount(),0)
+    }
+    capture.stop()
+})
+
+test('the animation clock cannot clear a camera warning until another image arrives',async t=>{
+    const {capture,workers,frame,status}=setup({raf:true})
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:0})
+    t.mock.method(performance,'now',()=>Date.now())
+    await capture.start(true,false,false)
+    let count=1
+    capture.video.getVideoPlaybackQuality=()=>({totalVideoFrames:count})
+    await frame(0)
+    workers.face.reply(faceData)
+    for (let i=1;i<=6;i++) {
+        t.mock.timers.tick(500)
+        await frame(500*i)
+    }
+    assert.match(status(),/^Face lost · Camera stalled/)
+    assert.deepEqual(workers.face.frames,[0])
+    count++
+    t.mock.timers.tick(10)
+    await frame(3010)
+    workers.face.reply(faceData)
+    assert.equal(status(),'Face live')
+    capture.stop()
 })
 
 test('animation frame fallback skips duplicates and a failed face worker releases the device',async()=>{

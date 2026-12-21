@@ -143,6 +143,75 @@ Include `--drop-face-reply` to test recovery during recording. Check the cumulat
 and the longest gap alongside the A/V result. An occasional low rate and a missing face while
 the hand test picture is on screen are different from a detector that has stopped responding.
 
+### Camera input and playback (#101)
+
+On Windows at e29a805, the video element reported 27,248 pictures at minutes 19 and 20.
+The face worker answered all 27,195 requests. The viewer still drew 32–33 fps. Inspect
+`source_frames` and `delivered_frames` on browsers with track statistics, plus `camera_muted`,
+`paused`, `video_frames`, worker requests and replies and actual pose use in each interval.
+The original run lacked track statistics, so its counters alone cannot establish the cause.
+
+Use two independent faults with a virtual microphone. Pause only the video element while the
+camera continues to deliver pictures. Then, in a new session, stop requesting pictures on a
+canvas capture track while it remains live. Require pose expiry, a camera warning after two
+seconds, no extra device request, uninterrupted microphone input and recovery on new frames.
+Keep the pose gap limit of 12 seconds and all recording and receiver sync checks.
+
+Also test the file-backed Chromium camera outside Studio. On macOS with Chromium 160, holding
+15 video frames for about 1.3 seconds twice stopped the source, even after releasing every frame.
+Using shared memory for the virtual camera let the source keep advancing in both trials.
+The Windows and Linux tests held four frames and recovered on both paths. Use
+`--disable-video-capture-use-gpu-memory-buffer` for the Y4M fixture. Leave the renderer, camera
+driver and normal Studio launch settings unchanged.
+
+### Virtual camera picture rate (#95)
+
+Use Fenn-Live with Demo, a 512 px layer, four workers, green background and a 30 fps target.
+Measure desk paints, completed uploads and new RGB buffers consumed by a simulated 30 Hz device
+separately. Test both resolutions in alternating order on the two builds. Check color and full-width
+rows, effects, interruption, Away and shutdown.
+
+On Windows, also capture the installed OBS Virtual Camera using a separate DirectShow reader.
+At 7cd814f, both 20.033 s captures decoded 601 frames. During 3.7 s of movement, 18 of 111
+adjacent pairs at 1080p and 47 at 540p showed substantial motion. Scale to 480 × 270 luma, then
+check the 156 × 176 rectangle at (162, 32). Count pairs with at least 0.75% of pixels changing by
+15 levels or more. Exclude transitions and static cards. This estimates visible motion. Check
+the actual device clock, repeated pictures and post-disconnect black separately.
+
+### Sender backlog with a 60 fps preview (#96)
+
+On Windows, run the 1080p recording and loopback broadcast together at a 60 fps viewer target
+with four workers, a 384 px layer and Fenn-Live. Use the virtual face video and tone. At 7cd814f
+the RTMP receiver stopped at 332.565 s in one run and 76.654 s in a second. In the second run,
+the receiver fell over six seconds behind before the connection closed. In a separate replay
+of 12 s of test footage, transcoding to FLV took about 0.8 s, and delivery through the loopback
+receiver took 8–9 s including the transcode. Measure both parts before attributing a delay to drawing.
+
+The preview limit alone passed ten minutes but lost the Windows stream at 494.826 s in a longer
+run on 6d0cf21. Compare the variable and average video modes on the same input. Keep the
+3,200 kb/s video setting, 1080p resolution, 30 fps output and audio. Measure decoded similarity
+inside the face and performer crops so a flat background cannot conceal lost detail. Check the
+selected mode after reconnect and verify that an older request still gets the average target.
+
+Repeat with a two-second or longer pause in a disposable copy of the host's FFmpeg writer. Check
+the 30 fps render limit, return to the selected target and cancellation on stop. Verify that an
+uninterrupted one-hour capture preserves every audio and video marker. Report any limit intervals
+alongside measured display speed. Keep the hard queue bounds and reconnect checks.
+
+### Last signal before stopping the receiver (#100)
+
+In a 180 s Windows trial with simultaneous recording, broadcasting and a simulated 1080p
+RGB camera, the recording contained all 12 markers. The desk drew a 13th marker after
+recording stopped. The last received video timestamp was 181.521 s, shortly before that
+marker would have appeared at about 181.58 s. A fixed delay before Stop can end the
+test while the last marker is still queued.
+
+Delay one FFmpeg input write after the recording stops. Check that the test keeps sending
+until the receiver passes the final signal, then stops without reconnecting. Check the
+received file for all 13 flashes and tones in the 180 s case and keep the 80 ms sync
+limit. Separately verify that a stalled receiver fails within the test deadline and that
+pressing Stop still cancels pending sends.
+
 ### Slow live encoders (#69)
 
 With two logical CPUs sharing one core and a 1080 px layer, a 15-second combined run at 8bfa023

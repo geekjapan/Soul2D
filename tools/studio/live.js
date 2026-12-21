@@ -3,7 +3,7 @@ import {encoder,programTrack,release,sendMedia} from './media.js'
 
 const connecting='Connecting to the stream server…'
 const reconnecting='Reconnecting…'
-const backlogHelp='Lower the model size or check your connection.'
+const backlogHelp='Lower the model size or video bitrate and check your connection.'
 
 async function send(path,data) {
     const response=await post('live/'+path,JSON.stringify(data),6500)
@@ -15,12 +15,17 @@ export class Broadcast {
         this.mixer=mixer
         this.changed=changed
     }
-    start(server,key,bitrate) {
+    start(server,key,bitrate,rateControl='capped') {
         if (this.session) return
         const track=programTrack(this.mixer)
-        const config={server,key,bitrate,height:stage.height,audio:!!track}
-        const session=this.session={cancelled:false,config,track}
+        const config={server,key,bitrate,rateControl,height:stage.height,audio:!!track}
+        const session=this.session={cancelled:false,config,track,catchUpUntil:0}
         session.finished=this.run(session)
+    }
+    renderRate(target) {
+        const session=this.session
+        if (!session || session.cancelled || performance.now()>=session.catchUpUntil) return target
+        return Math.min(30,target)
     }
     async run(session) {
         let failure
@@ -107,6 +112,9 @@ export class Broadcast {
                     const chunk=new Blob([job.header,...job.parts])
                     const {state,kbps,bytes,backlog}=await sendMedia('live/chunk',chunk,900,active,6500)
                     if (!active()) return
+                    // The sender can only use 30 fps. Leave it time to drain without toggling
+                    // the render target on every chunk or changing the operator's settings.
+                    if (backlog===true) session.catchUpUntil=performance.now()+7000
                     if (state==='lost') return close(backlog===true)
                     reset()
                     const warning=backlog===true?' · Falling behind. '+backlogHelp:''

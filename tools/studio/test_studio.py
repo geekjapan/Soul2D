@@ -544,6 +544,93 @@ class TestStudio(unittest.TestCase):
         self.assertEqual(list(host.parameters(group)), [{"uuid":1}])
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional camera test needs numpy")
+    def test_camera_row_pixels_and_bounds(self):
+        for height, width in [(540,960), (1080,1920)]:
+            camera = host.VirtualCamera(lambda **_: Mock(sleep_until_next_frame=lambda: time.sleep(.01)), height)
+            self.addCleanup(camera.close)
+            margin = bytes([1,4,9])
+            seq = 2**53-1
+            header = struct.pack("<Q3sB", seq, margin, 1)
+            rows = (struct.pack("<4H", 1,3,0,width) + struct.pack("<HH",width,0)*(height-3)
+                    + struct.pack("<HH",width-1,1))
+            first = bytes([5,6,7,1,4,9,9,8,7])
+            second = bytes([7,6,5]) + margin*(width-2) + bytes([19,18,17])
+            last = bytes([3,2,1])
+            packet = header + rows + first + second + last
+            number, rgb = camera.decode_rows(packet)
+            self.assertEqual(number, seq)
+            self.assertEqual(rgb.shape, (height,width,3))
+            expected = margin + first + margin*(width-4) + second + margin*(width*(height-2)-1) + last
+            self.assertTrue(rgb.tobytes() == expected)
+            for invalid in (b"", header, packet[:-1], packet+b"x", bytes(8)+packet[8:],
+                            packet[:11]+b"\x02"+packet[12:], header+struct.pack("<HH",width,1)+packet[16:],
+                            header+struct.pack("<HH",width+1,0)+packet[16:]):
+                with self.assertRaises(ValueError):
+                    camera.decode_rows(invalid)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional camera test needs numpy")
+    def test_camera_upload_rechecks_permissions_and_originating_frame(self):
+        camera = host.VirtualCamera(lambda **_: Mock(sleep_until_next_frame=lambda: time.sleep(.01)))
+        self.addCleanup(camera.close)
+        actor = Mock()
+        actor.frame.return_value = b"frame"
+        app = host.Studio([actor], camera=camera)
+        post = self.serve(app)
+
+        def render(seq, epoch=0, effect=""):
+            app.render(dict(seq=seq, epoch=epoch, size=256, background="blue", actors=[dict(effect=effect)]))
+
+        def packet(seq):
+            return struct.pack("<Q4B", seq, seq, 2, 3, 1) + bytes(4*540)
+
+        render(1)
+        render(2)
+        client = http.client.HTTPConnection(self.address, timeout=3)
+        self.addCleanup(client.close)
+        client.connect()
+        original = client.sock
+        for seq in (2,1):
+            client.request("POST", "/camera/rows", packet(seq), {"Authorization": "Bearer "+app.control})
+            response = client.getresponse()
+            self.assertEqual((response.status, response.read()), (204,b""))
+            self.assertIs(client.sock, original)
+            self.assertEqual(camera.frame[0], app.latest[1])
+            self.assertEqual(list(camera.frame[1][-1,-1]), [2,2,3])
+        client.request("POST", "/camera/rows", packet(2), {"Authorization": "Bearer "+app.program})
+        response = client.getresponse()
+        self.assertEqual((response.status, response.read()), (403,b""))
+        self.assertIsNone(client.sock)
+        self.assertEqual(post("camera/rows", b"", declared_length=camera.max_bytes+1)[0], 413)
+        self.assertEqual(post("camera/rows", packet(2)+b"x")[0], 400)
+        render(3)
+        previous = camera.frame
+        render(4, effect="away")
+        hidden = camera.frame
+        self.assertEqual(previous[0], hidden[0])
+        self.assertEqual(list(previous[1][270,480]), [2,2,3])
+        self.assertEqual(list(hidden[1][270,480]), [15,33,58])
+        self.assertEqual(list(hidden[1][270,210]), [0,0,255])
+        render(5)
+        app.camera_rows(packet(3))  # Hidden even after the performer returns.
+        self.assertIs(camera.frame, hidden)
+        render(6, epoch=5)
+        app.camera_rows(packet(5))
+        app.camera_rows(packet(7))  # Unpublished.
+        self.assertIs(camera.frame, hidden)
+        app.view_stamps[b"6"] = (time.monotonic()-host.FRAME_LIFETIME, 0)
+        app.camera_rows(packet(6))
+        self.assertIs(camera.frame, hidden)
+        render(7, epoch=5)
+        app.camera_rows(packet(7))
+        self.assertEqual(list(camera.frame[1][0,0]), [7,2,3])
+        camera.hide(2, 2, "green")
+        self.assertEqual(list(camera.frame[1][270,240]), [7,2,3])
+        self.assertEqual(list(camera.frame[1][270,449]), [7,2,3])
+        self.assertEqual(list(camera.frame[1][270,450]), [0,255,0])
+        self.assertEqual(list(camera.frame[1][270,720]), [15,33,58])
+        self.assertEqual(list(camera.frame[1][-1,-1]), [0,255,0])
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "Optional camera test needs numpy")
     def test_virtual_sink(self):
         sent, closed = threading.Event(), threading.Event()
         class Sink:

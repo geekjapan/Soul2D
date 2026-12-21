@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -83,8 +84,14 @@ async drop=>{
             return super.postMessage(data,...args)
         }
     }
-    fixture.tracking=()=>({...stats,video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
-        max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))})
+    fixture.tracking=()=>{
+        const track=camera?.srcObject?.getVideoTracks()[0]
+        const input=track?.stats
+        return {...stats,source_frames:input?.totalFrames,delivered_frames:input?.deliveredFrames,
+            camera_muted:track?.muted,paused:camera?.paused,
+            video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
+            max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))}
+    }
 }
 """
 
@@ -217,7 +224,32 @@ def schedule(seconds, count):
     return [1000+round(i*span/(count-1)) for i in range(count)]
 
 
-def capture(args, browser, url, destination=None):
+def receiver_position(path):
+    # FFmpeg appends reports throughout the run. Ignore a partial final line.
+    try:
+        with path.open("rb") as stream:
+            end = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, end-4096))
+            stamps = re.findall(rb"(?m)^out_time_us=(\d+)\r?\n", stream.read(4096))
+    except FileNotFoundError:
+        return None
+    return int(stamps[-1])//1000 if stamps else None
+
+
+def wait_for_receiver(page, path, target_ms):
+    # Stop deliberately discards queued media. Delay the test click, never the operator's Stop.
+    start = time.monotonic()
+    first = position = receiver_position(path)
+    while position is None or position < target_ms:
+        if time.monotonic()-start >= 12:
+            raise AssertionError(f"Receiver failed to reach {target_ms} ms before Stop, last position {position} ms")
+        page.wait_for_timeout(100)
+        position = receiver_position(path)
+    return dict(target_ms=target_ms, first_ms=first, position_ms=position,
+                waited_ms=round((time.monotonic()-start)*1000))
+
+
+def capture(args, browser, url, destination=None, progress=None):
     import benchmark
     import verify
 
@@ -264,12 +296,31 @@ def capture(args, browser, url, destination=None):
                 new MutationObserver(()=>{
                     if (status.dataset.state==='retrying') fixture.retries++
                 }).observe(status,{attributes:true,attributeFilter:['data-state']})
+                const rate=document.getElementById('rate')
+                let entered=null,elapsed=0,episodes=0
+                new MutationObserver(()=>{
+                    if (rate.hasAttribute('data-limited') && entered===null) {
+                        entered=performance.now()
+                        episodes++
+                    } else if (!rate.hasAttribute('data-limited') && entered!==null) {
+                        elapsed+=performance.now()-entered
+                        entered=null
+                    }
+                }).observe(rate,{attributes:true,attributeFilter:['data-limited']})
+                fixture.catchUp=()=>({episodes,ms:Math.round(elapsed+(entered===null?0:performance.now()-entered))})
             }""")
             desk.evaluate("document.getElementById('livePanel').open=true")
+            if args.rate_control:
+                desk.select_option("#rateControl", args.rate_control)
+            rate_control = desk.input_value("#rateControl")
+            assert rate_control == (args.rate_control or "capped")
+            video_kbps = int(desk.input_value("#bitrate"))
             desk.fill("#server", destination)
             desk.fill("#streamKey", "sync-test")
+            desk.evaluate("fixture.beforeStream=performance.now()")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='live'")
+            assert desk.is_disabled("#rateControl") and desk.is_disabled("#bitrate")
         if recording:
             desk.click("#capture")
             verify.until(desk, "!document.getElementById('capture').disabled")
@@ -296,6 +347,8 @@ def capture(args, browser, url, destination=None):
                        detector=desk.inner_text("#cadence"))
             if args.inputs:
                 row["tracking"] = desk.evaluate("fixture.tracking()")
+            if destination:
+                row["render_limit"] = desk.evaluate("fixture.catchUp()")
             if before and after:
                 ticks = sum(t-before[1].get(pid, 0) for pid,t in after[1].items())
                 row["cpu_percent"] = round(100*ticks/os.sysconf("SC_CLK_TCK")/(after[0]-before[0]),1)
@@ -314,12 +367,20 @@ def capture(args, browser, url, destination=None):
             recorded = desk.evaluate("fixture.events.length")
             desk.evaluate("fixture.pulses.push(performance.now()-fixture.start+300)")
             verify.until(desk, f"fixture.events.length>{recorded} && performance.now()-fixture.start>fixture.events.at(-1)+1500")
-            assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
         if destination:
+            if progress is not None:
+                # Count from before the broadcast click so the target includes startup and all 440 ms of the flash.
+                target = desk.evaluate("Math.ceil(fixture.start-fixture.beforeStream+fixture.events.at(-1)+600)")
+                assert target and target > 0, "No marker was displayed"
+                receipt = wait_for_receiver(desk, progress, target)
+                print("Receiver before Stop", receipt, flush=True)
+            assert desk.get_attribute("#liveStatus","data-state")=="live", desk.inner_text("#liveStatus")
             if args.drop_live_reply:
                 assert desk.evaluate("fixture.liveRecovered"), "Lost live reply did not recover exactly once"
+            catch_up = desk.evaluate("fixture.catchUp()")
             desk.click("#broadcast")
             verify.until(desk, "document.getElementById('liveStatus').dataset.state==='idle'")
+            assert desk.is_enabled("#rateControl") and desk.is_enabled("#bitrate")
             retries = desk.evaluate("fixture.retries")
             assert retries == 0, "Broadcast reconnected during capture"
         events = desk.evaluate("fixture.events")
@@ -329,7 +390,13 @@ def capture(args, browser, url, destination=None):
         verify.quit_studio(desk)
         result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
         if destination:
+            result["rate_control"] = rate_control
+            result["video_kbps"] = video_kbps
             result["broadcast_retries"] = retries
+            if progress is not None:
+                result["receiver_stop"] = receipt
+            result["render_limit"] = catch_up
+            print("Broadcast render limit", catch_up, flush=True)
         if args.drop_record_reply:
             result["record_reply_recovered"] = True
         if args.drop_live_reply:
@@ -350,6 +417,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--broadcast",action="store_true",help="Measure a local RTMP receiver")
     mode.add_argument("--both",action="store_true",help="Record locally during a loopback RTMP broadcast")
+    parser.add_argument("--rate-control", choices=("capped","average"), help="Override the desk's video rate control")
     parser.add_argument("--fps",type=int,choices=(15,30,60),default=30)
     parser.add_argument("--seconds",type=int,default=12)
     parser.add_argument("--markers",type=int,default=3,
@@ -371,6 +439,8 @@ def main():
         parser.error("--drop-face-reply requires --inputs and at least 12 seconds")
     if args.drop_live_reply and not (args.broadcast or args.both):
         parser.error("--drop-live-reply requires --broadcast or --both")
+    if args.rate_control and not (args.broadcast or args.both):
+        parser.error("--rate-control requires --broadcast or --both")
     if args.drop_record_reply and args.broadcast:
         parser.error("--drop-record-reply requires recording. Use --both to include the broadcast.")
     if not __debug__ or args.seconds<6 or (args.inputs and not args.assets):
@@ -396,8 +466,9 @@ def main():
                 if args.broadcast or args.both:
                     destination = verify.stream_destination()
                     program = args.output/"received.flv"
-                    with verify.receiver(destination,program) as receiver:
-                        report = capture(args,browser,url,destination)
+                    progress = Path(temp)/"receiver-progress.txt"
+                    with verify.receiver(destination,program,progress) as receiver:
+                        report = capture(args,browser,url,destination,progress)
                         assert receiver.wait(timeout=10)==0
                 else:
                     report = capture(args,browser,url)
