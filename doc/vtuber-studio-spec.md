@@ -426,6 +426,8 @@ tests with Python 3.10+ and NumPy. The browser test needs Python Playwright, its
 It starts a private host, uses fake devices, checks the isolated output, then quits and verifies input hashes.
 Omit both `--inputs` and `--assets` to skip the three camera detectors. The avatar and optional test
 photographs must be legally usable. Do not include test photographs in a distributed bundle.
+When running from an extracted build, use `--bin .` to select the binaries in the current directory.
+The benchmark resolves both `--bin` and `--baseline-bin` relative to the working directory.
 
 ```sh
 ./tools/build-rust-core.sh --locked --release --features gui --bins

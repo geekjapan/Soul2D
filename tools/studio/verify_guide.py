@@ -252,7 +252,7 @@ def large_layer(page):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--editor", type=Path, help="Test the guide exported by this editor binary")
+    parser.add_argument("--editor", help="Test the guide exported by this editor binary")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Enable assertions")

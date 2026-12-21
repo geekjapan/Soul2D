@@ -20,6 +20,11 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def binary_directory(value):
+    # Joining a name to Path(".") would turn a local executable into a PATH lookup.
+    return Path(value).absolute()
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -427,7 +432,7 @@ def run(page, url, port, args, folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models",type=Path,nargs="+")
-    parser.add_argument("--bin",type=Path,default=ROOT/"out/rust/release")
+    parser.add_argument("--bin",type=binary_directory,default=ROOT/"out/rust/release")
     parser.add_argument("--assets",type=Path)
     parser.add_argument("--inputs",type=Path,help="Directory with the three optional MediaPipe test images")
     parser.add_argument("--output",type=Path)

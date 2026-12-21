@@ -82,6 +82,7 @@ def main():
     if not __debug__:
         parser.error("Enable assertions")
     before=digest(args.model)
+    args.core=args.core.resolve()
     result=export_take(args.core,[args.model],args.recording)
     source=Path(result["files"][0])
     original=digest(source)

@@ -82,7 +82,7 @@ def grid(call, root, side):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="New output directory, or existing portrait for grid only")
-    parser.add_argument("--core", type=Path, default=Path("out/rust/release/soul2d-core"))
+    parser.add_argument("--core", default="out/rust/release/soul2d-core")
     parser.add_argument("--source", type=Path)
     parser.add_argument("--guide", type=Path)
     parser.add_argument("--side", type=int, default=448)

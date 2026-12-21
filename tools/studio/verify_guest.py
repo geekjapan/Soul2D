@@ -11,7 +11,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify import digest, media, until
+from verify import binary_directory, digest, media, until
 from verify_performance import operator
 
 PROBE = """
@@ -317,7 +317,7 @@ def exercise(args, host, guest, presenter, visitor):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--bin", type=binary_directory, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--height", type=int, choices=(540, 1080), default=1080)
     parser.add_argument("--host-quits", action="store_true")

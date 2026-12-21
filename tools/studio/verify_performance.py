@@ -14,7 +14,7 @@ import wave
 from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from portrait import Client
-from verify import digest, media, until
+from verify import binary_directory, digest, media, until
 
 
 def prepare(core, model, out):
@@ -276,7 +276,7 @@ def check_take(args, ids, live_values):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
-    parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--bin", type=binary_directory, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--assets", type=Path)
