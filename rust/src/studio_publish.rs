@@ -342,6 +342,7 @@ mod tests {
         let mut tasks = VecDeque::from(first);
         let mut wire = ChunkDeserializer::new();
         let (mut chunk, mut metadata, mut ping) = (0, false, false);
+        let mut rejected = false;
         let mut received = Vec::new();
         loop {
             // ServerSession applies SetChunkSize internally without raising an event.
@@ -366,11 +367,13 @@ mod tests {
                                     "NetConnection.Connect.Rejected",
                                     "refused",
                                 )?);
+                                rejected = true;
                             } else {
                                 tasks.extend(server.accept_request(request_id)?);
                             }
                         }
                         Incoming::PublishStreamRequested { request_id, stream_key, .. } => {
+                            assert!(!reject);
                             assert_eq!(stream_key, "local-test");
                             let (packet, _) = server.send_ping_request()?;
                             socket.write_all(&packet.bytes)?;
@@ -395,14 +398,16 @@ mod tests {
                     _ => {}
                 }
             }
-            let n = socket.read(&mut buf)?;
-            if n == 0 {
-                break;
+            match socket.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => data = buf[..n].to_vec(),
+                // Windows may reset the socket when the client closes after the rejection.
+                Err(e) if rejected && e.kind() == std::io::ErrorKind::ConnectionReset => break,
+                Err(e) => return Err(e.into()),
             }
-            data = buf[..n].to_vec();
         }
         if reject {
-            assert!(received.is_empty() && !metadata);
+            assert!(rejected && received.is_empty() && !metadata);
             return Ok(());
         }
         assert!(ping && metadata);
@@ -443,6 +448,7 @@ mod tests {
         let error = run(&input[..], &mut progress).unwrap_err();
         peer.join().unwrap();
         assert!(progress.is_empty());
+        assert_eq!(error.to_string(), "connection rejected");
         assert!(!error.to_string().contains("quiet-key"));
     }
 }
