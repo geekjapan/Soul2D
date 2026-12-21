@@ -316,15 +316,17 @@ back both FLV tracks. The output cadence can include duplicate frames. A separat
 the destination and FLV through a private pipe. Never pass the stream key as a command argument
 or log it. Retry uses the same transport and starts a new FLV stream.
 
-On Windows, send plain RTMP through `soul2d-core --studio-publish`. Negotiate a 4,096-byte outgoing
+Send plain RTMP through `soul2d-core --studio-publish` on all platforms. Negotiate a 4,096-byte outgoing
 chunk size, independent of the peer's incoming messages. Write each serialized RTMP packet as
 a unit to avoid excessive socket calls. Validate the FLV header and each tag, retain the original
 audio and video timestamps, and report cumulative bytes only after a complete packet is written.
 Process control traffic, including ping requests, while publishing. Drain final replies briefly
-on EOF so closing the socket does not discard queued frames.
+on EOF so closing the socket does not discard packets already written. The sender has a 200 ms
+drain budget after the write half closes. The operator's Stop still discards pending uploads.
+Test compressed H.264 and AAC stream hashes after a local remux, including a burst near EOF.
 
 Use a Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html)
-for plain RTMP on Linux and macOS and for RTMPS on every platform. Set the play path in memory.
+for RTMPS on every platform. Set the play path in memory.
 Never switch RTMPS to the plain RTMP sender.
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.

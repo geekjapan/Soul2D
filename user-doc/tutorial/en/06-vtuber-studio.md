@@ -164,9 +164,9 @@ python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-ca
 ## Broadcast directly
 
 Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders.
-On Windows, Studio sends plain RTMP through the bundled core. For RTMPS on all platforms
-and for plain RTMP on macOS and Linux, install matching shared libraries for libavformat
-59–62 and libavutil. For RTMPS, use a GnuTLS build and the system trust store.
+Studio sends plain RTMP through the bundled core on all platforms.
+For RTMPS, install matching shared libraries for libavformat 59–62 and libavutil.
+Use a GnuTLS build and the system trust store.
 Studio rejects OpenSSL and external librtmp builds for RTMPS.
 
 1. Select a solid background and check the program resolution. Start the microphones that should

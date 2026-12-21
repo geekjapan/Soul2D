@@ -3,7 +3,6 @@ use std::io::{self, BufRead, Write};
 use soul2d_core::{mcp_http, Session};
 use std::net::TcpListener;
 
-#[cfg(any(windows, test))]
 mod studio_publish;
 
 const USAGE: &str = "usage: soul2d-core [--illustration-provider local-v1] [--mcp]
@@ -26,7 +25,6 @@ mcp-<port>.token in the config directory, where njc finds it.
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // A private publisher reads a stream key. Do not include its errors in crash reports.
-    #[cfg(windows)]
     if args == ["--studio-publish"] {
         if studio_publish::run(io::stdin().lock(), io::stdout().lock()).is_err() {
             std::process::exit(1);

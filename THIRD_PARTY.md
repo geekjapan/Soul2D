@@ -95,9 +95,9 @@ that carry it. Crates that ship no such file are listed at its top with only the
 license in the ledger. The earlier [macOS-only ledger](doc/licenses/rust-dependencies-macos.tsv) is kept
 as the record cited by the license review.
 
-### Windows Studio RTMP publisher
+### Studio RTMP publisher
 
-Studio uses rml_rtmp 0.8.0 and its dependency rml_amf0 0.3.0 for plain RTMP on Windows.
+Studio uses rml_rtmp 0.8.0 and its dependency rml_amf0 0.3.0 for plain RTMP on all platforms.
 The two crates declare MIT and ship without a license file. Their respective upstream
 revisions have the same [rml_rtmp license](https://github.com/KallDrexx/rust-media-libs/blob/a25df6bc35cdc33f21f7a35efc97e700dcc8fa17/LICENSE-MIT)
 and [rml_amf0 license](https://github.com/KallDrexx/rust-media-libs/blob/bbc595788675ebd2b8a2c1f5f5220d55c309583f/LICENSE-MIT).

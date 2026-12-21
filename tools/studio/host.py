@@ -760,7 +760,7 @@ def main(web=None, managed=False, sender=None, initial=b""):
         recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
         sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
         remote = Remote(len(actors)) if args.mcp else None
-        rtmp_core = args.core.resolve() if sys.platform == "win32" else None
+        rtmp_core = args.core.resolve()
         studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender, remote, rtmp_core)
         app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))

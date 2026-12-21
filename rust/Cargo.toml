@@ -42,15 +42,9 @@ rfd = { version = "=0.17.2", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["png", "tga"] }
 libm = "=0.2.16"
 roxmltree = "=0.21.1"
+rml_rtmp = "=0.8.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.150", features = ["arbitrary_precision"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.190"
-
-[target.'cfg(windows)'.dependencies]
-rml_rtmp = "=0.8.0"
-
-# Exercise the Windows RTMP sender in tests on the other platforms too.
-[dev-dependencies]
-rml_rtmp = "=0.8.0"

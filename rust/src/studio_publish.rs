@@ -1,4 +1,4 @@
-//! The Windows Studio publisher for plain RTMP. Send each serialized RTMP packet in
+//! The Studio publisher for plain RTMP. Send each serialized RTMP packet in
 //! one write even when the peer starts with small chunks. FFmpeg still encodes both tracks.
 use rml_rtmp::handshake::{Handshake, HandshakeProcessResult, PeerType};
 use rml_rtmp::sessions::{
@@ -162,11 +162,17 @@ impl Publisher {
         }
         // Closing with unread acknowledgements can reset TCP and discard the last pictures.
         self.socket.shutdown(Shutdown::Write)?;
-        let grace = Duration::from_millis(200);
-        self.socket.set_read_timeout(Some(grace))?;
-        let deadline = Instant::now() + grace;
+        let deadline = Instant::now() + Duration::from_millis(200);
         let mut buf = [0; 8192];
-        while Instant::now() < deadline && self.socket.read(&mut buf).unwrap_or(0) != 0 {}
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            if left.is_zero() {
+                break;
+            }
+            self.socket.set_read_timeout(Some(left))?;
+            if self.socket.read(&mut buf).unwrap_or(0) == 0 {
+                break;
+            }
+        }
         Ok(())
     }
 }
@@ -316,8 +322,16 @@ mod tests {
         assert!(read_tag(&b"\x09\xff\xff\xff\0\0\0\0\0\0\0"[..]).is_err());
     }
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum Trial {
+        BothTracks,
+        VideoOnly,
+        Reject,
+    }
+
     // This peer deliberately uses a smaller chunk size than the publisher.
-    fn receive(listener: TcpListener, reject: bool) -> Result<()> {
+    fn receive(listener: TcpListener, trial: Trial) -> Result<()> {
+        let reject = trial == Trial::Reject;
         let (mut socket, _) = listener.accept()?;
         socket.set_read_timeout(Some(TIMEOUT))?;
         socket.set_write_timeout(Some(TIMEOUT))?;
@@ -381,17 +395,20 @@ mod tests {
                         }
                         Incoming::PingResponseReceived { .. } => ping = true,
                         Incoming::StreamMetadataChanged { metadata: m, .. } => {
-                            assert_eq!(
-                                (m.video_width, m.video_height, m.audio_codec_id),
-                                (Some(1920), Some(1080), Some(10))
-                            );
+                            assert_eq!((m.video_width, m.video_height), (Some(1920), Some(1080)));
+                            assert_eq!(m.audio_codec_id, (trial == Trial::BothTracks).then_some(10));
                             metadata = true;
                         }
                         Incoming::AudioDataReceived { timestamp, data, .. } => {
                             received.push((8, timestamp.value, data.to_vec()))
                         }
                         Incoming::VideoDataReceived { timestamp, data, .. } => {
-                            received.push((9, timestamp.value, data.to_vec()))
+                            received.push((9, timestamp.value, data.to_vec()));
+                            if trial == Trial::VideoOnly && received.len() == 1 {
+                                // The sender can reach EOF while the peer is still writing control data.
+                                let (packet, _) = server.send_ping_request()?;
+                                socket.write_all(&packet.bytes)?;
+                            }
                         }
                         _ => {}
                     },
@@ -412,6 +429,14 @@ mod tests {
         }
         assert!(ping && metadata);
         assert_eq!(chunk, 4096);
+        if trial == Trial::VideoOnly {
+            assert_eq!(received.len(), 32);
+            for (i, (kind, time, data)) in received.iter().enumerate() {
+                assert_eq!((*kind, *time), (9, (i as u32) * 33));
+                assert_eq!(data, &vec![i as u8; 32768]);
+            }
+            return Ok(());
+        }
         assert_eq!(received.len(), 2);
         assert_eq!((received[0].0, received[0].1), (9, 35));
         assert!(received[0].2 == [7; 17000]);
@@ -423,7 +448,7 @@ mod tests {
     fn publishes_both_tracks_in_order_and_reports_complete_bytes_to_the_host() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("rtmp://{}/studio/live", listener.local_addr().unwrap());
-        let peer = thread::spawn(move || receive(listener, false).unwrap());
+        let peer = thread::spawn(move || receive(listener, Trial::BothTracks).unwrap());
         let config = serde_json::json!({"server":server,"key":"local-test","height":1080});
         let mut media = FLV.to_vec();
         media.extend(tag(18, 0, b"metadata"));
@@ -438,10 +463,30 @@ mod tests {
     }
 
     #[test]
+    fn a_video_only_burst_reaches_the_last_packet_with_control_traffic_at_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("rtmp://{}/studio/live", listener.local_addr().unwrap());
+        let peer = thread::spawn(move || receive(listener, Trial::VideoOnly).unwrap());
+        let config = serde_json::json!({"server":server,"key":"local-test","height":1080});
+        let mut media = FLV.to_vec();
+        media[4] = 1;
+        for i in 0..32 {
+            media.extend(tag(9, i * 33, &vec![i as u8; 32768]));
+        }
+        let input = [format!("{config}\n").as_bytes(), &media].concat();
+        let mut progress = Vec::new();
+        run(&input[..], &mut progress).unwrap();
+        peer.join().unwrap();
+        let progress = String::from_utf8(progress).unwrap();
+        assert_eq!(progress.lines().count(), 32);
+        assert_eq!(progress.lines().last().unwrap(), media.len().to_string());
+    }
+
+    #[test]
     fn a_rejected_connection_never_receives_media_or_reports_progress() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("rtmp://{}/studio/live", listener.local_addr().unwrap());
-        let peer = thread::spawn(move || receive(listener, true).unwrap());
+        let peer = thread::spawn(move || receive(listener, Trial::Reject).unwrap());
         let config = serde_json::json!({"server":server,"key":"quiet-key","height":540});
         let input = [format!("{config}\n").as_bytes(), FLV, &tag(9, 0, b"video")].concat();
         let mut progress = Vec::new();
