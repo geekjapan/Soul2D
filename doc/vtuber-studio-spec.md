@@ -302,7 +302,8 @@ motion on disconnect, Quit and page exit.
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
 400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
-The desk defaults to `rateControl: "capped"`. Use x264 veryfast at CRF 22 for this mode.
+The desk defaults to `rateControl: "capped"`. Use x264 medium at CRF 24 for 1080p to reduce the
+data sent during full-body motion. Keep the lighter veryfast preset at CRF 22 for 540p.
 For `"average"` or an older request without this field, retain the ultrafast preset with a
 video bitrate target. Reject other values before launching either process. Both modes use
 the selected maximum video rate, two seconds of VBV buffer and zero-latency tuning. Instantaneous
@@ -325,13 +326,16 @@ the queue lock before writing to FFmpeg. If the browser loses a response, retry 
 900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
 without queueing it twice or extending the session deadline.
 
-If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
-Display a warning alongside the rate until the queue recovers. While catching up, cap rendering at
-the broadcast rate of 30 fps. Do not raise a lower target or change the selected target, model size,
-program resolution or bitrate. Show the temporary limit beside the desk rate. Allow seven seconds
-after the last backlog notification for pending writes to drain. Stop cancels the limit immediately.
-The media test records `rate_control`, `video_kbps` and the number and cumulative duration of
-limited intervals in `render_limit`. Pass `--rate-control average` to repeat a run with the earlier preset.
+If two or more writes are waiting when another arrives, include `backlog: true` and their count
+in `pending` in the acknowledgement. Exclude the active write and the incoming upload. Display
+a warning alongside the rate until the queue recovers. Limit rendering to 30 fps for seven seconds
+after the latest warning. If six or more writes are waiting, limit rendering to 15 fps for three
+seconds after the last such response. The longer 30 fps limit still applies after that.
+Show the active limit beside the desk rate. Do not raise a lower target or change the selected
+target, model size, program resolution or bitrate. Stop cancels both limits immediately.
+The media test records `rate_control`, `video_kbps` and the number, minimum fps limit and cumulative
+duration of limited intervals in `render_limit`. A change between limits belongs to the same interval.
+Pass `--rate-control average` to repeat a run with the earlier preset.
 When no more media fits, report
 loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.

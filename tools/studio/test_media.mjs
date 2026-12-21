@@ -519,6 +519,30 @@ test('a sender backlog limits excess renders until a quiet interval, stop or a n
     assert.equal(live.renderRate(60),60)
 })
 
+test('a deeper sender queue slows a 30 fps desk and recovers in steps',async t=>{
+    const {live,chunk}=await broadcast(t)
+    const ok={state:'live',kbps:3200,bytes:2048}
+    const warn={...ok,backlog:true,pending:5}
+    const deep={...warn,pending:6}
+    const rates=()=>[15,30,60].map(fps=>live.renderRate(fps))
+    await chunk(warn)
+    assert.deepEqual(rates(),[15,30,30])
+    await chunk(deep)
+    assert.deepEqual(rates(),[15,15,15])
+    for (let i=0;i<9;i++) await chunk(ok)
+    await chunk(deep)
+    for (let i=0;i<9;i++) await chunk(warn)
+    assert.deepEqual(rates(),[15,15,15])
+    await chunk(ok)
+    assert.deepEqual(rates(),[15,30,30])
+    for (let i=0;i<22;i++) await chunk(ok)
+    assert.deepEqual(rates(),[15,30,60])
+    await chunk(deep)
+    const stopped=live.stop()
+    assert.deepEqual(rates(),[15,30,60])
+    await stopped
+})
+
 for (const backlog of [true,false]) {
     test('broadcast retries and final error explain '+(backlog?'a full queue':'a lost connection'),async t=>{
         const {chunk,requests}=await broadcast(t)

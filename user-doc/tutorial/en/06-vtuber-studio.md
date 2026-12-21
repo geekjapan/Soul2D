@@ -174,15 +174,18 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
    the provider's stream key in separate fields. Use RTMPS to protect the key and program in
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
    Under **Rate control**, **Variable (limit)** saves bandwidth on scenes with little movement.
+   At 1080p it also uses more CPU to compress motion. Try 540p if the encoder struggles to keep up.
    Studio uses the video setting as a rate limit over a two-second buffer. Short bursts, audio and
    container data can raise the displayed rate above that value. **Average target** keeps the
    previous, lighter encoder preset and aims for the specified average. Neither mode guarantees
    a constant bitrate. Stop the broadcast to change modes.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
-   **Falling behind** means program data is waiting for the sender. With a 60 fps target, the desk
-   shows **Stream catch-up** and temporarily limits rendering to 30 fps. Your settings stay the same.
-   Studio resumes the selected rate seven seconds after the last warning or when you stop broadcasting.
+   **Falling behind** means program data is waiting for the sender. **Stream catch-up** shows a
+   temporary rendering limit of 30 fps, or 15 fps if the queue grows. Motion may look less smooth
+   in both the recording and the stream. Your settings stay the same. Studio lifts the 15 fps limit
+   after three seconds without another large backlog. It resumes your target seven seconds after
+   the last warning or when you stop broadcasting.
    If the warning persists, reduce **Model** to 384 px and check the connection. For the next
    broadcast, try a lower video bitrate or 540p.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and

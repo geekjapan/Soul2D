@@ -314,17 +314,22 @@ def capture(args, browser, url, destination=None, progress=None):
                     if (status.dataset.state==='retrying') fixture.retries++
                 }).observe(status,{attributes:true,attributeFilter:['data-state']})
                 const rate=document.getElementById('rate')
-                let entered=null,elapsed=0,episodes=0
+                let entered=null,elapsed=0,episodes=0,minimum=null
                 new MutationObserver(()=>{
-                    if (rate.hasAttribute('data-limited') && entered===null) {
-                        entered=performance.now()
-                        episodes++
-                    } else if (!rate.hasAttribute('data-limited') && entered!==null) {
+                    const limit=Number(rate.dataset.limited)
+                    if (limit) {
+                        minimum=Math.min(minimum??limit,limit)
+                        if (entered===null) {
+                            entered=performance.now()
+                            episodes++
+                        }
+                    } else if (entered!==null) {
                         elapsed+=performance.now()-entered
                         entered=null
                     }
                 }).observe(rate,{attributes:true,attributeFilter:['data-limited']})
-                fixture.catchUp=()=>({episodes,ms:Math.round(elapsed+(entered===null?0:performance.now()-entered))})
+                fixture.catchUp=()=>({episodes,minimum_fps:minimum,
+                    ms:Math.round(elapsed+(entered===null?0:performance.now()-entered))})
             }""")
             desk.evaluate("document.getElementById('livePanel').open=true")
             if args.rate_control:

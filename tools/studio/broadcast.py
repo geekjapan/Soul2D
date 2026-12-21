@@ -52,15 +52,18 @@ def settings(data):
 
 def command(ffmpeg, height, bitrate, audio, rate_control="average"):
     rate = str(bitrate)+"k"
-    # Spend less bandwidth on quiet scenes while retaining the same VBV limit during motion.
-    capped = rate_control == "capped"
-    control = ["-crf", "22"] if capped else ["-b:v", rate]
+    if rate_control == "capped":
+        # Leave sender headroom during full-body motion. Keep the lighter preset at 540p.
+        preset, quality = ("medium", "24") if height == 1080 else ("veryfast", "22")
+        control = ["-crf", quality]
+    else:
+        preset, control = "ultrafast", ["-b:v", rate]
     # Frame threading delays both FLV tracks by one input frame when the stage renders slowly.
     args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
             "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
             "-flags:v", "+low_delay", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
             "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
-            "-c:v", "libx264", "-threads", "3", "-preset", "veryfast" if capped else "ultrafast",
+            "-c:v", "libx264", "-threads", "3", "-preset", preset,
             "-tune", "zerolatency", "-g", "60", "-sc_threshold", "0", *control, "-maxrate", rate,
             "-bufsize", str(bitrate*2)+"k"]
     if audio:
@@ -163,8 +166,8 @@ class Connection:
         with self.available:
             if self.stopped:
                 return dict(state="lost")
-            backlog = len(self.pending) >= 2
-            if len(self.pending) >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
+            pending = len(self.pending)
+            if pending >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
                 return dict(state="lost", backlog=True)
             self.pending.append(data)
             self.pending_bytes += len(data)
@@ -173,8 +176,9 @@ class Connection:
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
         status = dict(state=state, bytes=self.sent, kbps=0 if stalled else self.kbps)
-        if backlog:
+        if pending >= 2:
             status["backlog"] = True
+            status["pending"] = pending
         return status
 
     def close(self):

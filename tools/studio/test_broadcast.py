@@ -63,12 +63,19 @@ class BroadcastTest(unittest.TestCase):
                     self.assertEqual(args[args.index("-b:a")+1], "128k")
                     if mode == "capped":
                         self.assertNotIn("-b:v", args)
-                        self.assertEqual(args[args.index("-crf")+1], "22")
-                        self.assertEqual(args[args.index("-preset")+1], "veryfast")
+                        self.assertEqual(args[args.index("-crf")+1], "24")
+                        self.assertEqual(args[args.index("-preset")+1], "medium")
                     else:
                         self.assertEqual(args, broadcast.command("ffmpeg", 1080, rate, True))
                         self.assertEqual(args[args.index("-b:v")+1], f"{rate}k")
                         self.assertNotIn("-crf", args)
+
+    def test_capped_540p_keeps_the_light_encoder(self):
+        args = broadcast.command("ffmpeg", 540, 1600, False, "capped")
+        self.assertEqual(args[args.index("-crf")+1], "22")
+        self.assertEqual(args[args.index("-preset")+1], "veryfast")
+        self.assertEqual(args[args.index("-maxrate")+1], "1600k")
+        self.assertNotIn("0:a:0", args)
 
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.Connection, "feed", lambda self: None)
@@ -148,7 +155,7 @@ class BroadcastTest(unittest.TestCase):
         live = dict(state="live", bytes=1234, kbps=0)
         for index in range(20):
             status = self.stream.append(self.packet(first, broadcast.WEBM, index))
-            self.assertEqual(status, live if index<2 else dict(live, backlog=True))
+            self.assertEqual(status, live if index<2 else dict(live, backlog=True, pending=index))
         self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, 20)), dict(state="lost", backlog=True))
 
         second = self.stream.retry(first)

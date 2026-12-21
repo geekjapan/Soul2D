@@ -416,7 +416,8 @@ async function run() {
         if (sendCamera) sendCamera().catch(e=>notice('Virtual camera · '+e.message))
         frames++
         if (now()-last>=1) {
-            const limit=$('rate').hasAttribute('data-limited')?' · Stream catch-up (30 fps limit)':''
+            const cap=$('rate').dataset.limited
+            const limit=cap?' · Stream catch-up ('+cap+' fps limit)':''
             $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'+limit
             const {face,body}=active().device.stats()
             $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
@@ -484,7 +485,10 @@ async function run() {
             pending.add(task)
             const target=Number($('fps').value)
             const rate=broadcast.renderRate(target)
-            $('rate').toggleAttribute('data-limited',rate<target)
+            const stats=$('rate').dataset
+            if (rate<target) {
+                if (Number(stats.limited)!==rate) stats.limited=rate
+            } else if (stats.limited) delete stats.limited
             const interval=1/rate
             next=Math.max(start,next)+interval
             if (pending.size>=info.workers) await Promise.race(pending)
