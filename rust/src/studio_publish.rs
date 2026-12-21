@@ -160,21 +160,29 @@ impl Publisher {
         for packet in self.session.stop_publishing()? {
             self.send(packet)?;
         }
-        // Closing with unread acknowledgements can reset TCP and discard the last pictures.
-        self.socket.shutdown(Shutdown::Write)?;
-        let deadline = Instant::now() + Duration::from_millis(200);
-        let mut buf = [0; 8192];
-        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-            if left.is_zero() {
-                break;
-            }
-            self.socket.set_read_timeout(Some(left))?;
-            if self.socket.read(&mut buf).unwrap_or(0) == 0 {
-                break;
-            }
-        }
-        Ok(())
+        drain_replies(&mut self.socket)
     }
+}
+
+fn drain_replies(socket: &mut TcpStream) -> Result<()> {
+    // Unread acknowledgements can reset TCP and discard the last pictures. macOS can
+    // reject changes to SO_RCVTIMEO once the peer has sent its last reply and FIN.
+    socket.set_nonblocking(true)?;
+    socket.shutdown(Shutdown::Write)?;
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let mut buf = [0; 8192];
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match socket.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(left.min(Duration::from_millis(2)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
 }
 
 fn read_setup(socket: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<usize> {
@@ -442,6 +450,22 @@ mod tests {
         assert!(received[0].2 == [7; 17000]);
         assert_eq!(received[1], (8, 51, b"audio".to_vec()));
         Ok(())
+    }
+
+    #[test]
+    fn drains_a_final_reply_followed_by_eof_after_the_last_write() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(TIMEOUT)).unwrap();
+            // Wait for the publisher's FIN, then send more than one read buffer and close.
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+            socket.write_all(&[1; 16384]).unwrap();
+        });
+        drain_replies(&mut client).unwrap();
+        peer.join().unwrap();
+        assert_eq!(client.read(&mut [0]).unwrap(), 0);
     }
 
     #[test]
