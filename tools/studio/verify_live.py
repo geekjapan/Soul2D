@@ -161,7 +161,7 @@ def broadcast(args, context, app, url, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
-    parser.add_argument("--bin", type=Path, default=verify.ROOT/"out/rust/release")
+    parser.add_argument("--bin", type=verify.binary_directory, default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embedded", action="store_true")
     parser.add_argument("--height", type=int, choices=(540,1080), default=540)

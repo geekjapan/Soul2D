@@ -10,6 +10,40 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_media
 
 
+class BinaryDirectoryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.output = Path(folder.name)/"test output"
+        # Check argument handling before any browser or Studio process starts.
+        for stub in [patch.dict(sys.modules, {"playwright.sync_api": Mock()}),
+                     patch.object(sys, "path", sys.path.copy())]:
+            stub.start()
+            self.addCleanup(stub.stop)
+
+    def test_wardrobe_uses_local_core_for_dot(self):
+        import verify_wardrobe
+        argv = ["verify_wardrobe.py", "--bin", ".", "--output", str(self.output), __file__]
+        with patch.object(sys, "argv", argv), patch.object(verify_wardrobe, "attachment_fade",
+                side_effect=InterruptedError) as check, self.assertRaises(InterruptedError):
+            verify_wardrobe.main()
+        check.assert_called_once_with(Path.cwd()/"soul2d-core", Path(__file__))
+
+    def test_benchmark_uses_the_selected_candidate_and_baseline(self):
+        import benchmark
+        for candidate, baseline in [(".", "old build"), (str(self.output), ".")]:
+            with self.subTest(candidate=candidate, baseline=baseline):
+                argv = ["benchmark.py", "--embedded", "--bin", candidate, "--baseline-bin", baseline,
+                        "--output", str(self.output), __file__]
+                with patch.object(sys, "argv", argv), patch.object(benchmark.verify, "digest") as digest, \
+                        patch.object(benchmark.verify, "sync_playwright", side_effect=InterruptedError), \
+                        self.assertRaises(InterruptedError):
+                    benchmark.main()
+                paths = [call.args[0] for call in digest.call_args_list]
+                self.assertEqual([p.parent for p in paths[:4]],
+                                 [Path.cwd()/baseline]*2 + [Path.cwd()/candidate]*2)
+
+
 class MarkerScheduleTest(unittest.TestCase):
     def test_default_keeps_the_halfway_marker_on_long_takes(self):
         self.assertEqual(verify_media.schedule(3600,3), [1000,1800000,3598600])

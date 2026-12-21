@@ -13,7 +13,7 @@ import time
 from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host import Actor
-from verify import digest, media, until
+from verify import binary_directory, digest, media, until
 from verify_performance import operator
 
 
@@ -275,7 +275,7 @@ def exercise(page, url, remote, port, args):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model",type=Path,help="Generated portrait.inx with both gloves")
-    parser.add_argument("--bin",type=Path,required=True)
+    parser.add_argument("--bin",type=binary_directory,required=True)
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--image",type=Path,default=Path(__file__).resolve().parents[2]/"res/logo_256.png")
     parser.add_argument("--assets",type=Path)

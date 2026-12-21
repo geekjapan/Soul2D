@@ -411,7 +411,7 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model",type=Path)
-    parser.add_argument("--bin",type=Path,default=verify.ROOT/"out/rust/release")
+    parser.add_argument("--bin",type=verify.binary_directory,default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--embedded",action="store_true")
     mode = parser.add_mutually_exclusive_group()

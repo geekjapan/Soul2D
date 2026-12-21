@@ -218,9 +218,9 @@ def trial(browser, args, side):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="+", type=Path)
-    parser.add_argument("--bin", type=Path, default=verify.ROOT/"out/rust/release")
+    parser.add_argument("--bin", type=verify.binary_directory, default=verify.ROOT/"out/rust/release")
     parser.add_argument("--embedded", action="store_true", help="Use the candidate editor's embedded host")
-    parser.add_argument("--baseline-bin", type=Path, help="Alternate with this editor and core at fixed 540p")
+    parser.add_argument("--baseline-bin", type=verify.binary_directory, help="Alternate with this editor and core at fixed 540p")
     parser.add_argument("--workers", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--size", type=int, choices=(256, 384, 512, 704, 960, 1080), default=384)
     parser.add_argument("--height", type=int, choices=(540, 1080), default=1080)
