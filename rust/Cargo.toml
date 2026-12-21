@@ -47,3 +47,10 @@ serde_json = { version = "=1.0.150", features = ["arbitrary_precision"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.190"
+
+[target.'cfg(windows)'.dependencies]
+rml_rtmp = "=0.8.0"
+
+# Exercise the Windows RTMP sender in tests on the other platforms too.
+[dev-dependencies]
+rml_rtmp = "=0.8.0"

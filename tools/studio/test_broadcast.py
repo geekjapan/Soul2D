@@ -81,6 +81,36 @@ class BroadcastTest(unittest.TestCase):
     @patch.object(broadcast.Connection, "feed", lambda self: None)
     @patch.object(broadcast.Connection, "measure", lambda self: None)
     @patch.object(broadcast.subprocess, "Popen")
+    def test_plain_sender_selection_and_tls_are_preserved_on_retry(self, launch):
+        launch.return_value.poll.return_value = None
+        core = Path("Studio Build")/"soul2d-core.exe"
+        for scheme, native in (("rtmp", core), ("RTMP", core), ("rtmps", core), ("rtmp", None)):
+            with self.subTest(scheme=scheme, native=native):
+                launch.reset_mock()
+                app = broadcast.Broadcast("sender", native)
+                server = scheme + "://studio.invalid/live"
+                try:
+                    handle = app.start(dict(CONFIG, server=server))
+                    app.retry(handle)
+                finally:
+                    app.close()
+                self.assertEqual(launch.call_count, 4)
+                expected = [sys.executable, "-I", "-c", "sender"]
+                if native and scheme.lower() == "rtmp":
+                    expected = [str(core), "--studio-publish"]
+                self.assertEqual([call.args[0] for call in launch.call_args_list[::2]], [expected, expected])
+                for call in launch.call_args_list:
+                    self.assertNotIn(CONFIG["key"], " ".join(call.args[0]))
+                    self.assertNotIn(server, " ".join(call.args[0]))
+                writes = launch.return_value.stdin.write.call_args_list
+                self.assertEqual(len(writes), 2)
+                for call in writes:
+                    self.assertEqual(json.loads(call.args[0]), dict(server=server, key=CONFIG["key"], height=1080))
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
     def test_retry_keeps_the_selected_encoder_and_private_key_separate(self, launch):
         handle = self.stream.start(dict(CONFIG, rateControl="capped"))
         self.stream.retry(handle)

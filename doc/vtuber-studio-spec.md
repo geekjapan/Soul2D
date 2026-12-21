@@ -312,9 +312,20 @@ and retain it on retry. Leave local recording settings alone.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
 Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
-back both FLV tracks. The output cadence can include duplicate frames. The sender uses a separate
-Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
-through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
+back both FLV tracks. The output cadence can include duplicate frames. A separate sender receives
+the destination and FLV through a private pipe. Never pass the stream key as a command argument
+or log it. Retry uses the same transport and starts a new FLV stream.
+
+On Windows, send plain RTMP through `soul2d-core --studio-publish`. Negotiate a 4,096-byte outgoing
+chunk size, independent of the peer's incoming messages. Write each serialized RTMP packet as
+a unit to avoid excessive socket calls. Validate the FLV header and each tag, retain the original
+audio and video timestamps, and report cumulative bytes only after a complete packet is written.
+Process control traffic, including ping requests, while publishing. Drain final replies briefly
+on EOF so closing the socket does not discard queued frames.
+
+Use a Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html)
+for plain RTMP on Linux and macOS and for RTMPS on every platform. Set the play path in memory.
+Never switch RTMPS to the plain RTMP sender.
 
 Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
 Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show

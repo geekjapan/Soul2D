@@ -300,7 +300,7 @@ class VirtualCamera:
 
 class Studio:
     def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None,
-                 remote=None):
+                 remote=None, rtmp_core=None):
         self.actors = actors
         self.assets = [(None, {}) for _ in actors]
         self.pending_assets = [None for _ in actors]
@@ -310,7 +310,7 @@ class Studio:
         self.camera_seq = 0
         self.height = height
         self.recording = recording
-        self.broadcast = Broadcast(sender) if sender else None
+        self.broadcast = Broadcast(sender, rtmp_core) if sender else None
         self.control = secrets.token_urlsafe(32)
         self.program = secrets.token_urlsafe(32)
         self.pool = queue.Queue(1 + len(replicas))
@@ -760,7 +760,8 @@ def main(web=None, managed=False, sender=None, initial=b""):
         recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
         sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
         remote = Remote(len(actors)) if args.mcp else None
-        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender, remote)
+        rtmp_core = args.core.resolve() if sys.platform == "win32" else None
+        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender, remote, rtmp_core)
         app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app

@@ -95,6 +95,35 @@ that carry it. Crates that ship no such file are listed at its top with only the
 license in the ledger. The earlier [macOS-only ledger](doc/licenses/rust-dependencies-macos.tsv) is kept
 as the record cited by the license review.
 
+### Windows Studio RTMP publisher
+
+Studio uses rml_rtmp 0.8.0 and its dependency rml_amf0 0.3.0 for plain RTMP on Windows.
+The two crates declare MIT and ship without a license file. Their respective upstream
+revisions have the same [rml_rtmp license](https://github.com/KallDrexx/rust-media-libs/blob/a25df6bc35cdc33f21f7a35efc97e700dcc8fa17/LICENSE-MIT)
+and [rml_amf0 license](https://github.com/KallDrexx/rust-media-libs/blob/bbc595788675ebd2b8a2c1f5f5220d55c309583f/LICENSE-MIT).
+
+    MIT License
+
+    Copyright (c) 2017 Matthew Shapiro
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
 ## External models and vendor software
 
 Five `synthetic-depth-*.json` fixtures under

@@ -3,6 +3,9 @@ use std::io::{self, BufRead, Write};
 use soul2d_core::{mcp_http, Session};
 use std::net::TcpListener;
 
+#[cfg(any(windows, test))]
+mod studio_publish;
+
 const USAGE: &str = "usage: soul2d-core [--illustration-provider local-v1] [--mcp]
        soul2d-core [--illustration-provider local-v1] --mcp-port <port> [--mcp-host <host>] [--no-auth] [--project <path> | <path>]
        soul2d-core --export-command-manifest <path> [--check]
@@ -21,8 +24,16 @@ mcp-<port>.token in the config directory, where njc finds it.
 ";
 
 fn main() {
-    soul2d_core::crashdump::install("soul2d-crashdump");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A private publisher reads a stream key. Do not include its errors in crash reports.
+    #[cfg(windows)]
+    if args == ["--studio-publish"] {
+        if studio_publish::run(io::stdin().lock(), io::stdout().lock()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    soul2d_core::crashdump::install("soul2d-crashdump");
     let (local, args) = match args.as_slice() {
         [flag, provider, rest @ ..] if flag == "--illustration-provider" && provider == "local-v1" => (true, rest),
         [flag, ..] if flag == "--illustration-provider" => fail("expected provider local-v1", 2),

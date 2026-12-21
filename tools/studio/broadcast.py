@@ -83,7 +83,7 @@ def reap(process, timeout):
 
 
 class Connection:
-    def __init__(self, source, config):
+    def __init__(self, sender_args, config):
         exe = shutil.which("ffmpeg")
         if not exe:
             raise ValueError("Install FFmpeg with H.264 and AAC support to broadcast.")
@@ -98,9 +98,9 @@ class Connection:
         self.failed = threading.Event()
         self.threads = []
         try:
-            self.sender = subprocess.Popen([sys.executable, "-I", "-c", source],
+            self.sender = subprocess.Popen(sender_args,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            address = {k:config[k] for k in ("server", "key")}
+            address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
             args = command(exe,config["height"],config["bitrate"],config["audio"],config["rate_control"])
@@ -198,18 +198,25 @@ class Connection:
 
 
 class Broadcast:
-    def __init__(self, source):
-        self.source = source
+    def __init__(self, source, rtmp_core=None):
+        self.avio = [sys.executable, "-I", "-c", source]
+        self.rtmp_core = rtmp_core
         self.lock = threading.Lock()
         self.connection = self.config = self.token = None
         self.closed = False
+
+    def connect(self, config):
+        # Always keep RTMPS on the certificate-verifying AVIO path, including on retry.
+        if self.rtmp_core and urlsplit(config["server"]).scheme == "rtmp":
+            return Connection([str(self.rtmp_core), "--studio-publish"], config)
+        return Connection(self.avio, config)
 
     def start(self, request):
         config = settings(request)
         with self.lock:
             if self.closed or self.config:
                 raise ValueError("Another broadcast is active.")
-            self.connection = Connection(self.source,config)
+            self.connection = self.connect(config)
             self.config = config
             self.token = secrets.token_urlsafe(24)
             self.last_chunk = None
@@ -259,7 +266,7 @@ class Broadcast:
             if self.connection:
                 self.connection.close()
                 self.connection = None
-            self.connection = Connection(self.source, self.config)
+            self.connection = self.connect(self.config)
             self.last_chunk = None
             self.updated = time.monotonic()
             self.attempt += 1

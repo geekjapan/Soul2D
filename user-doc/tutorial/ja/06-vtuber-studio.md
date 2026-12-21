@@ -169,7 +169,9 @@ python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-ca
 ## Studio から直接配信する
 
 新しいデスクトップ版 Chromium 系ブラウザーを使います。libx264 と AAC のエンコーダーを備えた
-FFmpeg と、対応する libavformat 59～62、libavutil の共有ライブラリーが必要です。
+FFmpeg が必要です。Windows では平文の RTMP を付属のコアから送信します。
+全 OS の RTMPS 配信と、macOS および Linux の RTMP 配信には、対応する
+libavformat 59～62 と libavutil の共有ライブラリーもインストールしてください。
 RTMPS には GnuTLS 版とシステムの信頼済み証明書を使います。OpenSSL 版や外部 librtmp を使う
 ビルドでは RTMPS 配信を開始できません。
 
