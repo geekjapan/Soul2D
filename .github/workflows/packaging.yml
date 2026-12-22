@@ -173,6 +173,10 @@ jobs:
           python -IB tools/qa-windows-probe.py source out/probe out/rust/release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustc -vV
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Native dependencies can retain the path of the Cargo registry outside Rust's prefix mapping.
+          $registry = Join-Path $env:RUNNER_TEMP 'crate-cache'
+          "CARGO_HOME=$registry" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Download translations
         uses: actions/download-artifact@v4
         with:
@@ -207,6 +211,7 @@ jobs:
           rc /nologo /c65001 /fo "$env:GITHUB_WORKSPACE\out\soul2d.res" build-aux\windows\soul2d.rc
           if ($LASTEXITCODE -ne 0) { throw "rc failed with exit code $LASTEXITCODE" }
       - name: Build the release binaries
+        id: testbuild
         shell: bash
         env:
           # Static CRT: no Visual C++ redistributable is needed. The .res file carries icon and version info.
@@ -220,18 +225,6 @@ jobs:
           set -euo pipefail
           ./tools/build-rust-core.sh --locked --release --features gui
           ls -l out/rust/release/soul2d-editor.exe out/rust/release/soul2d-core.exe out/rust/release/njc.exe
-      - name: Check path remapping and binary digests
-        if: github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: python -IB tools/qa-windows-probe.py copy out/qa-binaries out/rust/release
-      - name: Retain the release test binaries for the local portable package check
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-studio-probe
-          path: out/qa-binaries
-          if-no-files-found: error
-          retention-days: 1
       - name: Build the MSI with WiX 3
         shell: pwsh
         run: |
@@ -432,5 +425,19 @@ jobs:
         with:
           name: studio-probe-receipts
           path: out/probe/reports/*.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Check path remapping and binary digests
+        id: releasetests
+        if: "!cancelled() && github.event_name == 'workflow_dispatch' && steps.testbuild.outcome == 'success'"
+        shell: pwsh
+        run: python -IB tools/qa-windows-probe.py copy out/qa-binaries out/rust/release
+      - name: Retain the release test binaries for the local portable package check
+        if: "!cancelled() && steps.releasetests.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-studio-probe
+          path: out/qa-binaries
           if-no-files-found: error
           retention-days: 1

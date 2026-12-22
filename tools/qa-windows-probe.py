@@ -51,9 +51,16 @@ def copy_binaries(directory, folder):
         src = directory/name
         data = src.read_bytes()
         assert not src.is_symlink() and data[:2] == b"MZ"
-        for prefix in (str(ROOT), ROOT.as_posix(), str(Path.home()), "\\Users\\", "/Users/", "/home/"):
+        labels = ("workspace", "workspace-slashes", "profile", "users", "users-slashes", "home")
+        prefixes = (str(ROOT), ROOT.as_posix(), str(Path.home()), "\\Users\\", "/Users/", "/home/")
+        lowered = data.lower()
+        matches = []
+        for label, prefix in zip(labels, prefixes):
             for encoding in ("utf-8", "utf-16-le"):
-                assert prefix.encode(encoding).lower() not in data.lower(), "Build contains local paths"
+                count = lowered.count(prefix.encode(encoding).lower())
+                if count:
+                    matches.append((label, encoding, count))
+        assert not matches, ("Build contains local paths", name, matches)
         hashes[name] = sha(src)
         (folder/name).write_bytes(data)
         print(name, hashes[name])
