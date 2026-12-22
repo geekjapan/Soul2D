@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   # Manual runs on the temporary test branch with synthetic inputs only.
-  duration:
-    name: 'Loopback at ${{ matrix.hz }} fps'
+  graphics:
+    name: 'Compare rendering at ${{ matrix.size }} px'
     strategy:
       fail-fast: false
       matrix:
-        hz: [30, 60]
+        size: [384, 512, 704]
     runs-on: windows-latest
-    timeout-minutes: 88
+    timeout-minutes: 39
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -68,14 +68,23 @@ jobs:
           ffmpeg -hide_banner -version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -IB tools/qa-windows-probe.py model out/probe out/rust/release
-      - name: Check both tracks for an hour with missing replies
+      - name: Use the standard settings with three detectors and two outputs
         shell: pwsh
-        timeout-minutes: 76
-        run: python -IB tools/qa-windows-probe.py hour out/probe out/rust/release ${{ matrix.hz }}
-      - name: Retain numerical results
+        timeout-minutes: 15
+        env:
+          PROBE_GPU: "0"
+        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release ${{ matrix.size }} 600
+      - name: Request GPU compositing with three detectors and two outputs
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          PROBE_GPU: "1"
+        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release ${{ matrix.size }} 600
+      - name: Retain the two summaries
         uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: duration-${{ matrix.hz }}
-          path: out/probe/reports/hour${{ matrix.hz }}.json
+          name: graphics-${{ matrix.size }}
+          path: out/probe/reports/*.json
           retention-days: 1
           if-no-files-found: error

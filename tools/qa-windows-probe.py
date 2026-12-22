@@ -42,6 +42,14 @@ def verify_source():
     print("PASS identical build inputs", len(names), INPUT_SHA, flush=True)
 
 
+def verified_msvc(directory):
+    expected = {"njc.exe":"24d7e00f379842da9553958e5792ccec95bc7822bbbf54c578a30b54b980433d","soul2d-core.exe":"215f3932aaae02310338c5c44786b8c64a404669fcb613a5f349d76665e1350b","soul2d-editor.exe":"b21f5a9dc1a3b9d61ae26503efe222376047231f95f1297c9e7889acc996f62e"}
+    assert {p.name for p in directory.iterdir()} == set(expected)|{"checks.json"}
+    assert json.loads((directory/"checks.json").read_bytes()) == expected
+    assert all(not (directory/name).is_symlink() and sha(directory/name)==v for name,v in expected.items())
+    print("PASS the exact three MSVC executables from run 50968234069")
+
+
 def get(url, digest, limit):
     with urllib.request.urlopen(url, timeout=120) as res:
         contents = res.read(limit+1)
@@ -91,136 +99,191 @@ def model(work, directory):
     print("PASS 27 poses, 38 layers, 57 controls. Portrait", sha(model/"portrait.inx"), flush=True)
 
 
-def verified_msvc(directory):
-    expected = {"njc.exe":"24d7e00f379842da9553958e5792ccec95bc7822bbbf54c578a30b54b980433d","soul2d-core.exe":"215f3932aaae02310338c5c44786b8c64a404669fcb613a5f349d76665e1350b","soul2d-editor.exe":"b21f5a9dc1a3b9d61ae26503efe222376047231f95f1297c9e7889acc996f62e"}
-    assert {p.name for p in directory.iterdir()} == set(expected)|{"checks.json"}
-    assert json.loads((directory/"checks.json").read_bytes()) == expected
-    assert all(not (directory/name).is_symlink() and sha(directory/name)==v for name,v in expected.items())
-    print("PASS the exact three MSVC executables from run 50968234069")
+def media(work, directory, size, seconds):
+    # Attach existing tracker counters and body/hand controls to the verifier in memory.
+    # Leave every application file, synchronization check and deadline intact.
+    sys.path.insert(0, str(STUDIO))
+    import verify_media
+    harness = STUDIO/"verify_media.py"
+    code = harness.read_text(encoding="utf-8")
+
+    def patch(old, new):
+        nonlocal code
+        assert code.count(old) == 1
+        code = code.replace(old, new)
+
+    if os.environ.get("PROBE_GPU") == "1":
+        patch('with pw.chromium.launch(args=flags)',"with pw.chromium.launch(args=flags+['--enable-gpu'])")
+    patch('desk.goto(url)', '''desk.goto(url)
+        status=browser.new_browser_cdp_session()
+        try:
+            features=status.send('SystemInfo.getInfo')['gpu']['featureStatus']
+            fields={k:features[k] for k in ('gpu_compositing','2d_canvas','video_encode','webgl','rasterization') if k in features}
+        finally:status.detach()
+        details=desk.evaluate("""()=>{
+            const canvas=document.createElement('canvas')
+            const gl=canvas.getContext('webgl2')||canvas.getContext('webgl')
+            const e=gl?.getExtension('WEBGL_debug_renderer_info')
+            if(!e)return {family:'unavailable'}
+            const d=gl.getParameter(e.UNMASKED_RENDERER_WEBGL)
+            const family=['SwiftShader','llvmpipe','Microsoft Basic Render','NVIDIA','Apple','AMD','Intel'].find(k=>d.includes(k))||'unknown'
+            const api=['Metal','Direct3D11','Direct3D12','Vulkan','OpenGL'].find(k=>d.includes(k))||'unknown'
+            gl.getExtension('WEBGL_lose_context')?.loseContext()
+            return {family,api}
+        }""")
+        details.update(fields)
+        print('Rendering configuration',details,flush=True)''')
+    patch('result = dict(pulses_ms=events, runs=runs,', 'result = dict(graphics=details,pulses_ms=events, runs=runs,')
+    patch("desk.add_init_script(SOURCE)", r"""desk.add_init_script(SOURCE+'\n;(()=>{'+benchmark.TRACKERS+'})()')""")
+    patch('desk.check("#webcam")', 'desk.check("#webcam")\n            desk.check("#body")')
+    patch("desk.evaluate(MARKERS, pulses)", '''verify.until(desk, "samples.some(s=>s.face) && samples.some(s=>s.pose) && samples.some(s=>s.hands)", 45)
+        desk.evaluate(MARKERS, pulses)''')
+    patch('desk.evaluate("fixture.start=performance.now()")', 'desk.evaluate("samples.length=0;fixture.start=performance.now()")')
+    patch("print(row,flush=True)", '''stats=desk.evaluate("""()=>{
+                const entries=samples.splice(0)
+                return ['face','pose','hands'].map(k=>entries.filter(s=>s[k]).length)
+            }""")
+            assert all(v>0 for v in stats),stats
+            row["detections"]=stats
+            row["pending"]={k:v for k,v in desk.evaluate("qa").items() if type(v) in (int,float)}
+            print(row,flush=True)''')
+    patch('desk.fill("#server", destination)', '''desk.evaluate("""()=>{
+                window.qa={state:[],writes:0,maxPending:0,firstLimit:null,firstLoss:null,
+                           backlogLosses:0,otherLosses:0,peakLatency:0}
+                const now=()=>Math.round(performance.now()-fixture.start)
+                const realFetch=window.fetch.bind(window)
+                window.fetch=async(path,options)=>{
+                    const t=performance.now()
+                    const result=await realFetch(path,options)
+                    if(path==='/live/chunk' && result.ok){
+                        const row=await result.clone().json()
+                        const qty=row.pending||0
+                        qa.writes++
+                        qa.peakLatency=Math.max(qa.peakLatency,Math.round(performance.now()-t))
+                        qa.maxPending=Math.max(qa.maxPending,qty)
+                        if(qty>=6 && qa.firstLimit===null) qa.firstLimit=now()
+                        if(row.state==='lost'){
+                            if(qa.firstLoss===null) qa.firstLoss=now()
+                            if(row.backlog)qa.backlogLosses++
+                            else qa.otherLosses++
+                        }
+                    }
+                    return result
+                }
+                const target=document.getElementById("liveStatus")
+                new MutationObserver(()=>{
+                    const state=target.dataset.state
+                    if(qa.state[qa.state.length-1]!==state) qa.state.push(state)
+                }).observe(target,{attributes:true})
+            }""")
+            desk.fill("#server", destination)''')
+    patch('if destination:\n                assert desk.get_attribute("#liveStatus"', '''if destination:
+                print("progress", desk.evaluate("qa"), desk.evaluate("fixture.catchUp()"), flush=True)
+                print("recent", len(draws), round(len(draws)*1000/duration, 2), desk.evaluate("samples.length"), flush=True)
+                assert desk.get_attribute("#liveStatus"''')
+    patch('desk.click("#stop")', '''desk.click("#stop")
+        verify.until(desk,"tracks.length>=2 && tracks.every(t=>t.readyState==='ended')")''')
+    exec(compile(code, str(harness), "exec"), vars(verify_media))
+    target = 60 if size == 384 else 30
+    count = max(3, 1+seconds//30)
+    destination = work/("size"+str(size)+"-"+os.environ["PROBE_GPU"])
+    sys.argv = ["verify_media.py", "--bin", str(directory), "--height", "1080", "--size", str(size),
+                "--fps", str(target), "--workers", "4", "--embedded", "--both", "--selected-mic",
+                "--inputs", str(work/"inputs"), "--assets", str(work/"inputs/vision"),
+                "--drop-live-reply", "--drop-record-reply", "--drop-render-reply",
+                "--seconds", str(seconds), "--markers", str(count), "--output", str(destination),
+                str(work/"model/portrait.inx")]
+    verify_media.main()
+    output = dict(selected_fps=target, pixels=size, seconds=seconds, outputs=[])
+    for extra, name in enumerate(("sync.json", "receiver-sync.json")):
+        row = json.loads((destination/name).read_bytes())
+        assert row["render_reply_recovered"] and row["record_reply_recovered"] and row["live_reply_recovered"]
+        assert row["video_kbps"] == 3200 and row["rate_control"] == "capped" and row["broadcast_retries"] == 0
+        assert len(row["audio_minus_video_ms"]) == count+extra and max(map(abs,row["audio_minus_video_ms"])) <= 80
+        rows = row["runs"]
+        assert len(rows) == (seconds+59)//60
+        assert all(min(r["detections"]) > 0 for r in rows)
+        assert all(row[k] >= seconds-.5 for k in ("audio_seconds", "video_seconds"))
+        output["outputs"].append({k:row[k] for k in (
+            "audio_minus_video_ms", "audio_seconds", "video_seconds", "streams", "render_limit", "video_kbps",
+            "render_reply_recovered", "record_reply_recovered", "live_reply_recovered", "broadcast_retries")})
+    output["minutes"] = [{k:r[k] for k in ("detections","fps","p95_ms","max_ms","seconds","frames")} for r in rows]
+    for minute, row in zip(output["minutes"], rows):
+        minute["pending"] = row["pending"]
+        minute["tracking"] = {k:v for k,v in row["tracking"].items() if type(v) in (int,float)}
+    output["graphics"] = row["graphics"]
+    output["gpu_flag"] = os.environ["PROBE_GPU"]
+    output["source_hash"] = INPUT_SHA
+    (work/"reports"/(str(size)+"-"+os.environ["PROBE_GPU"]+".json")).write_text(json.dumps(output, indent=2), encoding="utf-8")
+    print("PASS trial", size, target, seconds, "markers", 2*count+1, flush=True)
 
 
-def hour(work, directory, hz):
-    """Run the unmodified verifier with synthetic face and mic plus loopback recording."""
-    import statistics
-
-    assert hz in (30,60)
-    verified_msvc(directory)
-    dst = work/("hour"+str(hz))
-    cmd = [sys.executable, "-IBu", STUDIO/"verify_media.py", "--bin", directory, "--height", "1080",
-           "--size", "384", "--fps", str(hz), "--workers", "4", "--embedded", "--both", "--selected-mic",
-           "--inputs", work/"inputs", "--assets", work/"inputs/vision", "--drop-live-reply", "--drop-record-reply",
-           "--drop-render-reply", "--seconds", "3600", "--markers", "61", "--output", dst]
-    if hz==30:
-        cmd.append("--drop-face-reply")
-    cmd.append(work/"model/portrait.inx")
-    assert shutil.disk_usage(work).free > 6200000000
-    proc=sp.run(cmd, capture_output=True, timeout=4400)
-    lines=proc.stdout.decode("utf-8","replace").splitlines()
-    intervals=[ast.literal_eval(s) for s in lines if s.startswith("{'seconds'")]
-    print("Minutes",len(intervals), "target",hz,flush=True)
-    for minute,obs in enumerate(intervals,1):
-        if minute%10==0 or minute==len(intervals):
-            print("Viewer",minute,obs["frames"],obs["fps"],obs["p95_ms"],obs["tracking"]["used"],round(obs["tracking"]["max_gap_ms"],2))
-    if proc.returncode:
-        err=proc.stderr.decode("utf-8","replace")
-        print("stack",re.findall(r'([a-z_]+\.py)", line (\d+)',err)[-7:])
-        print("error",re.findall(r"^(\w+(?:Error|Timeout|Exception)):",err,re.M)[-2:])
-        for hint in ("Viewer stalled", "Studio disconnected", "Broadcast stopped", "RTMP", "capture", "timeout",
-                     "Virtual face tracking stalled", "audio_minus_video_ms", "Marker", "decoder", "ffprobe",
-                     "Broadcast fell behind", "live encoder cannot keep up", "storage is too slow", "Signal lost"):
-            if hint.lower() in err.lower():
-                print("observed",hint)
+def try_media(work, directory, size, seconds):
+    # Restrict CI output to summary statistics. No browser URLs or unfiltered logs.
+    trial = sp.run([sys.executable, "-I", __file__, "media", work, directory, str(size), str(seconds)],
+                   capture_output=True, timeout=seconds+240)
+    lines = trial.stdout.decode("utf-8", "replace").splitlines()
+    for line in lines:
+        if line.startswith(("progress ", "recent ")):
+            print(line,flush=True)
+        if line.startswith("{'seconds'"):
+            stats = ast.literal_eval(line)
+            print("Viewer",stats["frames"],stats["fps"],stats["detections"],flush=True)
+    if trial.returncode:
+        err = trial.stderr.decode("utf-8", "replace")
+        print("FAILED trial", size, trial.returncode, flush=True)
+        print("stack", re.findall(r'([a-z_]+\.py)", line (\d+)', err)[-8:])
+        print("error", re.findall(r"^(\w+(?:Error|Timeout|Exception)):", err, re.M)[-2:])
+        for hint in ("Studio disconnected", "Viewer stalled", "Broadcast stopped", "RTMP", "capture", "timeout",
+                     "Lost live reply", "Lost record reply", "Lost render", "Virtual face tracking stalled",
+                     "Marker", "decoder", "audio_minus_video_ms", "Could not", "ffprobe", "ffmpeg", "selector",
+                     "Broadcast fell behind", "live encoder cannot keep up", "storage is too slow", "Signal lost",
+                     "Failed to fetch", "Offline", "media upload", "timed out", "does not support", "AssertionError"):
+            if hint in err:
+                print("observed", hint)
+        stamp = re.findall(r'Receiver failed to reach (\d+) ms before Stop, last position (\d+|None) ms', err)
+        if stamp:
+            print("receiver", stamp)
+        flv = work/("size"+str(size)+"-"+os.environ["PROBE_GPU"])/"received.flv"
+        if flv.exists():
+            d = sp.run(["ffprobe", "-v", "error", "-show_entries", "format=duration,size", "-of",
+                        "csv=p=0", flv], capture_output=True, text=True, timeout=15)
+            if re.fullmatch(r"[\d.,\s]+", d.stdout):
+                print("received", d.stdout.strip())
+        for name in ("sync.json", "receiver-sync.json"):
+            p = work/("size"+str(size)+"-"+os.environ["PROBE_GPU"])/name
+            if p.exists():
+                row = json.loads(p.read_bytes())
+                print(name, len(row["runs"]), row["audio_minus_video_ms"])
         raise SystemExit(1)
-    a,b=[json.loads((dst/f).read_bytes()) for f in ("sync.json","receiver-sync.json")]
-    name="Windows CI"
-    row=dict(os=name,target=hz,decoded=[],peak=[],offset=[],fileFps=[],stamps=0)
-    assert a['runs']==b['runs'] and len(a['runs'])==60 and a['pulses_ms']==b['pulses_ms'][:61]
-    row['seconds']=round(sum(z['seconds'] for z in a['runs']),3)
-    assert 3599.5<row['seconds']<3602
-    row['fps']=round(sum(z['frames'] for z in a['runs'])/row['seconds'],3)
-    row['p95median']=round(statistics.median(q['p95_ms'] for q in a['runs']),3)
-    row['maxgap']=max(q['max_ms'] for q in a['runs'])
-    last = a['runs'][-1]['tracking']
-    assert last['withheld'] == (hz == 30)
-    assert (last['recovered_ms'] is not None)==(hz==30)
-    if hz==30:assert 0 < last['recovered_ms']<=12000
-    samples=[v['tracking'] for v in a['runs']]
-    for k in ('sent','replies','used','video_frames','source_frames','delivered_frames'):
-        assert all(x[k]<y[k] for x,y in zip(samples,samples[1:])) and samples[0][k]>0,k
-    assert all(0<t['max_gap_ms']<=12000 and t['sent']>=t['replies']>=t['used'] for t in samples)
-    row['recoveryMs']=round(last['recovered_ms'],2) if hz==30 else None
-    row['worstTrackingMs']=round(max(x['max_gap_ms'] for x in samples),2)
-    row['fresh']=last['used']
-    assert all(not v['paused'] and not v['camera_muted'] for v in samples)
-    assert all(v['source_frames']>=v['delivered_frames'] for v in samples)
-    row['sourceFrames']=last['source_frames']
-    row['deliveredFrames']=last['delivered_frames']
-    row['chunksWithPose']=len(samples)
-    for i,x in enumerate([a,b]):
-        assert x["rate_control"]=="capped" and x["video_kbps"]==3200
-        stamp=x["receiver_stop"]
-        assert stamp["position_ms"]>=stamp["target_ms"]>3590000 and 0<=stamp["waited_ms"]<12100
-        assert x['render_reply_recovered'] and x['live_reply_recovered'] and x['record_reply_recovered'] and x['broadcast_retries']==0
-        assert x['target_fps']==hz and x['workers']==4 and x['render_size']==384
-        v,s=x['streams']
-        assert (v['width'],v['height'],s['sample_rate'])==(1920,1080,'48000')
-        assert (v['codec_name'],s['codec_name'])==[('vp9','opus'),('h264','aac')][i]
-        assert x['video_seconds']>=3599 and x['bytes']>1000000
-        errs=x['audio_minus_video_ms']
-        assert len(errs)==len(x['flashes'])==len(x['tones'])==len(x['pulses_ms'])==61+i
-        for times in [x['flashes'],x['tones']]:
-            assert all(a<b for a,b in zip(times,times[1:]))
-        for flash,tone,delta in zip(x['flashes'],x['tones'],errs):
-            assert round(round((tone-flash)*48000)/48,3)==delta
-        peak=max(map(abs,errs))
-        offset=round((x['audio_seconds']-x['video_seconds'])*1000,3)
-        assert peak<=80 and abs(offset)<250
-        row['stamps']+=len(errs)
-        row['peak'].append(peak)
-        row['offset'].append(offset)
-        row['decoded'].append(x['frames'])
-        row['fileFps'].append(round((x['frames']-1)/(x['video_seconds']-float(v.get('start_time','0'))),3))
-    assert a['receiver_stop']==b['receiver_stop']
-    row['stop']=a['receiver_stop']
-    row['limit']=a['render_limit']
-    row['rate_kbps']=round(b['bytes']*.008/b['video_seconds'])
-    row["input_hash"]=INPUT_SHA
-    row["outputs"]=[]
-    for record in (a,b):
-        fields=("pulses_ms","target_fps","render_size","workers","video_kbps","broadcast_retries","receiver_stop",
-                "render_limit","record_reply_recovered","live_reply_recovered","render_reply_recovered",
-                "frames","video_seconds","audio_seconds","flashes","tones","audio_minus_video_ms","bytes")
-        short={k:record[k] for k in fields}
-        short["codecs"]=[x["codec_name"] for x in record["streams"]]
-        row["outputs"].append(short)
-    row["minutes"]=[{k:v for k,v in x.items() if k in ("seconds","frames","fps","p95_ms","max_ms","tracking","render_limit")} for x in a["runs"]]
-    out=work/"reports"/("hour"+str(hz)+".json")
-    out.write_text(json.dumps(row,allow_nan=False,indent=1),encoding="utf-8")
-    print("PASS hour", hz, row["decoded"],row["fps"],row["stamps"],row["peak"],flush=True)
+    assert any(line.startswith("PASS trial") for line in lines)
+    print("PASS published", size, "seconds", seconds, "with recording and all detectors")
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=["source","binaries","dependencies","model","media","trial"])
+    parser.add_argument("work", type=Path)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("size", type=int, choices=[384,512,704], nargs="?")
+    parser.add_argument("seconds", type=int, choices=[18,60,600], nargs="?")
+    args = parser.parse_args()
     assert __debug__
-    parser=argparse.ArgumentParser()
-    parser.add_argument("action", choices=["source","binaries","dependencies","model","hour"])
-    parser.add_argument("work",type=Path)
-    parser.add_argument("directory",type=Path)
-    parser.add_argument("hz",type=int,choices=[30,60],nargs="?")
-    args=parser.parse_args()
-    work,directory=args.work.resolve(),args.directory.resolve()
-    if args.action=="source":
+    work, directory = args.work.resolve(), args.directory.resolve()
+    if args.action == "source":
         return verify_source()
-    if args.action=="binaries":
+    if args.action == "binaries":
         return verified_msvc(directory)
-    if args.action=="dependencies":
+    if args.action == "dependencies":
         return dependencies(work)
-    if args.action=="model":
-        return model(work,directory)
-    if os.name=="nt":
-        os.environ["PATH"]=str(work)+os.pathsep+os.environ["PATH"]
-        assert Path(shutil.which("ffmpeg")).resolve()==work/"ffmpeg.exe"
-    hour(work,directory,args.hz)
+    if args.action == "model":
+        return model(work, directory)
+    if os.name == "nt":
+        os.environ["PATH"] = str(work)+os.pathsep+os.environ["PATH"]
+        assert Path(shutil.which("ffmpeg")).resolve() == work/"ffmpeg.exe"
+    assert args.size and args.seconds
+    (media if args.action == "media" else try_media)(work, directory, args.size, args.seconds)
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     main()
