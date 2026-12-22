@@ -1,158 +1,21 @@
 name: Packaging
-
-# Builds the Flatpak and the Windows MSI from build-aux/ and smoke-tests the result. Kept apart from
-# rust-core.yml so the main build stays fast. Nothing is signed or published; the artifacts expire after 3 days.
-# The filters list what the packages are assembled from. rust/src is left out on purpose: rust-core.yml compiles
-# it on every change, and a Flatpak and an MSI build per source change is not worth the runner time. Start this
-# workflow by hand (workflow_dispatch) before a release.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'build-aux/**'
-      - 'tools/**'
-      - 'rust/Cargo.*'
-      - 'tl/**'
-      - 'gentl.sh'
-      - 'res/**'
-      - 'LICENSE'
-      - 'THIRD_PARTY.md'
-      - 'doc/licenses/**'
-      - '.github/workflows/packaging.yml'
-  pull_request:
-    branches: [main]
-    paths:
-      - 'build-aux/**'
-      - 'tools/**'
-      - 'rust/Cargo.*'
-      - 'tl/**'
-      - 'gentl.sh'
-      - 'res/**'
-      - 'LICENSE'
-      - 'THIRD_PARTY.md'
-      - 'doc/licenses/**'
-      - '.github/workflows/packaging.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-
-env:
-  APP_ID: io.github.geekjapan.soul2d
+  actions: read
 
 jobs:
-  # The editor loads *.mo catalogues from beside the executable; the MSI packages them from out/i18n.
-  # msgfmt is not available on the Windows runner, so compile them once here (see gentl.sh).
-  translations:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Compile translations
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gettext
-          ./gentl.sh
-          ls -l out/*.mo
-      - uses: actions/upload-artifact@v4
-        with:
-          name: translations
-          path: out/*.mo
-          retention-days: 1
-
-  flatpak:
-    if: github.event_name != 'workflow_dispatch'
-    concurrency:
-      group: packaging-flatpak-${{ github.ref }}
-      cancel-in-progress: false
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install Flatpak tooling
-        shell: bash
-        run: |
-          set -euo pipefail
-          for apt_source in /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
-            if [ -f "$apt_source" ]; then
-              sudo sed -i -E 's|https?://azure\.archive\.ubuntu\.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$apt_source"
-            fi
-          done
-          sudo apt-get update
-          # Keep the recommends: flatpak-builder needs appstream-compose for the metainfo step.
-          sudo apt-get install -y flatpak flatpak-builder dbus-daemon
-          # Ubuntu 24.04 blocks unprivileged user namespaces, which bubblewrap needs to start a sandbox.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          flatpak --version
-          flatpak-builder --version
-      - name: Add the Flathub remote
-        shell: bash
-        run: |
-          set -euo pipefail
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-      - name: Vendor the Cargo dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The Flatpak build sandbox has no network, so the manifest builds from these vendored crates
-          # (build-aux/linux/flatpak/nightly/cargo-vendor-config.toml points Cargo at them).
-          cargo vendor --locked --manifest-path rust/Cargo.toml build-aux/linux/flatpak/nightly/vendor > /dev/null
-      - name: Build the Flatpak
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The state, build and repo directories sit in out/, which the manifest's source skips: the
-          # manifest copies the whole repository root into the build.
-          flatpak-builder --user --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
-            --default-branch=nightly --state-dir=out/flatpak-state --repo=out/flatpak-repo \
-            out/flatpak-build "build-aux/linux/flatpak/nightly/${APP_ID}.yml"
-      - name: Export the bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-            out/flatpak-repo out/soul2d-nightly.flatpak "$APP_ID" nightly
-          ls -l out/soul2d-nightly.flatpak
-      - name: Install the bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          flatpak install --user --noninteractive --bundle out/soul2d-nightly.flatpak
-          flatpak info --user "$APP_ID"
-      - name: Check the installed files
-        shell: bash
-        run: |
-          set -euo pipefail
-          # The runner has no session bus; give flatpak one.
-          run() { dbus-run-session -- flatpak run --command="$1" "$APP_ID" "${@:2}"; }
-          for f in soul2d soul2d-core njc; do run test -x "/app/bin/$f"; done
-          # The same set as tools/copy-notices.sh.
-          for f in LICENSE NotoSans-Regular-LICENSE NotoSansCJK-Regular-LICENSE OpenDyslexic-LICENSE \
-            epaint_default_fonts-LICENSES.txt THIRD_PARTY.md rust-dependencies.tsv rust-dependencies-licenses.txt; do
-            run test -s "/app/share/licenses/$APP_ID/$f"
-          done
-          for f in da de_DE 'de_DE@formal' es it ja ko zh-CN zh-TW; do run test -s "/app/bin/$f.mo"; done
-          run test -s "/app/share/icons/hicolor/256x256/apps/$APP_ID.png"
-          run test -s "/app/share/applications/$APP_ID.desktop"
-          run test -s "/app/share/metainfo/$APP_ID.metainfo.xml"
-      - name: Smoke-test soul2d-core --mcp in the sandbox
-        shell: bash
-        run: |
-          set -euo pipefail
-          dbus-run-session -- python3 tools/verify-mcp-initialize.py flatpak run --command=soul2d-core "$APP_ID" --mcp
-
-  wix:
-    needs: translations
-    concurrency:
-      group: packaging-wix-${{ github.ref }}
-      cancel-in-progress: false
+  # Manual runs on the temporary test branch with synthetic inputs only.
+  duration:
+    name: 'Loopback at ${{ matrix.hz }} fps'
+    strategy:
+      fail-fast: false
+      matrix:
+        hz: [30, 60]
     runs-on: windows-latest
-    timeout-minutes: 95
+    timeout-minutes: 88
     env:
       PYTHONUTF8: '1'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -167,206 +30,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify exact inputs for the Studio release
+      - name: Retrieve the matching Windows package test build
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-studio-probe
+          path: out/rust/release
+          github-token: ${{ github.token }}
+          run-id: 50968234069
+      - name: Require the recorded release inputs and three exact binary digests
         shell: pwsh
         run: |
           python -IB tools/qa-windows-probe.py source out/probe out/rust/release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustc -vV
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Native dependencies can retain the path of the Cargo registry outside Rust's prefix mapping.
-          $registry = Join-Path $env:RUNNER_TEMP 'crate-cache'
-          "CARGO_HOME=$registry" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Download translations
-        uses: actions/download-artifact@v4
-        with:
-          name: translations
-          path: out/i18n
-      - name: Fetch locked Rust dependencies
-        shell: bash
-        run: cargo fetch --locked --manifest-path rust/Cargo.toml
-      - name: Check Windows installation outcome handling
-        shell: pwsh
-        run: |
-          ./tools/test-windows-install-outcome.ps1
-          ./tools/test-windows-editor-observation.ps1
-          ./tools/test-windows-properties.ps1
-          python tools/test-mcp-initialize.py
-          if ($LASTEXITCODE -ne 0) { throw 'MCP probe checks failed.' }
-      - name: Compile Windows resources
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # rc.exe lives in the Windows SDK; load the Visual Studio developer environment to find it.
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installationPath = & $vswhere -prerelease -legacy -latest -property installationPath
-          $command = Join-Path $installationPath "Common7\Tools\vsdevcmd.bat"
-          & "${env:COMSPEC}" /s /c "`"$command`" -no_logo && set" | ForEach-Object {
-            if ($_ -match '^([^=]+)=(.*)') {
-              [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2])
-            }
-          }
-          New-Item -ItemType Directory -Force out | Out-Null
-          # Icon and version information, linked into the executables by the next step.
-          rc /nologo /c65001 /fo "$env:GITHUB_WORKSPACE\out\soul2d.res" build-aux\windows\soul2d.rc
-          if ($LASTEXITCODE -ne 0) { throw "rc failed with exit code $LASTEXITCODE" }
-      - name: Build the release binaries
-        id: testbuild
-        shell: bash
-        env:
-          # Static CRT: no Visual C++ redistributable is needed. The .res file carries icon and version info.
-          RUSTFLAGS: >-
-            -C target-feature=+crt-static -C link-arg=${{ github.workspace }}\out\soul2d.res
-            --remap-path-prefix=C:\Users=/build --remap-path-prefix=C:/Users=/build
-            --remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=D:/a=/build
-            --remap-path-prefix=\\?\C:\Users=/build --remap-path-prefix=\\?\D:\a=/build
-            --remap-path-prefix=D:\a=/build --remap-path-prefix=C:\a=/build
-        run: |
-          set -euo pipefail
-          ./tools/build-rust-core.sh --locked --release --features gui
-          ls -l out/rust/release/soul2d-editor.exe out/rust/release/soul2d-core.exe out/rust/release/njc.exe
-      - name: Build the MSI with WiX 3
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          # WiX Toolset 3.14 is preinstalled on the runner image; the WIX variable points at its folder.
-          $wix = if ($env:WIX) { $env:WIX } else { "${env:ProgramFiles(x86)}\WiX Toolset v3.14\" }
-          $bin = Join-Path $wix 'bin'
-          if (-not (Test-Path (Join-Path $bin 'candle.exe'))) { throw "WiX 3 not found in $bin" }
-          # Product.wxs paths are relative to build-aux\windows\wix (res\ and ..\..\..\out\...).
-          Push-Location build-aux\windows\wix
-          New-Item -ItemType Directory -Force obj | Out-Null
-          & (Join-Path $bin 'candle.exe') -nologo -arch x64 -ext WixUIExtension -out obj\ Product.wxs
-          if ($LASTEXITCODE -ne 0) { throw "candle failed with exit code $LASTEXITCODE" }
-          # -sval skips ICE validation, which needs the Windows Installer service and often fails on CI runners.
-          & (Join-Path $bin 'light.exe') -nologo -sval -ext WixUIExtension -cultures:en-us -out ..\..\..\out\Soul2D.msi obj\Product.wixobj
-          if ($LASTEXITCODE -ne 0) { throw "light failed with exit code $LASTEXITCODE" }
-          Pop-Location
-          Get-Item out\Soul2D.msi | Format-List Name, Length
-      - name: Validate the MSI by administrative extraction
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path out\Soul2D.msi).Path
-          $target = Join-Path $env:RUNNER_TEMP 'msi-admin'
-          $log = Join-Path $env:RUNNER_TEMP 'msi-admin.log'
-          Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
-          $proc = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/a', "`"$msi`"", '/qn', "TARGETDIR=`"$target`"", '/l*v', "`"$log`"")
-          if ($proc.ExitCode -ne 0) {
-            Get-Content $log -Tail 80
-            throw "msiexec /a failed with exit code $($proc.ExitCode)"
-          }
-          # The same notice set as tools/copy-notices.sh, plus the three executables and the catalogues. Paths are
-          # relative to the folder soul2d.exe lands in: the editor reads the catalogues from i18n beside it.
-          $expected = @('soul2d.exe', 'soul2d-core.exe', 'njc.exe',
-            'LICENSE', 'NotoSans-Regular-LICENSE', 'NotoSansCJK-Regular-LICENSE', 'OpenDyslexic-LICENSE',
-            'epaint_default_fonts-LICENSES.txt', 'THIRD_PARTY.md', 'rust-dependencies.tsv', 'rust-dependencies-licenses.txt',
-            'i18n\da.mo', 'i18n\de_DE.mo', 'i18n\de_DE@formal.mo', 'i18n\es.mo', 'i18n\it.mo', 'i18n\ja.mo',
-            'i18n\ko.mo', 'i18n\zh-CN.mo', 'i18n\zh-TW.mo')
-          $files = Get-ChildItem -Path $target -Recurse -File
-          $files | ForEach-Object { $_.FullName.Substring($target.Length) } | Sort-Object
-          $app = ($files | Where-Object { $_.Name -eq 'soul2d.exe' } | Select-Object -First 1).DirectoryName
-          if (-not $app) { throw 'soul2d.exe is missing from the MSI' }
-          $missing = $expected | Where-Object {
-            $item = Get-Item -LiteralPath (Join-Path $app $_) -ErrorAction SilentlyContinue
-            -not ($item -and $item.Length -gt 0)
-          }
-          if ($missing) { throw "missing from the MSI: $($missing -join ', ')" }
-          python tools/verify-mcp-initialize.py (Join-Path $app 'soul2d-core.exe') --mcp
-          if ($LASTEXITCODE -ne 0) { throw "soul2d-core.exe --mcp did not answer initialize" }
-      - name: Generate the owned INX installation fixture
-        shell: bash
-        run: python tools/verify-rust-core.py --fixture-only
-      - name: Verify Windows installation and report native GUI support
-        id: windows-install
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          pwsh -NoProfile -File ./tools/verify-windows-install.ps1 -Msi out/Soul2D.msi `
-            -Fixture out/rust-verification/fixture.inx `
-            -EvidenceDirectory "$env:RUNNER_TEMP/windows-install"
-          $code = $LASTEXITCODE
-          if ($code -notin @(0, 2)) { throw "Windows installation verification failed with exit code $code." }
-          $receipt = Get-Content -Raw "$env:RUNNER_TEMP/windows-install/result.json" | ConvertFrom-Json
-          if ($receipt.exitCode -ne $code -or $receipt.graphicsContext -ne 'system' `
-              -or $receipt.sourceRevision -ne $env:GITHUB_SHA `
-              -or $receipt.msiSha256 -ine (Get-FileHash out/Soul2D.msi).Hash `
-              -or $receipt.installation -ne 'PASS' -or $receipt.cleanup.errors.Count -ne 0 `
-              -or $receipt.cleanup.uninstallExitCode -ne 0) { throw 'Inconsistent installation verification receipt.' }
-          if ($receipt.properties.status -ne 'PASS' -or $receipt.properties.files.Count -ne 3) {
-            throw 'Three-file Windows Properties verification is incomplete.'
-          }
-          '### Three-file Windows Properties checks passed. Per-file General/Details trees and copyright captures are retained for rendered-glyph review.' >> $env:GITHUB_STEP_SUMMARY
-          foreach ($field in @('productAbsent', 'installDirectoryAbsent', 'shortcutAbsent', 'registrationsAbsent', 'associationAbsent')) {
-            if ($receipt.cleanup.$field -ne $true) { throw "Incomplete installation cleanup: $field" }
-          }
-          if ($code -eq 2) {
-            if ($receipt.native -ne 'UNSUPPORTED' -or $receipt.shortcut -ne 'FAIL' `
-                -or $receipt.association -ne 'NOT_RUN') { throw 'Missing unsupported-native receipt.' }
-            Write-Output '::warning::Windows installation checks passed. Native GUI acceptance is UNSUPPORTED because hosted OpenGL is below 2.0; INX association launch was not run.'
-            'native=UNSUPPORTED' >> $env:GITHUB_OUTPUT
-            '### Windows installation checks passed. System-GL GUI acceptance is UNSUPPORTED; INX association launch is NOT_RUN in this context. See the separate software-GL receipt.' >> $env:GITHUB_STEP_SUMMARY
-          } else {
-            if ($receipt.native -ne 'PASS' -or $receipt.shortcut -ne 'PASS' -or $receipt.association -ne 'PASS') {
-              throw 'Missing native acceptance receipt.'
-            }
-            'native=PASS' >> $env:GITHUB_OUTPUT
-            '### Windows installation and both native launch paths passed.' >> $env:GITHUB_STEP_SUMMARY
-          }
-          exit 0
-      - name: Upload Windows installation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-install
-          path: ${{ runner.temp }}/windows-install
-          if-no-files-found: warn
-          retention-days: 3
-      - name: Verify installed Windows editor with pinned test software GL
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $pin = Get-Content -Raw tools/windows-software-gl.json | ConvertFrom-Json
-          $archive = Join-Path $env:RUNNER_TEMP 'soul2d-test-software-gl.7z'
-          Invoke-WebRequest -Uri $pin.url -OutFile $archive
-          if ((Get-FileHash -LiteralPath $archive).Hash -ine $pin.archiveSha256) { throw 'Software GL archive hash mismatch.' }
-          $invalid = Join-Path $env:RUNNER_TEMP 'soul2d-invalid-install-fixture.inx'
-          [IO.File]::WriteAllBytes($invalid, [byte[]]@(73, 78, 88, 80, 65, 82, 84, 83, 255, 255, 255, 255))
-          $PSNativeCommandUseErrorActionPreference = $false
-          pwsh -NoProfile -File ./tools/verify-windows-install.ps1 -Msi out/Soul2D.msi `
-            -Fixture $invalid -SoftwareGlArchive $archive `
-            -EvidenceDirectory "$env:RUNNER_TEMP/windows-install-software-gl/failure-cleanup"
-          if ($LASTEXITCODE -ne 1) { throw 'Malformed fixture did not fail after software GL staging.' }
-          $failure = Get-Content -Raw "$env:RUNNER_TEMP/windows-install-software-gl/failure-cleanup/result.json" | ConvertFrom-Json
-          if ($failure.exitCode -ne 1 -or $failure.softwareGl -ne 'FAIL' -or $failure.native -ne 'NOT_RUN' `
-              -or $failure.shortcut -ne 'PASS' -or $failure.association -ne 'NOT_RUN' `
-              -or $failure.launches.Count -ne 1 -or $failure.launches[0].softwareModule.verified -ne $true `
-              -or $failure.failure -notlike '*GetString*' -or $failure.cleanup.errors.Count -ne 0 `
-              -or $failure.cleanup.uninstallExitCode -ne 0) { throw 'Missing post-staging failure/cleanup evidence.' }
-          foreach ($field in @('productAbsent', 'installDirectoryAbsent', 'shortcutAbsent', 'registrationsAbsent', `
-              'associationAbsent', 'fixtureRemoved', 'inventoryRestored')) {
-            if ($failure.cleanup.$field -ne $true) { throw "Incomplete failure cleanup: $field" }
-          }
-          pwsh -NoProfile -File ./tools/verify-windows-install.ps1 -Msi out/Soul2D.msi `
-            -Fixture out/rust-verification/fixture.inx -SoftwareGlArchive $archive `
-            -EvidenceDirectory "$env:RUNNER_TEMP/windows-install-software-gl"
-          if ($LASTEXITCODE -ne 0) { throw 'Software GL installed-editor acceptance failed.' }
-          $receipt = Get-Content -Raw "$env:RUNNER_TEMP/windows-install-software-gl/result.json" | ConvertFrom-Json
-          if ($receipt.exitCode -ne 0 -or $receipt.graphicsContext -ne 'test-software-wgl' `
-              -or $receipt.softwareGl -ne 'PASS' -or $receipt.native -ne 'NOT_RUN' `
-              -or $receipt.sourceRevision -ne $env:GITHUB_SHA `
-              -or $receipt.msiSha256 -ine (Get-FileHash out/Soul2D.msi).Hash `
-              -or $receipt.graphicsFixture.archiveSha256 -ine $pin.archiveSha256 `
-              -or $receipt.graphicsFixture.dllSha256 -ine $pin.dllSha256) { throw 'Inconsistent software-context receipt.' }
-          '### Windows installed-editor software GL acceptance passed. This is a test-only llvmpipe context; the separate system-GL result remains authoritative for native hardware acceptance.' >> $env:GITHUB_STEP_SUMMARY
-      - name: Upload software GL installed-editor evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-install-software-gl
-          path: ${{ runner.temp }}/windows-install-software-gl
-          if-no-files-found: warn
-          retention-days: 3
+          python -IB tools/qa-windows-probe.py binaries out/probe out/rust/release
 
       - name: Prepare isolated synthetic inputs and local codecs for Studio
         if: github.event_name == 'workflow_dispatch'
@@ -392,56 +68,14 @@ jobs:
           ffmpeg -hide_banner -version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python -IB tools/qa-windows-probe.py model out/probe out/rust/release
-      - name: Check the single-illustration CLI through closed eyes and winks
-        if: "!cancelled() && steps.inputs.outcome == 'success'"
+      - name: Check both tracks for an hour with missing replies
         shell: pwsh
-        run: python -IB tools/verify-portrait-blink.py --core out/rust/release/soul2d-core.exe
-      - name: Check TLS identity, shutdown and both compressed tracks
-        if: "!cancelled() && steps.inputs.outcome == 'success'"
-        shell: pwsh
-        run: python -IB tools/studio/verify_rtmps.py --bin out/rust/release
-      - name: Exercise VP8 and VP9 redraw timing
-        if: "!cancelled() && steps.inputs.outcome == 'success'"
-        shell: pwsh
-        run: |
-          foreach ($i in 1..3) {
-            python -IB tools/verify-studio-redraw.py
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-      - name: Exercise 384 px at 1080p for ten minutes on loopback
-        if: "!cancelled() && steps.rig.outcome == 'success'"
-        timeout-minutes: 16
-        shell: pwsh
-        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 384 600
-      - name: Exercise 512 px at 1080p for ten minutes on loopback
-        if: "!cancelled() && steps.rig.outcome == 'success'"
-        timeout-minutes: 16
-        shell: pwsh
-        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 512 600
-      - name: Exercise 704 px at 1080p for ten minutes on loopback
-        if: "!cancelled() && steps.rig.outcome == 'success'"
-        timeout-minutes: 16
-        shell: pwsh
-        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 704 600
-      - name: Retain the numerical receipts only
-        if: "!cancelled() && steps.rig.outcome == 'success'"
+        timeout-minutes: 76
+        run: python -IB tools/qa-windows-probe.py hour out/probe out/rust/release ${{ matrix.hz }}
+      - name: Retain numerical results
         uses: actions/upload-artifact@v4
         with:
-          name: studio-probe-receipts
-          path: out/probe/reports/*.json
-          if-no-files-found: error
+          name: duration-${{ matrix.hz }}
+          path: out/probe/reports/hour${{ matrix.hz }}.json
           retention-days: 1
-
-      - name: Check path remapping and binary digests
-        id: releasetests
-        if: "!cancelled() && github.event_name == 'workflow_dispatch' && steps.testbuild.outcome == 'success'"
-        shell: pwsh
-        run: python -IB tools/qa-windows-probe.py copy out/qa-binaries out/rust/release
-      - name: Retain the release test binaries for the local portable package check
-        if: "!cancelled() && steps.releasetests.outcome == 'success'"
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-studio-probe
-          path: out/qa-binaries
           if-no-files-found: error
-          retention-days: 1
