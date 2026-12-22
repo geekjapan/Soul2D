@@ -64,6 +64,7 @@ jobs:
           retention-days: 1
 
   flatpak:
+    if: github.event_name != 'workflow_dispatch'
     concurrency:
       group: packaging-flatpak-${{ github.ref }}
       cancel-in-progress: false
@@ -151,11 +152,27 @@ jobs:
       group: packaging-wix-${{ github.ref }}
       cancel-in-progress: false
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 95
+    env:
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact inputs for the Studio release
+        shell: pwsh
+        run: |
+          python -IB tools/qa-windows-probe.py source out/probe out/rust/release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustc -vV
       - name: Download translations
         uses: actions/download-artifact@v4
         with:
@@ -193,11 +210,28 @@ jobs:
         shell: bash
         env:
           # Static CRT: no Visual C++ redistributable is needed. The .res file carries icon and version info.
-          RUSTFLAGS: -C target-feature=+crt-static -C link-arg=${{ github.workspace }}\out\soul2d.res
+          RUSTFLAGS: >-
+            -C target-feature=+crt-static -C link-arg=${{ github.workspace }}\out\soul2d.res
+            --remap-path-prefix=C:\Users=/build --remap-path-prefix=C:/Users=/build
+            --remap-path-prefix=${{ github.workspace }}=/build --remap-path-prefix=D:/a=/build
+            --remap-path-prefix=\\?\C:\Users=/build --remap-path-prefix=\\?\D:\a=/build
+            --remap-path-prefix=D:\a=/build --remap-path-prefix=C:\a=/build
         run: |
           set -euo pipefail
           ./tools/build-rust-core.sh --locked --release --features gui
           ls -l out/rust/release/soul2d-editor.exe out/rust/release/soul2d-core.exe out/rust/release/njc.exe
+      - name: Check path remapping and binary digests
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: python -IB tools/qa-windows-probe.py copy out/qa-binaries out/rust/release
+      - name: Retain the release test binaries for the local portable package check
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-studio-probe
+          path: out/qa-binaries
+          if-no-files-found: error
+          retention-days: 1
       - name: Build the MSI with WiX 3
         shell: pwsh
         run: |
@@ -340,3 +374,63 @@ jobs:
           path: ${{ runner.temp }}/windows-install-software-gl
           if-no-files-found: warn
           retention-days: 3
+
+      - name: Prepare isolated synthetic inputs and local codecs for Studio
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        id: inputs
+        run: |
+          python -I -m pip install --disable-pip-version-check --only-binary=:all: playwright==1.66.0 pillow==13.0.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -I -m playwright install chromium --only-shell
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -IB tools/qa-windows-probe.py dependencies out/probe out/rust/release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path 'out/probe').Path | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $gitBin = Join-Path $env:ProgramFiles 'Git\usr\bin'
+          if (Test-Path "$gitBin\openssl.exe") {
+            $gitBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+      - name: Check virtual device prerequisites and build an original portrait through MCP
+        id: rig
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          ffmpeg -hide_banner -version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -IB tools/qa-windows-probe.py model out/probe out/rust/release
+      - name: Check TLS identity, shutdown and both compressed tracks
+        if: "!cancelled() && steps.inputs.outcome == 'success'"
+        shell: pwsh
+        run: python -IB tools/studio/verify_rtmps.py --bin out/rust/release
+      - name: Exercise VP8 and VP9 redraw timing
+        if: "!cancelled() && steps.inputs.outcome == 'success'"
+        shell: pwsh
+        run: |
+          foreach ($i in 1..3) {
+            python -IB tools/verify-studio-redraw.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+      - name: Exercise 384 px at 1080p for ten minutes on loopback
+        if: "!cancelled() && steps.rig.outcome == 'success'"
+        timeout-minutes: 16
+        shell: pwsh
+        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 384 600
+      - name: Exercise 512 px at 1080p for ten minutes on loopback
+        if: "!cancelled() && steps.rig.outcome == 'success'"
+        timeout-minutes: 16
+        shell: pwsh
+        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 512 600
+      - name: Exercise 704 px at 1080p for ten minutes on loopback
+        if: "!cancelled() && steps.rig.outcome == 'success'"
+        timeout-minutes: 16
+        shell: pwsh
+        run: python -IB tools/qa-windows-probe.py trial out/probe out/rust/release 704 600
+      - name: Retain the numerical receipts only
+        if: "!cancelled() && steps.rig.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-probe-receipts
+          path: out/probe/reports/*.json
+          if-no-files-found: error
+          retention-days: 1
