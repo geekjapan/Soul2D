@@ -200,6 +200,9 @@ def media(work, directory, size, seconds):
         assert row["render_reply_recovered"] and row["record_reply_recovered"] and row["live_reply_recovered"]
         assert row["video_kbps"] == 3200 and row["rate_control"] == "capped" and row["broadcast_retries"] == 0
         assert len(row["audio_minus_video_ms"]) == count+extra and max(map(abs,row["audio_minus_video_ms"])) <= 80
+        if "graphics" in output:
+            assert output["graphics"] == row["graphics"]
+        output["graphics"] = row["graphics"]
         rows = row["runs"]
         assert len(rows) == (seconds+59)//60
         assert all(min(r["detections"]) > 0 for r in rows)
@@ -208,10 +211,9 @@ def media(work, directory, size, seconds):
             "audio_minus_video_ms", "audio_seconds", "video_seconds", "streams", "render_limit", "video_kbps",
             "render_reply_recovered", "record_reply_recovered", "live_reply_recovered", "broadcast_retries")})
     output["minutes"] = [{k:r[k] for k in ("detections","fps","p95_ms","max_ms","seconds","frames")} for r in rows]
-    for minute, row in zip(output["minutes"], rows):
-        minute["pending"] = row["pending"]
-        minute["tracking"] = {k:v for k,v in row["tracking"].items() if type(v) in (int,float)}
-    output["graphics"] = row["graphics"]
+    for minute, sample in zip(output["minutes"], rows):
+        minute["pending"] = sample["pending"]
+        minute["tracking"] = {k:v for k,v in sample["tracking"].items() if type(v) in (int,float)}
     output["gpu_flag"] = os.environ["PROBE_GPU"]
     output["source_hash"] = INPUT_SHA
     (work/"reports"/(str(size)+"-"+os.environ["PROBE_GPU"]+".json")).write_text(json.dumps(output, indent=2), encoding="utf-8")
