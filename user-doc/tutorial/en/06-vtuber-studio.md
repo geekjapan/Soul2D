@@ -176,7 +176,9 @@ the connection encrypted on retry. The default ports are 443 for RTMPS and 1935 
    the provider's stream key in separate fields. Use RTMPS to protect the key and program in
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
    Under **Rate control**, **Variable (limit)** saves bandwidth on scenes with little movement.
-   At 1080p it also uses more CPU to compress motion. Try 540p if the encoder struggles to keep up.
+   At 1080p Studio uses a faster encoder preset on systems with up to four available logical CPUs.
+   Check both the preview and the **Face** and **Body** rates while recording and broadcasting.
+   If tracking lags, try 540p for the next broadcast even if the stream is still live.
    Studio uses the video setting as a rate limit over a two-second buffer. Short bursts, audio and
    container data can raise the displayed rate above that value. **Average target** keeps the
    previous, lighter encoder preset and aims for the specified average. Neither mode guarantees
