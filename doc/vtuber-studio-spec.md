@@ -405,8 +405,11 @@ The [streaming WebM](https://www.matroska.org/technical/streaming.html)
 has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
 every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
 share one video encoder for the stage. Each output owns its microphone clone, audio encoder, start
-time and WebM container. Target 30 fps for video even on a 60 fps desk. Reserve space for
-pending renders. Keep at most one waiting snapshot with its original capture time. During
+time and WebM container. Target 30 fps for video even on a 60 fps desk. When a redraw arrives
+early, schedule one capture of the latest visible stage at the next frame deadline, even if
+the following render is delayed. A newer on-time render supersedes that capture. Cancel the
+timer when the last output stops. Reserve space for pending renders. Keep at most one waiting
+snapshot with its original capture time. During
 normal operation, limit the encoder queue to two and track up to three submitted frames
 until output. When capacity is reserved by renders, recheck after 100 ms. A full encoder
 can delay a new render for up to 250 ms. If the browser silently drops the entire window
@@ -459,6 +462,7 @@ The benchmark resolves both `--bin` and `--baseline-bin` relative to the working
 ./tools/build-rust-core.sh --locked --release --features gui --bins
 python3 -I -m unittest discover -s tools/studio -p 'test_*.py'
 node --test tools/studio/test_*.mjs
+python3 -I tools/verify-studio-redraw.py
 python3 -I tools/studio/fetch.py out/tracking
 mkdir -p out/tracker-inputs
 for name in portrait pose right_hands; do
@@ -531,6 +535,12 @@ Use the full program dimensions and crop the same region in each instance. Switc
 Demo, trigger a smile, surprise and wink, and switch back. Decode the recording. The two opaque
 face regions should match, while transparent corners show the two backgrounds. Repeat on green
 with a chroma key, then switch OBS scenes during a two-performer show and exercise Away.
+
+`verify-studio-redraw.py` runs Chromium with Playwright, a synthetic 48 kHz tone and a 1080p
+canvas. It draws a flash about 12 ms after the preceding frame and delays the next draw by
+105 ms. FFmpeg decodes both VP8 and VP9 recordings. Require every flash and tone to arrive
+within 80 ms of each other. Use `--studio <unpacked-directory>/tools/studio` to check the
+same JavaScript in an extracted release.
 
 `--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with
