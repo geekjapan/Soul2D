@@ -36,7 +36,8 @@ class PortraitPlanTest(unittest.TestCase):
                                      dict(op="part", name="Brow.L", mode="subtract")]),
         ])
         original = copy.deepcopy(draft)
-        first, second, head = runtime_plan(draft)["parts"]
+        first, second, head, skin = runtime_plan(draft)["parts"]
+        self.assertEqual(skin, dict(first, name="Skin.L"))
         self.assertEqual(draft, original)
         self.assertEqual(first["steps"][0]["rect"], [7, 17, 37, 23])
         self.assertEqual(second["steps"][0]["rect"], [7, 0, 37, 23])
@@ -53,3 +54,14 @@ class PortraitPlanTest(unittest.TestCase):
             left, top, w, h = runtime_plan(plan)["parts"][0]["steps"][0]["rect"]
             self.assertEqual((left, w, top+h), (0, size, size))
             self.assertGreater(h, 1)
+
+    def test_each_eye_gets_a_matching_backing_without_an_extra_head_cut(self):
+        boxes = [dict(op="box", rect=[x, 320, 190, 140]) for x in (230, 604)]
+        eyes = [dict(name="Eye."+side, padding=2, steps=[box]) for side, box in zip("LR", boxes)]
+        draft = dict(source=dict(width=1024, height=1024), parts=eyes+[dict(name="Head")])
+        plan = runtime_plan(draft)["parts"]
+        self.assertEqual([p["name"] for p in plan], ["Eye.L", "Eye.R", "Head", "Skin.L", "Skin.R"])
+        self.assertEqual(plan[2]["steps"], [dict(op="alpha"), *(dict(b, mode="subtract") for b in boxes)])
+        for original, backing in zip(plan[:2], plan[3:]):
+            self.assertEqual(original["steps"], backing["steps"])
+            self.assertEqual(original["padding"], backing["padding"])
