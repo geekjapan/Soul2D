@@ -29997,6 +29997,18 @@ mod editor_state_tests {
         acp_quit_scenario("writer_failure");
     }
 
+    fn quit_peer_progress(run_dir: &Path) -> &'static str {
+        let Some(peer) = std::fs::read_dir(run_dir.join("instances")).ok().into_iter().flatten()
+            .filter_map(Result::ok).map(|entry| entry.path()).find(|dir| dir.join("instance.json").is_file())
+        else { return "no peer startup marker"; };
+        let Ok(bytes) = std::fs::read(peer.join("protocol.json")) else { return "peer started, no protocol marker"; };
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(counts) if counts["initialize"] == 1 => "peer received initialize",
+            Ok(_) => "unexpected initialize count",
+            Err(_) => "invalid protocol marker",
+        }
+    }
+
     fn acp_quit_scenario(scenario: &str) {
         use crate::editor_test_support::Harness;
         use egui::accesskit::Role;
@@ -30006,12 +30018,12 @@ mod editor_state_tests {
         let run_dir = temp_dir(&format!("acp-quit-review-peer-{scenario}"));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/acp-panel-approval-fixture.py");
         let python = if cfg!(windows) { "python" } else { "python3" };
-        let interpreter = std::process::Command::new(python).args(["-I", "-c", "import sys; print(sys.executable)"])
+        let interpreter = std::process::Command::new(python).args(["-I", "-S", "-c", "import sys; print(sys.executable)"])
             .output().unwrap();
         assert!(interpreter.status.success(), "fixture interpreter probe failed: {interpreter:?}");
         let interpreter = String::from_utf8(interpreter.stdout).unwrap().trim().to_owned();
         assert!(!interpreter.is_empty(), "fixture interpreter probe returned no executable path");
-        app.tools.store.set("ACP.Command", format!("\"{}\" -I \"{}\" --run-dir \"{}\"",
+        app.tools.store.set("ACP.Command", format!("\"{}\" -I -S \"{}\" --run-dir \"{}\"",
             interpreter, fixture.display(), run_dir.display())).unwrap();
         app.tools.store.set("ACP.Workdir", env!("CARGO_MANIFEST_DIR").to_owned()).unwrap();
         app.agent.set_enabled(true);
@@ -30020,13 +30032,19 @@ mod editor_state_tests {
         harness.screen = egui::vec2(1400.0, 1200.0);
         let mut frame = eframe::Frame::_new_kittest();
         let result = (|| -> Result<(), String> {
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while !app.agent.state().ready {
+            // Four peers can cold-start together on the Windows runner. Give only the
+            // initial handshake its own budget and check the last frame before timing out.
+            let started = Instant::now();
+            let startup_limit = Duration::from_secs(60);
+            loop {
                 harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
-                if Instant::now() >= deadline || app.agent.state().closed {
-                    return Err(format!("fixture initialization failed using {interpreter}: {} {:?}", app.agent.status(), app.agent.error()));
+                let state = app.agent.state();
+                if state.ready { break; }
+                if !state.has_client || state.closed || app.agent.error().is_some() || started.elapsed() >= startup_limit {
+                    return Err(format!("fixture initialization failed using {interpreter} after {:?}: {}, {} {:?}",
+                        started.elapsed(), quit_peer_progress(&run_dir), app.agent.status(), app.agent.error()));
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(50));
             }
             app.agent.set_prompt_for_test("Deterministic lifecycle review check".into());
             app.agent.send(None);
