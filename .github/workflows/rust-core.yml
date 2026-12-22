@@ -98,6 +98,11 @@ jobs:
         run: ./tools/build-rust-core.sh --locked --all-targets --features gui
       - name: Run Rust tests including GUI and doc tests
         run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --no-fail-fast
+      - name: Verify partial and closed eyelids on a generated portrait over MCP
+        if: runner.os == 'Linux'
+        run: |
+          python -I -m pip install --disable-pip-version-check --only-binary=:all: pillow==13.0.0
+          python -I tools/verify-portrait-blink.py --core out/rust/debug/soul2d-core
       - name: Verify linked animation conversion and every reopened key
         run: python -I tools/measure-linked-conversion.py --core ./out/rust/debug/soul2d-core${{ matrix.exe }} --keys 1500
       - name: Verify the reusable four-color CMO3 fixture

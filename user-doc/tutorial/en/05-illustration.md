@@ -22,12 +22,17 @@ python3 tools/studio/portrait.py Navi.png take1 --core ./out/rust/release/soul2d
 Inspect `masks.png`, `neutral.png`, `wink.png` and `talk.png`. Adjust the coordinates if the lids
 pull in nearby hair. Open `portrait.inx` in Studio for 17 controls, including independent blinks,
 gaze, brows, mouth, torso and hair. The helper mirrors the eye location and estimates rectangular
-cuts. It cannot reconstruct occluded artwork or infer a side view. Review the result before performing.
+cuts. Use opaque artwork around the eyes. In the INX, the helper estimates the skin behind each eye
+from nearby colors and stores it in `Skin.L` and `Skin.R`. Closing the eye hides its artwork and shows
+the lash even when gaze changes. Before performing, close each eye halfway and then all the way.
+If hair crosses the eye or the estimated skin needs corrections, use the [detailed guide](portrait.md)
+to trace the contours, separate the fringe and repaint individual layers.
 
-`--verify` checks individual responses, blink coverage, reopening and gaps in the opaque interior
-at 384 px. The INX overlaps solid pixels along cuts so filtering at smaller sizes keeps the background
-out of the face. Rebuild the portrait to apply this to an older export. `--psd` adds 11 non-overlapping
-raster layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
+`--verify` checks individual controls, reopening, coverage and whether the eye layer disappears at full
+closure as gaze changes. It also checks the opaque interior at 384 px. The INX overlaps solid pixels
+along cuts to prevent gaps at smaller sizes. For an older model, rebuild from the source in a new folder.
+
+`--psd` adds 11 non-overlapping raster layers in `layers.psd` for further authoring. With both flags Soul2D reimports the PSD and compares
 the visible pixels. Rig bindings and generated strokes stay in INX. We opened an 11-layer export in
 Cubism Editor 5.3.04 FREE on macOS. If an older PSD fails to open, repeat the command with the original
 image and landmarks in a fresh output folder. Keep your existing projects and edited artwork.

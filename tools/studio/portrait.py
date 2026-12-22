@@ -10,6 +10,9 @@ import struct
 import subprocess
 
 
+SOLID_ALPHA = 249
+
+
 class Client:
     def __init__(self, proc):
         self.proc = proc
@@ -94,10 +97,151 @@ def runtime_plan(plan):
             left, top = max(0, x-margin), max(0, y-margin)
             right, bottom = min(size, x+w+margin), min(size, y+h+margin)
             steps = [dict(op="box", rect=[left, top, right-left, bottom-top]),
-                     dict(op="alpha", threshold=249, mode="intersect"), box]
+                     dict(op="alpha", threshold=SOLID_ALPHA, mode="intersect"), box]
             cuts.append(dict(box, mode="subtract"))
         parts.append(dict(part, steps=steps))
-    return dict(plan, parts=parts)
+    # The two extra textures support the eyes at rest and during blinks. Keep the PSD split disjoint.
+    skin = [dict(p, name="Skin."+p["name"][-1]) for p in parts if p["name"].startswith("Eye.")]
+    return dict(plan, parts=parts+skin)
+
+
+def eye_patch(source, box, center, brow):
+    """Estimate a moving eye mask and the static colors behind it in texture coordinates."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageStat
+
+    size = source.width
+    x, y = center
+    left, top, right, bottom = box
+    inward = 1 if x < size/2 else -1
+    half_spacing = abs(size//2-x)
+    patch_radius = round(.011*size)
+    cut_bottom = y+round(.06*size)
+    cut_top = brow+round(.023*size)
+
+    def sample(cx, cy):
+        region = source.crop((cx-patch_radius, cy-patch_radius, cx+patch_radius, cy+patch_radius))
+        coverage = region.getchannel("A")
+        return ImageStat.Stat(region, mask=coverage if coverage.getbbox() else None).median[:3]
+
+    # Estimate the vertical span from rows where most of the central band contrasts with the cheek.
+    # Work in channel differences so dark skin, bright irises and grayscale art use the same rule.
+    tone = sample(x, cut_bottom+patch_radius)
+    radius = round(min(.095*size, .74*half_spacing))
+    band_radius = min(round(.034*size), radius//2)
+    band = source.crop((x-band_radius, cut_top, x+band_radius, cut_bottom)).convert("RGB")
+    r, g, b = ImageChops.difference(band, Image.new("RGB", band.size, tuple(tone))).split()
+    contrast = ImageChops.lighter(ImageChops.lighter(r, g), b)
+    density = contrast.point(lambda c: 255 if c > 55 else 0).resize((1, band.height), Image.BOX)
+    density = density.filter(ImageFilter.BoxBlur(.35*patch_radius))
+    ink = [i+cut_top for i, value in enumerate(density.tobytes()) if value > 127]
+    upper = max(cut_top, min(ink+[y-round(.026*size)])-round(.48*patch_radius))
+    lower = min(cut_bottom, max(ink+[y+round(.022*size)])+round(1.15*patch_radius))
+
+    # Give the outer corner room for a lash tip, and keep the lower edge wide around the iris.
+    width, height = right-left, bottom-top
+    mask = Image.new("L", (width, height))
+    draw = ImageDraw.Draw(mask)
+    outer, inner = round(radius*1.15), round(radius*.91)
+    tall = ease(((y-upper)/radius-.50)/.16)
+    for u in range(-outer, inner+1):
+        t = u / (outer if u < 0 else inner)
+        arch = math.sqrt(max(0, 1-t*t))
+        arch *= .94 + .06*tall
+        offset = min(0, t)*radius*.11
+        fan = t**4*max(0, (y-upper)-radius*.47) if t < 0 else 0
+        floor = math.sqrt(1-t**4)*(.88+.12*tall)
+        q = x+inward*u-left
+        draw.line([q, round(y+offset-(y-upper)*arch-fan)-top, q, round(y+(lower-y)*floor)-top], fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(patch_radius*.395))
+
+    # Interpolate the surrounding skin. Use a sample near the nose if a corner falls on hair.
+    def difference(a, b):
+        return max(abs(u-v) for u, v in zip(a, b))
+
+    colors = []
+    for yy in (upper-patch_radius, lower+patch_radius):
+        for xx in (x-radius//2, x+radius//2):
+            p = sample(xx, yy)
+            if difference(tone, p) > 26:
+                p = sample(x+round(inward*radius*.86), yy)
+                if difference(tone, p) > 38:
+                    p = tone
+            colors.append(tuple(p)+(255,))
+    patch = Image.new("RGBA", (2, 2))
+    patch.putdata(colors)
+    patch = patch.resize((width, height), Image.BILINEAR)
+
+    # Bridge a side lock only if hair borders the eye both above and below the corner.
+    def edge(cy):
+        for distance in range(round(radius*.61), outer, max(1, patch_radius//4)):
+            if difference(tone, sample(x-inward*distance, cy)) > 85:
+                return distance
+        return outer
+
+    edge_top = edge(upper-patch_radius//2)
+    edge_bottom = edge(lower+patch_radius//2)
+    if max(edge_top, edge_bottom) < outer:
+        shift = edge_bottom-edge_top
+        dy = max(1, patch_radius//3)
+        strips = Image.new("RGBA", (width, 2))
+        for row, (cy, adjust) in enumerate(((upper, 0), (lower, shift))):
+            sx = left-inward*adjust
+            line = source.crop((sx, cy-dy, sx+width, cy+dy)).resize((width, 1), Image.BOX)
+            strips.paste(line, (0, row))
+        # Shift the two sampled hairlines into alignment before interpolating, then restore the slope.
+        slope = inward*shift/(lower-upper)
+        hair = strips.resize((width, height), Image.BILINEAR)
+        hair = hair.transform(hair.size, Image.AFFINE, (1, slope, (top-upper)*slope, 0, 1, 0), Image.BILINEAR)
+        hair = hair.filter(ImageFilter.GaussianBlur(patch_radius*.12))
+        weight = Image.new("L", mask.size)
+        draw = ImageDraw.Draw(weight)
+        for row in range(height):
+            end = x-left-inward*(edge_top-radius*.06)-slope*(row+top-upper)
+            draw.line([round(end), row, 0 if inward>0 else width-1, row], fill=255)
+        weight = weight.filter(ImageFilter.GaussianBlur(.52*patch_radius))
+        patch.paste(Image.alpha_composite(patch, hair), mask=weight)
+        # Keep the outer edge narrow around the lash, leaving the rest of the lock in place.
+        lash_band = Image.new("L", mask.size)
+        start = x-left
+        end = start-inward*round(radius*1.37)
+        points = [(start, y-top-round(radius*.81)), (end, y-top-round(radius*.11)),
+                  (end, y-top+round(radius*.06)), (start, y-top+round(radius*.70))]
+        ImageDraw.Draw(lash_band).polygon(points, fill=255)
+        lash_band = lash_band.filter(ImageFilter.GaussianBlur(.52*patch_radius))
+        mask = ImageChops.darker(mask, ImageChops.lighter(ImageChops.invert(weight), lash_band))
+    return mask, patch
+
+
+def eye_plates(call, parts, source, eye, brow):
+    """Split overlapping runtime textures in place without altering the PSD or source."""
+    from PIL import Image
+
+    mid = source.width // 2
+    by_name = {part["name"]: part for part in parts}
+    for side, x in (("L", eye[0]), ("R", source.width-eye[0])):
+        moving, backing = (by_name[role+"."+side] for role in ("Eye", "Skin"))
+        slots = [call("node_get", id=part["id"])["textures"][0] for part in (moving, backing)]
+        if slots[0] == slots[1] or any(moving[k] != backing[k] for k in ("size", "trans")):
+            raise ValueError("The eye and its backing need independent textures on the same cut")
+        # Texture coordinates include the split padding. Both MCP operations use premultiplied bytes.
+        raw = call("texture_get", slot=slots[0])
+        layer = Image.open(io.BytesIO(base64.b64decode(raw["base64"]))).convert("RGBA")
+        w, h = layer.size
+        left = round(mid+moving["trans"][0]-w/2)
+        top = round(mid+moving["trans"][1]-h/2)
+        mask, skin = eye_patch(source, (left, top, left+w, top+h), (x, eye[1]), brow)
+        mask.paste(0, mask=layer.getchannel("A").point(lambda v: 255 if v < SOLID_ALPHA else 0))
+        if not mask.getbbox():
+            raise ValueError(f"Check the {side} eye coordinates and use opaque artwork around the eye")
+        # Only soften the moving cut where its original pixels remain on the backing.
+        cut = Image.new("RGBA", layer.size)
+        cut.paste(layer, mask=mask.point(lambda v: min(255, 8*v)))
+        layer.paste(skin, mask=mask.point(lambda v: min(255, max(0, 4*v-128))))
+        for slot, pixels in zip(slots, (cut, layer)):
+            encoded = io.BytesIO()
+            pixels.save(encoded, format="PNG")
+            call("texture_set", slot=slot, premultiplied=True, png_base64=base64.b64encode(encoded.getvalue()).decode())
+        call("node_transform", id=moving["id"], zsort=-1)
 
 
 def ease(value):
@@ -179,9 +323,10 @@ def rig(call, parts, size, eye, brow, mouth):
             a = .122 * ease((pivot+320*scale-y)/(280*scale))
             return (pivot-y)*a, (x-mid)*a
 
-        bind("AngleX", lambda x, y: (46*scale*head(y)*(.3+.7*ease((mid-abs(x-mid))/(300*scale))), 0))
-        bind("AngleY", lambda x, y: (0, -30*scale*head(y)))
-        bind("AngleZ", roll)
+        if not name.startswith("Eye."):
+            bind("AngleX", lambda x, y: (46*scale*head(y)*(.3+.7*ease((mid-abs(x-mid))/(300*scale))), 0))
+            bind("AngleY", lambda x, y: (0, -30*scale*head(y)))
+            bind("AngleZ", roll)
         side = name[-1]
         if name.startswith("Eye."):
             center = ex if side == "L" else size-ex
@@ -194,15 +339,17 @@ def rig(call, parts, size, eye, brow, mouth):
             def iris(x, y):
                 return ease((72-abs(x-center)/scale)/32)*ease((48-abs(y-ey)/scale)/24)*margin(y)
 
-            def blink(x, y):
-                u = (x-center)/scale
-                v = (y-ey)/scale
-                weight = ease((110-abs(u))/32)*margin(y)
-                return 0, scale*(v-10+9*(u/80)**2)*.93*weight
-
+            # Scale after local gaze deformation so no part of the iris can survive full closure.
+            # Apply the head motion in the parent space so closing an eye cannot cancel the tilt.
+            param = params["Eye"+side+"Open"]
+            for index, level in enumerate(param["axis_points"][0]):
+                call("binding_set_trs", parameter=param["uuid"], key=[index, 0], nodes=[node],
+                     scale=[1, level], translation=[0, (ey+6*scale-cy)*(1-level)])
+            transform(node, "AngleX", dx=46*scale)
+            transform(node, "AngleY", dy=-30*scale)
+            transform(node, "AngleZ", dx=.122*(pivot-cy), dy=.122*(cx-mid), angle=7)
             bind("EyeBallX", lambda x, y: (11*scale*iris(x, y), 0))
             bind("EyeBallY", lambda x, y: (0, -5*scale*iris(x, y)))
-            bind("Eye"+side+"Open", blink)
         if name.startswith("Brow."):
             bind("Brow"+side+"Form", lambda x, y: (0, -8*scale*ease((26-abs(y-brow)/scale)/16)
                                                     *ease((90-abs(x-cx)/scale)/40)))
@@ -234,7 +381,8 @@ def rig(call, parts, size, eye, brow, mouth):
                        points=points(0))
         node = created["node"]
         call("stroke_edit", node=node, expectedRevision=created["revision"], parameter=params[key]["uuid"],
-             keys=[dict(value=0 if eye_line else 1, points=points(1))])
+             keys=([dict(value=0, points=points(1)), dict(value=.24, points=points(0))] if eye_line else
+                   [dict(value=1, points=points(1))]))
         call("node_transform", id=node, zsort=-node)
         transform(node, "AngleX", dx=46*scale)
         transform(node, "AngleY", dy=-30*scale)
@@ -245,8 +393,9 @@ def rig(call, parts, size, eye, brow, mouth):
     stroke("Tongue", "MouthOpenY", mid, 33, lambda u, h, t: mouth+scale*(21-3*u*u), 12, (213, 95, 118))
     stroke("Teeth", "MouthOpenY", mid, 37, lambda u, h, t: mouth-scale*(2+2*u*u), 5, (255, 241, 228))
     for side, center in [("L", ex), ("R", size-ex)]:
-        stroke("Lashes."+side, "Eye"+side+"Open", center, 79,
-               lambda u, h, t: ey+scale*(1+9*h), 11, (55, 21, 36), True)
+        width = min(100, (mid-ex)*.65/scale)
+        stroke("Lashes."+side, "Eye"+side+"Open", center, width,
+               lambda u, h, t: ey+scale*(1+10*h), width*.096, (55, 21, 36), True)
     return params
 
 
@@ -337,6 +486,7 @@ def build(args, call):
         rev = call("new")["revision"]
     parts = call("split_apply", expectedRevision=rev, plan=runtime_plan(plan),
                  automesh=dict(algorithm="grid"))["created"]
+    eye_plates(call, parts, source, args.eye, args.brow)
     params = rig(call, parts, *landmarks)
     path = str(out / "portrait.inx")
     neutral = render()
@@ -362,8 +512,17 @@ def build(args, call):
             if rgba(frame).convert("RGBa").tobytes() == rgba(neutral).convert("RGBa").tobytes():
                 raise ValueError(f"No visible response from {key}")
             if key in ("EyeLOpen", "EyeROpen"):
+                side = "L" if key == "EyeLOpen" else "R"
+                eye_id = next(p["id"] for p in parts if p["name"] == "Eye."+side)
+                if not rgba(render(solo=[eye_id])).getchannel("A").getbbox():
+                    raise ValueError(f"No visible open eye on {key}")
+                for gaze in (-1, 0, 1):
+                    values = {str(param["uuid"]): [0, 0], str(params["EyeBallY"]["uuid"]): [gaze, 0],
+                              str(params["EyeBallX"]["uuid"]): [-gaze, 0]}
+                    if rgba(render(solo=[eye_id], values=values)).getchannel("A").getbbox():
+                        raise ValueError(f"The eye is still visible at full closure on {key}")
                 x, y = args.eye
-                if key == "EyeROpen":
+                if side == "R":
                     x = size-x
                 radius = round(size*.075)
                 rect = (x-radius, args.brow, x+radius, y+radius)
@@ -373,14 +532,14 @@ def build(args, call):
                     raise ValueError(f"Blink exposed the background on {key}")
         if args.psd:
             result = call("import_psd", path=str(out / "layers.psd"))
-            if result["imported"]["nodes"] != len(parts):
+            if result["imported"]["nodes"] != len(plan["parts"]):
                 raise ValueError("PSD layer count changed")
             # PSD import rounds premultiplied RGB to eight bits. Alpha must remain exact.
             actual = rgba(render()).convert("RGBa")
             diff = ImageChops.difference(actual, source.convert("RGBa")).getextrema()
             if diff[3][1] or any(high > 1 for _, high in diff[:3]):
                 raise ValueError("PSD reconstruction changed")
-    print(f"{path} ({len(parts)} layers, {len(params)} parameters)")
+    print(f"{path} ({len(plan['parts'])} layers, {len(params)} parameters)")
 
 
 def main():
