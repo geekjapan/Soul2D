@@ -302,8 +302,11 @@ motion on disconnect, Quit and page exit.
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
 400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
-The desk defaults to `rateControl: "capped"`. Use x264 medium at CRF 24 for 1080p to reduce the
-data sent during full-body motion. Keep the lighter veryfast preset at CRF 22 for 540p.
+The desk defaults to `rateControl: "capped"`. For 1080p, use x264 CRF 24 with the medium preset to
+reduce the data sent during full-body motion. If the host has at most four available logical CPUs or
+the count is unknown, use veryfast at the same quality setting to leave time for tracking and rendering.
+Check process affinity where supported. Keep veryfast at CRF 22 for 540p. These choices leave the
+operator's resolution, bitrate limit and output cadence unchanged.
 For `"average"` or an older request without this field, retain the ultrafast preset with a
 video bitrate target. Reject other values before launching either process. Both modes use
 the selected maximum video rate, two seconds of VBV buffer and zero-latency tuning. Instantaneous
@@ -340,8 +343,9 @@ and 12 MiB pending. At capacity the browser can combine up to four consecutive i
 last waiting slot, up to 4 MiB of media. At the host, queue at most 20 uploads and 20 MiB
 for the transcoder, whichever limit comes first. Keep the active write immutable and release
 the queue lock before writing to FFmpeg. If the browser loses a response, retry the same upload once after
-900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
-without queueing it twice or extending the session deadline.
+900 ms or a network error. Repeat the last acknowledgement for an identical upload in this attempt
+without queueing it twice or extending the session deadline. This includes a lost state with a full
+queue if closing the encoder outlasts the first request. Forget the acknowledgement on reconnect.
 
 If two or more writes are waiting when another arrives, include `backlog: true` and their count
 in `pending` in the acknowledgement. Exclude the active write and the incoming upload. Display

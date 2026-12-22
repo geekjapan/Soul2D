@@ -2,6 +2,7 @@ from collections import deque
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shutil
@@ -49,11 +50,23 @@ def settings(data):
         raise ValueError("Check the RTMP(S) server, stream key and bitrate.") from None
 
 
+def available_cpus():
+    # Python 3.13 accounts for process affinity. On older Linux, ask the scheduler directly.
+    count = getattr(os, "process_cpu_count", None)
+    try:
+        if count is not None:
+            return count() or 1
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def command(ffmpeg, height, bitrate, audio, rate_control="average"):
     rate = str(bitrate)+"k"
     if rate_control == "capped":
-        # Leave sender headroom during full-body motion. Keep the lighter preset at 540p.
-        preset, quality = ("medium", "24") if height == 1080 else ("veryfast", "22")
+        # The encoder shares the CPU with the trackers, renderer and WebM recording.
+        preset = "medium" if height == 1080 and available_cpus() > 4 else "veryfast"
+        quality = "24" if height == 1080 else "22"
         control = ["-crf", quality]
     else:
         preset, control = "ultrafast", ["-b:v", rate]
@@ -236,19 +249,18 @@ class Broadcast:
         fingerprint = hashlib.sha256(body).digest()
         with self.lock:
             self.require(header)
-            if not self.connection:
-                return dict(state="lost")
-            # Return the last acknowledgement if its HTTP response never arrived.
-            # It must not enqueue the media again or renew the progress deadline.
+            # Teardown may outlast the first HTTP attempt. Preserve the cause of a loss
+            # on a duplicate without enqueueing media or extending the progress deadline.
             if self.last_chunk == fingerprint:
                 return self.last_reply
+            if not self.connection:
+                return dict(state="lost")
             self.updated = time.monotonic()
             status = self.connection.send(header["index"],body[split+1:])
             if status["state"]=="lost":
                 self.connection.close()
                 self.connection = None
-            else:
-                self.last_chunk, self.last_reply = fingerprint, status
+            self.last_chunk, self.last_reply = fingerprint, status
             return status
 
     def retry(self, request):
