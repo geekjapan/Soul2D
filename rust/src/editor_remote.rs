@@ -9,6 +9,7 @@ use soul2d_core::caller::Caller;
 use soul2d_core::events::HostState;
 use soul2d_core::http_front::Incoming;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Write};
 use std::sync::Arc;
 
 /// Client requests may use this much of a frame.
@@ -67,8 +68,8 @@ impl EditorView<'_> {
         } else if let Some(prompt) = &self.tools.prompt {
             let name = Path::new(&prompt.project).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             ("restorePrompt", prompt.project.clone(), json!({"message": format!("Soul2D closed unexpectedly while editing {name}. \
-                Restore the newest of {} autosaves, discard them all and open the file, or cancel.", prompt.backups),
-                "answers": ["restore", "discard", "cancel"], "needsPath": false, "action": "open"}))
+                Restore the newest of {} autosaves, or cancel. Only the person at the editor can discard them.", prompt.backups),
+                "answers": ["restore", "cancel"], "needsPath": false, "action": "open"}))
         } else if let Some(confirmation) = self.can3_delete.as_ref() {
             let (what, name) = match confirmation {
                 Can3DeleteConfirmation::Scene(pending) => ("scene", &pending.scene_name),
@@ -263,6 +264,9 @@ impl EditorApp {
         if answers.is_empty() {
             return Err(ApiError::new("person_only", "Only the person at the editor can close this dialog"));
         }
+        if (kind, answer) == ("restorePrompt", "discard") {
+            return Err(ApiError::new("person_only", "Only the person at the editor can discard autosaves. cancel keeps them."));
+        }
         if !answers.contains(&answer) {
             return invalid(format!("This dialog takes {}", answers.join(", ")));
         }
@@ -288,8 +292,8 @@ impl EditorApp {
                 }
                 self.resolve_unsaved(match answer { "save" => Choice::Save, "discard" => Choice::DontSave, _ => Choice::Cancel })
             }
-            ("restorePrompt", _) => self.resolve_prompt(match answer {
-                "restore" => PromptChoice::Restore, "discard" => PromptChoice::Discard, _ => PromptChoice::Cancel }),
+            ("restorePrompt", _) =>
+                self.resolve_prompt(if answer == "restore" { PromptChoice::Restore } else { PromptChoice::Cancel }),
             ("can3Delete", "confirm") => {
                 let stale = self.can3_delete.as_ref().is_some_and(|pending| pending.expected_revision() != revision.as_u64());
                 if stale {
@@ -415,7 +419,7 @@ impl EditorApp {
         match EditorHost::start(&settings, configured, launch, aside.events.clone(), aside.studio.clone(), wake.clone()) {
             Ok(server) => self.mcp_server = Some(server),
             Err(error) => {
-                eprintln!("soul2d-editor: {error}");
+                let _ = writeln!(io::stderr(), "soul2d-editor: {error}");
                 self.mcp_error = Some(error);
             }
         }

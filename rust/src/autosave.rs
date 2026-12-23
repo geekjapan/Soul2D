@@ -514,18 +514,11 @@ pub fn recovery_identity(path: &Path) -> Option<String> {
 }
 
 /// The process that writes this snapshot still runs, so another editor needs the file.
-// ponytail: Unix only; elsewhere a snapshot counts as left behind once it is listed.
 pub fn recovery_in_use(path: &Path) -> bool {
     let writer = path.file_stem().and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.strip_prefix(RECOVERY_PREFIX)?.split('-').nth(1)?.parse::<i32>().ok());
-    #[cfg(unix)]
-    // SAFETY: signal 0 only asks whether this user has such a process; one of another user is not our editor.
-    return writer.is_some_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0);
-    #[cfg(not(unix))]
-    {
-        let _ = writer;
-        false
-    }
+        .and_then(|stem| stem.strip_prefix(RECOVERY_PREFIX)?.split('-').nth(1)?.parse().ok());
+    // A process that this user may not ask about is not our editor.
+    writer.is_some_and(|pid| crate::host_registry::process_alive(pid) == Some(true))
 }
 
 /// Deletes one snapshot; refuses anything that is not a recovery file inside the recovery directory.

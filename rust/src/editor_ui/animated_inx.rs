@@ -39,6 +39,7 @@ impl Panel {
             ui.label(tr("Choose an unused .inx path"));
             ui.horizontal(|ui| {
                 if ui.button(tr("Browse...")).clicked() {
+                    assert!(!cfg!(test), "nobody closes a real file chooser in a test");
                     if let Some(path) = rfd::FileDialog::new().add_filter("INX", &["inx"])
                         .set_file_name("animated.inx").save_file()
                     {

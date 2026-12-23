@@ -12,7 +12,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -314,7 +314,7 @@ fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
             Ok(accepted) => accepted,
             Err(error) => {
                 drop(connections);
-                eprintln!("http: accept failed: {error}");
+                let _ = writeln!(io::stderr(), "http: accept failed: {error}");
                 // No hot loop on a lasting failure such as fd exhaustion.
                 thread::sleep(Duration::from_millis(50));
                 continue;
@@ -388,7 +388,7 @@ impl Response {
     fn rejected(rejection: &Reject) -> Self {
         let (code, message) = match rejection.error {
             "forbidden_host" => ("forbidden_origin", "Host must be a loopback name"),
-            "forbidden_origin" => ("forbidden_origin", "Origin must be a loopback name"),
+            "forbidden_origin" => ("forbidden_origin", "Origin must be a loopback name, and a host without a bearer token takes no Origin"),
             "invalid_token" => ("unauthorized", "This host needs its bearer token"),
             "not_found" => ("not_found", "There is no such route"),
             "method_not_allowed" => ("method_not_allowed", "The route does not take this method"),
@@ -471,14 +471,14 @@ impl Connection {
         let mut buffer = Vec::new();
         let mut idle = limits.request;
         loop {
-            if buffer.is_empty() && mcp_http::fill(&mut stream, Instant::now() + idle, &mut buffer).is_err() {
+            if buffer.is_empty() && self.shared.fill(&mut stream, Instant::now() + idle, &mut buffer).is_err() {
                 return;
             }
             let deadline = Instant::now() + limits.request;
             let late = Cell::new(false);
             let request = mcp_http::read_request(
                 &mut buffer,
-                |buffer| mcp_http::fill(&mut stream, deadline, buffer)
+                |buffer| self.shared.fill(&mut stream, deadline, buffer)
                     .map_err(|error| late.set(error.kind() == io::ErrorKind::TimedOut)).ok(),
                 &|request| self.shared.gate(request, local_loopback),
             );
@@ -515,9 +515,28 @@ impl Connection {
 }
 
 impl Shared {
+    /// [`mcp_http::fill`] that also ends when the front closes: on Windows a shutdown wakes no thread that reads.
+    fn fill(&self, stream: &mut TcpStream, deadline: Instant, buffer: &mut Vec<u8>) -> io::Result<()> {
+        while !self.closing.load(Ordering::SeqCst) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            stream.set_read_timeout(Some(left.min(POLL)))?;
+            // Only a look: Windows may lose what arrives while a read gives up.
+            match stream.peek(&mut [0]) {
+                Ok(_) => return mcp_http::fill(stream, deadline, buffer),
+                Err(error) if matches!(error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::ErrorKind::ConnectionAborted.into())
+    }
+
     /// Everything that is decided before a byte of the body is read.
     fn gate(&self, request: &Request, local_loopback: bool) -> Result<(), Reject> {
-        check_names(request, local_loopback)?;
+        check_names(request, local_loopback, self.options.auth.token())?;
         let route = Route::of(request.path()).ok_or_else(|| reject(404, "not_found"))?;
         if route != Route::Health {
             check_bearer(request, self.options.auth.token())?;
@@ -538,15 +557,23 @@ impl Shared {
         };
         let agent = request.header("user-agent").and_then(|agent| agent.split(['/', ' ']).next()).unwrap_or_default();
         let caller = |caller: Caller| Caller { tools, headless: self.options.kind != HostKind::Editor, ..caller };
-        let shown = || (self.options.tools)(&caller(Caller::api(agent)));
+        let shown = || {
+            let mut tools = (self.options.tools)(&caller(Caller::api(agent)));
+            // Unlike the other tools of the editor it answers without a window.
+            if !tools.iter().any(|tool| tool["name"] == "editor_state") {
+                tools.extend(crate::mcp::tool_list().into_iter().find(|tool| tool["name"] == "editor_state"));
+            }
+            tools
+        };
+        let result = |result: Value| json!({"ok": true, "result": result});
         let body = match Route::of(request.path()) {
             Some(Route::Mcp) => return self.rpc(request, stream, agent, &caller),
             Some(Route::Tool(name)) if request.method == "POST" =>
                 return self.call_tool(request, stream, name, caller(Caller::api(agent))),
-            Some(Route::Tool(name)) => shown().into_iter().chain(crate::mcp::tool_list())
+            Some(Route::Tool(name)) => result(shown().into_iter().chain(crate::mcp::tool_list())
                 .find(|tool| tool["name"] == name)
-                .ok_or_else(|| ApiError::new("unknown_tool", format!("unknown tool: {}", crate::mcp::echoed([name]))))?,
-            Some(Route::Tools) => json!({"tools": shown()}),
+                .ok_or_else(|| ApiError::new("unknown_tool", format!("unknown tool: {}", crate::mcp::echoed([name]))))?),
+            Some(Route::Tools) => result(json!({"tools": shown()})),
             Some(Route::OpenApi) => crate::openapi::document(&shown(), &self.base),
             Some(Route::Events) => {
                 let since = match request.header("last-event-id").or_else(|| request.query("since")) {

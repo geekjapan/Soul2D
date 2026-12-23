@@ -181,6 +181,56 @@ fn every_route_checks_host_origin_and_bearer_before_anything_else() {
     assert_eq!(health, json!({"service": "soul2d", "kind": "core", "version": env!("CARGO_PKG_VERSION"), "pid": host.child.id()}));
 }
 
+/// Without a bearer nothing tells the page of another program from a client.
+#[test]
+fn a_host_without_a_bearer_takes_no_origin_at_all() {
+    let host = host(&["--no-auth"], None);
+    for (method, path) in ROUTES {
+        for origin in ["http://localhost:3000", "http://127.0.0.1", "null"] {
+            let reply = Client::new(host.port).request(method, path, &format!("Origin: {origin}\r\n"), "");
+            assert_eq!((reply.status, reply.code().as_str()), (403, "forbidden_origin"), "{method} {path} {origin}");
+        }
+    }
+    assert_eq!(Client::new(host.port).api("history_summary", json!({})).status, 200);
+}
+
+/// What `kill -9` leaves behind goes with the next host. A token without a record can belong to an older version.
+#[test]
+fn a_starting_host_removes_the_files_of_a_killed_one() {
+    let mut killed = host(&[], None);
+    killed.log.read_line(&mut String::new()).unwrap();
+    let file = |host: &Host, kind: &str| killed.config.join(format!("mcp-{}.{kind}", host.port));
+    killed.child.kill().unwrap();
+    killed.child.wait().unwrap();
+    std::fs::write(file(&killed, "desk"), "address").unwrap();
+    std::fs::write(killed.config.join("mcp-1.token"), "127.0.0.1:1\nsecret\n").unwrap();
+    assert!(file(&killed, "json").exists() && file(&killed, "token").exists());
+    let mut next = Command::new(env!("CARGO_BIN_EXE_soul2d-core")).args(["--mcp-port", "0"])
+        .env("INOCHI_CONFIG_PATH", &killed.config).env_remove("SOUL2D_MCP_BEARER").stderr(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(next.stderr.take().unwrap()).lines();
+    let ready = lines.nth(1);
+    let left = ["json", "token", "desk"].map(|kind| file(&killed, kind).exists());
+    let kept = killed.config.join("mcp-1.token").exists();
+    next.kill().unwrap();
+    next.wait().unwrap();
+    assert!(ready.unwrap().unwrap().starts_with("bearer token written to"));
+    assert_eq!((left, kept), ([false; 3], true));
+}
+
+/// Ctrl+C and `kill`: as `host_shutdown`, but nobody gave the changes up.
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_host_in_order_with_a_snapshot_of_unsaved_work() {
+    for signal in ["INT", "TERM", "HUP"] {
+        let mut host = started();
+        assert_eq!(Client::new(host.port).api("parameter_create", parameter()).status, 200);
+        assert!(Command::new("kill").args(["-s", signal, &host.child.id().to_string()]).status().unwrap().success());
+        assert_eq!(host.child.wait().unwrap().code(), Some(0), "{signal}");
+        assert!(!host.config.join(format!("mcp-{}.json", host.port)).exists());
+        assert_eq!(std::fs::read_dir(host.config.join("RustRecovery")).unwrap().count(), 1, "{signal}");
+    }
+}
+
 #[test]
 fn requests_that_are_not_understood_get_their_status_and_the_connection_ends() {
     let host = started();
@@ -261,11 +311,20 @@ fn a_tool_is_the_same_over_api_and_mcp() {
     assert_eq!(client.reply().json()["ok"], true);
     assert_eq!(client.request("POST", "/api/redo", "", "").json()["ok"], true);
 
-    let definition = client.request("GET", "/api/node_rename", "", "").json();
-    let listed = client.request("GET", "/api", "", "").json();
-    assert!(listed["tools"].as_array().unwrap().contains(&definition));
-    let core = client.request("GET", "/api?tools=core", "", "").json();
-    assert!(core["tools"].as_array().unwrap().len() < listed["tools"].as_array().unwrap().len());
+    let mut result = |path: &str| {
+        let mut reply = client.request("GET", path, "", "").json();
+        assert_eq!(reply["ok"], true, "{path}: {reply}");
+        reply["result"].take()
+    };
+    let definition = result("/api/node_rename");
+    let listed = result("/api")["tools"].take();
+    let listed = listed.as_array().unwrap();
+    assert!(listed.contains(&definition));
+    let named = |name: &str| listed.iter().filter(|tool| tool["name"] == name).count();
+    assert_eq!((named("editor_state"), named("editor_quit")), (1, 0), "only one of them answers without a window");
+    let core = result("/api?tools=core");
+    assert!(core["tools"].as_array().unwrap().len() < listed.len());
+    assert_eq!(client.api("editor_state", json!({})).status, 200);
     let openapi = client.request("GET", "/openapi.json", "", "").json();
     assert_eq!(openapi["openapi"], "3.1.0");
     assert_eq!(openapi["servers"][0]["url"], format!("http://127.0.0.1:{}", host.port));
@@ -537,7 +596,7 @@ fn the_core_profile_of_the_host_shortens_every_list() {
     let mut client = Client::new(host.port);
     let listed = client.request("GET", "/api", "", "").json();
     let over_mcp = client.mcp("", json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).json();
-    for tools in [&listed["tools"], &over_mcp["result"]["tools"]] {
+    for tools in [&listed["result"]["tools"], &over_mcp["result"]["tools"]] {
         let names: Vec<_> = tools.as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"node_rename") && !names.contains(&"history_clear"), "{names:?}");
     }

@@ -27,6 +27,7 @@ pub const USAGE: &str = "Usage:
   njc [options] events [--types a,b]      print one JSON event per line until interrupted
   njc hosts [--json]                      list the hosts that run on this computer
   njc start core|editor|studio [-- <arguments of the host>...]
+  njc open studio [--port <port>]         show the desk of a headless Studio in the browser of this computer
   njc [options] stop                      ask the host to end; it may refuse, and nothing is killed
   njc [options] bridge                    serve stdio MCP and pass it to the HTTP host
 
@@ -68,6 +69,7 @@ const DEFAULT_PORT: u16 = 8088;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Tools that start a job on a thread of the session. The end of the session cancels it.
 const JOB_TOOLS: [&str; 3] = ["export_video_start", "export_video_probe", "animation_motionsync_start"];
+const STUDIO_START: &str = "studio_start";
 const MAX_INPUT: u64 = 8 * 1024 * 1024;
 const MAX_RESPONSE: usize = 512 * 1024 * 1024;
 
@@ -187,8 +189,8 @@ fn next_step(code: &str, tool: &str) -> Option<String> {
         "paused_by_operator" => "A person paused the agent at the desk and has to resume it there. studio_stop and \
             reading still work.".into(),
         "held_by_operator" => "A person did this at the desk. Leave it until they undo it.".into(),
-        "grant_required" => "A person has to allow this: with a checkbox on the desk, or with SOUL2D_STUDIO_ALLOW \
-            before the host starts.".into(),
+        "grant_required" => "A person has to allow this: with a checkbox on the desk, which `njc open studio` shows \
+            them, or with SOUL2D_STUDIO_ALLOW before the host starts.".into(),
         "result_too_large" => "Ask for less, or repeat with --full.".into(),
         _ => return None,
     })
@@ -408,6 +410,10 @@ pub fn parse_options(args: &[String], env_url: &str, env_bearer: &str) -> Result
         || !options.stdio.is_empty()) {
         return Err("start takes only --port and --timeout; options of the host follow `--`, such as \
             njc start core -- --project FILE".into());
+    }
+    if options.command[0] == "open" && (options.host_given || options.kind.is_some() || options.project.is_some()
+        || !options.stdio.is_empty()) {
+        return Err("open studio takes only --port".into());
     }
     let addressed = options.port_given || options.host_given || options.kind.is_some();
     if [addressed, options.project.is_some(), !options.stdio.is_empty()].iter().filter(|given| **given).count() > 1 {
@@ -1031,6 +1037,11 @@ impl Link {
                         .next("`soul2d-core export IN OUT` writes a video and waits for it. For any other job start a host \
                             with `njc start core -- --project FILE` and leave out --project."));
                 }
+                if message["params"]["name"] == STUDIO_START {
+                    return Err(Failure::new(2, "usage", "the Studio goes on after the reply, but --project ends with it")
+                        .next("Use `njc start studio -- FILE`, or start a host with `njc start core -- --project FILE` and \
+                            leave out --project."));
+                }
                 Ok(session.with_caller(Caller::mcp(Some(version), "njc"), |session| session.handle_mcp(&message))
                     .unwrap_or_default())
             }
@@ -1354,6 +1365,43 @@ fn announced_pid(log: &Path) -> Option<u32> {
     })
 }
 
+/// Why a host ended, as the end of a sentence, and its last lines. A core and an editor print the reason and then
+/// their usage, Python prints it last.
+fn failure_reason(log: &str) -> (String, Vec<&str>) {
+    let lines: Vec<&str> = log.lines().filter(|line| !line.trim().is_empty()).collect();
+    let told = lines.iter().find_map(|line| line.strip_prefix("soul2d-core: ").or(line.strip_prefix("soul2d-editor: ")));
+    let reason = told.or(lines.last().copied()).map(|reason| format!(": {reason}")).unwrap_or_default();
+    let usage = lines.iter().position(|line| line.starts_with("usage: ")).filter(|_| told.is_some());
+    let output = &lines[..usage.unwrap_or(lines.len())];
+    (reason, output[output.len().saturating_sub(20)..].to_vec())
+}
+
+/// `njc open studio`: shows the desk of a headless Studio to the person at this computer. Its address is a secret,
+/// so it is in no output.
+fn open_desk(options: &Options, out: &mut dyn Write) -> Result<(), Failure> {
+    if options.command.len() != 2 || options.command[1] != "studio" {
+        return Err("open requires studio".to_owned().into());
+    }
+    let failed = |message: String| Failure::new(3, "open_failed", message);
+    let port = options.endpoint.port;
+    let asked = |host: &HostRecord| host.kind == HostKind::Studio && (!options.port_given || host.address.port() == port);
+    let live = host_registry::live(asked).map_err(failed)?;
+    if live.is_empty() && options.port_given {
+        return Err(Failure::new(3, "no_host", format!("no studio listens on port {port}")).next("`njc hosts` lists the hosts."));
+    }
+    let studio = choose(&live, Some(HostKind::Studio))?.expect("it is there or a failure");
+    let port = studio.address.port();
+    let file = crate::settings::config_dir().map_err(failed)?.join(format!("mcp-{port}.desk"));
+    let url = std::fs::read_to_string(file).unwrap_or_default();
+    let url = url.trim_end();
+    if !url.starts_with(&format!("http://{}/", studio.address)) || url.contains(char::is_whitespace) {
+        return Err(failed(format!("the studio on port {port} offers no address of its desk"))
+            .next("Only a headless Studio does. Any other one opened its desk in the browser of the person who started it."));
+    }
+    crate::studio_host::open_in_browser(url).map_err(failed)?;
+    write_json(out, &json!({"opened": "studio", "port": port, "pid": studio.pid}))
+}
+
 fn start(options: &Options, out: &mut dyn Write) -> Result<(), Failure> {
     let [_, kind] = options.command.as_slice() else {
         return Err("start requires core, editor or studio; arguments of the host follow `--`".to_owned().into());
@@ -1401,10 +1449,10 @@ fn start(options: &Options, out: &mut dyn Write) -> Result<(), Failure> {
         }
         if let Ok(Some(status)) = child.try_wait() {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
-            let lines: Vec<&str> = text.lines().collect();
-            let mut failure = failed(format!("the {} ended at once ({status})", kind_name(kind)))
+            let (reason, output) = failure_reason(&text);
+            let mut failure = failed(format!("the {} ended at once ({status}){reason}", kind_name(kind)))
                 .next(format!("Its output is in {}.", log.display()));
-            failure.details = json!({ "output": lines[lines.len().saturating_sub(20)..] });
+            failure.details = json!({ "output": output });
             return Err(failure);
         }
         if left(deadline).is_err() {
@@ -1634,6 +1682,7 @@ fn execute(options: &Options, out: &mut (dyn Write + Send)) -> Result<(), Failur
     match options.command[0].as_str() {
         "hosts" => return hosts(&options.command[1..], out),
         "start" => return start(options, out),
+        "open" => return open_desk(options, out),
         "stop" | "events" | "bridge" if options.command.len() > 1 => {
             return Err(format!("{} takes no words", options.command[0]).into());
         }

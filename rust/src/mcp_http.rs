@@ -98,6 +98,7 @@ const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Time spent discarding unread client bytes after a reply, so the reply is not lost to a reset.
 const DRAIN_BUDGET: Duration = Duration::from_secs(1);
 const DRAIN_MAX_BYTES: usize = 2 * MAX_BODY_BYTES;
+const WRITE_CHUNK: usize = 64 * 1024;
 const MAX_HEADERS: usize = 100;
 
 pub(crate) struct Request {
@@ -313,19 +314,20 @@ fn check(request: &Request, local_loopback: bool, bearer: Option<&str>) -> Resul
     if request.method != "POST" {
         return Err(Reject { status: 405, error: "method_not_allowed", headers: &[("Allow", "POST")] });
     }
-    check_names(request, local_loopback)?;
+    check_names(request, local_loopback, bearer)?;
     check_bearer(request, bearer)
 }
 
 /// `Host` and `Origin`.
-pub(crate) fn check_names(request: &Request, local_loopback: bool) -> Result<(), Reject> {
+pub(crate) fn check_names(request: &Request, local_loopback: bool, bearer: Option<&str>) -> Result<(), Reject> {
     // DNS-rebinding and cross-site defence: a loopback listener only answers loopback Host names,
-    // and a browser-supplied Origin must itself be loopback.
+    // and a browser-supplied Origin must itself be loopback. Without a bearer nothing tells a page of another
+    // program on this computer from the person's own, so no page may call.
     if local_loopback && !request.header("host").and_then(authority_host).is_some_and(is_loopback_host) {
         return Err(reject(403, "forbidden_host"));
     }
     if let Some(origin) = request.header("origin") {
-        if !authority_host(origin).is_some_and(is_loopback_host) {
+        if bearer.is_none() || !authority_host(origin).is_some_and(is_loopback_host) {
             return Err(reject(403, "forbidden_origin"));
         }
     }
@@ -381,7 +383,8 @@ pub(crate) fn write_all_before(stream: &mut TcpStream, mut bytes: &[u8], deadlin
             if bytes.is_empty() { break; }
             #[cfg(windows)]
             stream.set_write_timeout(Some(left))?;
-            match stream.write(bytes) {
+            // Windows takes a buffer of any size at once and keeps it for a peer that never reads.
+            match stream.write(&bytes[..bytes.len().min(WRITE_CHUNK)]) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "MCP response write stopped")),
                 Ok(written) => bytes = &bytes[written..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

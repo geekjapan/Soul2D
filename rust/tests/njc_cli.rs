@@ -317,6 +317,9 @@ fn a_wrong_command_line_exits_2_and_says_what_is_right() {
         (&["start", "core", "--host", "0.0.0.0"], "follow `--`"),
         (&["start", "core", "--project", "a.inx"], "follow `--`"),
         (&["launch"], "unknown command"),
+        (&["open"], "open requires studio"),
+        (&["open", "core"], "open requires studio"),
+        (&["open", "studio", "--kind", "studio"], "takes only --port"),
         (&["call", "x", "--lauch"], "unknown option: --lauch"),
         (&[], "--help"),
     ] {
@@ -672,6 +675,65 @@ fn start_reports_what_a_host_said_before_it_ended() {
     editor.failed(3, &["soul2d-editor is not beside", "build-rust-core.sh"]);
 }
 
+/// The reason stands before the usage of a core and an editor, and at the end of what Python prints.
+#[cfg(unix)]
+#[test]
+fn start_gives_the_reason_and_not_the_end_of_the_help() {
+    let config = Config::new();
+    let usage = "usage: soul2d-core [options]\n  --help";
+    for (script, reason, hidden) in [
+        (format!("echo 'soul2d-core: unknown option: --x\n{usage}' >&2; exit 2"), ": unknown option: --x\n", "[options]"),
+        ("echo 'usage: soul2d studio [-h]\n\nsoul2d studio: error: no such model' >&2; exit 2".into(), "studio: error: no such model\n", "\0"),
+    ] {
+        let failed = Ran::from(config.command(njc_beside(&config, &script)).args(["start", "core"]).output().unwrap());
+        failed.failed(3, &["ended at once", reason]);
+        assert!(!failed.stderr.contains(hidden), "{failed:?}");
+    }
+    let core = Ran::from(config.command(NJC).args(["start", "core", "--", "--no-such-option"]).output().unwrap());
+    core.failed(3, &[": unknown option: --no-such-option\n"]);
+    assert!(!core.stderr.contains("--mcp-port"), "{core:?}");
+    let started = config.njc(&["start", "core", "--", "--illustration-provider", "local-v1"]).json();
+    config.njc(&["stop", "--port", &started["address"].as_str().unwrap().rsplit(':').next().unwrap()]).json();
+}
+
+/// The address of the desk is a secret. The person's browser gets it, the output of njc does not.
+#[cfg(unix)]
+#[test]
+fn the_desk_of_a_headless_studio_opens_in_the_browser_and_its_address_stays_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let config = Config::new();
+    let (browser, page) = (config.path("browser"), config.path("page"));
+    std::fs::write(&browser, format!("#!/bin/sh\nprintf %s \"$1\" >'{page}'\n")).unwrap();
+    std::fs::set_permissions(&browser, PermissionsExt::from_mode(0o755)).unwrap();
+    let open = |args: &[&str]| Ran::from(config.command(NJC).args(["open", "studio"]).args(args).env("BROWSER", &browser).output().unwrap());
+    open(&[]).failed(3, &["no studio runs", "njc start studio"]);
+    let studio = echo("studio");
+    config.announce(&studio, "studio", "");
+    open(&["--port", "1"]).failed(3, &["no studio listens on port 1"]);
+    let port = studio.port();
+    let desk = config.0.join(format!("mcp-{port}.desk"));
+    // One with a page of its own has no file, and an address elsewhere is not followed.
+    open(&["--port", &port]).failed(3, &["offers no address of its desk", "headless"]);
+    for wrong in ["http://evil.example/#desk=hush", "file:///etc/passwd#hush"] {
+        std::fs::write(&desk, wrong).unwrap();
+        let refused = open(&["--port", &port]);
+        refused.failed(3, &["offers no address of its desk"]);
+        assert!(!refused.stderr.contains("hush"), "{refused:?}");
+    }
+    assert!(!Path::new(&page).exists());
+    let url = format!("http://{}/#desk=hush", studio.address);
+    std::fs::write(&desk, format!("{url}\n")).unwrap();
+    for args in [&[][..], &["--port", &port]] {
+        let opened = open(args);
+        assert_eq!(opened.json(), json!({"opened": "studio", "port": studio.address.port(), "pid": studio.pid}));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), url);
+        assert!(!format!("{opened:?}").contains("hush"));
+        std::fs::remove_file(&page).unwrap();
+    }
+    let nothing = Ran::from(config.command(NJC).args(["open", "studio"]).env("BROWSER", "false").env("PATH", "/nowhere").output().unwrap());
+    nothing.failed(3, &["Python 3"]);
+}
+
 #[test]
 fn the_bridge_answers_later_requests_during_a_long_one() {
     let config = Config::new();
@@ -800,6 +862,10 @@ fn a_project_is_edited_without_a_host_and_saved_only_on_request() {
     let video = config.path("video.mp4");
     config.njc(&["--project", &project, "call", "export_video_start", &format!("path={video}")])
         .failed(2, &["goes on after its reply", "soul2d-core export", "njc start core -- --project FILE"]);
+    let models = format!("models:=[\"{project}\"]");
+    for call in [&["call", "studio_start", &models][..], &["call", "tool_call", "name=studio_start"]] {
+        config.njc(&[&["--project", &project], call].concat()).failed(2, &["the Studio goes on", "njc start studio -- FILE"]);
+    }
     config.njc(&["--project", &config.path("none.inx"), "tools", "list"]).failed(1, &["none.inx", "--project opens"]);
 }
 

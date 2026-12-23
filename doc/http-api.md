@@ -20,10 +20,13 @@ Tools are listed in [commands.manifest.json](commands.manifest.json) and, for th
 
 ## Find the address and the token
 
-A host that listens writes two files into the config directory and removes them on a clean exit, such as `njc stop`:
+A host that listens writes these files into the config directory and removes them on a clean exit, such as `njc stop`. The
+next host, or `njc hosts`, removes what a killed host left:
 
 - `mcp-<port>.token`: the address on line 1, the bearer token on line 2. Only you can read it.
 - `mcp-<port>.json`: kind, process, address and title. It holds no secret.
+- `mcp-<port>.desk`: only for a headless Studio, the address of its desk with its secret. `njc open studio` reads it and
+  opens the desk in your browser.
 
 The config directory is `~/.config/soul2d` on Linux (or `$XDG_CONFIG_HOME/soul2d`), `~/Library/Application Support/soul2d`
 on macOS and `%AppData%\.soul2d` on Windows. `INOCHI_CONFIG_PATH` names another one. An installation that began with
@@ -38,7 +41,8 @@ AUTH="Authorization: Bearer $(sed -n 2p "$FILE")"
 ```
 
 Every route but `/health` needs the token. `SOUL2D_MCP_BEARER` in the environment of the core or editor sets your own
-token; then no token file is written. `--no-auth` of the core and the editor turns the check off, on loopback only.
+token; then no token file is written. `--no-auth` of the core and the editor turns the check off, on loopback only. Such a
+host refuses every request that has an `Origin`, so no web page can use it.
 Hosts listen on `127.0.0.1`. `--mcp-host` of the core and the editor names another address, which needs
 `SOUL2D_MCP_BEARER`. The host also checks `Host` and `Origin`, so a web page from elsewhere cannot call it.
 
@@ -55,8 +59,7 @@ Hosts listen on `127.0.0.1`. `--mcp-host` of the core and the editor names anoth
 | `POST /mcp` | one JSON-RPC message of MCP |
 
 `?tools=core` on `/api`, `/openapi.json` and `/mcp` of the core and the editor lists only the everyday tools. The others
-stay callable. The core and the editor answer `GET /api` with `{"tools":[…]}`, the Studio with
-`{"ok":true,"result":{"tools":[…]}}`. `GET /api/<tool>` differs in the same way.
+stay callable. Both `GET /api` routes answer `{"ok":true,"result":…}`; the list is `result.tools`.
 
 ## Call a tool
 

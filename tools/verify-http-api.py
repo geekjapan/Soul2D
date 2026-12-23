@@ -157,7 +157,7 @@ def main():
             assert health["service"] == "soul2d" and health["kind"] == "core" and health["pid"] == host.child.pid, health
             record = json.loads(host.record_file.read_text())
             assert record["pid"] == host.child.pid and record["auth"] == "token-file", record
-            tools = json.loads(host.once("GET", "/api")[2])["tools"]
+            tools = json.loads(host.once("GET", "/api")[2])["result"]["tools"]
             paths = json.loads(host.once("GET", "/openapi.json")[2])["paths"]
             assert set(paths) == {"/api/" + tool["name"] for tool in tools}
             events(host)

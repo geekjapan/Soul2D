@@ -56,10 +56,11 @@ A message never repeats a value the caller sent beyond a name of 48 characters, 
 
 ## 4. Finding a host
 
-A host that listens writes two files in the config directory, mode 0600, and removes them on a clean exit:
+A host that listens writes these files in the config directory, mode 0600, and removes them on a clean exit. The next host, or `njc hosts`, removes the files of a killed one when its record names a process that is gone:
 
 - `mcp-<port>.token`: address on line 1, bearer on line 2. This is the format `njc` already reads.
 - `mcp-<port>.json`: `{"schema":1,"kind","pid","address","url","auth":"token-file"|"env"|"none","version","title","startedAt"}`. No secret.
+- `mcp-<port>.desk`: only for a headless Studio, the desk URL with its secret. `njc open studio` opens it in the person's browser and never prints it.
 
 `njc` chooses by `--port`, then `--kind`, then the live host on 8088, then the only live host. It takes a Studio only when asked for one or when it is the only host.
 
@@ -99,7 +100,7 @@ Everything an agent starts ends by itself. A pose has a lease, a motion has a le
 
 ## 8. When a client goes away
 
-Losing the MCP client does not end the show. The agent's motion eases out and the recording and broadcast go on. `--exit-with-client` ends the Studio with its client. Every way of ending finishes the recording first. A Studio that nobody can reach, with no page of a person, no agent request for ten minutes and no output running, exits by itself.
+Losing the MCP client does not end the show. The agent's motion eases out and the recording and broadcast go on. `--exit-with-client` ends the Studio with its client. A core or editor that ends in an orderly way also ends the headless Studios it started, since nobody would see them; a Studio with a person at its desk goes on. Every way of ending finishes the recording first. A Studio that nobody can reach, with no page of a person, no agent request for ten minutes and no output running, exits by itself.
 
 ## 9. Document edits
 
@@ -112,8 +113,8 @@ Losing the MCP client does not end the show. The agent's motion eases out and th
 
 ## 10. Command line
 
-`njc call TOOL [key=text] [key:=json] [--json JSON|@FILE|-]` calls any tool on any host. Exit status: 0 success, 1 the tool refused, 2 usage, 3 no host, connection lost or timeout. `njc hosts`, `start`, `stop`, `wait`, `events`, `bridge`, `tools describe` and `tools search` cover the rest, and `--project FILE` works with no host. `soul2d-core convert|render|export|validate` does one job and exits.
+`njc call TOOL [key=text] [key:=json] [--json JSON|@FILE|-]` calls any tool on any host. Exit status: 0 success, 1 the tool refused, 2 usage, 3 no host, connection lost or timeout. `njc hosts`, `start`, `open studio`, `stop`, `wait`, `events`, `bridge`, `tools describe` and `tools search` cover the rest, and `--project FILE` works with no host. `soul2d-core convert|render|export|validate` does one job and exits.
 
 ## 11. What stays with a person
 
-Sharing one's own camera with a guest, stream keys and TURN credentials, granting, approving a permission request of the built-in coding agent, and choosing which program runs as that agent.
+Sharing one's own camera with a guest, stream keys and TURN credentials, granting, approving a permission request of the built-in coding agent, weakening autosave or the question before unsaved work is lost, deleting the autosaves that the editor offers to restore, and choosing which program runs as that agent.

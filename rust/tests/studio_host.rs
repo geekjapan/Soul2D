@@ -36,12 +36,19 @@ fn folder() -> PathBuf {
     let script = format!("#!/bin/sh\nprintf %s \"$1\" >'{0}/new' && mv '{0}/new' '{0}/desk'\n", dir.display());
     std::fs::write(&browser, script).unwrap();
     std::fs::set_permissions(&browser, PermissionsExt::from_mode(0o755)).unwrap();
+    // The headless one gets a page that goes to the desk. It ends when descriptor 3 does.
+    let headless = dir.join("headless");
+    let script = format!("#!/bin/sh\nfor page; do :; done\nsed 's/.*replace(\"\\(.*\\)\").*/\\1/' \"${{page#file://}}\" \\\n\
+        | tr -d '\\n' >'{0}/new' && mv '{0}/new' '{0}/desk'\nexec cat <&3\n", dir.display());
+    std::fs::write(&headless, script).unwrap();
+    std::fs::set_permissions(&headless, PermissionsExt::from_mode(0o755)).unwrap();
     dir
 }
 
 fn command(dir: &Path) -> Command {
     let mut command = Command::new(CORE);
     command.env("INOCHI_CONFIG_PATH", dir.join("config")).env("BROWSER", dir.join("browser"))
+        .env("SOUL2D_STUDIO_BROWSER", dir.join("headless"))
         .env_remove("SOUL2D_STUDIO_ALLOW");
     command
 }
@@ -114,6 +121,10 @@ struct Desk {
 
 impl Desk {
     fn open(dir: &Path) -> Self {
+        Self::of_kind(dir, "headless")
+    }
+
+    fn of_kind(dir: &Path, kind: &'static str) -> Self {
         let (stop, dir) = (Arc::new(AtomicBool::new(false)), dir.to_owned());
         let stopped = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -121,6 +132,7 @@ impl Desk {
             let fixture: Value = serde_json::from_str(include_str!("../../tools/studio/fixtures/control.json")).unwrap();
             let mut body = fixture["control"]["request"].clone();
             body["after"] = json!(0);
+            body["status"]["desk"]["kind"] = json!(kind);
             while !stopped.load(Ordering::Relaxed) {
                 // The Studio may end between two reports.
                 let Some(reply) = post(&address, "control", &token, &body) else { break };
@@ -172,7 +184,8 @@ fn the_core_starts_a_studio_performs_on_it_and_ends_it() {
     let ready = core.call("studio_start", start.clone());
     assert_eq!((&ready["state"], &ready["grants"]), (&json!("ready"), &json!(["record"])), "{ready}");
     assert!(alive(&ready["pid"]));
-    assert_eq!(core.code("studio_start", start), "already_active");
+    assert_eq!(ready.get("openDesk"), None, "the person has the desk");
+    assert_eq!(core.code("studio_start", start.clone()), "already_active");
 
     let status = core.call("studio_status", json!({}));
     assert_eq!((&status["connected"], &status["agent"]["grants"]), (&json!(true), &json!(["record"])), "{status}");
@@ -216,7 +229,7 @@ fn a_studio_outlives_its_host_unless_it_exits_with_the_client() {
         for (name, value) in command(&dir).get_envs() {
             match value { Some(value) => shell.env(name, value), None => shell.env_remove(name) };
         }
-        let mut core = Core::start(shell.env("SOUL2D_STUDIO_ALLOW", "none,guest"));
+        let mut core = Core::start(shell.env("SOUL2D_STUDIO_ALLOW", "none,guest").env("SOUL2D_MCP_BEARER", "secret"));
         let ready = core.call("studio_start", json!({"models": [dir.join("hero.inx")], "headless": false,
             "recordings": dir.join("takes"), "exitWithClient": exits}));
         assert_eq!((&ready["state"], &ready["grants"]), (&json!("ready"), &json!(["guest"])), "{ready}");
@@ -230,6 +243,8 @@ fn a_studio_outlives_its_host_unless_it_exits_with_the_client() {
             let lock = Some(dir.join("lock"));
             assert_eq!(descriptor(&core.child.id().to_string()), lock);
             assert_ne!(descriptor(&ready["pid"].to_string()), lock, "the Studio holds the lock of its host");
+            let environment = std::fs::read(format!("/proc/{}/environ", ready["pid"])).unwrap();
+            assert!(!String::from_utf8_lossy(&environment).contains("SOUL2D_MCP_BEARER"), "the Studio knows the bearer of its host");
         }
         core.end();
         if !exits {
@@ -237,15 +252,66 @@ fn a_studio_outlives_its_host_unless_it_exits_with_the_client() {
             assert!(alive(&ready["pid"]), "the Studio ended with its host");
             let mut next = Core::start(&mut command(&dir));
             assert_eq!(next.call("studio_start", json!({"attach": ready["port"]}))["state"], "ready");
-            // A killed Studio leaves its files. The first call that finds nobody there frees the host for another.
+            // A killed Studio leaves its files. They bring nobody to it, and its host is free for another.
             Command::new("kill").args(["-9", &ready["pid"].to_string()]).status().unwrap();
             until("the Studio ends", || (!alive(&ready["pid"])).then_some(()));
-            assert_eq!(next.code("studio_start", json!({"attach": ready["port"]})), "already_active");
+            assert!(dir.join(format!("config/mcp-{}.json", ready["port"])).exists());
+            assert_eq!(next.code("studio_start", json!({"attach": ready["port"]})), "not_found");
             assert_eq!(next.code("studio_status", json!({})), "studio_offline");
-            assert_eq!(next.code("studio_start", json!({"attach": ready["port"]})), "studio_offline");
             next.end();
         }
         until("the Studio ends", || (!alive(&ready["pid"])).then_some(()));
+        drop(desk);
+    }
+}
+
+/// The next Studio waits for the former one, whoever ended it.
+#[test]
+fn a_studio_starts_right_after_another_was_told_to_quit() {
+    let dir = folder();
+    let mut core = Core::start(&mut command(&dir));
+    let mut other = Core::start(&mut command(&dir));
+    let start = |core: &mut Core| {
+        let _ = std::fs::remove_file(dir.join("desk"));
+        let desk = Desk::open(&dir);
+        let ready = core.call("studio_start", json!({"models": [dir.join("hero.inx")], "headless": false,
+            "recordings": dir.join("takes"), "exitWithClient": true}));
+        assert_eq!(ready["state"], "ready", "{ready}");
+        (desk, ready)
+    };
+    let (_first, former) = start(&mut core);
+    assert_eq!(core.call("studio_quit", json!({}))["state"], "ended");
+    let (_second, latter) = start(&mut core);
+    assert_ne!(former["pid"], latter["pid"]);
+    assert!(!alive(&former["pid"]), "two Studios want the camera");
+    assert_eq!(other.call("studio_start", json!({"attach": latter["port"]}))["state"], "ready");
+    assert_eq!(other.call("studio_quit", json!({}))["state"], "ended");
+    let (_third, last) = start(&mut core);
+    assert!(!alive(&latter["pid"]));
+    core.end();
+    until("the Studio ends", || (!alive(&last["pid"])).then_some(()));
+    other.end();
+}
+
+/// Nobody would end a headless Studio that its host leaves behind. One with a person at its desk goes on.
+#[test]
+fn a_host_that_ends_takes_its_headless_studio_with_it() {
+    for (ending, kind) in [("stdin", "headless"), ("SIGTERM", "headless"), ("stdin", "window")] {
+        let dir = folder();
+        let desk = Desk::of_kind(&dir, kind);
+        let mut core = Core::start(&mut command(&dir));
+        let ready = core.call("studio_start", json!({"models": [dir.join("hero.inx")], "recordings": dir.join("takes")}));
+        assert_eq!(ready["state"], "ready", "{ready}");
+        assert_eq!(ready["openDesk"], format!("njc open studio --port {}", ready["port"]));
+        let _end = End(ready["pid"].clone());
+        if ending == "stdin" {
+            drop(core.stdin.take());
+        } else {
+            Command::new("kill").arg(core.child.id().to_string()).status().unwrap();
+        }
+        assert_eq!(core.child.wait().unwrap().code(), Some(0), "{ending}");
+        assert_eq!(alive(&ready["pid"]), kind == "window", "{ending} {kind}");
+        assert_eq!(dir.join(format!("config/mcp-{}.json", ready["port"])).exists(), kind == "window", "it ended in order");
         drop(desk);
     }
 }

@@ -76,7 +76,8 @@ njc --kind studio call studio_picture after=nod1 --save-image now.jpg
 njc --kind studio stop
 ```
 
-Without `--headless` the desk opens in your browser. More is in
+Without `--headless` the desk opens in your browser. `njc open studio` opens the desk of a headless one, where a person can
+watch, pause the agent and allow devices. More is in
 [the performance guide for agents](../.cursor/skills/operate-soul2d/families/studio.md).
 
 ## One job
@@ -122,6 +123,7 @@ printf '%s\n' '{"tools":"list"}' '{"tool":"nodes_list","arguments":{},"id":1}' |
 
 `{"tools":"list"}` lists the tools. `{"tool":NAME,"arguments":{…},"id":…}` runs one with the names of the manifest, and
 `id` comes back in the reply. `succeeded` says whether it worked, and `error` has `code`, `message` and `details`.
+Save before the input ends: unsaved changes are gone then. The MCP and HTTP hosts keep a recovery snapshot instead.
 
 ## Editor settings
 

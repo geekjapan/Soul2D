@@ -191,6 +191,118 @@ fn a_snapshot_of_unsaved_work_is_listed_restored_and_removed_once_saved() {
     assert_eq!(host.child.wait().unwrap().code(), Some(0), "with the input still open");
 }
 
+/// The names of the parameters in the only snapshot of `config`; empty without one.
+fn rescued(config: &std::path::Path) -> Vec<String> {
+    let Ok(folder) = std::fs::read_dir(config.join("RustRecovery")) else { return Vec::new() };
+    let snapshots: Vec<_> = folder.map(|entry| entry.unwrap().path()).collect();
+    let [snapshot] = snapshots.as_slice() else { assert!(snapshots.is_empty(), "{snapshots:?}"); return Vec::new() };
+    let mut session = Session::new();
+    assert_eq!(session.handle_request(&json!({"op": "open", "path": snapshot}))["succeeded"], true);
+    session.snapshot()["model"]["param"].as_array().unwrap().iter()
+        .map(|parameter| parameter["name"].as_str().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn a_host_that_loses_its_client_keeps_the_unsaved_work() {
+    let parameter = |name: &str| json!({"dimensions": 1, "name": name});
+    let mut host = Host::start(&[]);
+    host.ok("parameter_create", parameter("Lost"));
+    assert!(rescued(&host.config).is_empty());
+    assert_eq!(host.finish().0, Some(0));
+    assert_eq!(rescued(&host.config), ["Lost"]);
+
+    // Nothing to keep: no change, a saved one, one that the client gave up, and a host that was told to keep nothing.
+    let mut host = Host::start(&[]);
+    host.ok("history_summary", json!({}));
+    host.finish();
+    assert!(rescued(&host.config).is_empty());
+    let mut host = Host::start(&[]);
+    host.ok("parameter_create", parameter("Saved"));
+    let saved = host.config.join("saved.inx");
+    host.ok("save", json!({"path": saved}));
+    host.finish();
+    assert!(rescued(&host.config).is_empty());
+    let mut host = Host::start(&[]);
+    host.ok("parameter_create", parameter("Given up"));
+    host.ok("host_shutdown", json!({"discardUnsaved": true, "expectedRevision": 1}));
+    host.child.wait().unwrap();
+    assert!(rescued(&host.config).is_empty());
+    let mut host = Host::start(&["--no-autosave"]);
+    host.ok("parameter_create", parameter("Unwanted"));
+    host.finish();
+    assert!(rescued(&host.config).is_empty());
+}
+
+#[test]
+fn json_lines_end_without_a_snapshot_when_the_input_ends_or_a_signal_comes() {
+    for signal in [false, true] {
+        if signal && cfg!(not(unix)) {
+            continue;
+        }
+        let config = directory();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_soul2d-core")).env("INOCHI_CONFIG_PATH", &config)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        writeln!(input, "{}", json!({"op": "parameter.create", "dimensions": 1, "name": "Line"})).unwrap();
+        let mut reply = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut reply).unwrap();
+        assert!(reply.contains(r#""succeeded":true"#), "{reply}");
+        if signal {
+            assert!(Command::new("kill").arg(child.id().to_string()).status().unwrap().success());
+        } else {
+            drop(input);
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(0));
+        assert!(rescued(&config).is_empty(), "{signal}");
+        std::fs::remove_dir_all(config).unwrap();
+    }
+}
+
+/// A pipe that nobody reads, as after `| head`.
+fn closed() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+#[test]
+fn a_closed_pipe_ends_a_command_quietly_and_a_host_not_at_all() {
+    let config = directory();
+    let command = |program: &str| {
+        let mut command = Command::new(program);
+        command.env("INOCHI_CONFIG_PATH", &config).env("SOUL2D_CRASHDUMP_DIR", config.join("crash"))
+            .env_remove("SOUL2D_MCP_BEARER").stdin(Stdio::null());
+        command
+    };
+    let core = env!("CARGO_BIN_EXE_soul2d-core");
+    let model = config.join("model.inx");
+    assert_eq!(Session::new().handle_request(&json!({"op": "save", "path": model}))["succeeded"], true);
+    let mut commands = vec![(core, vec!["--help"]), (core, vec!["validate", model.to_str().unwrap()])];
+    if let Some(editor) = option_env!("CARGO_BIN_EXE_soul2d-editor") {
+        commands.extend([(editor, vec!["--help"]), (editor, vec!["--settings", "list"])]);
+    }
+    for (program, args) in commands {
+        let ended = command(program).args(&args).stdout(closed()).stderr(Stdio::piped()).spawn().unwrap().wait_with_output().unwrap();
+        let said = String::from_utf8(ended.stderr).unwrap();
+        assert!(ended.status.code() == Some(0) && !said.contains("panicked") && !said.contains("crash"), "{args:?}: {said}");
+    }
+    let mut host = command(core).args(["--mcp-port", "0"]).stderr(closed()).spawn().unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    let announced = loop {
+        let live = Command::new(env!("CARGO_BIN_EXE_njc")).args(["hosts", "--json"]).env("INOCHI_CONFIG_PATH", &config).output().unwrap();
+        let live: Value = serde_json::from_slice(&live.stdout).unwrap();
+        if live[0].is_object() || host.try_wait().unwrap().is_some() || Instant::now() > deadline {
+            break live;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    let _ = host.kill();
+    host.wait().unwrap();
+    assert_eq!(announced[0]["pid"], host.id(), "it ended with its messages");
+    assert!(!config.join("crash").exists(), "a crash report");
+    std::fs::remove_dir_all(config).unwrap();
+}
+
 fn run(args: &[&str]) -> Output {
     let config = directory();
     let output = Command::new(env!("CARGO_BIN_EXE_soul2d-core")).args(args).env("INOCHI_CONFIG_PATH", &config)
@@ -211,6 +323,19 @@ fn the_options_say_what_they_do_and_refuse_what_does_not_fit() {
     for args in [&["--mcp", "--mcp-port", "0"][..], &["--mcp", "--no-auth"], &["--mcp", "--tools", "some"], &["--mcp", "--tools"]] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
+    // The provider may stand anywhere, as when njc puts the port first.
+    for args in [&["--illustration-provider", "local-v1", "--version"][..], &["--version", "--illustration-provider", "local-v1"],
+        &["--no-autosave", "--illustration-provider", "local-v1", "--version"]] {
+        assert_eq!(run(args).status.code(), Some(0), "{args:?}");
+    }
+    for args in [&["--mcp", "--illustration-provider"][..], &["--mcp", "--illustration-provider", "other"]] {
+        let refused = run(args);
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8(refused.stderr).unwrap().contains("expected provider local-v1"));
+    }
+    let mut host = Host::start(&["--mcp", "--illustration-provider", "local-v1"]);
+    host.send(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}));
+    assert_eq!(host.next()["result"], json!({}));
     let mut host = Host::start(&["--tools", "core", "--no-autosave"]);
     host.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
     let listed = host.next();

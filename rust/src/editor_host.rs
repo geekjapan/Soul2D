@@ -8,6 +8,7 @@ use soul2d_core::http_front::{Front, FrontOptions, Incoming};
 use soul2d_core::mcp_http;
 use soul2d_core::mcp_listener::{decide_auth, Auth, McpSettings};
 use soul2d_core::studio_host::StudioLink;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -65,6 +66,9 @@ impl EditorHost {
             tools: Arc::new(move |caller| soul2d_core::mcp_discovery::list(&with_profile(caller.clone(), profile))),
             studio: Some(studio),
         }, wake)?;
+        if launch.announce {
+            host_registry::remove_stale();
+        }
         let token_file = match &auth {
             Auth::Generated(token) if launch.announce => Some(TokenFile(mcp_http::write_token_file(front.address(), token)?)),
             _ => None,
@@ -93,7 +97,7 @@ impl EditorHost {
         if self.title != title {
             self.title = title.to_owned();
             if let Err(error) = self.register() {
-                eprintln!("soul2d-editor: {error}");
+                let _ = writeln!(io::stderr(), "soul2d-editor: {error}");
             }
         }
     }

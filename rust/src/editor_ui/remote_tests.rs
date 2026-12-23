@@ -78,21 +78,34 @@
     }
 
     #[test]
+    fn a_closed_editor_ends_its_studio_and_starts_no_other() {
+        let mut app = app("remote-exit-studio");
+        let join = |app: &EditorApp| app.controller.studio().start(&json!({"attach": 1}), None).unwrap_err().code;
+        assert_eq!(join(&app), "not_found");
+        eframe::App::on_exit(&mut app, None);
+        assert_eq!(join(&app), "studio_closing");
+    }
+
+    #[test]
     fn the_restore_prompt_is_answered_remotely() {
-        for choice in ["cancel", "discard", "restore"] {
+        for choice in ["cancel", "restore"] {
             let (mut app, project, id) = app_with_autosave(&format!("remote-dialog-restore-{choice}"));
             call(&mut app, "new", json!({}));
             app.tools.prompt = Some(RestorePrompt { project: project.to_str().unwrap().into(), backups: 1 });
             let open = dialog(&mut app);
-            assert_eq!((&open["kind"], &open["answers"]), (&json!("restorePrompt"), &json!(["restore", "discard", "cancel"])));
+            assert_eq!((&open["kind"], &open["answers"]), (&json!("restorePrompt"), &json!(["restore", "cancel"])));
             assert!(!open.to_string().contains(project.parent().unwrap().to_str().unwrap()), "no path in {open}");
+            let listed = |app: &mut EditorApp| call(app, "editor_autosave_list", json!({}))["items"].as_array().unwrap()
+                .iter().any(|item| item["id"] == id);
+            let arguments = answer(&mut app, "discard", json!({}));
+            assert_eq!(error(&mut app, "editor_dialog_answer", arguments)["code"], "person_only");
+            assert!(listed(&mut app) && dialog(&mut app) == open, "nothing happened");
             let arguments = answer(&mut app, choice, json!({}));
             assert_eq!(call(&mut app, "editor_dialog_answer", arguments)["dialog"], Value::Null, "{choice}");
             let name = app.controller.snapshot()["model"]["nodes"]["children"][0]["name"].clone();
-            let kept = call(&mut app, "editor_autosave_list", json!({}))["items"].as_array().unwrap().iter().any(|item| item["id"] == id);
+            let kept = listed(&mut app);
             match choice {
                 "cancel" => assert!(app.controller.project_path().is_none() && kept),
-                "discard" => assert!(app.controller.project_path() == Some(project.as_path()) && name != "Autosaved" && !kept),
                 _ => assert!(app.controller.project_path() == Some(project.as_path()) && name == "Autosaved" && kept),
             }
         }
@@ -624,20 +637,35 @@
     #[test]
     fn a_client_changes_the_autosave_settings_and_the_coding_agent_asks_first() {
         let mut app = app("remote-autosave-settings");
-        for (key, value) in [("AutosaveEnabled", json!(false)), ("AutosaveInterval", json!(7)), ("AutosaveFileLimit", json!(9)), ("SaveProjectOnClose", json!("dontSave"))] {
+        let ask = |app: &mut EditorApp, key: &str, value: &Value| {
             let mut approval = crate::editor_agent::HostApproval::default();
             approval.set_active(true);
-            let before = app.tools.store.raw(key).cloned();
             let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": {"name": "editor_settings_set", "arguments": {"key": key, "value": value}}});
-            let reply = agent_rpc(&mut app, &mut approval, &message).unwrap();
+            agent_rpc(app, &mut approval, &message).unwrap()
+        };
+        let stored = |app: &EditorApp| app_settings::Settings::load(app.tools.store_path.as_ref().unwrap()).unwrap().settings;
+        let before = app.tools.autosave_settings;
+        for (key, value) in [("AutosaveEnabled", json!(false)), ("AutosaveInterval", json!(6)), ("AutosaveFileLimit", json!(2)), ("SaveProjectOnClose", json!("dontSave"))] {
+            let refusal = error(&mut app, "editor_settings_set", json!({"key": key, "value": value}));
+            assert_eq!(refusal["code"], "person_only", "{key}: {refusal}");
+            let reply = ask(&mut app, key, &value);
+            assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "person_only", "no approval is staged: {reply}");
+            assert!(app.tools.store.raw(key).is_none(), "{key}");
+        }
+        assert_eq!(app.tools.autosave_settings, before);
+        // The person weakened it. A client may bring it back.
+        app.tools.store.set("AutosaveEnabled", false).unwrap();
+        app.tools.store.set("SaveProjectOnClose", "dontSave".to_owned()).unwrap();
+        for (key, value) in [("AutosaveEnabled", json!(true)), ("AutosaveInterval", json!(4)), ("AutosaveFileLimit", json!(9)), ("SaveProjectOnClose", json!("Ask"))] {
+            let before = app.tools.store.raw(key).cloned();
+            let reply = ask(&mut app, key, &value);
             assert!(reply["result"]["content"][0]["text"].as_str().unwrap().starts_with("Waiting for host approval"), "{key}: {reply}");
             assert_eq!(app.tools.store.raw(key).cloned(), before);
             assert_eq!(call(&mut app, "editor_settings_set", json!({"key": key, "value": value}))["setting"]["value"], value);
         }
-        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(false, 7, 9), "the timer follows");
-        let stored = app_settings::Settings::load(app.tools.store_path.as_ref().unwrap()).unwrap().settings;
-        assert_eq!((stored.get::<i64>("AutosaveInterval"), stored.get::<String>("SaveProjectOnClose")), (Ok(7), Ok("dontSave".into())));
+        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(true, 4, 9), "the timer follows");
+        assert_eq!((stored(&app).get::<i64>("AutosaveInterval"), stored(&app).get::<String>("SaveProjectOnClose")), (Ok(4), Ok("Ask".into())));
     }
 
     #[test]
@@ -702,6 +730,8 @@
         assert!(app.close_blocked);
     }
 
+    /// macOS shows its chooser on the thread of the window, which answers nobody until it has closed.
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_file_chooser_of_the_system_is_named_and_the_window_goes_on_answering() {
         use crate::editor_windows::{open_chooser, PromptKind};

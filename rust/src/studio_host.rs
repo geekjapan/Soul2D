@@ -9,6 +9,7 @@
 use crate::api_error::{classify, known_code, ApiError, ARGUMENTS_NOT_OBJECT};
 use crate::host_registry::{self, HostKind};
 use crate::mcp_http::{random_token, read_token_file};
+use crate::mcp_listener::ENV_BEARER;
 use crate::settings::app_config_dir;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -16,7 +17,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,17 +27,20 @@ const START: &str = "studio_start";
 /// How a person grants from outside. The Studio reads it too, unless it is started with `--agent-allow`.
 const ALLOW: &str = "SOUL2D_STUDIO_ALLOW";
 const GRANTS: [&str; 4] = ["record", "devices", "guest", "broadcast"];
-/// How long `studio_start` waits for the desk before it answers `starting`.
+/// How long `studio_start` waits for a former Studio to end and for the desk before it answers `starting`.
 const START_WAIT: Duration = Duration::from_secs(25);
 /// Longer than the longest `timeoutMs` of a tool, 25 s.
 const CALL_WAIT: Duration = Duration::from_secs(35);
 /// For a request that the Studio answers at once.
 const SHORT_WAIT: Duration = Duration::from_secs(5);
+/// A Studio that gets a signal has 12 s to save and ends 5 s later at the latest.
+const END_WAIT: Duration = Duration::from_secs(18);
 /// The Studio closes the connection on a longer body, and its reply can be lost with it.
 const MAX_CALL: usize = 1024 * 1024;
 /// A picture of 48 MiB in base64, and its facts.
 const MAX_REPLY: u64 = 72 * 1024 * 1024;
 
+const PYTHON: &str = if cfg!(windows) { "python.exe" } else { "python3" };
 const BOOT: &str = r#"
 import importlib.util, json, os, sys
 # A Studio that outlives its host must not hold the host's locks and pipes.
@@ -120,11 +125,13 @@ struct Endpoint {
 }
 
 struct Running {
-    /// `None` when the Studio was joined, not started.
+    /// `None` when the Studio was joined, not started, and until its process is there.
     child: Option<Child>,
-    /// Its end tells the Studio that this process is gone.
-    stdin: Option<ChildStdin>,
+    /// Holds the Studio's stdin open. The end of that pipe tells the Studio that this process is gone.
+    client: Option<Sender<()>>,
+    headless: bool,
     exits_with_client: bool,
+    grants: Vec<&'static str>,
     /// Empty until the Studio listens.
     endpoint: Arc<OnceLock<Endpoint>>,
 }
@@ -134,18 +141,55 @@ impl Running {
         match (&mut self.child, self.endpoint.get()) {
             (Some(child), _) => !matches!(child.try_wait(), Ok(None)),
             // A Studio removes its token file when it exits, and the next one on that port has another token.
-            (None, Some(joined)) => read_token_file(joined.address.port())
-                .is_none_or(|(address, token)| (address, token.as_str()) != (joined.address, &joined.token)),
-            (None, None) => true,
+            (None, Some(joined)) => host_registry::process_alive(joined.pid) == Some(false)
+                || read_token_file(joined.address.port())
+                    .is_none_or(|(address, token)| (address, token.as_str()) != (joined.address, &joined.token)),
+            (None, None) => false,
         }
+    }
+
+    /// What `studio_start` answers.
+    fn reply(&self, ready: bool) -> Value {
+        let endpoint = self.endpoint.get();
+        let mut reply = json!({
+            "state": if ready { "ready" } else { "starting" },
+            "port": endpoint.map(|endpoint| endpoint.address.port()),
+            "pid": endpoint.map(|endpoint| endpoint.pid).or(self.child.as_ref().map(Child::id)),
+            "grants": self.grants,
+        });
+        if let Some(endpoint) = endpoint.filter(|_| self.headless) {
+            reply["openDesk"] = json!(open_desk_command(endpoint.address.port()));
+        }
+        reply
+    }
+}
+
+/// How a person comes to the desk of a headless Studio. Its address is a secret, so nobody is given that.
+fn open_desk_command(port: u16) -> String {
+    format!("njc open studio --port {port}")
+}
+
+#[derive(Default)]
+struct Slot {
+    running: Option<Running>,
+    /// Those that were told to quit and may still save.
+    leaving: Vec<Running>,
+    /// The host ends, so no other Studio starts.
+    closed: bool,
+}
+
+impl Slot {
+    /// The Studio of a launch, if no other took its place.
+    fn of(&mut self, endpoint: &Arc<OnceLock<Endpoint>>) -> Option<&mut Running> {
+        self.running.as_mut().filter(|running| Arc::ptr_eq(&running.endpoint, endpoint))
     }
 }
 
 /// At most one Studio, shared by every thread that forwards calls. Each method locks only to look at the slot or
-/// to fill it: waiting for the Studio happens without the lock.
+/// to fill it: starting the Studio, giving it its files and waiting for it happen without the lock.
 #[derive(Default)]
 pub struct StudioLink {
-    running: Mutex<Option<Running>>,
+    slot: Mutex<Slot>,
 }
 
 impl StudioLink {
@@ -153,13 +197,15 @@ impl StudioLink {
     /// open one, `None` for a document with no file.
     pub fn start(&self, args: &Value, document: Option<DocumentInfo>) -> Result<Value, ApiError> {
         check_start(args)?;
+        let deadline = Instant::now() + START_WAIT;
         if let Some(port) = args["attach"].as_u64() {
-            return self.attach(port as u16);
+            return self.attach(port as u16, deadline);
         }
         let models = models(args, document)?;
         let grants = grants(args, &person_grants())?;
         let mut options: Vec<OsString> = Vec::new();
-        if args["headless"] != false {
+        let headless = args["headless"] != false;
+        if headless {
             options.push("--headless".into());
         }
         if args["virtualCamera"] == true {
@@ -178,23 +224,23 @@ impl StudioLink {
         options.extend(models.into_iter().map(PathBuf::into_os_string));
         let mut log = log_file().map_err(|error| failed(format!("The VTuber Studio needs a temporary file. {error}")))?;
         let stderr = log.try_clone().map_err(|error| failed(error.to_string()))?;
-        let (pid, endpoint) = self.launch(&grants, options, args["exitWithClient"] == true, stderr.into())?;
-        let deadline = Instant::now() + START_WAIT;
+        let launch = Launch { headless, exits_with_client: args["exitWithClient"] == true, grants };
+        let mut command = launch.command(options, stderr.into())?;
+        let slot = match self.vacancy(deadline)? {
+            Vacancy::Free(slot) => slot,
+            Vacancy::Starting(reply) => return Ok(reply),
+        };
+        let endpoint = self.launch(slot, &mut command, launch)?;
         loop {
-            // Another call can have ended this Studio and started the next.
-            if !self.slot().as_ref().is_some_and(|running| Arc::ptr_eq(&running.endpoint, &endpoint)) {
-                return Err(start_failure(&mut log));
-            }
             let status = endpoint.get().and_then(|endpoint| post(endpoint, "studio_status", &json!({}), SHORT_WAIT).ok());
             let ready = status.is_some_and(|status| status["connected"] == true);
+            // Another call can have ended this Studio and started the next.
+            let mut slot = self.slot();
+            let Some(running) = slot.of(&endpoint) else { return Err(start_failure(&mut log)) };
             if ready || Instant::now() >= deadline {
-                return Ok(json!({
-                    "state": if ready { "ready" } else { "starting" },
-                    "port": endpoint.get().map(|endpoint| endpoint.address.port()),
-                    "pid": endpoint.get().map_or(pid, |endpoint| endpoint.pid),
-                    "grants": grants,
-                }));
+                return Ok(running.reply(ready));
             }
+            drop(slot);
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -208,31 +254,73 @@ impl StudioLink {
             options.extend(["--assets".into(), assets]);
         }
         options.push(model.into_os_string());
-        let grants = allowed(&person_grants())?;
-        self.launch(&grants, options, true, Stdio::inherit()).map(drop)
+        let launch = Launch { headless: false, exits_with_client: true, grants: allowed(&person_grants())? };
+        let mut command = launch.command(options, Stdio::inherit())?;
+        self.launch(self.free_slot()?, &mut command, launch).map(drop)
     }
 
     /// The button again: ends the Studio, with its recording saved. It runs until then. Returns at once.
     pub fn stop(&self) -> Result<(), ApiError> {
         {
             let mut slot = self.slot();
-            let Some(running) = slot.as_mut() else { return Ok(()) };
+            let Some(running) = slot.running.as_mut() else { return Ok(()) };
+            if running.endpoint.get().is_none() {
+                // It has nothing to save yet.
+                match &mut running.child {
+                    Some(child) => interrupt(child),
+                    None => slot.running = None,
+                }
+                return Ok(());
+            }
             if running.exits_with_client {
-                running.stdin = None;
+                running.client = None;
                 return Ok(());
             }
         }
         let outcome = self.request("studio_quit", &json!({"wait": "none"}), SHORT_WAIT).map(drop);
         // What refuses an agent does not refuse the person. A signal leaves the Studio less time to save.
         #[cfg(unix)]
-        if outcome.as_ref().is_err_and(|error| matches!(error.code, "paused_by_operator" | "studio_starting")) {
-            if let Some(child) = self.slot().as_ref().and_then(|running| running.child.as_ref()) {
-                // Nobody has waited for it yet, so this is still its number.
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+        if outcome.as_ref().is_err_and(|error| error.code == "paused_by_operator") {
+            if let Some(child) = self.slot().running.as_mut().and_then(|running| running.child.as_mut()) {
+                interrupt(child);
                 return Ok(());
             }
         }
         outcome
+    }
+
+    /// The host ends, and with it a headless Studio that it started: that one saves its recording first, and this
+    /// waits for it. A Studio with a person at its desk goes on, and so does one that was joined.
+    pub fn end(&self) {
+        let running = {
+            let mut slot = self.slot();
+            slot.closed = true;
+            slot.running.take()
+        };
+        let Some(mut running) = running.filter(|running| running.headless) else { return };
+        let Some(child) = running.child.as_mut() else { return };
+        // Enough for one that exits with its client.
+        running.client = None;
+        match running.endpoint.get() {
+            Some(endpoint) => {
+                let status = post(endpoint, "studio_status", &json!({}), SHORT_WAIT);
+                if status.is_ok_and(|status| status["desk"]["kind"] == "window") {
+                    return;
+                }
+                if cfg!(not(windows)) {
+                    interrupt(child);
+                } else if !running.exits_with_client
+                    && post(endpoint, "studio_quit", &json!({"wait": "none"}), SHORT_WAIT).is_err() {
+                    // Windows has no signal that the Studio could catch, so a person who paused the agent keeps it.
+                    return;
+                }
+            }
+            None => interrupt(child),
+        }
+        let deadline = Instant::now() + END_WAIT;
+        while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Calls `tool` of the running Studio and blocks until it answers. The result is the `result` object of the
@@ -243,33 +331,176 @@ impl StudioLink {
     }
 
     pub fn running(&self) -> bool {
-        self.slot().is_some()
+        self.slot().running.is_some()
     }
 
-    /// The slot, emptied if its Studio has ended.
-    fn slot(&self) -> MutexGuard<'_, Option<Running>> {
-        let mut slot = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.as_mut().is_some_and(Running::ended) {
-            *slot = None;
+    /// The slot, without the Studios that have ended.
+    fn slot(&self) -> MutexGuard<'_, Slot> {
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.running.as_mut().is_some_and(Running::ended) {
+            slot.running = None;
         }
+        slot.leaving.retain_mut(|former| !former.ended());
         slot
     }
 
-    fn free_slot(&self) -> Result<MutexGuard<'_, Option<Running>>, ApiError> {
+    fn free_slot(&self) -> Result<MutexGuard<'_, Slot>, ApiError> {
         let slot = self.slot();
-        if slot.is_some() {
+        if slot.closed {
+            return Err(ApiError::new("studio_closing", "This host is ending."));
+        }
+        if slot.running.is_some() {
             return Err(ApiError::new("already_active", "This host has a VTuber Studio. End it with studio_quit first."));
         }
         Ok(slot)
     }
 
-    fn launch(&self, grants: &[&str], options: Vec<OsString>, exits_with_client: bool, stderr: Stdio)
-        -> Result<(u32, Arc<OnceLock<Endpoint>>), ApiError> {
-        let mut slot = self.free_slot()?;
+    fn taken(&self) -> ApiError {
+        self.free_slot().err().unwrap_or_else(|| offline("The VTuber Studio ended just now. Try again."))
+    }
+
+    /// The free slot. A Studio that is about to end is waited for, so that the next one finds its camera and its
+    /// ports free.
+    fn vacancy(&self, deadline: Instant) -> Result<Vacancy<'_>, ApiError> {
+        loop {
+            {
+                let slot = self.slot();
+                match &slot.running {
+                    Some(running) if running.endpoint.get().is_none() => {
+                        return Ok(Vacancy::Starting(running.reply(false)));
+                    }
+                    None if slot.leaving.is_empty() => {
+                        drop(slot);
+                        return self.free_slot().map(Vacancy::Free);
+                    }
+                    _ => {}
+                }
+            }
+            match self.request("studio_status", &json!({"include": ["log"]}), SHORT_WAIT) {
+                Err(error) if matches!(error.code, "studio_closing" | "studio_offline") => {}
+                // It was told to quit. It answers while it saves, and a moment longer.
+                Ok(status) if status["log"].as_array().into_iter().flatten().any(|command| command["tool"] == "studio_quit"
+                    && ["queued", "applied", "settled", "ended"].iter().any(|state| command["state"] == *state)) => {}
+                _ => return Err(self.taken()),
+            }
+            if Instant::now() >= deadline {
+                return Err(ApiError::new("studio_closing", "The former VTuber Studio still saves its recording. Try again."));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Starts `command` in `slot`. Its files go to it on a thread of their own: it reads them once Python runs, which
+    /// can take a while.
+    fn launch(&self, mut slot: MutexGuard<'_, Slot>, command: &mut Command, launch: Launch)
+        -> Result<Arc<OnceLock<Endpoint>>, ApiError> {
+        let endpoint = Arc::<OnceLock<Endpoint>>::default();
+        let (client, connected) = channel();
+        let Launch { headless, exits_with_client, grants } = launch;
+        slot.running = Some(Running { child: None, client: Some(client), headless, exits_with_client, grants,
+            endpoint: endpoint.clone() });
+        drop(slot);
+        let started = spawn(command);
+        let mut slot = self.slot();
+        let mut child = match started {
+            Ok(child) if slot.of(&endpoint).is_some() => child,
+            Ok(mut child) => {
+                drop(slot);
+                let _ = child.kill().and_then(|()| child.wait());
+                return Err(offline("The VTuber Studio was ended before it ran."));
+            }
+            Err(message) => {
+                if slot.of(&endpoint).is_some() {
+                    slot.running = None;
+                }
+                return Err(failed(message));
+            }
+        };
+        let (mut stdin, stdout) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+        if let Some(running) = slot.of(&endpoint) {
+            running.child = Some(child);
+        }
+        drop(slot);
+        std::thread::spawn(move || {
+            // The process ended when this fails, and that is seen where it is waited for.
+            if stdin.write_all(files().as_bytes()).is_ok() {
+                let _ = connected.recv();
+            }
+        });
+        let announced = endpoint.clone();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                if let Some(endpoint) = announcement(&line) {
+                    let _ = announced.set(endpoint);
+                }
+            }
+        });
+        Ok(endpoint)
+    }
+
+    fn attach(&self, port: u16, deadline: Instant) -> Result<Value, ApiError> {
+        if let Vacancy::Starting(_) = self.vacancy(deadline)? {
+            return Err(self.taken());
+        }
+        let missing = || ApiError::new("not_found", "No VTuber Studio of this account listens on that port.");
+        // Only a Studio: a core or an editor would send the calls on, perhaps back to this process.
+        let host = host_registry::live(|host| host.address.port() == port && host.kind == HostKind::Studio)
+            .map_err(failed)?.pop().ok_or_else(missing)?;
+        let (address, token) = read_token_file(port)
+            .filter(|(address, _)| address.ip().is_loopback())
+            .ok_or_else(missing)?;
+        let endpoint = Endpoint { address, token, pid: host.pid };
+        let status = post(&endpoint, "studio_status", &json!({}), SHORT_WAIT)?;
+        let given = status["agent"]["grants"].as_array().cloned().unwrap_or_default();
+        let running = Running { child: None, client: None, headless: status["desk"]["kind"] == "headless",
+            exits_with_client: false, grants: GRANTS.into_iter().filter(|grant| given.contains(&json!(grant))).collect(),
+            endpoint: Arc::new(endpoint.into()) };
+        let reply = running.reply(status["connected"] == true);
+        self.free_slot()?.running = Some(running);
+        Ok(reply)
+    }
+
+    fn request(&self, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
+        let endpoint = match &self.slot().running {
+            None => return Err(offline("No VTuber Studio is running. Call studio_start first.")),
+            Some(running) => running.endpoint.get().cloned()
+                .ok_or_else(|| ApiError::new("studio_starting", "The VTuber Studio is still starting. Try again."))?,
+        };
+        let result = post(&endpoint, tool, args, limit);
+        // Every way of ending empties the place at once: a Studio that quits exits after its reply, and one that was
+        // joined and then killed leaves its token file.
+        let quit = tool == "studio_quit" && result.as_ref().is_ok_and(|record| record["state"] == "ended");
+        let lost = result.as_ref().is_err_and(|error| matches!(error.code, "studio_offline" | "unauthorized"));
+        if quit || lost {
+            let mut slot = self.slot();
+            let same = |running: &&mut Running| running.endpoint.get().is_some_and(|now| now.token == endpoint.token);
+            if slot.running.as_mut().filter(same).is_some_and(|running| quit || running.child.is_none()) {
+                let former = slot.running.take();
+                slot.leaving.extend(former.filter(|_| quit));
+            }
+        }
+        result
+    }
+}
+
+enum Vacancy<'a> {
+    Free(MutexGuard<'a, Slot>),
+    /// The answer of a second `studio_start` while the first one brings the Studio up.
+    Starting(Value),
+}
+
+struct Launch {
+    headless: bool,
+    exits_with_client: bool,
+    grants: Vec<&'static str>,
+}
+
+impl Launch {
+    fn command(&self, options: Vec<OsString>, stderr: Stdio) -> Result<Command, ApiError> {
         let mut command = host_command().map_err(failed)?;
-        let grants = ["none"].iter().chain(grants).copied().collect::<Vec<_>>().join(",");
+        let grants = ["none"].iter().chain(&self.grants).copied().collect::<Vec<_>>().join(",");
         command.args(["--mcp-http", "--announce", "--agent-allow", &grants]);
-        if exits_with_client {
+        if self.exits_with_client {
             command.arg("--exit-with-client");
         }
         command.args(options).stdout(Stdio::piped()).stderr(stderr);
@@ -278,66 +509,17 @@ impl StudioLink {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut command, 0x200); // CREATE_NEW_PROCESS_GROUP
-        let mut child = spawn(&mut command).map_err(failed)?;
-        let endpoint = Arc::<OnceLock<Endpoint>>::default();
-        let (announced, stdout) = (endpoint.clone(), BufReader::new(child.stdout.take().unwrap()));
-        std::thread::spawn(move || {
-            for line in stdout.lines().map_while(Result::ok) {
-                if let Some(endpoint) = announcement(&line) {
-                    let _ = announced.set(endpoint);
-                }
-            }
-        });
-        let pid = child.id();
-        let stdin = child.stdin.take();
-        *slot = Some(Running { child: Some(child), stdin, exits_with_client, endpoint: endpoint.clone() });
-        Ok((pid, endpoint))
+        Ok(command)
     }
+}
 
-    fn attach(&self, port: u16) -> Result<Value, ApiError> {
-        drop(self.free_slot()?);
-        let missing = || ApiError::new("not_found", "No VTuber Studio of this account listens on that port.");
-        // Only a Studio: a core or an editor would send the calls on, perhaps back to this process.
-        let host = host_registry::list().map_err(failed)?.into_iter()
-            .find(|host| host.address.port() == port && host.kind == HostKind::Studio)
-            .ok_or_else(missing)?;
-        let (address, token) = read_token_file(port)
-            .filter(|(address, _)| address.ip().is_loopback())
-            .ok_or_else(missing)?;
-        let endpoint = Endpoint { address, token, pid: host.pid };
-        let status = post(&endpoint, "studio_status", &json!({}), SHORT_WAIT)?;
-        let endpoint = Arc::new(endpoint.into());
-        *self.free_slot()? = Some(Running { child: None, stdin: None, exits_with_client: false, endpoint });
-        Ok(json!({
-            "state": if status["connected"] == true { "ready" } else { "starting" },
-            "port": port,
-            "pid": host.pid,
-            "grants": status["agent"]["grants"],
-        }))
-    }
-
-    fn request(&self, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
-        let endpoint = match self.slot().as_ref() {
-            None => return Err(offline("No VTuber Studio is running. Call studio_start first.")),
-            Some(running) => running.endpoint.get().cloned()
-                .ok_or_else(|| ApiError::new("studio_starting", "The VTuber Studio is still starting. Try again."))?,
-        };
-        let result = post(&endpoint, tool, args, limit);
-        // Every way of ending removes the slot at once: a Studio that quits exits after its reply, and one that was
-        // joined and then killed leaves its token file.
-        let quit = tool == "studio_quit" && result.as_ref().is_ok_and(|record| record["state"] == "ended");
-        let lost = result.as_ref().is_err_and(|error| matches!(error.code, "studio_offline" | "unauthorized"));
-        if quit || lost {
-            let mut slot = self.slot();
-            let same = |running: &&mut Running| running.endpoint.get().is_some_and(|now| now.token == endpoint.token);
-            if slot.as_mut().filter(same).is_some_and(|running| quit || running.child.is_none()) {
-                if let Some(mut child) = slot.take().and_then(|running| running.child) {
-                    std::thread::spawn(move || child.wait());
-                }
-            }
-        }
-        result
-    }
+/// Asks the Studio to save and end. Windows has nothing to ask with, so there it ends at once.
+fn interrupt(child: &mut Child) {
+    #[cfg(unix)]
+    // SAFETY: nobody has waited for it yet, so this is still its number.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    #[cfg(not(unix))]
+    let _ = child.kill();
 }
 
 /// `soul2d-core --studio …` and `soul2d-editor --studio …`: runs a Studio in the foreground and gives its exit code.
@@ -355,6 +537,10 @@ fn run_foreground(args: &[OsString]) -> Result<i32, String> {
         command.arg("--exit-with-client");
     }
     let mut child = spawn(command.args(args))?;
+    if let Err(error) = child.stdin.as_mut().unwrap().write_all(files().as_bytes()) {
+        let _ = child.wait();
+        return Err(format!("The VTuber Studio did not start. {error}"));
+    }
     // Without --mcp the pipe only tells the Studio that this process is there.
     let mut input = child.stdin.take();
     if let Some(mut input) = input.take_if(|_| mcp) {
@@ -381,25 +567,43 @@ fn host_command() -> Result<Command, String> {
     if !core.is_file() {
         return Err("The VTuber Studio needs soul2d-core in the folder of this program.".into());
     }
-    let mut command = Command::new(if cfg!(windows) { "python.exe" } else { "python3" });
+    let mut command = Command::new(PYTHON);
     command.args(["-I", "-c", BOOT, "--core"]).arg(core)
         .arg("--config-dir").arg(app_config_dir()?)
+        .env_remove(ENV_BEARER)
         .stdin(Stdio::piped());
     Ok(command)
 }
 
-/// Starts the host and gives it its files.
+/// Opens `url` in the person's browser. It can hold a secret, so it goes to Python on stdin and into no message.
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
+    const OPEN: &str = "import sys, webbrowser; sys.exit(not webbrowser.open(sys.stdin.readline().strip()))";
+    let mut child = Command::new(PYTHON).args(["-I", "-c", OPEN]).env_remove(ENV_BEARER)
+        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        .map_err(|error| format!("opening a browser needs Python 3: {error}"))?;
+    let _ = writeln!(child.stdin.take().unwrap(), "{url}");
+    let deadline = Instant::now() + SHORT_WAIT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => return Err("no browser could be opened".into()),
+            // Some browsers keep the program that opened them waiting.
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => return Ok(()),
+        }
+    }
+}
+
 fn spawn(command: &mut Command) -> Result<Child, String> {
-    let mut child = command.spawn().map_err(|error| format!("The VTuber Studio needs Python 3. {error}"))?;
+    command.spawn().map_err(|error| format!("The VTuber Studio needs Python 3. {error}"))
+}
+
+/// The line that [`BOOT`] reads.
+fn files() -> String {
     let mut files: serde_json::Map<String, Value> =
         FILES.iter().map(|(name, text)| ((*name).into(), json!(text))).collect();
     files.insert("tools.json".into(), json!(TOOLS_JSON));
     files.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
-    if let Err(error) = writeln!(child.stdin.as_mut().unwrap(), "{}", Value::Object(files)) {
-        let _ = child.wait();
-        return Err(format!("The VTuber Studio did not start. {error}"));
-    }
-    Ok(child)
+    format!("{}\n", Value::Object(files))
 }
 
 /// The address and bearer of the Studio that printed `line`, if it is its announcement.
@@ -511,7 +715,8 @@ fn grants(args: &Value, person: &str) -> Result<Vec<&'static str>, ApiError> {
     let wanted: Vec<&str> = GRANTS.into_iter().filter(|grant| wanted.iter().any(|name| name == grant)).collect();
     if let Some(grant) = wanted.iter().find(|grant| !allowed.contains(grant)) {
         return Err(ApiError::with_details("grant_required",
-            format!("A person must allow {grant} first: with {ALLOW} in the environment of this host."),
+            format!("A person must allow {grant} first: with {ALLOW} in the environment of this host, or on the desk of the \
+                running Studio, which `njc open studio` opens."),
             json!({"grant": grant})));
     }
     Ok(allowed.into_iter().filter(|grant| wanted.contains(grant)).collect())
@@ -671,6 +876,9 @@ mod tests {
         let page = host.split_once("\nWEB = (").unwrap().1.split_once(')').unwrap().0;
         let mut expected: Vec<String> = page.split('"').skip(1).step_by(2).map(str::to_owned).collect();
         assert!(expected.iter().any(|name| name == "index.html"), "{expected:?}");
+        // Not `Path::is_file`: on a file system that ignores case, a class would name a module.
+        let files: Vec<String> = std::fs::read_dir(&folder).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         let mut modules = vec!["host.py".to_owned()];
         let mut next = 0;
         while let Some(module) = modules.get(next).cloned() {
@@ -678,7 +886,7 @@ mod tests {
                 if !line.trim_start().starts_with("from ") && !line.trim_start().starts_with("import ") { continue; }
                 for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
                     let name = format!("{word}.py");
-                    if folder.join(&name).is_file() && !modules.contains(&name) {
+                    if files.contains(&name) && !modules.contains(&name) {
                         modules.push(name);
                     }
                 }
@@ -733,6 +941,66 @@ mod tests {
         let named = |path: &Path| models(&json!({"models": [path]}), None).map_err(|refusal| refusal.code);
         assert_eq!(named(Path::new("hero.inx")), Err("invalid_argument"));
         assert_eq!(named(&std::env::temp_dir().join("no-such-hero.inx")), Err("file_refused"));
+    }
+
+    /// A program in place of Python that never reads its files, as a slow one does not yet.
+    #[cfg(unix)]
+    fn stuck(link: &StudioLink) -> Arc<OnceLock<Endpoint>> {
+        let mut command = Command::new("sleep");
+        command.arg("60").stdin(Stdio::piped()).stdout(Stdio::piped());
+        let launch = Launch { headless: true, exits_with_client: true, grants: vec!["record"] };
+        link.launch(link.free_slot().unwrap(), &mut command, launch).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_studio_that_does_not_read_its_files_yet_holds_up_nobody_and_can_be_stopped() {
+        assert!(files().len() > 256 * 1024, "more than a pipe holds");
+        let begun = Instant::now();
+        let link = StudioLink::default();
+        stuck(&link);
+        assert!(link.running());
+        let Ok(Vacancy::Starting(reply)) = link.vacancy(Instant::now()) else { panic!("a second start waits") };
+        assert_eq!((&reply["state"], &reply["port"], &reply["grants"]), (&json!("starting"), &Value::Null, &json!(["record"])));
+        assert!(reply["pid"].is_u64());
+        assert_eq!(link.free_slot().err().unwrap().code, "already_active", "the button starts no second one");
+        assert_eq!(link.call("studio_status", &json!({})).unwrap_err().code, "studio_starting");
+        assert_eq!(link.stop(), Ok(()));
+        while link.running() {
+            assert!(begun.elapsed() < Duration::from_secs(5), "it outlives the button");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The end of the host.
+        stuck(&link);
+        link.end();
+        assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+        assert_eq!(link.free_slot().err().unwrap().code, "studio_closing", "a call that comes late starts another");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_studio_that_still_saves_is_waited_for_until_the_time_is_up() {
+        let link = StudioLink::default();
+        let child = Command::new("sleep").arg("0.5").spawn().unwrap();
+        link.slot().leaving.push(Running { child: Some(child), client: None, headless: true, exits_with_client: false,
+            grants: Vec::new(), endpoint: Arc::default() });
+        assert!(!link.running(), "the button starts the next one");
+        assert_eq!(link.vacancy(Instant::now()).err().unwrap().code, "studio_closing");
+        assert!(matches!(link.vacancy(Instant::now() + START_WAIT), Ok(Vacancy::Free(slot)) if slot.leaving.is_empty()));
+    }
+
+    #[test]
+    fn a_studio_stopped_before_its_process_exists_does_not_start() {
+        let link = StudioLink::default();
+        link.slot().running = Some(Running { child: None, client: None, headless: true, exits_with_client: false,
+            grants: Vec::new(), endpoint: Arc::default() });
+        assert!(link.running(), "the place is taken");
+        assert_eq!(link.stop(), Ok(()));
+        assert!(!link.running());
+        let launch = Launch { headless: true, exits_with_client: true, grants: Vec::new() };
+        let missing = link.launch(link.free_slot().unwrap(), &mut Command::new("/no/such/python"), launch).err().unwrap();
+        assert!(missing.message.contains("Python 3"), "{missing:?}");
+        assert!(!link.running());
     }
 
     #[test]

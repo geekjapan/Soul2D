@@ -44,7 +44,7 @@ impl Aside {
                 RpcReply::plain(answer)
             };
             if let Err(error) = pending.finish(&mut |message| answer(message)) {
-                eprintln!("acp-mcp: response failed: {error}");
+                let _ = writeln!(std::io::stderr(), "acp-mcp: response failed: {error}");
             }
         });
     }

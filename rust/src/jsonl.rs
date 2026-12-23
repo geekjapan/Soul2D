@@ -74,7 +74,7 @@ fn tool_line(session: &mut Session, request: &Value) -> Result<Value, ApiError> 
     let mut message = json!({"jsonrpc": "2.0", "id": 0, "method": "tools/call",
         "params": {"name": request["tool"], "arguments": arguments}});
     mcp_discovery::canonical_call(&mut message)?;
-    let mut reply = session.handle_mcp(&message).unwrap_or_default();
+    let mut reply = session.handle_host_mcp(&message).unwrap_or_default();
     if let Some(message) = reply["error"]["message"].as_str() {
         return Err(ApiError::new("internal_error", message));
     }
@@ -99,4 +99,27 @@ fn tool_line(session: &mut Session, request: &Value) -> Result<Value, ApiError> 
         response["images"] = json!(images);
     }
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_line_keeps_unsaved_work_and_an_op_line_is_the_session_itself() {
+        let mut session = Session::new();
+        let mut ask = |line: Value| answer(&mut session, &line.to_string());
+        let edit = json!({"op": "node.create", "className": "Node"});
+        assert_eq!(ask(edit.clone())["succeeded"], true);
+        let refused = ask(json!({"tool": "new", "id": 7}));
+        assert_eq!((&refused["succeeded"], &refused["error"]["code"], &refused["id"]),
+            (&json!(false), &json!("unsaved_changes"), &json!(7)));
+        let revision = refused["error"]["details"]["revision"].clone();
+        let stale = ask(json!({"tool": "new", "arguments": {"discardUnsaved": true, "expectedRevision": 99}}));
+        assert_eq!(stale["error"]["code"], "revision_conflict");
+        let given_up = ask(json!({"tool": "new", "arguments": {"discardUnsaved": true, "expectedRevision": revision}}));
+        assert_eq!(given_up["succeeded"], true, "{given_up}");
+        assert_eq!(ask(edit)["succeeded"], true);
+        assert_eq!(ask(json!({"op": "new"}))["succeeded"], true);
+    }
 }

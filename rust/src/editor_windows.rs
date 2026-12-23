@@ -513,7 +513,7 @@ fn choice(store: &Settings, key: &str, default: &str, allowed: &[&str]) -> Strin
 }
 
 /// The autosave keys as the form shows them, with D's clamps.
-fn autosave_form(store: &Settings) -> autosave::Settings {
+pub(crate) fn autosave_form(store: &Settings) -> autosave::Settings {
     let enabled = store.get_or("AutosaveEnabled", true).unwrap_or(true);
     let interval = store.get_or::<i64>("AutosaveInterval", 5).unwrap_or(5);
     let limit = store.get_or::<i64>("AutosaveFileLimit", 3).unwrap_or(3);
@@ -807,6 +807,21 @@ pub(crate) fn validate_setting(locales: &[LocaleEntry], key: &str, value: &Value
     let row = SETTINGS.iter().find(|row| row.key == key && shown(row));
     let row = row.ok_or_else(|| format!("{:?} is not a setting; editor_settings_get lists them", short(key)))?;
     check_kind(row, value)
+}
+
+/// [`validate_setting`] for a client, which may protect unsaved work better than `current` does but not less.
+pub(crate) fn validate_client_setting(locales: &[LocaleEntry], current: &autosave::Settings, key: &str, value: &Value)
+    -> Result<(), String> {
+    validate_setting(locales, key, value)?;
+    let number = value.as_i64();
+    let weaker = match key {
+        "AutosaveEnabled" => value == false,
+        "AutosaveInterval" => number > Some(current.interval_minutes.into()),
+        "AutosaveFileLimit" => number < Some(current.max_backups.into()),
+        "SaveProjectOnClose" => value == "dontSave",
+        _ => false,
+    };
+    if weaker { Err(format!("{key} = {value} protects unsaved work less than now, which{WINDOW_ONLY}")) } else { Ok(()) }
 }
 
 fn check_kind(row: &SettingRow, value: &Value) -> Result<(), String> {
@@ -2443,6 +2458,7 @@ pub(crate) fn browse_button(ui: &mut egui::Ui, label: String, kind: PromptKind, 
 /// The operating system's file dialog for a path prompt. It starts in the typed directory when there is one; `None`
 /// when it is cancelled.
 fn browse(kind: PromptKind, typed: &str) -> Option<String> {
+    assert!(!cfg!(test), "nobody closes a real file chooser in a test");
     let mut dialog = rfd::FileDialog::new();
     let typed = std::path::Path::new(typed.trim());
     if let Some(directory) = std::iter::once(typed).chain(typed.parent()).find(|path| path.is_dir()) {

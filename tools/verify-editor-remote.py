@@ -271,7 +271,7 @@ def window_set(editor):
     time.sleep(0.5)
     assert editor.state("view")["tool"] == tool, "the next frame keeps the mode"
     assert editor.tool("editor_window_set", mode="model")["tool"]["mode"] == "model"
-    for key, value in (("AutosaveInterval", 7), ("SaveProjectOnClose", "Ask")):
+    for key, value in (("AutosaveInterval", 4), ("SaveProjectOnClose", "Ask")):
         assert editor.tool("editor_settings_set", key=key, value=value)["setting"]["value"] == value
 
 

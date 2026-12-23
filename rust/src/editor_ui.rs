@@ -1578,6 +1578,7 @@ impl EditorView<'_> {
         controller.replacement_refusal = self.replacement_refusal(controller);
         let settings_path = self.tools.store_path.clone();
         let settings_locales = self.tools.locales.clone();
+        let settings_autosave = crate::editor_windows::autosave_form(&self.tools.store);
         let recovery_directory = self.tools.config_dir.clone();
         let own_recovery = self.tools.recovery.as_ref().and_then(autosave::Recovery::current).map(Path::to_owned);
         let replacement_refusal = controller.replacement_refusal.clone();
@@ -1670,7 +1671,7 @@ impl EditorView<'_> {
                     return Err(drafts::RECOGNITION_IS_PERSONAL.into());
                 }
                 if call["op"] == "editor.settings.set" {
-                    crate::editor_windows::validate_setting(&settings_locales,
+                    crate::editor_windows::validate_client_setting(&settings_locales, &settings_autosave,
                         call["key"].as_str().unwrap_or_default(), &call["value"])
                         .map_err(|message| refuse(crate::editor_windows::settings_refusal(message)))?;
                 }
@@ -2823,7 +2824,9 @@ impl EditorView<'_> {
     fn set_setting(&mut self, controller: &mut EditorController, key: &str, value: &Value) -> Result<Value, String> {
         use crate::editor_windows::Request;
         let tools = &mut *self.tools;
-        let request = crate::editor_windows::set_setting(&mut tools.store, &tools.locales, key, value)
+        let current = crate::editor_windows::autosave_form(&tools.store);
+        let request = crate::editor_windows::validate_client_setting(&tools.locales, &current, key, value)
+            .and_then(|()| crate::editor_windows::set_setting(&mut tools.store, &tools.locales, key, value))
             .map_err(|message| controller.refuse(crate::editor_windows::settings_refusal(message)))?;
         if key.starts_with("Autosave") { tools.autosave_changed(); }
         // The change is applied before the file is written, so a failed write is not a refusal. The error
@@ -9541,7 +9544,6 @@ impl eframe::App for EditorApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.close_hosts();
         self.sync_panel_drafts();
         self.agent.stop();
         if let Some(job) = &self.tools.video_job {
@@ -9564,6 +9566,9 @@ impl eframe::App for EditorApp {
                 recovery.release(now);
             }
         }
+        // It can take a while, so everything else is done. `njc stop` waits as long as the host answers.
+        self.controller.studio().end();
+        self.close_hosts();
     }
 }
 
@@ -33543,7 +33548,7 @@ mod editor_state_tests {
         call(&mut app, "editor_selection_set", json!({"nodes": [2]}));
         let briefing = agent_briefing(&app.controller);
         assert!(briefing.contains("resource://soul2d/skill/operate-soul2d is its SKILL.md"), "{briefing}");
-        assert!(briefing.contains("resource://soul2d/skill/operate-soul2d/families/<family> one of its 23 family maps"), "{briefing}");
+        assert!(briefing.contains("resource://soul2d/skill/operate-soul2d/families/<family> one of its 24 family maps"), "{briefing}");
         assert!(briefing.contains("resource://soul2d/editor/state"), "{briefing}");
         assert!(briefing.contains("format inx, path ") && briefing.ends_with("selected nodes [2]."), "{briefing}");
         let read = rpc(&mut app, "resources/read", json!({"uri": "resource://soul2d/skill/operate-soul2d/families/editor-state"}));
@@ -33612,11 +33617,13 @@ mod editor_state_tests {
         assert_eq!(refused(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": "ask"})),
             "SaveProjectOnClose must be one of: Ask, dontSave");
         assert!(!app.tools.store.contains("SaveProjectOnClose"), "nothing was stored");
-        for (value, gate) in [("dontSave", Gate::Proceed), ("Ask", Gate::Ask)] {
-            call(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": value}));
-            let close = window_shell::close_setting(&mut app.tools.store);
-            assert_eq!(window_shell::gate(true, close), gate, "{value}");
-        }
+        assert_eq!(refused(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": "dontSave"})),
+            "SaveProjectOnClose = \"dontSave\" protects unsaved work less than now, which can only be changed in the Settings window");
+        // The person chose it.
+        app.tools.store.set("SaveProjectOnClose", "dontSave".to_owned()).unwrap();
+        assert_eq!(window_shell::gate(true, window_shell::close_setting(&mut app.tools.store)), Gate::Proceed);
+        call(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": "Ask"}));
+        assert_eq!(window_shell::gate(true, window_shell::close_setting(&mut app.tools.store)), Gate::Ask);
     }
 
     #[test]
@@ -33626,6 +33633,8 @@ mod editor_state_tests {
         let project = app.controller.project_path().unwrap().to_path_buf();
         let mut now = clock_now(app.tools.started);
         app.tools.autosave.as_mut().unwrap().set_project(Some(project.clone()), now);
+        app.tools.store.set("AutosaveFileLimit", 1i64).unwrap();
+        app.tools.autosave_changed();
         let mut backup = |app: &mut EditorApp| {
             now.unix_secs += 1;
             let settings = app.tools.autosave_settings;
@@ -33633,13 +33642,13 @@ mod editor_state_tests {
             app.tools.autosave.as_mut().unwrap().autosave_now(&settings, now, write).unwrap()
         };
         let kept = [backup(&mut app), backup(&mut app)];
+        assert!(!kept[0].exists());
         call(&mut app, "editor_settings_set", json!({"key": "AutosaveFileLimit", "value": 2}));
-        call(&mut app, "editor_settings_set", json!({"key": "AutosaveInterval", "value": 1440}));
-        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(true, 1440, 2), "the timer follows at once");
+        call(&mut app, "editor_settings_set", json!({"key": "AutosaveInterval", "value": 1}));
+        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(true, 1, 2), "the timer follows at once");
         let newest = backup(&mut app);
         let listed: Vec<PathBuf> = autosave::list_backups(&config, &project).unwrap().into_iter().map(|backup| backup.path).collect();
         assert_eq!(listed, [newest, kept[1].clone()]);
-        assert!(!kept[0].exists());
     }
 
     #[test]

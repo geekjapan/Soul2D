@@ -63,8 +63,15 @@ const USAGE: &str = "usage: soul2d-editor [--mcp] [--mcp-port <port> [--mcp-host
                      [--illustration-provider local-v1] [--agent-command <command>] [--agent-workdir <directory>]
                      [--open <path> | <path>]
        soul2d-editor --settings list | get KEY | set KEY VALUE | set KEY @FILE
+       soul2d-editor --studio [--help | studio options]
+       soul2d-editor --portrait-guide FILE.html
+       soul2d-editor --portrait IMAGE.png GUIDE.json NEW_DIRECTORY [LAYER ...]
+       soul2d-editor --version | --help
 
   --settings          read or write the stored settings without a window, while no editor is open
+  --studio            run a VTuber Studio in the foreground; --studio --help lists its options
+  --portrait-guide, --portrait
+                      write the page that marks a portrait; build an avatar from the picture and that guide
   --mcp               serve MCP on stdin and stdout
   --mcp-port <port>   listen for MCP and HTTP clients during this run, whatever the settings say; 0 picks a free port
   --mcp-host <host>   bind address, default 127.0.0.1; a non-loopback host requires SOUL2D_MCP_BEARER
@@ -76,6 +83,14 @@ const USAGE: &str = "usage: soul2d-editor [--mcp] [--mcp-port <port> [--mcp-host
                       the coding agent of this run, in place of the stored settings
 SOUL2D_MCP_BEARER, when set, is the bearer token of every HTTP request. Without it a random token is written to
 mcp-<port>.token in the config directory, where njc finds it.";
+
+fn information(option: &str) -> Option<&'static str> {
+    match option {
+        "--help" | "-h" => Some(USAGE),
+        "--version" => Some(concat!("soul2d-editor ", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Default)]
 struct Options {
@@ -124,6 +139,7 @@ impl Options {
 }
 
 fn main() -> eframe::Result {
+    soul2d_core::crashdump::install("soul2d-crashdump");
     if let Some(command) = std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         if matches!(command, "--portrait-guide" | "--portrait") {
             let paths: Vec<_> = std::env::args_os().skip(2).map(std::path::PathBuf::from).collect();
@@ -141,7 +157,10 @@ fn main() -> eframe::Result {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--studio")) {
         std::process::exit(soul2d_core::studio_host::run_cli(std::env::args_os().skip(2).collect()));
     }
-    soul2d_core::crashdump::install("soul2d-crashdump");
+    if let Some(text) = std::env::args_os().nth(1).as_deref().and_then(|arg| information(arg.to_str()?)) {
+        println!("{text}");
+        return Ok(());
+    }
     let options = Options::parse(std::env::args().skip(1)).unwrap_or_else(|error| {
         eprintln!("soul2d-editor: {error}\n{USAGE}");
         std::process::exit(2);
@@ -179,6 +198,18 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn help_names_every_command_and_option() {
+        let help = information("--help").unwrap();
+        assert_eq!(information("-h"), Some(help));
+        assert!(information("--version").unwrap().ends_with(env!("CARGO_PKG_VERSION")));
+        for name in ["--settings", "--studio", "--portrait-guide", "--portrait IMAGE", "--version", "--help", "--mcp-port",
+            "--mcp-host", "--no-auth", "--tools", "--illustration-provider", "--agent-command", "--agent-workdir", "--open"] {
+            assert!(help.contains(name), "{name}");
+        }
+        assert_eq!(information("face.inx"), None);
     }
 
     #[test]

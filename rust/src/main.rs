@@ -8,9 +8,10 @@ use soul2d_core::http_front::{answer_aside, is_aside, refusal, Calls, Front, Fro
 use soul2d_core::mcp_http::{self, RpcReply};
 use soul2d_core::mcp_listener::{Auth, DEFAULT_HOST, DEFAULT_PORT, ENV_BEARER};
 use soul2d_core::{mcp_discovery, one_shot, Session};
-use std::io::{self, BufRead, BufWriter, Stdout};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Stdout, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -29,7 +30,8 @@ const USAGE: &str = "usage: soul2d-core [--illustration-provider local-v1] --mcp
        soul2d-core --studio [--help | studio options]
        soul2d-core --version | --help
 
-Without a command it reads JSON requests from stdin, one a line, and writes one reply a line.
+Without a command it reads JSON requests from stdin, one a line, and writes one reply a line. Unsaved
+changes are gone at the end.
 
   --illustration-provider local-v1
                       allow the built-in offline illustration provider for this process only
@@ -43,7 +45,7 @@ Without a command it reads JSON requests from stdin, one a line, and writes one 
 Host options:
   --project <path>    open an existing project instead of starting blank; a bare <path> does the same
   --tools core|all    list only the everyday tools, or all of them (default); every tool stays callable
-  --no-autosave       do not keep a recovery snapshot of unsaved changes, which is written once a minute
+  --no-autosave       do not keep a recovery snapshot of unsaved changes, which is written once a minute and at the end
 SOUL2D_MCP_BEARER, when set, is the bearer token every HTTP request must present. Without it (and without
 --no-auth) a random token is generated and written with the listening address, readable by the owner only, to
 mcp-<port>.token in the config directory, where njc finds it.
@@ -51,9 +53,62 @@ mcp-<port>.token in the config directory, where njc finds it.
 /// How often a host looks at its background jobs and its autosave timer.
 const TICK: Duration = Duration::from_secs(1);
 const AUTOSAVE_SECS: u64 = 60;
+/// How often a host that has nothing to do looks whether it was told to end.
+const POLL: Duration = Duration::from_millis(200);
 /// Lines from stdin that wait for the session, and calls that wait beside it.
 const QUEUE: usize = 256;
 const MAX_ASIDE: usize = 64;
+
+/// Set by Ctrl+C and by the signals that end a process. A host then ends as if its client had gone.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+fn ending() -> bool {
+    ENDING.load(Ordering::SeqCst)
+}
+
+/// The second signal ends the process at once.
+#[cfg(unix)]
+fn catch_signals() {
+    extern "C" fn end(_: libc::c_int) {
+        ENDING.store(true, Ordering::SeqCst);
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only stores to an atomic. A signal that is ignored, as under nohup, stays so.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(signal, std::ptr::null(), &mut action) == 0 && action.sa_sigaction != libc::SIG_IGN {
+                action.sa_sigaction = end as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
+/// The second Ctrl+C ends the process at once.
+#[cfg(windows)]
+fn catch_signals() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+    }
+    extern "system" fn end(event: u32) -> i32 {
+        const CTRL_BREAK_EVENT: u32 = 1;
+        if ENDING.swap(true, Ordering::SeqCst) {
+            return 0;
+        }
+        // Windows ends the process when this returns for a closed window, and by itself after some seconds.
+        while event > CTRL_BREAK_EVENT {
+            thread::sleep(POLL);
+        }
+        1
+    }
+    // SAFETY: the handler runs on a thread of its own and only stores to an atomic.
+    unsafe { SetConsoleCtrlHandler(end, 1) };
+}
+
+#[cfg(not(any(unix, windows)))]
+fn catch_signals() {}
 
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--studio") {
@@ -68,11 +123,15 @@ fn main() {
         return;
     }
     soul2d_core::crashdump::install("soul2d-crashdump");
-    let (local, args) = match args.as_slice() {
-        [flag, provider, rest @ ..] if flag == "--illustration-provider" && provider == "local-v1" => (true, rest),
-        [flag, ..] if flag == "--illustration-provider" => fail("expected provider local-v1", 2),
-        rest => (false, rest),
-    };
+    let mut args = args;
+    let local = args.iter().position(|arg| arg == "--illustration-provider").is_some_and(|at| {
+        if args.get(at + 1).is_none_or(|provider| provider != "local-v1") {
+            fail("expected provider local-v1", 2);
+        }
+        args.drain(at..at + 2);
+        true
+    });
+    let args = args.as_slice();
     match args {
         [flag, path] if flag == "--export-command-manifest" => run_manifest(path, false),
         [flag, path, check] if flag == "--export-command-manifest" && check == "--check" => run_manifest(path, true),
@@ -104,6 +163,11 @@ fn fail(message: &str, code: i32) -> ! {
         eprint!("{USAGE}");
     }
     std::process::exit(code);
+}
+
+/// `eprintln!` for a host: it goes on when nobody reads its messages any more.
+fn note(message: &str) {
+    let _ = writeln!(io::stderr(), "{message}");
 }
 
 /// A session that reads the user automesh presets where the editor keeps its settings. The directory is
@@ -165,6 +229,7 @@ fn run_host(args: &[String], local: bool) {
     }
     let config = soul2d_core::settings::config_dir().ok().filter(|_| autosave);
     let host_state = Host::new(session, tools, config);
+    catch_signals();
     if stdio {
         serve_stdio(host_state);
     } else {
@@ -186,13 +251,16 @@ struct Host {
     autosave: Option<Autosave>,
     started: Instant,
     ticked: Instant,
+    /// A client closed the host, and with it gave up what was not saved.
+    given_up: bool,
 }
 
 impl Host {
     fn new(session: Session, tools: ToolProfile, config_dir: Option<PathBuf>) -> Self {
         let events = Arc::new(EventHub::default());
         events.observe(HostState::of(&session));
-        Self { session, events, tools, autosave: config_dir.map(Autosave::new), started: Instant::now(), ticked: Instant::now() }
+        Self { session, events, tools, autosave: config_dir.map(Autosave::new), started: Instant::now(),
+            ticked: Instant::now(), given_up: false }
     }
 
     fn now(&self) -> Now {
@@ -219,10 +287,9 @@ impl Host {
             return Some(refusal(message, &ApiError::new("internal_error", "internal panic while handling request")));
         };
         let now = self.now();
+        self.given_up = succeeded(message, &reply, "host_shutdown");
         if let Some(autosave) = &mut self.autosave {
-            // A client that closes the host with unsaved changes has given them up.
-            let modified = self.events.latest().is_some_and(|state| state.modified)
-                && !succeeded(message, &reply, "host_shutdown");
+            let modified = self.events.latest().is_some_and(|state| state.modified) && !self.given_up;
             let restored = succeeded(message, &reply, "recovery_restore").then(|| &message["params"]["arguments"]["id"]);
             autosave.follow(modified, restored.and_then(Value::as_str), now);
         }
@@ -247,11 +314,21 @@ impl Host {
         }
     }
 
+    /// The end of the host: unsaved work that nobody gave up gets a last snapshot, and the headless Studio it started
+    /// ends with it.
+    fn finish(mut self) {
+        if !self.given_up {
+            let now = self.now();
+            self.tick_at(Now { mono_secs: now.mono_secs + AUTOSAVE_SECS, ..now });
+        }
+        self.session.studio().end();
+    }
+
     fn tick_at(&mut self, now: Now) {
         let state = self.poll();
         if let Some(autosave) = &mut self.autosave {
             if let Err(error) = autosave.tick(&mut self.session, &state, now) {
-                eprintln!("soul2d-core: autosave failed: {error}");
+                note(&format!("soul2d-core: autosave failed: {error}"));
             }
         }
     }
@@ -319,6 +396,7 @@ fn serve_http(mut host: Host, address: String, port: u16, auth: Auth, kind: Host
     };
     let open = auth == Auth::Open;
     let tools = host.tools;
+    host_registry::remove_stale();
     let front = Front::start(FrontOptions {
         host: address,
         port,
@@ -337,16 +415,16 @@ fn serve_http(mut host: Host, address: String, port: u16, auth: Auth, kind: Host
     let title = project.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // A container may have no config directory to write to. Then a client needs the port.
     let registration = host_registry::write(&HostRecord::new(HostKind::Core, front.address(), kind, &title))
-        .map_err(|error| eprintln!("warning: {error}"));
-    eprintln!("headless MCP host listening on {}", front.url());
+        .map_err(|error| note(&format!("warning: {error}")));
+    note(&format!("headless MCP host listening on {}", front.url()));
     if open {
-        eprintln!("warning: --no-auth: any local process or local web page can drive this session");
+        note("warning: --no-auth: any local process can drive this session");
     }
     if let Some(path) = &token_path {
-        eprintln!("bearer token written to {}", path.display());
+        note(&format!("bearer token written to {}", path.display()));
     }
-    loop {
-        match front.requests().recv_timeout(TICK) {
+    while !ending() {
+        match front.requests().recv_timeout(POLL) {
             // Dropping the reply of a cancelled call answers it.
             Ok(call) if !call.reply.cancelled() => {
                 let answer = host.answer(&call.message, call.caller);
@@ -363,6 +441,8 @@ fn serve_http(mut host: Host, address: String, port: u16, auth: Auth, kind: Host
         }
         host.tick();
     }
+    // The front still says that this host runs, so `njc stop` waits for its Studio too.
+    host.finish();
     // Before the port is free for another host, which writes files of the same names.
     drop(registration);
     if let Some(path) = token_path {
@@ -383,8 +463,38 @@ fn run_one_shot(args: &[String], local: bool) {
 }
 
 fn run_jsonl(local: bool) {
-    let stdout = io::BufWriter::new(io::stdout().lock());
-    soul2d_core::jsonl::serve(&mut new_session(local), io::stdin().lock(), stdout);
+    catch_signals();
+    let mut session = new_session(local);
+    let (sender, chunks) = sync_channel(1);
+    thread::spawn(move || {
+        let mut chunk = [0; 64 * 1024];
+        while let Ok(count @ 1..) = io::stdin().read(&mut chunk) {
+            if sender.send(chunk[..count].to_vec()).is_err() { return }
+        }
+    });
+    let input = BufReader::new(Input { chunks, chunk: io::Cursor::default() });
+    soul2d_core::jsonl::serve(&mut session, input, BufWriter::new(io::stdout().lock()));
+    // A script ends when it is done. What it did not save is not lost work, so no snapshot is kept.
+    Host::new(session, ToolProfile::All, None).finish();
+}
+
+/// Stdin that also ends when the host is told to: a blocked read of the real one does not.
+struct Input {
+    chunks: Receiver<Vec<u8>>,
+    chunk: io::Cursor<Vec<u8>>,
+}
+
+impl Read for Input {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        while self.chunk.position() == self.chunk.get_ref().len() as u64 {
+            match self.chunks.recv_timeout(POLL) {
+                Ok(chunk) => self.chunk = io::Cursor::new(chunk),
+                Err(RecvTimeoutError::Timeout) if !ending() => {}
+                Err(_) => return Ok(0),
+            }
+        }
+        self.chunk.read(buffer)
+    }
 }
 
 /// What the thread that reads stdin hands to the session, in the order of the lines.
@@ -481,13 +591,14 @@ fn serve_stdio(mut host: Host) {
             let _ = worker.join();
         }
     }
+    host.finish();
 }
 
 /// Answers the lines in order. True when the input ended, false when the host has to close at once.
 fn serve_lines(host: &mut Host, shared: &Stdio, lines: &Receiver<Line>) -> bool {
     let mut client = Caller::mcp(None, "");
-    loop {
-        match lines.recv_timeout(TICK) {
+    while !ending() {
+        match lines.recv_timeout(POLL) {
             Ok(Line::Refused(reply)) => {
                 if shared.write(Some(reply)).is_err() { return false }
             }
@@ -512,6 +623,7 @@ fn serve_lines(host: &mut Host, shared: &Stdio, lines: &Receiver<Line>) -> bool 
         }
         host.tick();
     }
+    false
 }
 
 #[cfg(test)]

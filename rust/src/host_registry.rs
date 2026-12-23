@@ -89,17 +89,20 @@ pub fn write(record: &HostRecord) -> Result<Registration, String> {
     write_in(&crate::settings::config_dir()?, record)
 }
 
-/// The announced hosts by port. A host that was killed leaves its file; [`live`] sorts those out.
-pub fn list() -> Result<Vec<HostRecord>, String> {
-    list_in(&crate::settings::config_dir()?)
+/// Removes the files that killed hosts left. A host that starts calls it.
+pub fn remove_stale() {
+    if let Ok(dir) = crate::settings::config_dir() {
+        let _ = remove_stale_in(&dir);
+    }
 }
 
-/// The announced hosts of `select` that answer now. The file of a host that no longer exists is removed.
+/// The announced hosts of `select` that answer now. The files of hosts whose process is gone are removed.
 pub fn live(select: impl Fn(&HostRecord) -> bool) -> Result<Vec<HostRecord>, String> {
     live_in(&crate::settings::config_dir()?, select)
 }
 
 fn live_in(dir: &Path, select: impl Fn(&HostRecord) -> bool) -> Result<Vec<HostRecord>, String> {
+    remove_stale_in(dir)?;
     let hosts: Vec<HostRecord> = list_in(dir)?.into_iter().filter(select).collect();
     let answers = |host: &HostRecord| {
         crate::njc::health(host.address, HEALTH_LIMIT).is_some_and(|health| health["pid"] == host.pid)
@@ -108,28 +111,67 @@ fn live_in(dir: &Path, select: impl Fn(&HostRecord) -> bool) -> Result<Vec<HostR
         let probes: Vec<_> = hosts.iter().map(|host| scope.spawn(move || answers(host))).collect();
         probes.into_iter().map(|probe| probe.join().unwrap_or(false)).collect()
     });
-    for (host, _) in hosts.iter().zip(&alive).filter(|(host, alive)| !**alive && !process_exists(host.pid)) {
-        // Another host may have taken the port and the file meanwhile.
-        if list_in(dir)?.contains(host) {
-            let _ = std::fs::remove_file(dir.join(format!("mcp-{}.json", host.address.port())));
-        }
-    }
     Ok(hosts.into_iter().zip(alive).filter_map(|(host, alive)| alive.then_some(host)).collect())
 }
 
-/// True also where the system cannot tell.
-fn process_exists(pid: u32) -> bool {
+/// Goes by the records only: a token file without one can belong to a running host of an older version.
+fn remove_stale_in(dir: &Path) -> Result<(), String> {
+    let modified = |path: &Path| std::fs::metadata(path).and_then(|file| file.modified()).ok();
+    for host in list_in(dir)?.into_iter().filter(|host| process_alive(host.pid) == Some(false)) {
+        let file = |kind: &str| dir.join(format!("mcp-{}.{kind}", host.address.port()));
+        let record = file("json");
+        // A host writes its token first. A newer one is that of the next host on this port, which may write no record.
+        let token = file("token");
+        if modified(&token) <= modified(&record) {
+            let _ = std::fs::remove_file(token);
+        }
+        let _ = std::fs::remove_file(file("desk"));
+        // The next host may have written its own meanwhile.
+        if list_in(dir)?.contains(&host) {
+            let _ = std::fs::remove_file(record);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the process `pid` runs. `None`: this user may not ask about it, or the system cannot tell.
+pub fn process_alive(pid: u32) -> Option<bool> {
     #[cfg(unix)]
     {
-        // Signal 0 only asks. Not permitted means that the process is there.
-        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-        pid <= 0 || unsafe { libc::kill(pid, 0) } == 0
-            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else { return Some(false) };
+        // SAFETY: signal 0 only asks.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return Some(true);
+        }
+        (std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)).then_some(false)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> RawHandle;
+            fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+        const WAIT_TIMEOUT: u32 = 258;
+        // SAFETY: the handle is checked and closed by its owner. A process that ended stays there while somebody
+        // has a handle to it, and then it is signalled.
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                let gone = std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER);
+                return gone.then_some(false);
+            }
+            let handle = OwnedHandle::from_raw_handle(handle);
+            Some(WaitForSingleObject(handle.as_raw_handle(), 0) == WAIT_TIMEOUT)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
-        true
+        None
     }
 }
 
@@ -220,6 +262,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The number of a process that has ended.
+    fn ended() -> u32 {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list")
+            .stdout(std::process::Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+        child.id()
+    }
+
+    #[test]
+    fn a_killed_host_loses_its_files_and_every_other_file_stays() {
+        let dir = std::env::temp_dir().join(format!("soul2d-host-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = ended();
+        assert_eq!((process_alive(gone), process_alive(std::process::id())), (Some(false), Some(true)));
+        let write = |name: &str| std::fs::write(dir.join(name), "secret").unwrap();
+        let later = || std::thread::sleep(Duration::from_millis(30));
+        for (port, pid) in [(1, gone), (2, std::process::id()), (3, gone)] {
+            write(&format!("mcp-{port}.token"));
+            write(&format!("mcp-{port}.desk"));
+            later();
+            let address = SocketAddr::from(([127, 0, 0, 1], port));
+            std::mem::forget(write_in(&dir, &HostRecord { pid, ..HostRecord::new(HostKind::Studio, address, HostAuth::TokenFile, "") }));
+        }
+        // A host of an older version took the port of a killed one, and another one listens on a port of its own.
+        later();
+        write("mcp-3.token");
+        write("mcp-4.token");
+        remove_stale_in(&dir).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["mcp-2.desk", "mcp-2.json", "mcp-2.token", "mcp-3.token", "mcp-4.token"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn only_hosts_that_answer_with_their_pid_are_live_and_dead_ones_lose_their_file() {
         use std::io::Read;
@@ -240,12 +317,7 @@ mod tests {
         };
         let record = |address, pid| HostRecord { pid, ..HostRecord::new(HostKind::Core, address, HostAuth::None, "") };
         let own = std::process::id();
-        let gone = {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list")
-                .stdout(std::process::Stdio::null()).spawn().unwrap();
-            child.wait().unwrap();
-            child.id()
-        };
+        let gone = ended();
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let live = record(serve(own), own);
         // Another process listens on the port of a host that is gone, and one host is there but does not answer.
@@ -254,7 +326,7 @@ mod tests {
         assert_eq!(live_in(&dir, |_| true), Ok(vec![live.clone()]));
         assert_eq!(live_in(&dir, |host| host.address != live.address), Ok(Vec::new()));
         let left: Vec<bool> = files.iter().map(|file| file.path().exists()).collect();
-        assert_eq!(left, [true, cfg!(not(unix)), true]);
+        assert_eq!(left, [true, false, true]);
         drop(files);
         std::fs::remove_dir_all(&dir).unwrap();
     }
