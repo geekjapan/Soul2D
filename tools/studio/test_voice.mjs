@@ -54,7 +54,8 @@ function studio(t,{locked=false}={}) {
         close() {}
     }
     const mixer=new Mixer(),voice=new Voice(mixer),slot={},log=[]
-    const say=(name,args,at=slot)=>voice.say(at,args,state=>log.push([name,state,Math.round(world.time*1000)/1000]))
+    const say=(name,args,at=slot)=>voice.say(at,{id:name,...args},
+        (state,by)=>log.push([name,state,Math.round(world.time*1000)/1000,...by?[by]:[]]))
     const run=(seconds,at=slot)=>{
         let reading
         for (const end=world.time+seconds;world.time<end-1e-9;) {
@@ -177,14 +178,14 @@ test('a new speech cuts the one that plays, a queued one joins without a gap, a 
     await say('later',{bytes:wav(500),startAt:world.time+5})
     const at=world.time
     await say('three',{bytes:wav(700)})
-    assert.deepEqual(log.at(-1),['later','replaced',Math.round(at*1000)/1000])
+    assert.deepEqual(log.at(-1),['later','replaced',Math.round(at*1000)/1000,'three'])
     const {events}=[...world.sources[1].outputs][0].gain
     const cut=at-90+world.skew
     events.flat().forEach((x,i)=>near(x,[1,cut,0,cut+.05][i]))
     assert.equal(events.length,2)
     near(world.sources[1].to,cut+.05)
     run(.2)
-    assert.deepEqual(log.slice(-2).map(x=>x.slice(0,2)),[['three','settled'],['two','replaced']])
+    assert.deepEqual(log.slice(-2).map(x=>x.toSpliced(2,1)),[['three','settled'],['two','replaced','three']])
     run(1)
     assert.deepEqual(log.at(-1).slice(0,2),['three','ended'])
 })

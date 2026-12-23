@@ -65,10 +65,10 @@ export class Voice {
         return this.lines.get(slot)
     }
     // startAt and the times returned are seconds of performance.now(). Pass the startAt of a new speech as the endAt
-    // of the one before and they join without a gap. report receives settled, ended, replaced or cancelled.
-    // Resolves with undefined if a stop or a later speech came first.
-    async say(slot,{bytes,cues,gain=1,startAt},report) {
-        const line=this.line(slot),take={cues,report,loading:true}
+    // of the one before and they join without a gap. report receives settled, ended, replaced or cancelled, and with
+    // replaced the id of the later speech. Resolves with undefined if a stop or a later speech came first.
+    async say(slot,{id,bytes,cues,gain=1,startAt},report) {
+        const line=this.line(slot),take={id,cues,report,loading:true}
         line.takes.push(take)
         try {
             if (bytes) {
@@ -88,6 +88,7 @@ export class Voice {
         Object.assign(take,{loading:false,start:before && buffer?before.end:at,delay:buffer?lag:0})
         take.end=take.start+duration
         for (const old of line.takes.slice(0,line.takes.indexOf(take))) {
+            old.by=id
             if (old.loading || old.start>=take.start) this.finish(line,old,'replaced')
             else if (old.end>take.start) {
                 // A stopped speech must not come back to full volume to be cut later.
@@ -140,7 +141,7 @@ export class Voice {
     finish(line,take,state) {
         this.drop(line,take)
         take.source?.stop()
-        take.report(state)
+        take.report(state,state==='replaced'?take.by:undefined)
     }
     stop(slot,fadeS) {
         const line=this.line(slot),t=now()

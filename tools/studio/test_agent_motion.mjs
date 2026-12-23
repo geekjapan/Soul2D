@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {Motion,absolute,channels,demo,springDefaults} from './motion.js'
+import {Motion,absolute,channels,demo,presets,shows,springDefaults} from './motion.js'
 import {AgentLayer,gestures,gestureKeys,supported} from './agent_motion.js'
 
 const map=Object.fromEntries(Object.keys(channels).map((key,i)=>[key,i+':0']))
@@ -28,7 +28,8 @@ function perform({fps=60,seconds,act,source=()=>({}),settings={},life=false}) {
 // freely after the head.
 function smooth(fastest,label,limit=8) {
     for (const [key,speed] of Object.entries(fastest)) {
-        const most=key in springDefaults?12:!absolute.has(key)?limit:key.startsWith('eye')?18:9
+        // A hand appears and leaves in .08 s, or it would be seen half transparent.
+        const most=key in springDefaults?12:!absolute.has(key)?limit:key.startsWith('eye')?18:shows.test(key)?12.5:9
         assert.ok(speed<most+1e-6,label+' '+key+': '+speed.toFixed(2)+' units per second')
     }
 }
@@ -231,10 +232,38 @@ test('missing channels are skipped, and a performer without any refuses with a c
     assert.deepEqual(keys.map(k=>k.t),[0,300,760,1200,1560,1920])
     assert.equal(keys[1].values.yaw,-.9)
     // Strength scales how far the eyes close, not how open they are, and never fades the hand.
-    const bow=gestureKeys('bow',.5,1,map)[1].values,wave=gestureKeys('wave',.2,1,map).find(k=>k.t===300).values
+    const bow=gestureKeys('bow',.5,1,map)[1].values,wave=gestureKeys('wave',.2,1,map)
     near(bow.eyeL,.65)
-    assert.equal(wave.handRVisible,1)
-    near(wave.armR,.16)
+    assert.equal(wave.find(k=>k.values.handRVisible).t,200)
+    near(wave.find(k=>k.t===520).values.armR,.16)
+    // A model whose hand is always drawn does not lower it first.
+    near(gestureKeys('wave',.2,1,{...map,handRVisible:''}).find(k=>k.t===300).values.armR,.16)
+})
+
+test('a waving hand rises from below: it is never half transparent for long, and never seen on its way down',()=>{
+    for (const fps of [30,60]) for (const speed of [.5,1,2]) {
+        const {frames}=perform({fps,seconds:16,act:(l,t,i)=>i===fps && l.motion({seq:1,id:'a',gesture:'wave',speed,repeat:2},t,map)})
+        const ghost=frames.map(x=>x.handRVisible>.01 && x.handRVisible<.99),at=frames.findIndex(x=>x.handRVisible>.01)
+        for (let i=0;i<ghost.length;i++)
+            assert.ok(ghost.slice(i,i+Math.ceil(.1*fps)).some(x=>!x),fps+' fps, speed '+speed+': half transparent')
+        assert.ok(frames[at].armR<-.35,'It appears at '+frames[at].armR)
+        const up=frames.slice(at).findIndex(x=>x.armR>.7),low=Math.min(...frames.slice(at,at+up).map(x=>x.armR))
+        assert.ok(up>0 && low>frames[at].armR-.2,'It is seen on its way from '+frames[at].armR+' to '+low)
+        const gone=frames.findLastIndex(x=>x.handRVisible>.01)
+        assert.ok(frames[gone].armR<-.3,'It leaves at '+frames[gone].armR)
+        near(frames.at(-1).armR,0,.001)
+    }
+    // A hand that is up already waves from where it is.
+    const {frames}=perform({seconds:3,act:(l,t,i)=>{
+        if (i===1) l.pose({seq:1,id:'up',values:{handRVisible:1,armR:.8},holdMs:9000},t,map)
+        if (i===60) l.motion({seq:2,id:'wave',gesture:'wave'},t,map)
+    }})
+    assert.ok(frames.slice(60,110).every(x=>x.handRVisible>.99 && x.armR>.5))
+})
+
+test('the surprised and the sad look do not draw the brows down and together, which reads as anger',()=>{
+    assert.ok(presets.surprise.browL>.5 && presets.surprise.browR>.5 && presets.surprise.mouthRound>.5)
+    assert.ok(presets.sad.browL>0 && presets.sad.browR>0 && presets.sad.smile<0)
 })
 
 test('idle life is never still for a second, differs per performer, repeats per seed and stays small',()=>{

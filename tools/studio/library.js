@@ -12,7 +12,11 @@ const kinds={
 const face=/^(eye|gaze|mouth|vowel|smile)/
 const now=()=>performance.now()/1000
 const invalid=text=>refused('invalid_argument',text)
-const unknown=(text,name)=>refused('unknown_name',text+' "'+Array.from(String(name)).slice(0,48).join('')+'".')
+const cut=name=>Array.from(String(name)).slice(0,48).join('')
+// Says what there is as well, so that the next call can be right.
+export const unknown=(text,name,names)=>refused('unknown_name',text+' "'+cut(name)+'". '+(names.length?
+    'It has '+names.length+': '+names.slice(0,10).map(cut).join(', ')+(names.length>10?', …':'.'):'It has none.'))
+const labels=known=>Array.from(known,([key,name])=>key+' '+name)
 function valid(make,text) {
     try { return make() } catch { throw invalid(text) }
 }
@@ -20,7 +24,7 @@ function valid(make,text) {
 function find(slot,kind,name) {
     const {label,owner,list}=kinds[kind]
     const index=slot[owner][list].findIndex(x=>x.name===name)
-    if (index<0) throw unknown('This performer has no '+label,name)
+    if (index<0) throw unknown('This performer has no '+label,name,slot[owner][list].map(x=>x.name))
     return index
 }
 function reserve(slot,kind,name,rename) {
@@ -59,7 +63,7 @@ export function saveExpression(slot,name,patch,rename) {
     if (!draft.values) throw invalid('A new expression needs values.')
     const known=axes(model.params)
     for (const [key,x] of Object.entries(draft.values)) {
-        if (!known.has(key)) throw unknown('This performer has no axis',key)
+        if (!known.has(key)) throw unknown('This performer has no axis',key,labels(known))
         const [id,j]=key.split(':').map(Number),{min,max}=model.params.find(p=>p.uuid===id)
         if (x<min[j] || x>max[j]) throw invalid(known.get(key)+' ranges from '+min[j]+' to '+max[j]+'.')
     }
@@ -76,7 +80,8 @@ export function saveMix(slot,name,patch,rename) {
     const old=live.mixes[index]
     const draft={fade:live.fade,mode:'replace',weight:1,loop:false,...old,...patch,name:next}
     if (draft.clip===undefined) throw invalid('A new layered clip needs a clip.')
-    if (!Object.hasOwn(model.clips,draft.clip)) throw unknown('This performer has no clip',draft.clip)
+    if (!Object.hasOwn(model.clips,draft.clip))
+        throw unknown('This performer has no clip',draft.clip,Object.keys(model.clips))
     const clip=model.clips[draft.clip]
     if (draft.clip!==old?.clip) {
         const {targets,nodes}=patch,all=!targets && !nodes
@@ -84,8 +89,9 @@ export function saveMix(slot,name,patch,rename) {
         draft.targets=targets??(all?clip.targets.filter(k=>known.has(k) && !driven.includes(k)):[])
         draft.nodes=nodes??(all?Object.keys(clip.nodes).map(Number):[])
     }
-    for (const key of draft.targets) if (!clip.targets.includes(key)) throw unknown('This clip does not move axis',key)
-    for (const id of draft.nodes) if (!Object.hasOwn(clip.nodes,id)) throw unknown('This clip does not shape part',id)
+    for (const key of draft.targets) if (!clip.targets.includes(key)) throw unknown('This clip does not move axis',key,clip.targets)
+    for (const id of draft.nodes) if (!Object.hasOwn(clip.nodes,id))
+        throw unknown('This clip does not shape part',id,Object.keys(clip.nodes))
     const item=valid(()=>mix(model,draft),
         'Select 1 to 256 controls and check the numbers. Fade ranges from 0 to 3 seconds.')
     for (const x of live.playing) if (x.item.name===name) {
@@ -101,7 +107,8 @@ export function saveOutfit(slot,name,patch,rename) {
     const visibility=patch?.visibility??wardrobe.outfits[index]?.visibility
     if (!visibility) throw invalid('A new outfit needs parts to show or hide.')
     for (const id of Object.keys(visibility))
-        if (!Object.hasOwn(model.parts,id)) throw unknown('This performer has no part',id)
+        if (!Object.hasOwn(model.parts,id))
+            throw unknown('This performer has no part',id,labels(Object.entries(model.parts)))
     const item=valid(()=>outfit(model,next,visibility),'Set Show or Hide for 1 to 256 parts.')
     if (wardrobe.outfit===name) wardrobe.outfit=next
     return commit(slot,'outfit',index,item)
@@ -140,7 +147,7 @@ export async function saveProp(slot,name,patch,png,rename,post) {
     if (index<0 && !png) throw invalid('A new prop needs a PNG.')
     const {shown,position,...values}=patch??{}
     if (values.node!=null && !Object.hasOwn(model.parts,values.node))
-        throw unknown('This performer has no part',values.node)
+        throw unknown('This performer has no part',values.node,labels(Object.entries(model.parts)))
     let id=wardrobe.props[index]?.slot
     if (id===undefined) for (id=0;wardrobe.images.has(id);) id++
     const current=()=>wardrobe.props.findIndex(x=>x.slot===id)
@@ -172,7 +179,9 @@ export function link({performance,wardrobe},trigger,destination) {
         if (destination==='stop') throw refused('unknown_name','Save a layered clip first.')
         if (destination==='reset') throw refused('unknown_name','Save an outfit first.')
         const [kind,name]=String(destination).split('/')
-        throw unknown('This performer has no '+(kinds[kind]?.label??'action'),name??kind)
+        throw unknown('This performer has no '+(kinds[kind]?.label??'action'),name??kind,
+            Array.from(choices({performance,wardrobe}).keys()).filter(key=>!kinds[kind] || key.startsWith(kind+'/'))
+                .map(key=>kinds[kind]?key.slice(kind.length+1):key))
     }
     wardrobe.links={...wardrobe.links,[trigger]:destination}
     return {name:trigger,created:old===undefined}

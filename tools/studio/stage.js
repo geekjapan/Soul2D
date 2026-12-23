@@ -52,6 +52,7 @@ export function createRenderer(announced=()=>{}) {
     }
 }
 
+const turned=[] // Per performer: whether it was away in the last picture, and since when.
 export function paint({layers,background,phase,size,width,height,seq}) {
     if (stage.height!==height) { stage.width=width; stage.height=height }
     if (scratch.width!==size) { scratch.width=size; scratch.height=size }
@@ -66,18 +67,27 @@ export function paint({layers,background,phase,size,width,height,seq}) {
         ctx.fillRect(0,0,w,h)
     }
     for (const [i,{effect,pixels}] of layers.entries()) {
-        const x=(i+.5)*w/layers.length
+        const x=(i+.5)*w/layers.length,away=effect==='away',now=performance.now()
+        if (turned[i]?.away!==away) turned[i]={away,since:turned[i]?now:-Infinity}
+        // The performer is gone at once: whoever goes away must not be seen a moment longer. The card eases in, and
+        // the performer who comes back does.
+        const part=Math.min(1,(now-turned[i].since)/300),eased=part*part*(3-2*part)
         if (pixels) {
+            ctx.globalAlpha=eased
             layer.putImageData(new ImageData(pixels,size,size),0,0)
             ctx.drawImage(scratch,x-h/2,0,h,h)
+            ctx.globalAlpha=1
         }
-        if (effect==='away') {
+        if (away) {
+            const y=h/2+24*(1-eased)
+            ctx.globalAlpha=eased
             ctx.fillStyle='#0f213a'
-            ctx.fillRect(x-146,h/2-48,292,96)
+            ctx.fillRect(x-146,y-48,292,96)
             ctx.fillStyle='white'
             ctx.font='bold 32px system-ui'
             ctx.textAlign='center'
-            ctx.fillText('Be right back',x,h/2+10)
+            ctx.fillText('Be right back',x,y+10)
+            ctx.globalAlpha=1
         } else if (effect) {
             const heart=effect==='heart'
             for (let j=0;j<24;j++) {

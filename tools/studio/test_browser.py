@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
@@ -93,6 +94,27 @@ class BrowserTest(unittest.TestCase):
             self.assertFalse(page.alive())
             self.assertEqual(page.error().code, code)
         self.assertIn("status 3", page.error().message)
+
+    @unittest.skipUnless(os.name == "posix", "The stand-in is a script")
+    def test_a_sandbox_that_does_not_start_tells_a_client_which_program_needs_the_variable(self):
+        page = self.open("echo No usable sandbox! >&2; exit 1")
+        page.process.wait(5)
+        self.assertRegex(page.error().message, "studio_start, that host needs the variable before it starts")
+
+    def test_only_the_profile_of_a_dead_host_is_removed(self):
+        with socket.create_server(("127.0.0.1", 0)) as alive, socket.create_server(("127.0.0.1", 0)) as dead:
+            ports = dict(alive=alive.getsockname()[1], dead=dead.getsockname()[1])
+        with socket.create_server(("127.0.0.1", ports["alive"])):
+            for name in ("alive", "dead", "new", "old"):
+                folder = self.root/("soul2d-desk-"+name)
+                folder.mkdir()
+                if name in ports:
+                    (folder/"desk.html").write_text(f'"http://127.0.0.1:{ports[name]}/#desk=x"')
+            os.utime(self.root/"soul2d-desk-old", (1, 1))
+            (self.root/"other").mkdir()
+            with patch.object(browser.tempfile, "gettempdir", return_value=str(self.root)):
+                browser.sweep()
+        self.assertEqual({path.name for path in self.root.iterdir()}, {"soul2d-desk-alive", "soul2d-desk-new", "other"})
 
     def test_a_full_disk_is_a_browser_that_cannot_start(self):
         page = browser.Browser(URL, path=sys.executable)

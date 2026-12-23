@@ -1,11 +1,14 @@
-import {absolute,clamp,refused,signedSpeed} from './motion.js'
+import {absolute,clamp,refused,shows,signedSpeed} from './motion.js'
 
 const smooth=x=>x*x*(3-2*x)
 const curves={smooth,linear:x=>x,hold:x=>x<1?0:1}
 const headLag=.08 // The eyes lead the head by this many seconds.
 const nods=[[0,0],[180,-.45],[360,.12],[540,-.3],[760,0]]
 const held=(x,rest=0)=>[[0,rest],[300,x],[1700,x],[2100,rest]]
-const raised=(x,rest=0)=>[[0,rest],[300,x],[1900,x],[2300,rest]]
+const raised=x=>[[0,0],[300,x],[1900,x],[2300,0]]
+// A hand that is not always drawn goes down before it shows, and rises from there. It leaves the same way.
+const dip=200,lifted=x=>[[0,0],[dip-30,-1],[dip,-1],[dip+320,x],[1940,x],[2300,-1]]
+const waves=(from,to)=>[[0,0],...Array.from({length:9},(_,i)=>[from+(to-from)/9*i,i%2?-.5:.5]),[2300,0]]
 const scale=(keys,k,later=0)=>keys.map(([t,x],i)=>[t+(i && i<keys.length-1?later:0),x*k])
 const glance=[[0,0],[500,-.7],[1100,-.7],[1700,.7],[2300,.7],[2800,0]]
 const bow=[[0,0],[450,-.85],[900,-.85],[1500,0]]
@@ -28,23 +31,28 @@ export const gestures={
     bounce:{needs:either('bodyY'),lanes:{bodyY:[[0,0],[140,.5],[320,-.15],[480,.35],[700,0]]}},
     shrug:{needs:has=>has('shoulderL') && has('shoulderR'),lanes:{shoulderL:[[0,0],[220,.8],[700,.8],[1050,0]],
         shoulderR:[[0,0],[220,.8],[700,.8],[1050,0]],roll:[[0,0],[220,.12],[700,.12],[1050,0]]}},
-    wave:{needs:either('armR','handR'),lanes:{handRVisible:raised(1),armR:raised(.8),elbowR:raised(.5),handR:raised(1),
-        wristR:[[0,0],...Array.from({length:9},(_,i)=>[300+200*i,i%2?-.5:.5]),[2300,0]]}},
+    wave:{needs:either('armR','handR'),
+        lanes:{armR:raised(.8),elbowR:raised(.5),handR:raised(1),wristR:waves(300,2100)},
+        hidden:{handRVisible:[[0,0],[dip-1,0],[dip,1],[2299,1],[2300,0]],armR:lifted(.8),handRY:lifted(0),
+            elbowR:[[0,0],[dip,0],[dip+320,.5],[1940,.5],[2300,0]],handR:raised(1),wristR:waves(dip+320,1940)}},
 }
 export const supported=map=>Object.keys(gestures).filter(name=>gestures[name].needs(key=>map[key]))
 
 function sized(channel,x,strength) {
-    if (channel==='handRVisible') return x
+    if (shows.test(channel) || /^(arm|hand)R/.test(channel) && x<0) return x
     if (channel==='eyeL' || channel==='eyeR') return clamp(1-(1-x)*strength,0,1)
     return clamp(x*strength)
 }
-export function gestureKeys(name,strength,speed,map) {
-    if (!supported(map).includes(name))
-        throw refused('unsupported_gesture','This performer lacks the channels for '+name+'.')
-    const times=new Map()
-    for (const [channel,keys] of Object.entries(gestures[name].lanes)) {
+// shown: the hand is up already, so it need not come from below.
+export function gestureKeys(name,strength,speed,map,shown=false) {
+    const can=supported(map)
+    if (!can.includes(name)) throw refused('unsupported_gesture','This performer lacks the channels for '+name+'. '+
+        (can.length?'It has '+can.length+': '+can.join(', ')+'.':'It has no gestures.'))
+    const times=new Map(),{lanes,hidden}=gestures[name],rises=hidden && map.handRVisible,up=rises && shown
+    for (const [channel,keys] of Object.entries(rises?hidden:lanes)) {
         if (!map[channel]) continue
         for (const [t,x] of keys) {
+            if (up && t<=dip) continue
             if (!times.has(t)) times.set(t,{t:t/speed,values:{}})
             times.get(t).values[channel]=sized(channel,x,strength)
         }
@@ -143,7 +151,8 @@ export class AgentLayer {
     // cmd: {seq,id,gesture?,strength?,speed?,keys?,repeat?,easeMs?,releaseMs?}
     motion(cmd,t,map) {
         const {gesture,strength=1,speed=1,repeat=1,easeMs=150,releaseMs=400}=cmd
-        const keys=gesture?gestureKeys(gesture,strength,speed,map):cmd.keys
+        const hand=this.tracks.get('handRVisible'),up=hand && this.at('handRVisible',hand,t)
+        const keys=gesture?gestureKeys(gesture,strength,speed,map,up && up[0]*up[1]>=.5):cmd.keys
         const period=keys.at(-1).t/1000,ease=easeMs/1000,lanes={}
         for (const {t:ms,values,ease:curve='smooth'} of keys) for (const [key,x] of Object.entries(values)) {
             // A channel first named later eases to that key from its present pose.
@@ -176,7 +185,7 @@ export class AgentLayer {
         this.performed=true
         const left=new Set(Array.from(this.tracks.values(),x=>x.command)),replaced=[]
         for (const c of this.commands) if (!left.has(c)) {
-            this.finish(c,'replaced',t)
+            this.finish(c,'replaced',t,id)
             replaced.push(c.id)
         }
         return {accepted,ignored:names.filter(key=>!map[key]),replaced}
@@ -192,8 +201,8 @@ export class AgentLayer {
             this.finish(command,'cancelled',t)
         }
     }
-    finish(command,state,t) {
-        if (this.commands.delete(command)) this.queue.push({seq:command.seq,id:command.id,state,t})
+    finish(command,state,t,by) {
+        if (this.commands.delete(command)) this.queue.push({seq:command.seq,id:command.id,state,t,by})
     }
     // [value, weight] of a channel: the pose the command found, cross-faded to its own keys.
     at(key,{from,base,taken,speed,keys,period,repeat,start,ease,curve,wander,until,release},t) {

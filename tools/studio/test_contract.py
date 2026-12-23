@@ -103,7 +103,7 @@ def authority(tool, args, state):
             kind = "always"
         else:
             restores = loudness[0] == 0 < loudness[1]
-            held = now["mutedBy"] == "operator" and (restores or now["muted"] > after["muted"])
+            held = now["mutedBy"] == "operator" and (after["volume"] > now["volume"] or now["muted"] > after["muted"])
             kind = "devices" if restores and now["microphones"] else kind
     if kind == "always":
         return None
@@ -342,6 +342,7 @@ class FixturesTest(unittest.TestCase):
             for name in ("wav", "path", "png", *ENVELOPE):
                 self.assertEqual(list(find(name, command["args"])), [], name)
         self.assertEqual(json.loads(FIXTURES["announce"]).keys(), {"port", "pid"})
+        self.assertEqual(FIXTURES["records"]["replaced"]["data"]["replacedBy"].keys(), {"id", "tool", "client"})
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 
-from takes import MAX_POSE, OWN_GROUP, digest, export_take
+from takes import MAX_POSE, OWN_GROUP, digest, export_take, process, running
 
 MAX_CHUNK = 16 * 1024 * 1024
 MAX_PENDING = 240
@@ -25,11 +25,11 @@ def split_media(folder, minutes):
         raise ValueError("Select a supported clip length")
     clips = Path(tempfile.mkdtemp(prefix="clips-", dir=folder))
     try:
-        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-protocol_whitelist", "file",
-                        "-f", "matroska", "-i", "../program.webm", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-                        "-f", "segment", "-segment_time", str(60*minutes), "-segment_list", "times.csv",
-                        "-reset_timestamps", "1", "clip-%04d.webm"], cwd=clips, timeout=1800, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **OWN_GROUP)
+        with process(["ffmpeg", "-nostdin", "-loglevel", "error", "-xerror", "-protocol_whitelist", "file",
+                      "-f", "matroska", "-i", "../program.webm", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                      "-f", "segment", "-segment_time", str(60*minutes), "-segment_list", "times.csv",
+                      "-reset_timestamps", "1", "clip-%04d.webm"], "FFmpeg", timeout=1800, cwd=clips):
+            pass
         count = sum(1 for _ in clips.glob("clip-*.webm"))
         if not count:
             raise ValueError("No clips created")
@@ -263,6 +263,15 @@ class Recording:
         finally:
             with self.lock:
                 self.exporting = False
+
+    def cancel_export(self):
+        """Stop the export that runs. It removes what it wrote."""
+        for _ in range(10):  # It can be between two programs.
+            if not self.exporting:
+                break
+            for child in list(running):
+                child.kill()
+            time.sleep(.1)
 
     def abort(self, message="Recording interrupted"):
         with self.lock:

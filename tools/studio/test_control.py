@@ -184,6 +184,11 @@ class AuthorityTest(RemoteTest):
         self.assertEqual(self.remote.agent(grants=["broadcast"])["wanted"], [])
         self.assertEqual(self.act("studio_broadcast", **start)["state"], "applied")
 
+    def test_a_studio_without_a_window_says_how_to_open_its_desk(self):
+        self.remote.opener = "njc open studio --port 40123"
+        error = self.refused("grant_required", "studio_broadcast", operation="start")
+        self.assertIn("njc open studio --port 40123", error.message)
+
     def test_pause_refuses_what_the_desk_has_not_taken_and_events_tell(self):
         self.quiet()
         self.act("studio_pose", id="p", wait="none", **POSE)
@@ -312,6 +317,16 @@ class LedgerTest(RemoteTest):
         event = self.act("studio_wait", after=0)["events"][-1]
         self.assertEqual({**event, "cursor": 0, "ms": 0}, dict(cursor=0, ms=0, kind="command", actor=1, id="c1",
                                                              code="replaced", text="studio_pose"))
+
+    def test_a_replaced_command_names_what_replaced_it_and_whose_that_was(self):
+        self.remote.call("studio_pose", POSE)
+        self.remote.call("studio_motion", dict(actor=1, gesture="nod", id="mine"), "claude-code")
+        self.remote.call("studio_play", HEART)
+        self.desk.report(1, "replaced", data=dict(replacedBy="mine"))
+        self.desk.report(3, "replaced", data=dict(replacedBy=None))
+        self.assertEqual(self.record("c1")["data"]["replacedBy"],
+                         dict(id="mine", tool="studio_motion", client="claude-code"))
+        self.assertEqual(self.record("c3")["data"]["replacedBy"], dict(id=None, tool=None, client="operator"))
 
     def test_wait_and_timeout_decide_when_a_call_returns(self):
         steps = iter(("applied", "settled", "ended"))
@@ -685,13 +700,13 @@ class HostTest(RemoteTest):
 
     def test_a_job_that_fails(self):
         def refuse():
-            raise Refused("not_active", "Nothing records. key-1")
+            raise Refused("operation_failed", "Nothing records. key-1")
 
         def crash():
             raise OSError("key-1")
         self.turn = self.jobs
         self.remote.arm("desk", True, ["key-1"])
-        for job, code in ((refuse, "not_active"), (crash, "internal_error")):
+        for job, code in ((refuse, "operation_failed"), (crash, "internal_error")):
             self.hook(run=lambda *_: job)
             with patch("sys.stderr") as stderr:
                 error = self.refused(code, "studio_record", operation="stop")
@@ -842,8 +857,20 @@ class HostTest(RemoteTest):
             self.act("studio_quit", id="q", finish=finish)
             self.assertFalse(ended.wait(.4))
             self.desk.report(1, "ended")
+            self.refused("studio_closing", "studio_pose", **POSE)
+            self.assertEqual(self.act("studio_wait", ids=["q"])["commands"][0]["state"], "ended")
             self.assertTrue(ended.wait(5))
             self.assertEqual(how, [finish])
+
+    def test_a_closing_studio_still_lets_the_page_finish_its_recording(self):
+        self.remote.closing = True
+        self.refused("studio_closing", "studio_record", operation="stop")
+        self.desk.answer = lambda command: [dict(state="ended")]
+        self.remote.save_recording(5)
+        self.assertEqual([(c["tool"], c["args"]) for c in self.desk.taken], [("studio_record", dict(operation="stop"))])
+        self.turn, began = lambda: None, self.now
+        self.remote.save_recording(1)
+        self.assertEqual(self.now - began, 1)
 
     def test_status(self):
         self.make(actors=1, desk=False)
@@ -894,19 +921,37 @@ class HostTest(RemoteTest):
         self.remote.arm("desk", False, ["armed", None])
         dirty = "at rtmp://host/app/key armed"
         self.desk.answer = lambda command: [dict(state="failed", code="operation_failed", message=dirty,
-                                                 data=dict(a=[dirty]), notes=[dict(code="x", text=dirty)])]
+                                                 data=dict(a=["at rtmp://host/app/key"]),
+                                                 notes=[dict(code="x", text=dirty)])]
         error = self.refused("operation_failed", "studio_pose", **POSE)
         self.assertEqual(error.message, "at [private] [private]")
-        self.remote.event("record", "failed", dirty)
         self.remote.event("record", "failed", "x"*390 + "rtmp://host/app/key")  # Cut in the middle of the secret.
         self.desk.status["record"]["error"] = dirty
-        self.desk.poll()
+        self.desk.poll(events=[dict(n=n, kind=kind, code=code, text=dirty, actor=None, id=None)
+                               for n, (kind, code) in enumerate((("record", "failed"), ("notice", "mix")))])
         self.hook(status=lambda status, include: dict(output=dict(url="view=armed")))
         status = self.act("studio_status", include=["output", "log"])
         self.assertEqual(status.pop("output"), dict(url="view=armed"))
         text = json.dumps([error.error(), error.record, status, self.act("studio_wait", after=0)])
         for secret in ("rtmp:", "/key", "armed"):
             self.assertNotIn(secret, text)
+
+    def test_a_stream_key_that_is_a_plain_word_changes_no_word_of_the_studio(self):
+        plain = {}
+        for keys in ([], ["live", "idle", "test", "applied", "studio", "c1", "Wave"]):
+            self.make(grants=["record", "broadcast"])
+            self.remote.arm("env", True, keys)
+            self.desk.status["broadcast"].update(state="live", error=None)
+            self.desk.answer = lambda command: [dict(state="applied", data=dict(name="Wave", channels=["yaw"]))]
+            record = self.act("studio_play", actor=1, action="mix", name="Wave")
+            self.desk.report(1, "failed", code="render_refused", message="The model could not draw this.")
+            self.desk.poll(events=[dict(n=1, kind="broadcast", code="live", text="env", actor=None, id=None)])
+            errors = [self.refused("grant_required", "studio_devices", operation="list").error(),
+                      self.refused("invalid_argument", "studio_play", actor=1, action="live").error()]
+            told = json.dumps([record, errors, self.act("studio_wait", after=0), self.act("studio_status", include=["log"])])
+            self.assertEqual(told, plain.setdefault("told", told))
+        # What a program or an exception says goes through the filter.
+        self.assertEqual(self.remote.scrub("rtmp: test rejected"), "rtmp: [private] rejected")
 
 
 class WaitTest(RemoteTest):
@@ -997,6 +1042,19 @@ class McpTest(RemoteTest):
             self.assertEqual(result, dict(protocolVersion=given, capabilities=dict(tools={}),
                                           serverInfo=dict(name="soul2d-studio", version=DOC["version"]),
                                           instructions=DOC["instructions"]))
+
+    def test_the_name_in_initialize_is_only_a_name(self):
+        for info, name in ((dict(name="claude-code"), "claude-code"), (dict(name="x"*99), "x"*48), ({}, None), ("x", None)):
+            message = dict(method="initialize", params=dict(clientInfo=info))
+            self.assertEqual(control.client_name(message), name)
+        self.assertIsNone(control.client_name(dict(method="ping", params=dict(clientInfo=dict(name="x")))))
+        self.assertIsNone(control.client_name([]))
+        first = self.remote.session("first")
+        for n in range(63):
+            self.remote.session(str(n))
+        self.assertEqual(self.remote.sessions[first], "first")
+        self.remote.session("one more")
+        self.assertNotIn(first, self.remote.sessions)
 
     def test_the_list_has_what_a_client_needs(self):
         listed = self.rpc("tools/list")["tools"]

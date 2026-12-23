@@ -32,8 +32,12 @@ function studio({performers=1,kind='headless'}={}) {
     })
     const show={program:{background:'alpha',height:540,size:384,fps:30},audio:{volume:1,muted:false,monitor:false}}
     const voice={state:'ready',takes:[],open:async()=>{},
-        async say(slot,{startAt},report) {
+        async say(slot,{id,startAt},report) {
             const start=Math.max(t,startAt??0),take={start,end:start+1,report}
+            for (const old of this.takes.splice(0)) {
+                if (old.end>start) old.report('replaced',id)
+                else this.takes.push(old)
+            }
             this.takes.push(take)
             return {durationMs:1000,audible:true,mouth:'cues',startAt:start,endAt:take.end}
         },
@@ -63,7 +67,7 @@ function studio({performers=1,kind='headless'}={}) {
         async stop() {this.session=null;Object.assign(this.now,{state:'idle',destination:null})}})
     const guest=machine({state:'idle',role:null,quality:null,sharing:false},{
         invite:async()=>'code',join:async()=>'reply',accept:async()=>{},share() {calls.push('share')},
-        pause() {calls.push('pause')},close() {calls.push('close')}})
+        pause() {calls.push('pause')},close() {calls.push('close')},abandon() {calls.push('abandon')}})
     const desk={id:'d',kind,slots,info:{},mixer:{level:()=>0,microphones:0,mutedBy:null},voice,recorder,broadcast,guest,
         supportsMedia:true,now:()=>t,notice:text=>calls.push(text),wake() {},invalidate() {},refresh() {},ready:true,
         async post(path,body) {
@@ -184,7 +188,7 @@ test('each tool is applied once with a frame and refused once with its reason',a
     await refusal(s,'library',{actor:1,kind:'expression',operation:'delete',name:'Nobody'},'unknown_name')
     s.files.set('b1',saveProfile(s.slots[0]))
     await applied('profile',{actor:2,operation:'load'},'ended',
-        {expressions:1,mixes:5,outfits:0,props:0,triggers:0},{blob:'b1'})
+        {expressions:1,mixes:5,outfits:0,props:0,triggers:0,modelChanged:false},{blob:'b1'})
     s.files.set('b2','{}')
     assert.equal((await s.outcome('profile',{actor:2,operation:'load'},{blob:'b2'})).code,'file_refused')
     await applied('record',{operation:'start'},'ended',{directory:'take',audio:true})
@@ -204,6 +208,12 @@ test('each tool is applied once with a frame and refused once with its reason',a
     assert.deepEqual([locked.state,locked.code],['refused','browser_permission'])
     assert.match(locked.message,/--agent-allow devices/)
     assert.equal(s.slots[0].source,'idle')
+    for (const source of ['external','pad','device']) {
+        s.slots[0].source=source
+        await refusal(s,'guest',{operation:'share'},'person_only')
+    }
+    s.slots[0].source='idle'
+    await applied('guest',{operation:'share'},'ended',{})
     await applied('guest',{operation:'invite'},'ended',{code:'code'})
     await applied('quit',{},'ended',{recording:null,broadcast:false})
     assert.equal(s.calls.at(-1),'closing')
@@ -378,6 +388,90 @@ test('a broadcast that waits for sound does not go live after a pause, not even 
     assert.equal(s.broadcast.session,null)
 })
 
+test('what is still opening when a person pauses never goes live, and what is live stays',async()=>{
+    // Before the browser has opened it, and after, while the picture or the server is still missing.
+    for (const early of [true,false]) {
+        const s=studio(),[slot]=s.slots,gate=Promise.withResolvers(),{capture}=s.desk
+        s.desk.capture=async x=>{await capture(x);if (early) await gate.promise}
+        const [n]=s.give(['devices',{operation:'start',actor:1,camera:false,microphone:true}])
+        await s.run(.1)
+        assert.equal(s.of(n)?.state,early?undefined:'applied')
+        s.agent.pause()
+        assert.equal(slot.device.now.state,'off')
+        gate.resolve()
+        await s.run(.1)
+        assert.equal(s.of(n).state,'cancelled')
+        assert.notEqual(slot.source,early?'device':undefined)
+        assert.ok(s.calls.includes('abandon'),'A guest link stays open')
+    }
+    // The device got ready in the same moment.
+    const late=studio(),gate=Promise.withResolvers(),{capture}=late.desk
+    late.desk.capture=async slot=>{await capture(slot);await gate.promise}
+    const [n]=late.give(['devices',{operation:'start',actor:1,microphone:true}])
+    await late.run(.1)
+    late.slots[0].device.now.state='live'
+    late.agent.pause()
+    gate.resolve()
+    await late.run(.1)
+    assert.deepEqual([late.of(n).state,late.slots[0].device.now.state],['cancelled','off'])
+
+    const s=studio()
+    s.recorder.start=async function() {this.state=this.now.state='starting';await new Promise(()=>{})}
+    const [record,live]=s.give(['record',{operation:'start'}],['broadcast',{operation:'start',destination:'env'}])
+    await s.run(.1)
+    s.agent.pause()
+    await s.run(.1)
+    assert.deepEqual([s.recorder.state,s.broadcast.session,s.of(live).state],['idle',null,'ended'])
+
+    const on=studio(),[x]=on.slots
+    on.give(['devices',{operation:'start',actor:1,microphone:true}],['broadcast',{operation:'start',destination:'env'}])
+    await on.run(.1)
+    x.device.now.state=on.broadcast.now.state='live'
+    on.agent.pause()
+    await on.run(.1)
+    assert.ok(x.device.now.state==='live' && on.broadcast.session)
+})
+
+test('a command that something else replaced tells which one, or that it was a person',async()=>{
+    const s=studio(),[slot]=s.slots
+    const by=async(first,second)=>{
+        const [n]=s.give(first)
+        await s.run(.1)
+        const next=typeof second==='function'?second():s.give(second)
+        await s.run(.1)
+        assert.equal(s.of(n).state,'replaced',JSON.stringify(first))
+        assert.equal(s.of(n).data.replacedBy,next?'c'+next[0]:null,JSON.stringify(first))
+    }
+    const play=(action,name)=>['play',{actor:1,action,name}],pose=['pose',{actor:1,values:{yaw:1}}]
+    await by(pose,['motion',{actor:1,gesture:'shake'}])
+    await by(['say',{actor:1,cues:[]}],['say',{actor:1,cues:[]}])
+    await by(play('heart'),play('confetti'))
+    await by(play('heart'),()=>s.desk.action(slot,'heart'))
+    await by(play('expression','smile'),play('expression','sad'))
+    await by(play('expression','smile'),()=>s.desk.action(slot,'sad'))
+    await by(play('mix','Wave'),play('mix','Wave'))
+    await by(pose,play('clip','Wave'))
+    await by(play('clip','Wave'),play('clip','Wave'))
+    await by(play('clip','Wave'),()=>s.desk.setSource(slot,'clip'))
+    s.desk.setSource(slot,'idle')
+    await by(pose,()=>s.desk.setSource(slot,'clip'))
+})
+
+test('an unknown name lists what there is, ten names at most and their number',async()=>{
+    const s=studio(),[slot]=s.slots
+    const message=async args=>(await s.outcome('play',{actor:1,...args})).message
+    assert.equal(await message({action:'expression',name:'happy'}),'This performer has no expression "happy". '+
+        'It has 5: neutral, smile, surprise, sad, wink.')
+    assert.match(await message({action:'clip',name:'x'}),/It has 1: Wave\.$/)
+    assert.match(await message({action:'mix',name:'x'}),/It has 5: Wave, W2, W3, W4, W5\.$/)
+    assert.match(await message({action:'cue1'}),/no trigger "cue1"\. It has none\.$/)
+    slot.performance.mixes=Array.from({length:14},(_,i)=>wave('m'+i+'x'.repeat(44)))
+    const text=await message({action:'mix',name:'x'})
+    assert.match(text,/It has 14: m0x+, .*m9x+, …$/)
+    assert.doesNotMatch(text,/m10/)
+    assert.match((await s.outcome('motion',{actor:1,gesture:'wave'})).message,/for wave\. It has \d+: nod, shake/)
+})
+
 test('an agent does not claim what a person started while its command waited',async()=>{
     for (const [tool,args] of [['record',{}],['broadcast',{destination:'env'}]]) {
         const s=studio(),gate=Promise.withResolvers()
@@ -428,6 +522,8 @@ test('what a person hid or muted stays so, whatever reaches the desk',async()=>{
     s.show.audio.muted=true
     s.desk.mixer.mutedBy='operator'
     await refusal(s,'set',{audio:{muted:false}},'held_by_operator')
+    s.show.audio.volume=.8
+    await refusal(s,'set',{audio:{volume:.9}},'held_by_operator')
     assert.equal((await s.outcome('set',{audio:{volume:.5}})).state,'ended')
     assert.ok(s.show.audio.muted)
 })
@@ -572,6 +668,23 @@ test('another page goes on from the checkpoint, without the camera, and Away is 
     const [{source,options,away,awayBy,performance}]=next.slots
     assert.deepEqual([source,options.zoom,away,awayBy,performance.current],['idle',2,true,'operator','smile'])
     assert.deepEqual([next.show.audio.muted,next.desk.mixer.mutedBy],[true,'operator'])
+})
+
+test('a look that a command changed is with the host at once, and a flood of commands is not a flood of checkpoints',async()=>{
+    const s=studio(),[slot]=s.slots
+    const kept=()=>s.calls.filter(([path])=>path==='checkpoint').map(([,body])=>body)
+    await s.run(2)
+    s.give(['set',{actor:1,framing:{zoom:2}}])
+    await s.run(.1)
+    assert.equal(JSON.parse(kept().at(-1).actors[0].profile).options.zoom,2)
+    const before=kept().length
+    for (let i=0;i<30;i++) {
+        s.give(['set',{actor:1,framing:{zoom:1+i/30}}])
+        await s.run(1/30)
+    }
+    assert.ok(kept().length-before<=4,kept().length-before+' checkpoints in a second')
+    await s.run(.3)
+    assert.equal(JSON.parse(kept().at(-1).actors[0].profile).options.zoom,slot.options.zoom)
 })
 
 test('quit saves a running take and ends the broadcast, or abandons the take if asked',async()=>{

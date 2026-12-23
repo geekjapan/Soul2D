@@ -23,7 +23,8 @@ typical full-body portrait. Choose **Animation** for an existing clip, or **Idle
 An expression key leaves clip playback. Check **Parameter mapping** for a model with different names.
 Map each signal to a distinct animated axis. Unbound controls do not deform artwork. **Save profile**
 downloads mappings, neutral offsets and motion settings. **Load profile** checks the model path and
-parameter layout. New profiles also recognize an identical copy of the model at another path.
+parameter layout. New profiles also recognize an identical copy of the model at another path,
+and an edited model that still has every parameter and part the profile uses.
 Opening a profile never starts devices.
 
 ## Camera and microphone
@@ -318,8 +319,9 @@ The desk opens in your browser. The **Agent** panel at its side shows what the a
 This needs Chromium or Chrome on the computer. Studio finds an installed one. `SOUL2D_STUDIO_BROWSER` names another
 program. An agent that is connected to the editor or to `soul2d-core` does the same with `studio_start`.
 
-To look in later, add `--desk-file desk.txt` after `--headless`. Studio writes the private address of the desk into that
-new file. Open it in your browser. The page says **This page only watches**. **Perform here** moves the show to your page.
+To look in, run `./out/rust/release/njc open studio`. It opens the desk in your browser. If your browser is on another
+account or program, add `--desk-file desk.txt` after `--headless` instead: Studio writes the private address of the desk
+into that new file. The page says **This page only watches**. **Perform here** moves the show to your page.
 A running recording is saved first and a broadcast ends.
 
 **If the browser does not start.** Chromium puts itself into a sandbox, a wall between the browser and your computer.

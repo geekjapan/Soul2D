@@ -1,6 +1,6 @@
 """Offline protocol, lifecycle and optional virtual camera tests."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, suppress
 import json
 import importlib.util
 import http.client
@@ -700,7 +700,9 @@ class AgentCase(unittest.TestCase):
         self.app = app = host.Studio(actors, recording=recording, rtmp_core="core")
         app.ice = dict(url="turn:host", user="u", password="turn-pass", relay=False)
         app.connect(DEFINITION, agent=True)
+        app.abandon = Mock()  # Every stop() arms it. It would end the test run.
         server = host.Server(("127.0.0.1",0), host.Handler)
+        self.server = server
         server.studio, server.web, server.assets = app, {name: b"page" for name in host.WEB}, {}
         self.address = app.address = server.address = "127.0.0.1:"+str(server.server_port)
         app.shutdown = server.shutdown
@@ -882,7 +884,8 @@ class TestAgent(AgentCase):
                                  ["code"], code)
 
     def test_a_body_that_does_not_arrive_has_a_reply(self):
-        head = f"POST /api/studio_stop HTTP/1.1\r\nHost: {self.address}\r\nContent-Length: 9\r\n\r\n{{"
+        head = (f"POST /api/studio_stop HTTP/1.1\r\nHost: {self.address}\r\nAuthorization: Bearer {self.app.agent}\r\n"
+                "Content-Length: 9\r\n\r\n{")
         with patch.object(host.Handler, "parse_request", autospec=True) as parse:
             def hasty(handler):
                 handler.connection.settimeout(.1)
@@ -893,6 +896,12 @@ class TestAgent(AgentCase):
                 reply = client.makefile("rb").read()
         self.assertTrue(reply.startswith(b"HTTP/1.0 408 "), reply)
         self.assertEqual(json.loads(reply.partition(b"\r\n\r\n")[2])["error"]["code"], "request_timeout")
+
+    def test_who_has_no_token_is_refused_before_the_body(self):
+        head = f"POST /api/studio_stop HTTP/1.1\r\nHost: {self.address}\r\nContent-Length: 9\r\n\r\n"
+        with socket.create_connection(self.address.split(":"), timeout=.8) as client:
+            client.sendall(head.encode())
+            self.assertTrue(client.recv(99).startswith(b"HTTP/1.0 401 "))
 
     def test_mcp_over_http(self):
         agent = self.app.agent
@@ -909,6 +918,23 @@ class TestAgent(AgentCase):
         failed = rpc("tools/call", dict(name="studio_play", arguments=dict(actor=1, action="heart")))
         self.assertEqual(failed[0], 200)
         self.assertEqual(failed[1]["result"]["structuredContent"]["error"]["code"], "desk_offline")
+
+    def test_a_client_is_known_by_what_it_calls_itself(self):
+        self.poll()
+        def call(path="/mcp", **headers):
+            pose = dict(actor=1, values=dict(yaw=1), wait="none")
+            body = pose if path != "/mcp" else dict(jsonrpc="2.0", id=1, method="tools/call",
+                                                    params=dict(name="studio_pose", arguments=pose))
+            self.http("POST", path, body, self.app.agent, **headers)
+            return self.app.remote.recent[-1].client
+        hello = dict(jsonrpc="2.0", id=0, method="initialize", params=dict(clientInfo=dict(name="show-runner")))
+        self.http("POST", "/mcp", hello, self.app.agent)
+        session = self.headers["Mcp-Session-Id"]
+        self.assertEqual(call(Mcp_Session_Id=session, User_Agent="node"), "show-runner")
+        self.assertEqual(call(Mcp_Session_Id="unknown", User_Agent="curl/8.5.0"), "curl")
+        self.assertEqual(call(Mcp_Session_Id=session, X_Soul2D_Client="claude-code"), "claude-code")
+        self.assertEqual(call("/api/studio_pose", User_Agent="Python-urllib/3.12"), "Python-urllib")
+        self.assertIsNone(call("/api/studio_pose"))
 
     def test_openapi_describes_every_tool(self):
         document = self.http("GET", "/openapi.json", token=self.app.agent)[1]
@@ -1053,8 +1079,48 @@ class TestAgent(AgentCase):
         for name in ("link.wav", "../out.wav"):
             self.assertEqual(self.tool("studio_say", actor=1, wav=f"{show}/{name}")["code"], "file_refused")
         self.assertEqual(self.tool("studio_say", actor=1, wav=str(show/"in.wav"), wait="none")["state"], "queued")
-        error = self.tool("studio_profile", actor=1, operation="save", path=str(self.root/"new.json"))
-        self.assertEqual(error["code"], "file_refused")
+        (self.root/"far").symlink_to(self.root.parent)
+        for path in (self.root.parent/"new.json", self.root/"far"/"new.json", show/".."/".."/"new.json"):
+            error = self.tool("studio_profile", actor=1, operation="save", path=str(path))
+            self.assertEqual(error["code"], "file_refused")
+            self.assertFalse((self.root.parent/"new.json").exists())
+
+    def test_a_new_file_goes_only_to_the_folders_of_the_show(self):
+        with tempfile.TemporaryDirectory() as given:
+            for folders in ([], [given]):
+                hooks = host.Hooks(self.app, folders)
+                self.app.recording.root.mkdir(exist_ok=True)
+                for folder, allowed in ((self.root, True), (self.app.recording.root, True), (given, bool(folders)),
+                                        (Path.home(), False)):
+                    with self.subTest(folder=folder, folders=folders):
+                        path = Path(folder)/"new.json"
+                        if allowed:
+                            self.assertEqual(hooks.place("path", str(path), new=True), path.resolve())
+                        else:
+                            with self.assertRaises(Refused) as error:
+                                hooks.place("path", str(path), new=True)
+                            self.assertEqual(error.exception.code, "file_refused")
+                            self.assertIn(str(self.root), error.exception.message)
+
+    def test_the_folder_rule_comes_before_any_look_at_the_disk(self):
+        show = self.root/"show"
+        show.mkdir()
+        hooks = host.Hooks(self.app, [show])
+        touched, real = [], host.Path.resolve
+        def resolve(path, strict=False):
+            touched.append(str(path))
+            return real(path, strict)
+        messages = set()
+        with patch.object(host.Path, "resolve", resolve):
+            for name in ("hero.inx", "missing.wav"):
+                for new in (False, True):
+                    path = (self.root.parent if new else self.root)/name
+                    with self.assertRaises(Refused) as error:
+                        hooks.place("wav", str(path), new)
+                    messages.add((new, error.exception.message))
+                    self.assertFalse({str(path), str(path.parent)} & set(touched))
+                    touched.clear()
+        self.assertEqual(len(messages), 2, "The reply tells whether the file exists")
 
     def test_blobs_have_one_common_limit_and_expire(self):
         blobs = host.Blobs()
@@ -1225,6 +1291,25 @@ class TestAgent(AgentCase):
         self.assertEqual(status["record"], dict(state="idle", error=None, seconds=0, bytes=0, directory=None))
         self.assertEqual(status["broadcast"], dict(FIXTURE["status"]["default"]["broadcast"]))
 
+    def test_status_says_when_the_program_is_slow_and_what_to_change(self):
+        def slow(hidden=False, workers=1, limit=None, **program):
+            self.app.workers = workers
+            status = self.status()
+            status["program"].update(program)
+            status["desk"]["hidden"] = hidden
+            status["broadcast"]["renderLimit"] = limit
+            self.poll(status=status)
+            return self.tool("studio_status")["program"].get("slow", "")
+        self.assertEqual(slow(actualFps=23), "")
+        self.assertEqual(slow(actualFps=12, ready=False), "")
+        self.assertEqual(slow(actualFps=12, limit=15), "")
+        text = slow(actualFps=12, size=384, fps=30)
+        for part in ("12 of 30 frames per second", "a size below 384", "fps below 30", "more workers (1 of 4 now)"):
+            self.assertIn(part, text)
+        self.assertNotIn("workers", slow(actualFps=12, workers=4))
+        self.assertIn("more workers", slow(actualFps=8, size=256, fps=15))
+        self.assertIn("hidden tab", slow(actualFps=1, hidden=True))
+
     # The end
 
     def test_quit_lets_the_page_finish_the_recording(self):
@@ -1275,12 +1360,66 @@ class TestAgent(AgentCase):
         self.app.recording.exporting = False
         self.assertTrue(self.app.ended.wait(3))
 
+    def test_an_export_that_does_not_end_is_stopped_and_leaves_nothing(self):
+        self.poll()
+        session = self.record()
+        self.app.recording.stop_any()
+        folder = Path(session["directory"])
+        ffmpeg = self.root/"bin"/"ffmpeg"
+        ffmpeg.parent.mkdir()
+        ffmpeg.write_text(f"#!/bin/sh\ntouch {self.root}/began\nexec sleep 60\n")
+        ffmpeg.chmod(0o700)
+        with (patch.dict(os.environ, PATH=f"{ffmpeg.parent}:{os.environ['PATH']}"), patch.object(host, "EXPORT_WAIT", .2),
+              patch.object(host, "SAVE_WAIT", .1)):
+            # From the desk: its request must not hold up the end either.
+            export = threading.Thread(target=self.desk, args=("/record/clips", dict(minutes=5)))
+            export.start()
+            while not (self.root/"began").exists():
+                time.sleep(.01)
+            self.assertTrue(list(folder.glob("clips-*")))
+            self.app.stop()
+            self.assertEqual(self.desk("/record/clips", dict(minutes=5))[1], dict(error="The Studio is closing."))
+            self.assertTrue(self.app.ended.wait(3))
+        export.join(3)
+        self.assertFalse(export.is_alive())
+        self.assertFalse(list(folder.glob("clips-*")))
+
+    def test_every_end_has_a_limit(self):
+        for exporting, finish, limit in ((False, True, 17), (True, True, 47), (True, False, 17)):
+            self.app.ending, self.app.recording.exporting = True, exporting
+            with patch.object(host.threading, "Timer") as timer:
+                self.app.stop(finish)
+            timer.assert_called_once_with(limit, self.app.abandon)
+        self.app.recording.exporting = False
+
+    def test_a_slow_client_cannot_hold_up_the_end(self):
+        head = f"POST /control HTTP/1.1\r\nHost: {self.address}\r\nAuthorization: Bearer {self.app.control}\r\n"
+        with socket.create_connection(self.address.split(":")) as body, socket.create_connection(self.address.split(":")) as header:
+            body.sendall(f"{head}Content-Length: 99\r\n\r\n".encode())
+            header.sendall(head.encode())
+            stop = threading.Event()
+            def drip():
+                while not stop.wait(.2):
+                    with suppress(OSError):
+                        body.sendall(b" ")
+                        header.sendall(b"a: b\r\n")
+            slow = threading.Thread(target=drip)
+            slow.start()
+            time.sleep(.3)
+            self.app.shutdown()
+            began = time.monotonic()
+            self.server.server_close()
+            self.assertLess(time.monotonic()-began, 1.5)
+            stop.set()
+            slow.join()
+
     def test_a_signal_limits_how_long_the_end_may_take(self):
         self.app.recording.exporting = True
         with patch.object(host.threading, "Timer") as timer:
             self.app.stop(limit=.2)
         self.assertTrue(self.app.ended.wait(3))
         timer.assert_called_once_with(5.2, self.app.abandon)
+        del self.app.abandon
         self.app.unregister = Mock()
         with patch.object(host.os, "_exit") as leave:
             self.app.abandon()
@@ -1530,6 +1669,80 @@ class TestProcess(unittest.TestCase):
                         process.send_signal(signal.SIGINT if stdio else signal.SIGHUP)
                     self.assert_ended(process, directory)
 
+    def test_the_desk_of_a_studio_without_a_window_is_in_a_private_file(self):
+        process = self.start("--headless", "--mcp-http", "--announce")
+        self.announced(process)
+        path = self.config/f"mcp-{self.port}.desk"
+        url = path.read_text()
+        self.assertRegex(url, rf"\Ahttp://127\.0\.0\.1:{self.port}/#desk=[\w-]+\n\Z")
+        self.assertEqual(self.pages()[0]["url"], url.strip()+"&headless=1")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        error = self.tool("studio_guest", operation="join", code="x"*50)
+        self.assertEqual(error["code"], "grant_required", error)
+        self.assertIn(f"njc open studio --port {self.port}", error["message"])
+        self.assertNotIn(url.split("desk=")[1].strip(), json.dumps(error))
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(10), 0)
+        self.assertFalse(path.exists())
+
+    def test_the_desk_file_of_a_killed_studio_is_replaced_and_any_other_kept(self):
+        path = self.root/"desk.url"
+        urls = set()
+        for how in (signal.SIGKILL, signal.SIGTERM):
+            process = self.start("--headless", "--mcp-http", "--announce", "--desk-file", path)
+            self.announced(process)
+            urls.add(path.read_text())
+            process.send_signal(how)
+            process.wait(10)
+        self.assertEqual(len(urls), 2)
+        self.assertFalse(path.exists())
+        (self.root/"letter").write_text("Dear")
+        for kind in ("text", "link", "folder"):
+            if kind == "text":
+                path.write_text("mine")
+            elif kind == "link":
+                path.symlink_to(self.root/"letter")
+            else:
+                path.mkdir()
+            process = self.start("--headless", "--mcp-http", "--announce", "--desk-file", path)
+            out, err = process.communicate(timeout=10)
+            self.assertEqual((process.returncode, out, err), (1, "", "file_refused: --desk-file exists already. "
+                                                              "Choose a new file.\n"))
+            if kind != "folder":
+                path.unlink()
+        self.assertEqual((self.root/"letter").read_text(), "Dear")
+
+    def test_the_next_start_removes_what_a_killed_host_left(self):
+        first = self.start("--headless", "--mcp-http", "--announce")
+        self.announced(first)
+        left = next(self.root.glob("soul2d-desk-*"))
+        second = self.start("--headless", "--mcp-http", "--announce")
+        self.announced(second)
+        self.assertTrue(left.exists(), "The profile of a Studio that runs is gone")
+        first.kill()
+        first.wait()
+        self.assertTrue(left.exists())
+        second.send_signal(signal.SIGTERM)
+        self.assertEqual(second.wait(10), 0)
+        third = self.start("--headless", "--mcp-http", "--announce")
+        self.announced(third)
+        self.assertFalse(left.exists())
+        third.send_signal(signal.SIGTERM)
+        self.assertEqual(third.wait(10), 0)
+
+    def test_a_headless_studio_picks_its_workers(self):
+        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+        for flags, workers in ((["--headless"], max(1, min(4, cpus//2))), (["--headless", "--workers", "2"], 2),
+                               (["--no-browser", "--desk-file", self.root/"desk.url"], 1),
+                               (["--headless", self.root/"hero.inx"], 2)):  # One for each of two performers.
+            with self.subTest(flags=flags):
+                (self.root/"core.env").unlink(missing_ok=True)
+                process = self.start("--mcp-http", "--announce", *flags)
+                process.stderr.readline()  # The address comes after the models are open.
+                self.assertEqual(len((self.root/"core.env").read_text().splitlines()), workers)
+                process.send_signal(signal.SIGTERM)
+                self.assertEqual(process.wait(10), 0)
+
     def test_quit_answers_and_then_ends(self):
         process = self.start("--headless", "--mcp-http", "--announce")
         self.announced(process)
@@ -1637,6 +1850,11 @@ class TestProcess(unittest.TestCase):
                 out, err = process.communicate(timeout=10)
                 self.assertEqual((process.returncode, out), (2, ""))
                 self.assertNotIn("live-key", err)
+
+
+    def test_help_names_the_core(self):
+        out = self.start("--help").communicate(timeout=10)[0]
+        self.assertIn("soul2d-core --studio gives it by itself", " ".join(out.split()))
 
 
 class TestOptions(unittest.TestCase):

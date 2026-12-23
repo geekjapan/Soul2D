@@ -623,9 +623,48 @@ test('an agent lends its own avatar only, while a person may share a camera by h
     slot.capture='starting'
     guest.send(slot,null)
     assert.ok(!guest.summary().sharing)
+    slot.capture='off'
+    for (const source of ['external','pad','device']) {
+        slot.source='idle'
+        guest.share()
+        slot.source=source
+        guest.send(slot,null)
+        assert.ok(!guest.summary().sharing,'The '+source+' of a person is shared')
+    }
     element('share').onclick()
     guest.send(slot,null)
     assert.ok(guest.summary().sharing)
+})
+
+test('a Studio with one performer has nobody to accept, and does not join instead',async t=>{
+    browser(t)
+    const host=new Peer(()=>{}),{guest}=panel(t,1)
+    await host.invite()
+    await assert.rejects(guest.accept(host.code),{code:'not_ready',message:/two performers/})
+    assert.deepEqual([guest.summary().state,guest.summary().role],['idle',null])
+})
+
+test('a link an agent began is given up until it is connected, and never one that a person began',async t=>{
+    const connections=browser(t),{guest,element}=panel(t,2),other=new Peer(()=>{})
+    await guest.invite()
+    guest.abandon()
+    assert.equal(guest.summary().role,null)
+    const opening=guest.invite()
+    guest.abandon()
+    await assert.rejects(opening,{code:'cancelled'})
+    element('invite').onclick()
+    for (let i=0;i<20;i++) await Promise.resolve()
+    guest.abandon()
+    assert.equal(guest.summary().state,'inviting')
+    guest.close()
+    connections.length=0
+    await other.join(await guest.invite())
+    const accepted=guest.accept(other.code)
+    for (let i=0;i<20;i++) await Promise.resolve()
+    connections[0].open()
+    await accepted
+    guest.abandon()
+    assert.equal(guest.summary().state,'connected')
 })
 
 test('accepting a reply waits for the connection, and fails if a person closes it first',async t=>{

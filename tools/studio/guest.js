@@ -7,6 +7,9 @@ const badge={
     connecting:'Connecting',interrupted:'Reconnecting',closed:'Off',failed:'Offline',
 }
 const coded=(code,message)=>Object.assign(Error(message),{code})
+// Whether a camera, a microphone, a tracker or a gamepad moves this performer: that is the person's own movement.
+export const personal=slot=>['device','external','pad'].includes(slot.source) ||
+    ['starting','live'].includes(slot.device.summary().state)
 const quality={waiting:'Waiting',live:'Live',stale:'Signal lost',paused:'Paused'}
 
 export function iceSettings(input,user,password,relay) {
@@ -31,7 +34,7 @@ export function guestPanel(slots,setSource,preset) {
     const available=typeof RTCPeerConnection==='function'
     let peer,operation=0,busy=false,stopped=false
     // lent: an agent shares performer 1. It may lend its own avatar, never the person's movement.
-    let lent=false,settle=()=>{}
+    let lent=false,settle=()=>{},byAgent=false
     $('hostSetup').hidden=!second
     $('hostHelp').hidden=!!second
 
@@ -98,7 +101,7 @@ export function guestPanel(slots,setSource,preset) {
                 iceSettings(...(preset && !entered.some(Boolean)?[url,user,password,relay]:entered))
             if (action!=='invite' && !input) throw coded('invalid_argument','Paste a connection code first.')
             $('peerInput').value=''
-            if (action==='accept' && second) await peer.accept(input)
+            if (action==='accept') await peer.accept(input)
             else {
                 const setup=action==='invite' && second?peer.invite(ice):peer.join(input,ice)
                 if (peer.role) clearEntry()
@@ -136,7 +139,10 @@ export function guestPanel(slots,setSource,preset) {
         changed()
     }
     for (const key of ['invite','join','accept'])
-        $(key).onclick=()=>connect(key,$('peerInput').value.trim()).catch(()=>{}) // The panel shows it.
+        $(key).onclick=()=>{
+            byAgent=false
+            connect(key,$('peerInput').value.trim()).catch(()=>{}) // The panel shows it.
+        }
     $('copyPeer').onclick=async()=>{
         const current=operation,code=peer.code
         if (!code) return
@@ -178,15 +184,22 @@ export function guestPanel(slots,setSource,preset) {
         async invite() {
             if (!second) throw coded('not_ready','Open the Studio with two performers to invite a guest.')
             if (peer.role) throw coded('already_active','Disconnect the current guest link first.')
+            byAgent=true
             return connect('invite')
         },
         async join(code) {
             if (peer.role) throw coded('already_active','Disconnect the current guest link first.')
+            byAgent=true
             return connect('join',code)
         },
         async accept(code) {
+            if (!second) throw coded('not_ready','Open the Studio with two performers to accept a guest.')
             await connect('accept',code)
             await connected()
+        },
+        // Give up a link that an agent began and that is not connected yet.
+        abandon() {
+            if (byAgent && ['creating','inviting','replying','connecting'].includes(peer.state)) close()
         },
         share() {
             share(true)
@@ -201,7 +214,7 @@ export function guestPanel(slots,setSource,preset) {
         },
         send(slot,values) {
             if (slot!==slots[0] || !peer.sharing) return
-            if (lent && ['starting','live'].includes(slot.device.summary().state)) return share(false)
+            if (lent && personal(slot)) return share(false)
             peer.send(values && !slot.away?packMotion(slot,values):null)
         },
     }

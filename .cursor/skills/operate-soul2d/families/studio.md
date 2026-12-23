@@ -91,8 +91,8 @@ There is no text to speech in Soul2D. Make a WAV with a tool of your choice and 
 
 - Reading, `studio_stop`, Away, muting, lowering the volume, and stopping a recording, broadcast, device or guest link always work, also while paused.
 - `grant_required`: `details.grant` names what a person has to allow, `devices`, `guest` or `broadcast`. They tick it on the desk under Agent, or start the host with `--agent-allow` or
-  `SOUL2D_STUDIO_ALLOW`. No tool can grant. Ask, and go on without it. A Studio that
-  `studio_start` runs without a window has no desk page the person can open: they set the variable before the core or editor starts, or you start it with `headless: false`. `record` is on from the start.
+  `SOUL2D_STUDIO_ALLOW`. No tool can grant. Ask, and go on without it. For a Studio without a window, tell the person to
+  run the command in `openDesk` of the `studio_start` reply (`njc open studio --port N`): it opens the desk in their browser. `record` is on from the start.
 - A headless browser opens a camera or microphone only when the Studio was started with `--agent-allow devices`.
 - `paused_by_operator`: a person took over. Stop sending movement, tell them you noticed, and watch `agent.paused` or wait for an event of kind `operator`.
 - `held_by_operator`: a person pressed Away or mute. Leave it. Only they undo it.
@@ -130,6 +130,6 @@ There is no text to speech in Soul2D. Make a WAV with a tool of your choice and 
 - Ending with `studio_quit` when a person still uses the desk.
 - Leaving looks unsaved. They live until the Studio ends; `studio_profile {operation:"save"}` keeps them.
 - Pausing too long. A headless Studio without an agent request for ten minutes ends by itself, unless a person has the desk open, or a recording or broadcast runs. Call `studio_start` again.
-- Trusting that the show stops when you disconnect. The movement eases out, but a recording or broadcast goes on. Stop it yourself.
+- Trusting that the show stops when you disconnect. The movement eases out, but a recording or broadcast goes on. Stop it yourself. Only the end of the core or editor that started a headless Studio ends it too, with its recording saved.
 
 Check the tools against a real desk with `python3 -I tools/studio/verify_agent.py --bin out/rust/debug` (all sixteen, about 40 s; needs FFmpeg and Chromium).

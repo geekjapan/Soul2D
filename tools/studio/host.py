@@ -11,24 +11,27 @@ import math
 import os
 import queue
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
+import socket
 import stat
 import struct
 import subprocess
 import sys
 import threading
 import time
+import weakref
 import webbrowser
 
 if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
-from broadcast import MAX_MEDIA, Broadcast
+from broadcast import MAX_MEDIA, Broadcast, available_cpus
 from browser import Browser, BrowserError, Supervisor, find
-from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, rpc_error
+from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, client_name, rpc_error
 
 WEB = ("index.html", "studio.css", "desk.js", "motion.js", "camera.js", "vision.js", "stage.js",
        "performance.js", "performance_ui.js", "visemes.js", "hands.js", "wardrobe.js", "wardrobe_ui.js",
@@ -54,6 +57,9 @@ LIMITS = {"/control": MIB, "/control/blob": 48 * MIB + 4096, "/checkpoint": 100 
           "/props": MAX_PROP_BODY, "/live/chunk": MAX_MEDIA + 256}
 UNATTENDED = 600  # Seconds without anybody after which a Studio that nobody can reach ends.
 SAVE_WAIT = 12  # Seconds the desk has to finish a recording when the Studio ends.
+EXPORT_WAIT = 30  # Seconds a running export has then as well, except after a signal. What it wrote is removed at last.
+LEAVE_WAIT = 5  # Seconds after which the Studio leaves without closing what still hangs.
+NEW_WORK = ("/record/start", "/record/export", "/record/clips", "/live/start", "/live/retry")
 
 
 def number(value, low, high):
@@ -372,25 +378,36 @@ class Hooks:
     """What the ledger needs from the host. Agents name files here; the desk never sees a path."""
     def __init__(self, app, folders=()):
         self.app = app
-        self.folders = [Path(folder).resolve() for folder in folders]
+        self.folders = list(map(Path, folders))
         pose = next(tool for tool in app.definition["tools"] if tool["name"] == "studio_pose")
         channels = pose["inputSchema"]["properties"]["values"]["properties"]
         self.one_sided = {name for name, schema in channels.items() if schema["minimum"] == 0}
 
-    def place(self, arg, text, inside=False):
-        """The real path of a file, or with inside of the folder it goes into."""
+    def place(self, arg, text, new=False):
+        """The real path of a file to read, or of a new one to write."""
         path = Path(text)
         if not path.is_absolute():
             raise Refused("invalid_argument", f"{arg} must be an absolute path.", dict(path=arg))
+        recording = self.app.recording
+        roots = [recording.root, *(model.parent for model in recording.models), *self.folders] if new else self.folders
+        roots = [Path(root).absolute() for root in roots]
+
+        def check(place, roots):
+            if roots and not any(place.is_relative_to(root) for root in roots):
+                raise Refused("file_refused", f"{arg} must be in one of these folders: "
+                              + ", ".join(dict.fromkeys(map(str, roots))) + ".")
+
+        # Before the first look at the disk: that would tell whether a file exists, and on Windows call a named server.
+        real_roots = [root.resolve() for root in roots]
+        check(Path(os.path.normpath(path)), roots + real_roots)
         try:
-            real = path.parent.resolve(strict=True)/path.name if inside else path.resolve(strict=True)
-            mode = os.stat(real.parent if inside else real).st_mode
+            real = path.parent.resolve(strict=True)/path.name if new else path.resolve(strict=True)
+            check(real, real_roots)
+            mode = os.stat(real.parent if new else real).st_mode
         except (OSError, RuntimeError, ValueError):
-            raise Refused("file_refused", f"{arg}: there is no such {'folder' if inside else 'file'}.") from None
-        if not (stat.S_ISDIR if inside else stat.S_ISREG)(mode):
+            raise Refused("file_refused", f"{arg}: there is no such {'folder' if new else 'file'}.") from None
+        if not (stat.S_ISDIR if new else stat.S_ISREG)(mode):
             raise Refused("file_refused", f"{arg} must name a file.")
-        if self.folders and not any(real.is_relative_to(folder) for folder in self.folders):
-            raise Refused("file_refused", f"{arg} is outside the folders that --agent-files allows.")
         return real
 
     def load(self, arg, text, mib, valid, kind):
@@ -416,7 +433,7 @@ class Hooks:
             path = args.pop("path")
             if args["operation"] == "load":
                 return args, self.load("path", path, 48, is_profile, "a saved profile")
-            if os.path.lexists(self.place("path", path, inside=True)):
+            if os.path.lexists(self.place("path", path, new=True)):
                 raise Refused("file_refused", "path exists already. Choose a new file.")
         if tool == "studio_broadcast" and args["operation"] == "start":
             armed = list(self.app.broadcast.destinations)
@@ -506,7 +523,7 @@ class Hooks:
     def write_profile(self, path, data):
         if not is_profile(data):
             raise Refused("operation_failed", "The desk sent no profile.")
-        path = self.place("path", path, inside=True)
+        path = self.place("path", path, new=True)
         try:
             write_private(path, data)
         except FileExistsError:
@@ -542,6 +559,9 @@ class Hooks:
     def status(self, status, include):
         app = self.app
         status["desk"]["restarts"] = app.supervisor.restarts if app.supervisor else 0
+        slow = status["program"] and self.slow(status)
+        if slow:
+            status["program"]["slow"] = slow
         if app.recording:
             status["record"].update(app.recording.status())
             if app.recording.exporting:
@@ -567,6 +587,26 @@ class Hooks:
                                     if status["program"] else app.height)
             status["output"]["width"] = PROGRAM[status["output"]["height"]]
         return status
+
+    def slow(self, status):
+        """What to change if the program runs clearly below its frame rate, or None."""
+        program, desk = status["program"], status["desk"]
+        target = min(program["fps"], status["broadcast"].get("renderLimit") or 60)
+        if not program["ready"] or program["actualFps"] is None or program["actualFps"] >= .75*target:
+            return None
+        if desk["hidden"]:
+            change = "the desk is in a hidden tab, which the browser slows down. A person must bring it to the front."
+        else:
+            app, size = self.app, program["size"]
+            most = 4 if len(app.actors) == 1 else 1
+            smaller = [f"a size below {size}"] if size > LAYER_SIZES[0] else []
+            lower = [f"fps below {program['fps']}"] if program["fps"] > 15 else []
+            change = "use studio_set with program " + " or ".join(smaller + lower) if smaller or lower else ""
+            if app.workers < most:
+                change += (", or " if change else "") + (f"start the Studio with more workers ({app.workers} of {most} "
+                                                         "now)")
+            change = (change or "use a simpler model or a faster computer") + "."
+        return f"{program['actualFps']} of {target} frames per second: {change}"
 
     def quit(self, finish):
         self.app.stop(finish)
@@ -612,8 +652,8 @@ class Studio:
         """Open the ledger. Pages use it with or without an agent; agent opens /mcp and /api."""
         self.definition = definition
         self.agent = secrets.token_hex(32) if agent else None
-        known = [self.control, self.program, self.agent, self.ice and self.ice["password"]]
-        self.remote = Remote(len(self.actors), definition, grants, known, Hooks(self, folders))
+        self.remote = Remote(len(self.actors), definition, grants, [self.control, self.program, self.agent],
+                             Hooks(self, folders), [self.ice and self.ice["password"]])
         if self.broadcast:
             self.broadcast.silent = lambda: self.remote.event(
                 "broadcast", "failed", "The page that was live sends no more.")
@@ -639,7 +679,7 @@ class Studio:
         saved = self.recording.stop_any() if self.recording else None
         if saved is not None:
             self.remote.event("record", "failed", "The page sends no more. " + (
-                f"What it recorded is in {saved['directory']}" if saved else self.recording.failure))
+                f"What it recorded is in {saved['directory']}" if saved else self.remote.scrub(self.recording.failure)))
 
     def browser_ended(self):
         self.remote.browser_ended()
@@ -677,30 +717,34 @@ class Studio:
     # The end
 
     def stop(self, finish=True, limit=None):
-        """Every way of ending the Studio comes here. Returns at once. limit is the most seconds it may take."""
-        if limit:
-            timer = threading.Timer(limit + 5, self.abandon)
-            timer.daemon = True
-            timer.start()
+        """Every way of ending the Studio comes here. Returns at once. limit is the most seconds for saving."""
+        if limit is None:
+            limit = SAVE_WAIT + (EXPORT_WAIT if finish and self.recording and self.recording.exporting else 0)
+        timer = threading.Timer(limit + LEAVE_WAIT, self.abandon)
+        timer.daemon = True
+        timer.start()
         with self.ready:
             if self.ending:
                 return
             self.ending = True
+        if self.remote:
+            self.remote.closing = True
         threading.Thread(target=self.end, args=(finish, limit)).start()
 
     def end(self, finish, limit):
-        deadline = time.monotonic() + (limit or math.inf)
+        deadline = time.monotonic() + limit
         try:
             if self.recording and not finish:
                 self.recording.abort()
             elif self.recording and self.recording.active:
                 # The encoder is in the page. Without one, save what has arrived.
-                with contextlib.suppress(Refused):
-                    self.remote.call("studio_record", dict(operation="stop", wait="ended", timeoutMs=SAVE_WAIT*1000))
+                self.remote.save_recording(min(limit, SAVE_WAIT))
                 self.recording.stop_any()
             while finish and self.recording and self.recording.exporting and time.monotonic() < deadline:
                 time.sleep(.1)
         finally:
+            if self.recording:
+                self.recording.cancel_export()
             self.remote.close()
             self.ended.set()
             self.shutdown()
@@ -921,8 +965,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, data=b"", status=200, mime="application/json", skipped=(), away=0):
+    def reply(self, data=b"", status=200, mime="application/json", skipped=(), away=0, session=None):
         self.send_response(status)
+        if session:
+            self.send_header("Mcp-Session-Id", session)
         # Opt in only after accepting a complete, authorized frame request. BaseHTTPRequestHandler
         # defaults to closing HTTP/1.0 responses and checks the headers again on the next request.
         reuse = (self.command == "POST" and status < 300 and self.request_version == "HTTP/1.1"
@@ -1039,8 +1085,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.reply(status=404)
 
     def fail_unread(self, code, message):
-        """Refuse a body without reading it. Closing at once would reset the connection, and the reply would be lost."""
         self.fail(code, message)
+        self.drop_body()
+
+    def drop_body(self):
+        """After a refusal. Closing with unread bytes would reset the connection, and the reply would be lost."""
         deadline = time.monotonic() + 1
         with contextlib.suppress(OSError):
             self.connection.settimeout(1)
@@ -1050,6 +1099,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def call(self):
         """POST /mcp and /api/<tool>, for the agent token only."""
         lengths = self.headers.get_all("Content-Length", ["0"])
+        if not self.admitted():
+            return self.drop_body()
         if "Transfer-Encoding" in self.headers:
             return self.fail_unread("length_required", "Send Content-Length, not a chunked body.")
         if len(lengths) != 1 or not lengths[0].isdigit():
@@ -1057,20 +1108,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if int(lengths[0]) > MAX_CALL:
             return self.fail_unread("too_large", "A call has at most 1 MiB.")
         try:
-            # Before any refusal: closing a connection with unread bytes resets it, and the client loses the reply.
             body = self.rfile.read(int(lengths[0]))
         except TimeoutError:
             return self.fail("request_timeout", "The body did not arrive in time.")
         except OSError:
             self.close_connection = True
             return None
-        if not self.admitted():
-            return None
         if self.path in ("/api", "/openapi.json"):
             return self.do_DELETE()
         if self.headers.get("MCP-Protocol-Version", PROTOCOLS[0]) not in PROTOCOLS:
             return self.fail("unsupported_protocol", "Use one of " + ", ".join(PROTOCOLS) + ".")
         app = self.server.studio
+        # A host that forwards calls names its own client. Otherwise it is who said initialize, or the program.
+        client = (self.headers.get("X-Soul2D-Client") or app.remote.sessions.get(self.headers.get("Mcp-Session-Id"))
+                  or re.split("[/ ]", self.headers.get("User-Agent", ""))[0])[:48] or None
         try:
             request = json.loads(body or b"{}") if len(body) == int(lengths[0]) else None
         except (ValueError, RecursionError):
@@ -1078,12 +1129,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.json(rpc_error(-32700, "Invalid JSON."))
             request = None
         if self.path == "/mcp":
-            reply = app.remote.request(request)
-            return self.reply(status=204) if reply is None else self.json(reply)
+            reply, name = app.remote.request(request, client), client_name(request)
+            return self.reply(status=204) if reply is None else self.reply(
+                json.dumps(reply).encode(), session=app.remote.session(name) if name else None)
         if not isinstance(request, dict):
             return self.fail("bad_request", "The body is the arguments as one JSON object.")
         try:
-            result, images = app.remote.call(self.path[5:], request)
+            result, images = app.remote.call(self.path[5:], request, client)
         except Refused as refusal:
             return self.fail(refusal.code, refusal.message, refusal.details)
         return self.json(dict(ok=True, result=result, **(dict(images=images) if images else {})))
@@ -1141,12 +1193,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = self.rfile.read(n)
             if len(body) != n:
                 raise ValueError("Incomplete upload")
+            if app.ending and self.path in NEW_WORK:
+                raise ValueError("The Studio is closing.")
             if self.path == "/info":
                 info = dict(actors=[a.info for a in app.actors], output=app.program, workers=app.workers,
                             recordings=str(app.recording.root) if app.recording else None,
                             height=app.height, program=PROGRAM, sizes=LAYER_SIZES, seq=app.issued,
                             vision=bool(self.server.assets), external=bool(app.receiver), camera=bool(app.camera),
-                            mcp=bool(app.remote), ice=app.ice)
+                            mcp=bool(app.remote), ice=app.ice, opener=app.remote.opener if app.remote else None)
                 return self.reply(json.dumps(info).encode())
             if app.remote and self.path in ("/control", "/control/blob", "/control/blob/get", "/checkpoint",
                                             "/checkpoint/get", "/agent", "/live/destination"):
@@ -1264,10 +1318,28 @@ class Server(http.server.ThreadingHTTPServer):
     daemon_threads = False
     request_queue_size = 16
 
+    def __init__(self, *args):
+        self.open = weakref.WeakSet()
+        super().__init__(*args)
+
     def get_request(self):
         conn, addr = super().get_request()
         conn.settimeout(5)
+        self.open.add(conn)
         return conn, addr
+
+    def cut(self, how):
+        for conn in list(self.open):
+            with contextlib.suppress(OSError):
+                conn.shutdown(how)
+
+    def server_close(self):
+        """Let what is being worked on send its reply. Who sends or reads slowly cannot hold up the end."""
+        self.cut(socket.SHUT_RD)
+        timer = threading.Timer(2, self.cut, [socket.SHUT_RDWR])
+        timer.start()
+        super().server_close()
+        timer.cancel()
 
 
 def openapi(tools, base, version):
@@ -1292,6 +1364,23 @@ def openapi(tools, base, version):
             Success=dict(type="object", required=["ok", "result"], properties=dict(
                 ok=dict(const=True), result={}, images=dict(type="array", items=picture))),
             Failure=dict(type="object", required=["ok", "error"], properties=dict(ok=dict(const=False), error=error)))))
+
+
+def write_desk(path, url):
+    """Write --desk-file. The file of a Studio that did not end in order is replaced, any other is kept."""
+    try:
+        try:
+            write_private(path, url)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file() or not re.fullmatch(
+                    rb"http://127\.0\.0\.1:\d+/#desk=[\w-]+\n", path.read_bytes()[:200]):
+                raise
+            path.unlink()
+            write_private(path, url)
+    except FileExistsError:
+        sys.exit("file_refused: --desk-file exists already. Choose a new file.")
+    except OSError:
+        sys.exit("file_refused: --desk-file cannot be written. Check its folder and the free space.")
 
 
 def write_private(path, data):
@@ -1321,12 +1410,15 @@ def config_dir():
     return base/".soul2d" if (base/".soul2d").exists() else base/"soul2d"
 
 
-def register(folder, app, port, title):
-    """Write mcp-<port>.token and mcp-<port>.json for njc and the core. Returns the function that removes them."""
+def register(folder, app, port, title, desk=None):
+    """Write mcp-<port>.token and mcp-<port>.json for njc and the core, and mcp-<port>.desk for the person if nobody
+    sees the desk. Returns the function that removes them."""
     record = dict(schema=1, kind="studio", pid=os.getpid(), address=app.address, url=f"http://{app.address}/mcp",
                   auth="token-file", version=app.version, title=title,
                   startedAt=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
     texts = {folder/f"mcp-{port}.token": f"{app.address}\n{app.agent}\n", folder/f"mcp-{port}.json": json.dumps(record)}
+    if desk:
+        texts[folder/f"mcp-{port}.desk"] = desk + "\n"
 
     def remove():
         for path in texts:
@@ -1374,10 +1466,13 @@ def stream_secrets():
 def main(web=None, managed=False, initial=b""):
     parser = argparse.ArgumentParser(prog="Soul2D Studio", description=__doc__)
     parser.add_argument("models", type=Path, nargs="+")
-    parser.add_argument("--core", type=Path, required=True)
+    parser.add_argument("--core", type=Path, required=True,
+                        help="The soul2d-core program. soul2d-core --studio gives it by itself")
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--workers", type=int, choices=range(1, 5), default=1)
+    parser.add_argument("--workers", type=int, choices=range(1, 5),
+                        help="Processes that draw one performer. Default: with --headless half the processors, 1 to 4, "
+                        "otherwise 1")
     parser.add_argument("--height", type=int, choices=PROGRAM, default=540,
                         help="Initial program height. Fixed while the virtual camera is open.")
     parser.add_argument("--osc-port", type=int)
@@ -1401,7 +1496,7 @@ def main(web=None, managed=False, initial=b""):
                         help="What the agent may do besides record: devices,guest,broadcast. none takes away what came "
                         "before it. Default: SOUL2D_STUDIO_ALLOW")
     parser.add_argument("--agent-files", type=Path, action="append", default=[], metavar="DIR",
-                        help="Let the agent name files in this folder only. Can be repeated")
+                        help="Let the agent read files in this folder only, and also save profiles there. Can be repeated")
     parser.add_argument("--exit-with-client", action="store_true",
                         help="End, with the recording saved, when the program that started the Studio closes stdin")
     parser.add_argument("--desk-file", type=Path, help="New private file for the desk URL when an agent performs")
@@ -1415,6 +1510,9 @@ def main(web=None, managed=False, initial=b""):
         parser.error("--announce and --mcp both need stdout. Use --mcp-http")
     if len(args.models) > 2:
         parser.error("Select one or two performers")
+    if args.workers is None:
+        spare = args.headless and len(args.models) == 1
+        args.workers = max(1, min(4, available_cpus()//2)) if spare else 1
     if args.workers > 1 and len(args.models) != 1:
         parser.error("Parallel frames require one performer")
     try:
@@ -1460,13 +1558,16 @@ def main(web=None, managed=False, initial=b""):
         app.shutdown = server.shutdown
         url = "http://" + server.address + "/#desk=" + app.control
         if args.desk_file:
-            write_private(args.desk_file, (url + "\n").encode("ascii"))
+            write_desk(args.desk_file, (url + "\n").encode("ascii"))
+            stack.callback(args.desk_file.unlink, missing_ok=True)
         elif not agent:
             print(url, flush=True)
         if agent:
             app.unregister = register(args.config_dir or config_dir(), app, server.server_port,
-                                      ", ".join(path.name for path in args.models))
+                                      ", ".join(path.name for path in args.models), url if args.headless else None)
             stack.callback(app.unregister)
+            if args.headless:
+                app.remote.opener = f"njc open studio --port {server.server_port}"
             print(f"http://{server.address}/mcp", file=sys.stderr, flush=True)
 
         def announce():

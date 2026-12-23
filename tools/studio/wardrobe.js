@@ -87,12 +87,42 @@ export class Wardrobe {
     }
 }
 
+// What of the model a profile names: axes with their ranges, parts, and what its layered clips take from a clip.
+function named({map,performance:{expressions,mixes}},{outfits,props}) {
+    return {axes:new Set([...Object.values(map),...expressions.flatMap(x=>Object.keys(x.values)),
+            ...mixes.flatMap(x=>x.targets)].filter(Boolean)),
+        parts:new Set([...outfits.flatMap(x=>Object.keys(x.visibility)),...props.map(x=>x.node),
+            ...mixes.flatMap(x=>x.nodes)].filter(id=>id!=null).map(String))}
+}
+function axisOf(model,axis) {
+    const [id,j]=axis.split(':').map(Number),p=model.params.find(p=>p.uuid===id)
+    return p && [p.name,p.min[j],p.max[j]]
+}
+// The model has changed since this profile was saved. Whatever the profile names must still be there and the same.
+function lost(model,{model:was,map,performance},wardrobe) {
+    const {axes,parts}=named({map,performance},wardrobe),missing=[]
+    for (const axis of axes) {
+        const old=was.axes[axis]
+        if (!old || JSON.stringify(axisOf(model,axis))!==JSON.stringify(old)) missing.push('parameter '+(old?.[0]??axis))
+    }
+    for (const id of parts)
+        if (!Object.hasOwn(model.parts,id) || model.parts[id]!==was.parts[id]) missing.push('part '+(was.parts[id]??id))
+    for (const {clip,targets,nodes} of performance.mixes) {
+        const now=Object.hasOwn(model.clips,clip)?model.clips[clip]:null
+        if (!now || !targets.every(key=>now.targets.includes(key)) || !nodes.every(id=>Object.hasOwn(now.nodes,id)))
+            missing.push('clip '+clip)
+    }
+    return [...new Set(missing)]
+}
+
 export function saveProfile(slot) {
-    const {outfits,outfit,props,links,images}=slot.wardrobe
-    const data={...JSON.parse(profile(slot)),version:3,modelId:slot.model.modelId,
+    const {model}=slot,{outfits,outfit,props,links,images}=slot.wardrobe,{axes,parts}=named(slot,slot.wardrobe)
+    const data={...JSON.parse(profile(slot)),version:3,modelId:model.modelId,
         wardrobe:{outfits,outfit,props,links}}
     if (byteLength(JSON.stringify(data))>65536)
         throw refused('limit_reached','Profile settings exceed 64 KiB. Remove unused entries.')
+    data.model={axes:Object.fromEntries(Array.from(axes,axis=>[axis,axisOf(model,axis)])),
+        parts:Object.fromEntries(Array.from(parts,id=>[id,model.parts[id]]))}
     data.pictures=Array.from(images,([slot,{url}])=>({slot,url}))
     const text=JSON.stringify(data)
     if (byteLength(text)>maxProfile) throw refused('limit_reached','Profile exceeds 48 MiB. Use smaller images.')
@@ -131,10 +161,17 @@ async function readProfile(slot,file) {
     const {model}=slot
     const {pictures,wardrobe,...data}=JSON.parse(await file.text())
     const modern=data.version===3
-    check(modern?byteLength(JSON.stringify({...data,wardrobe}))<=65536:file.size<=65536)
+    check(modern?byteLength(JSON.stringify({...data,wardrobe,model:undefined}))<=65536:file.size<=65536)
     check(typeof data.profile==='string')
-    if (modern && model.modelId && data.modelId===model.modelId) data.profile=model.profile
-    if (data.profile!==model.profile) throw refused('different_model','This profile belongs to a different model.')
+    const same=data.profile===model.profile || modern && model.modelId && data.modelId===model.modelId
+    if (!same) {
+        // Older profiles do not say what they need of the model.
+        const missing=modern && data.model?lost(model,data,wardrobe):null
+        if (!missing || missing.length) throw refused('different_model','This profile belongs to a different model.'+
+            (missing?' Missing or changed here: '+missing.length+': '+missing.slice(0,10).join(', ')+
+                (missing.length>10?', …':'.'):''))
+    }
+    data.profile=model.profile
     const next={model,motion:new Motion(),wardrobe:new Wardrobe()}
     restore(next,modern?{...data,version:2}:data)
     if (modern) {
@@ -149,12 +186,13 @@ async function readProfile(slot,file) {
                 .catch(()=>{throw Error('Invalid picture in the profile.')}))
         }
     }
-    return next
+    return {next,changed:!same || !!data.modelId && data.modelId!==model.modelId}
 }
 
+// Returns whether the model has changed since the profile was saved.
 export async function loadProfile(slot,file,post) {
     if (file.size>maxProfile) throw refused('file_refused','Use a profile up to 48 MiB.')
-    const next=await readProfile(slot,file).catch(e=>{
+    const {next,changed}=await readProfile(slot,file).catch(e=>{
         // The text of a parser or type error can quote the file.
         throw coded(e,'file_refused',e.constructor===Error?e.message:'Invalid profile.')
     })
@@ -162,4 +200,5 @@ export async function loadProfile(slot,file,post) {
     if (wardrobe.images.size || slot.wardrobe.images.size)
         wardrobe.version=await upload(post,slot.index,wardrobe.images,slot.wardrobe.version)
     Object.assign(slot,next)
+    return changed
 }

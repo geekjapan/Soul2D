@@ -514,7 +514,11 @@
    "actor": 1,
    "state": "replaced",
    "frame": 9011,
-   "data": {"channels": ["yaw"], "endsInMs": 3400},
+   "data": {
+    "channels": ["yaw"],
+    "endsInMs": 3400,
+    "replacedBy": {"id": "look-3", "tool": "studio_pose", "client": "claude-code"}
+   },
    "notes": []
   },
   "cancelled": {
@@ -2504,6 +2508,54 @@
   },
   {
    "tool": "studio_set",
+   "args": {"audio": {"volume": 1.5}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 1.5, "muted": true}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 0.5}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": null
+  },
+  {
+   "tool": "studio_set",
    "args": {"audio": {"volume": 0, "muted": false}},
    "state": {
     "audio": {
@@ -2578,6 +2630,7 @@
    "title": "hero.inx",
    "startedAt": "2026-12-23T10:00:00Z"
   },
-  "mcp-40123.token": "127.0.0.1:40123\nAGENT_TOKEN\n"
+  "mcp-40123.token": "127.0.0.1:40123\nAGENT_TOKEN\n",
+  "mcp-40123.desk": "http://127.0.0.1:40123/#desk=DESK_TOKEN\n"
  }
 }

@@ -106,12 +106,12 @@ def ended(process, seconds=20):
 
 class Studio:
     """One Studio process and what the agent and the person know of it."""
-    def __init__(self, args, folder, models, *options, **env):
+    def __init__(self, args, folder, models, *options, browser='exec "$0" "$@" --use-fake-device-for-media-stream', **env):
         self.root = folder
         folder.mkdir()
         # Chromium brings a microphone that beeps. The Studio has no option for it.
-        browser = folder/find().name
-        browser.write_text(f'#!/bin/sh\nexec "{find()}" "$@" --use-fake-device-for-media-stream\n')
+        script, browser = browser, folder/find().name
+        browser.write_text(f"#!/bin/sh\n{script.replace('$0', str(find()))}\n")
         browser.chmod(0o700)
         self.errors = (folder/"stderr").open("w+", encoding="utf-8")
         env = {**os.environ, "TMPDIR": str(folder), **env}
@@ -183,6 +183,12 @@ class Studio:
 
     def channels(self, i=0):
         return self.status("values")["values"]["actors"][i]["channels"]
+
+    def browser(self):
+        """The process number of the browser."""
+        rows = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid=,args="], text=True).splitlines()
+        return next(int(row.split()[0]) for row in rows
+                    if row.split()[1] == str(self.process.pid) and "--user-data-dir=" in row)
 
     def close(self):
         if self.process.poll() is None:
@@ -450,12 +456,9 @@ def crash(show, files):
     show("play", actor=1, action="expression", name="Proud", wait="ended")
     show("play", actor=1, action="outfit", name="Bare", wait="ended")
     take = Path(show("record", operation="start", wait="settled")["data"]["directory"])
-    time.sleep(1.5)  # The desk keeps a look one second after its last change.
+    time.sleep(.5)  # A take with something in it. The look is with the host by now.
     cursor = show.status()["cursor"]
-    rows = subprocess.check_output(["ps", "-A", "-o", "pid=,ppid=,args="], text=True).splitlines()
-    pids = [int(row.split()[0]) for row in rows
-            if row.split()[1] == str(show.process.pid) and "--remote-debugging-pipe" in row]
-    os.kill(pids[0], signal.SIGKILL)
+    os.kill(show.browser(), signal.SIGKILL)
     began = time.monotonic()
     until(lambda: ("desk", "connected") in codes(cursor) and show.status()["program"]["ready"], 20, "the new browser")
     seconds = round(time.monotonic()-began, 2)
@@ -504,6 +507,29 @@ def client_leaves(other, stdio):
     ended(other.process)
     assert json.loads((folder/"session.json").read_text())["durationMs"] > 1000
     assert not list((other.root/"config").iterdir()) and not list(other.root.glob("soul2d-desk-*"))
+
+
+def host_killed(args, files):
+    """A browser that no pipe ends, as on Windows: its page closes itself, and its microphone with it."""
+    script = ('for arg; do shift; [ "$arg" = --remote-debugging-pipe ] || set -- "$@" "$arg"; done\n'
+              'exec "$0" "$@" --remote-debugging-port=0 3<&- 4>&-')
+    with studio(args, files.folder/"killed", [files.model], "--mcp-http", browser=script) as show:
+        show.connect()
+        browser = show.browser()
+        try:
+            port = int(next(show.root.glob("soul2d-desk-*/DevToolsActivePort")).read_text().split()[0])
+
+            def pages():
+                client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                client.request("GET", "/json/list")
+                with client.getresponse() as reply:
+                    return [page["url"] for page in json.loads(reply.read()) if page["type"] == "page"]
+            assert pages()
+            show.process.kill()
+            show.process.wait()
+            until(lambda: not pages(), 15, "the page to close itself")
+        finally:
+            os.kill(browser, signal.SIGKILL)
 
 
 def quits(show):
@@ -570,6 +596,7 @@ def guests(args, files, checks):
             show.connect()
         checks.run("guest", guest, duo, other)
         checks.run("client leaves", client_leaves, other, stdio)
+        checks.run("host killed", host_killed, args, files)
         return duo.said + other.said, duo.used | other.used
 
 

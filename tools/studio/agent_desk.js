@@ -4,7 +4,8 @@ import {Visemes} from './visemes.js'
 import {supported} from './agent_motion.js'
 import {calibrate} from './performance_ui.js'
 import {loadProfile,saveProfile} from './wardrobe.js'
-import {describe,link,removeItem,removeProp,saveExpression,saveMix,saveOutfit,saveProp} from './library.js'
+import {describe,link,removeItem,removeProp,saveExpression,saveMix,saveOutfit,saveProp,unknown} from './library.js'
+import {personal} from './guest.js'
 
 const steps=['queued','applied','settled'] // Every other state is an end.
 const ended=rec=>!steps.includes(rec.state)
@@ -14,8 +15,7 @@ const clean=error=>typeof error.code==='string'?error:
     refused(error instanceof TypeError?'internal_error':'operation_failed',error.message)
 const ignored=names=>names.length?[{code:'ignored_channels',text:names.join(', ')}]:[]
 function known(names,name,what) {
-    if (!names.includes(name))
-        throw refused('unknown_name','This performer has no '+what+' "'+Array.from(name).slice(0,48).join('')+'".')
+    if (!names.includes(name)) throw unknown('This performer has no '+what,name,names)
 }
 
 // What a command moves, for studio_stop and pause.
@@ -52,8 +52,19 @@ export function createAgent(desk) {
     let results=[],events=[],pictures=[],frames=[]
     let after=0,counted=0,paused=false,sections=[],gatheredAt=-Infinity
     let sent={results:0,events:0,sections:[]},aim=''
-    let kept,keptAt=Infinity,hiddenKept,nextLook=0,keeping=false
-    const profiles=[]
+    let kept,keptAt=Infinity,hiddenKept,nextLook=0,keeping=false,hasty=false,sentAt=-Infinity
+    const profiles=[],doers=new Map()
+    let doing
+    // Notes the command that sets something, and returns what to report once something else has set it. The buttons of
+    // a person do not come by here, so if nobody else is noted, it was a person.
+    function own(key) {
+        const rec=doing
+        doers.set(key,rec)
+        return ()=>{
+            const by=doers.get(key)
+            return {state:'replaced',data:{replacedBy:by===rec?null:by?.id??null}}
+        }
+    }
 
     function report(rec,state,more={}) {
         if (ended(rec) || steps.indexOf(state)>=0 && steps.indexOf(state)<=steps.indexOf(rec.state)) return
@@ -76,12 +87,13 @@ export function createAgent(desk) {
     function fail(rec,error,started=false) {
         const {code,message}=clean(error)
         if (code==='cancelled') return report(rec,'cancelled')
-        report(rec,started || broken.includes(code)?'failed':'refused',{code,message:message.slice(0,300)})
+        report(rec,started || broken.includes(code)?'failed':'refused',{code,message:message.slice(0,900)})
     }
     function complete(rec,{state='ended',data={},notes=[],watch}) {
         if (ended(rec)) return
         const t=desk.now()
         rec.began??=t
+        if (/_(play|set|library|profile)$/.test(rec.tool)) hasty=true
         // Speech is handed over before its turn. It counts from the first frame after its start.
         painting.set(rec,{state,data,notes,first:rec.began>t?Infinity:desk.frame()+1,at:Math.max(t,rec.began)})
         if (watch) watchers.set(rec,watch)
@@ -104,6 +116,7 @@ export function createAgent(desk) {
     function execute(rec) {
         try {
             proceed(rec)
+            doing=rec
             const outcome=run[rec.tool](rec)
             if (outcome instanceof Promise) return outcome.then(done=>complete(rec,done),error=>fail(rec,error))
             complete(rec,outcome)
@@ -239,8 +252,8 @@ export function createAgent(desk) {
     }
     function effect(slot,key) {
         desk.action(slot,key)
-        const {until}=slot
-        return {state:'settled',watch:t=>slot.until!==until?{state:slot.until?'replaced':'cancelled'}:
+        const {until}=slot,replaced=own('effect'+slot.index)
+        return {state:'settled',watch:t=>slot.until!==until?slot.until?replaced():{state:'cancelled'}:
             t>=until?{state:'ended'}:undefined}
     }
     function mix(slot,name) {
@@ -248,11 +261,11 @@ export function createAgent(desk) {
         const playing=live.playing.filter(x=>x.item.name!==name)
         if (playing.length>=4) throw refused('too_many_clips','Four layered clips play already. Stop one first.')
         desk.fire(slot,'mix/'+name)
-        const run=slot.performance.playing.find(x=>x.item.name===name)
+        const run=slot.performance.playing.find(x=>x.item.name===name),replaced=own('mix'+slot.index+name)
         return {state:'applied',watch:t=>{
             const now=slot.performance.playing
-            if (!now.includes(run)) return {state:now.some(x=>x.item.name===name)?'replaced':
-                run.stop==null && !run.item.loop && t>=run.start+run.duration?'ended':'cancelled'}
+            if (!now.includes(run)) return now.some(x=>x.item.name===name)?replaced():
+                {state:run.stop==null && !run.item.loop && t>=run.start+run.duration?'ended':'cancelled'}
             if (run.stop==null && t-run.start>=run.item.fade) return {state:'settled'}
         }}
     }
@@ -261,9 +274,10 @@ export function createAgent(desk) {
             throw refused('guest_controls_pose','A guest moves this performer.')
         slot.clip=name
         desk.setSource(slot,'clip')
-        const {turn}=slot
+        const {turn}=slot,replaced=own('clip'+slot.index)
+        doing.turn=turn
         return {state:'settled',watch:()=>
-            slot.turn!==turn?{state:slot.source==='clip'?'replaced':'cancelled'}:undefined}
+            slot.turn!==turn?slot.source==='clip'?replaced():{state:'cancelled'}:undefined}
     }
     // One destination of a trigger, in the words of wardrobe.links.
     function act(slot,destination,key) {
@@ -273,9 +287,9 @@ export function createAgent(desk) {
         if (kind==='away') return setAway(slot,!slot.away)
         desk.fire(slot,destination,key)
         if (kind!=='expression') return {}
-        const {performance:live}=slot,{changed,duration}=live
+        const {performance:live}=slot,{changed,duration}=live,replaced=own('expression'+slot.index)
         return {state:'applied',watch:t=>
-            live.changed!==changed?{state:'replaced'}:t>=changed+duration?{state:'ended'}:undefined}
+            live.changed!==changed?replaced():t>=changed+duration?{state:'ended'}:undefined}
     }
     // Ends what plays on these performers, and the commands behind it.
     function stop(rec,only,scope='all',name,fadeMs=250) {
@@ -317,15 +331,13 @@ export function createAgent(desk) {
     }
     function checkAudio(patch={}) {
         const {volume,muted}=desk.settings().audio
-        const loud=x=>x.muted?0:x.volume
-        const restores=!loud({volume,muted}) && loud({volume,muted,...patch})>0
-        if (desk.mixer.mutedBy==='operator' && (restores || muted && patch.muted===false))
-            throw refused('held_by_operator','A person muted the sound. Only a person restores it.')
+        if (desk.mixer.mutedBy==='operator' && (patch.volume>volume || muted && patch.muted===false))
+            throw refused('held_by_operator','A person muted the sound. Only a person makes it louder.')
     }
     function remap(slot,rows) {
         const map={...slot.map},choices=axes(slot.model.params),from={}
         for (const {channel,axis} of rows) {
-            if (axis && !choices.has(axis)) throw refused('unknown_name','This performer has no axis "'+axis+'".')
+            if (axis) known(Array.from(choices.keys()),axis,'axis')
             const owner=axis && Object.keys(map).find(key=>key!==channel && map[key]===axis)
             if (owner) {
                 map[owner]=''
@@ -402,8 +414,12 @@ export function createAgent(desk) {
             await ready()
             proceed(rec)
             free()
+            Object.assign(rec,{opening:()=>recorder.state==='starting',abandon:()=>recorder.abort()})
             await recorder.start({audio})
-            if (recorder.state==='idle') result(recorder,[])
+            if (recorder.state==='idle') {
+                proceed(rec)
+                result(recorder,[])
+            }
             return {state:'applied',data:{directory:recorder.session?.directory??null,audio:recorder.audio},
                 watch:()=>result(recorder,['recording','stopping','saved'])}
         },
@@ -429,6 +445,8 @@ export function createAgent(desk) {
             free()
             broadcast.start({destination,bitrate:bitrateKbps,rateControl,audio})
             const {session}=broadcast
+            Object.assign(rec,{abandon:()=>broadcast.stop(),
+                opening:()=>broadcast.session===session && broadcast.summary().state==='connecting'})
             return {state:'applied',data:{destination,audio:session.config.audio},watch:()=>{
                 if (broadcast.session!==session) return result(broadcast,['idle','connecting','live'])
                 if (broadcast.summary().state==='live') return {state:'settled'}
@@ -455,12 +473,14 @@ export function createAgent(desk) {
                 throw refused('not_ready','The Studio was started without the local tracking files.')
             slot.inputs={webcam:camera,body,mic:microphone,cameraId,microphoneId}
             rec.abandon=()=>slot.device.stop()
+            rec.opening=()=>slot.device.summary().state==='starting'
             const {device}=slot,opening=desk.capture(slot),{version}=device
             try { await opening }
             catch (error) {
                 if (error.code!=='browser_permission' || desk.kind!=='headless') throw error
                 throw refused(error.code,'The browser without a window opens no device here. '+
-                    'Start the Studio with --agent-allow devices, or let a person open the desk.')
+                    'Start the Studio with --agent-allow devices, or let a person open the desk'+
+                    (desk.info.opener?' with '+desk.info.opener:'')+'.')
             }
             const watch=()=>{
                 const {state}=device.summary()
@@ -469,6 +489,11 @@ export function createAgent(desk) {
                 if (state==='live') return {state:'settled'}
             }
             if (watch()?.state==='cancelled') throw refused('cancelled')
+            try { proceed(rec) }
+            catch (error) {
+                device.stop()
+                throw error
+            }
             desk.setSource(slot,'device')
             return {state:'applied',data:{camera,body,microphone},watch}
         },
@@ -490,8 +515,8 @@ export function createAgent(desk) {
         join:async({args})=>({data:{code:await guest.join(args.code)}}),
         accept:async({args})=>{await guest.accept(args.code);return {}},
         share() {
-            if (['starting','live'].includes(slots[0].device.summary().state))
-                throw refused('person_only','Performer 1 follows a camera or microphone. Only a person shares that.')
+            if (personal(slots[0])) throw refused('person_only',
+                'Performer 1 follows a camera, a microphone, a tracker or a gamepad. Only a person shares that.')
             guest.share()
             return {}
         },
@@ -506,9 +531,9 @@ export function createAgent(desk) {
             const {slot,args:{cues,gain}}=rec
             movable(slot)
             const bytes=rec.file && await received(rec)
-            const spoken=await voice.say(slot,{bytes,cues,gain,startAt:rec.startAt},state=>{
+            const spoken=await voice.say(slot,{id:rec.id,bytes,cues,gain,startAt:rec.startAt},(state,by=null)=>{
                 if (state==='settled') rec.began=desk.now()
-                progress(rec,state)
+                progress(rec,state,state==='replaced'?{replacedBy:by}:undefined)
             })
             if (!spoken) throw refused('cancelled')
             const {durationMs,audible,mouth,startAt,endAt}=spoken
@@ -550,7 +575,7 @@ export function createAgent(desk) {
                 return {}
             default: {
                 const destination=wardrobe.links[action]
-                if (!destination) throw refused('unknown_name','Nothing is linked to '+action+'.')
+                if (!destination) throw unknown('This performer has no trigger',action,Object.keys(wardrobe.links))
                 const done=act(slot,destination,action)
                 event('trigger','fired',action+' '+destination,rec.actor,rec.id)
                 return {...done,data:{destination}}
@@ -585,13 +610,14 @@ export function createAgent(desk) {
                 return {}
             }
             slot.loading=true
-            try { await loadProfile(slot,new Blob([await received(rec)]),desk.post) }
+            let modelChanged
+            try { modelChanged=await loadProfile(slot,new Blob([await received(rec)]),desk.post) }
             finally { slot.loading=false }
             desk.invalidate()
             desk.refresh(slot)
             const {performance:live,wardrobe}=slot
             return {data:{expressions:live.expressions.length,mixes:live.mixes.length,outfits:wardrobe.outfits.length,
-                props:wardrobe.props.length,triggers:Object.keys(wardrobe.links).length}}
+                props:wardrobe.props.length,triggers:Object.keys(wardrobe.links).length,modelChanged}}
         },
         studio_record:rec=>record[rec.args.operation](rec),
         studio_broadcast:rec=>stream[rec.args.operation](rec),
@@ -696,11 +722,13 @@ export function createAgent(desk) {
         }
     }
 
-    // What another page needs to go on with this show. It goes out a second after the last change, Away at once.
+    // What another page needs to go on with this show. It goes out at once after a command and for Away, and a second
+    // after the last change by hand, which can be a slider that still moves.
     function keep(t) {
-        const hidden=slots.map(slot=>slot.away).join()
-        if (keeping || t<nextLook && hidden===hiddenKept) return
+        const hidden=slots.map(slot=>slot.away).join(),soon=hasty && t>sentAt+.25
+        if (keeping || t<nextLook && !soon && hidden===hiddenKept) return
         nextLook=t+.5
+        if (soon) hasty=false
         const {program,audio}=desk.settings()
         const show={program,audio:{...audio,mutedBy:desk.mixer.mutedBy??null},
             actors:slots.map(({source,clip,performance:live,away,awayBy})=>
@@ -709,10 +737,11 @@ export function createAgent(desk) {
             [map,options,motion.origin,live.settings(),w.outfits,w.outfit,w.props,w.links,w.version])])
         if (look!==kept) {
             kept=look
-            keptAt=t+1
+            keptAt=soon?t:t+1
         }
         if (t<keptAt && hidden===hiddenKept) return
         keeping=true
+        sentAt=t
         hiddenKept=hidden
         keptAt=Infinity
         for (const [i,slot] of slots.entries()) {
@@ -748,8 +777,11 @@ export function createAgent(desk) {
             const idle=waiting.has(rec) || Array.from(lanes.values()).some(lane=>lane.indexOf(rec)>0)
             if (calms(rec)) continue
             rec.barred=true
+            // Nothing of the agent goes live after this moment. What is live already stays, where the person sees it.
+            if (rec.state!=='settled' && rec.opening?.()) rec.abandon()
             if (idle || ['pose','motion','say'].includes(kindOf(rec))) progress(rec,'cancelled')
         }
+        guest.abandon()
         for (const slot of slots) {
             slot.agent.release(null,desk.now(),.4)
             voice.stop(slot,.4)
@@ -796,7 +828,7 @@ export function createAgent(desk) {
             for (const slot of slots) {
                 slot.speech=voice.reading(slot,t)
                 slot.pose=slot.agent.sample(t,slot.agent.alive(slot.options.life,slot.source,desk.kind==='headless'))
-                for (const {seq,state,t:at} of slot.agent.events()) {
+                for (const {seq,state,t:at,by=null} of slot.agent.events()) {
                     const rec=Array.from(open).find(x=>x.seq===seq)
                     if (!rec) continue
                     if (state==='settled') {
@@ -805,12 +837,14 @@ export function createAgent(desk) {
                         continue
                     }
                     rec.over=at
-                    progress(rec,state)
+                    progress(rec,state,state==='replaced'?{replacedBy:by}:undefined)
                 }
                 if (['clip','remote'].includes(slot.source) && slot.agent.live(t)) {
+                    const taker=slot.source==='clip' && doers.get('clip'+slot.index)
+                    const by=taker && taker.turn===slot.turn?taker.id:null
                     for (const rec of open)
                         if (rec.slot===slot && ['pose','motion'].includes(kindOf(rec)) && !waiting.has(rec))
-                            progress(rec,'replaced')
+                            progress(rec,'replaced',{replacedBy:by})
                     slot.agent.release(null,t,0)
                 }
             }

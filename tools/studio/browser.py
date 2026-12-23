@@ -1,10 +1,13 @@
 """The managed browser: a private Chromium that performs the desk while no person does."""
 from collections import deque
+import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,7 @@ FLAGS = ("--remote-debugging-pipe", "--autoplay-policy=no-user-gesture-required"
          "--no-default-browser-check", "--disable-extensions", "--disable-sync", "--disable-background-networking",
          "--disable-component-update", "--disable-background-timer-throttling", "--disable-renderer-backgrounding",
          "--disable-backgrounding-occluded-windows", "--window-size=1440,1024")
+PREFIX = "soul2d-desk-"
 SILENT = 5  # Seconds without a request after which a page counts as gone.
 CONTACT = 20  # Seconds a new page has to answer for the first time.
 READY = 6  # Seconds after which a browser that still runs counts as started.
@@ -71,8 +75,33 @@ def find(path=None):
                        "SOUL2D_STUDIO_BROWSER. Without one, a person can open the desk.")
 
 
+def answers(folder):
+    """Whether the host that made this profile still runs."""
+    page = folder/"desk.html"
+    address = re.search(r"127\.0\.0\.1:(\d+)", page.read_text(encoding="utf-8")) if page.is_file() else None
+    if not address:
+        return time.time() - folder.stat().st_mtime < 60  # Another host may be writing it.
+    try:
+        socket.create_connection(("127.0.0.1", int(address[1])), 1).close()
+    except ConnectionRefusedError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def sweep():
+    """Remove the profiles of hosts that were killed. Their page has closed itself, or its browser has ended."""
+    for folder in Path(tempfile.gettempdir()).glob(PREFIX+"*"):
+        with contextlib.suppress(OSError, ValueError):
+            mine = os.name == "nt" or folder.lstat().st_uid == os.getuid()
+            if mine and folder.is_dir() and not folder.is_symlink() and not answers(folder):
+                shutil.rmtree(folder, ignore_errors=True)
+
+
 class Browser:
-    """One browser process with a profile of its own. It ends when its stdin closes, so also with a killed host."""
+    """One browser process with a profile of its own. It ends when its stdin closes, so also with a killed host. On
+    Windows, which has no such pipe, the page closes itself when the host is gone."""
     def __init__(self, url, devices=False, sandbox=True, path=None):
         self.url, self.devices, self.sandbox, self.path = url, devices, sandbox, path
         self.process = self.profile = None
@@ -93,8 +122,9 @@ class Browser:
 
     def start(self):
         exe = find(self.path)
+        sweep()
         try:
-            self.profile = Path(tempfile.mkdtemp(prefix="soul2d-desk-"))
+            self.profile = Path(tempfile.mkdtemp(prefix=PREFIX))
             # The address holds the desk token. As an argument every account could read it.
             page = self.profile/"desk.html"
             with os.fdopen(os.open(page, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
@@ -123,8 +153,9 @@ class Browser:
         text = "\n".join(self.log)
         if self.sandbox and "sandbox" in text.lower():
             return BrowserError("browser_sandbox", "The browser's sandbox does not start on this system. Allow it with "
-                                "an AppArmor profile, or run without it: --browser-no-sandbox or "
-                                "SOUL2D_STUDIO_NO_SANDBOX=1.")
+                                "an AppArmor profile, or run without it: --browser-no-sandbox, or "
+                                "SOUL2D_STUDIO_NO_SANDBOX=1 in the environment. When a Soul2D host starts the Studio, "
+                                "as for studio_start, that host needs the variable before it starts itself.")
         return BrowserError("operation_failed", f"The browser ended with status {self.process.returncode}.")
 
     def close(self):

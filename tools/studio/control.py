@@ -4,13 +4,14 @@ Only the desk page performs. It polls exchange() for commands and reports what b
 and fixtures/control.json (`protocol`) describe the behaviour in full.
 """
 import base64
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from copy import deepcopy
 import difflib
 import json
 import os
 import re
+from secrets import token_hex
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ GRANTS = ("record", "devices", "guest", "broadcast")
 # How far a command has come, and how far a call waits. Level 3 is final.
 LEVEL = dict(none=0, queued=0, applied=1, settled=2, ended=3, refused=3, expired=3, replaced=3, cancelled=3, failed=3)
 FAILURES = ("refused", "expired", "failed")
+UNPLANNED = ("operation_failed", "internal_error")  # Their messages can quote a program or an exception.
 ENVELOPE = ("id", "wait", "timeoutMs")
 # The calls that hooks.run can execute without a desk.
 HOSTED = {("studio_record", "stop"), ("studio_record", "export_inx"), ("studio_record", "export_clips"),
@@ -186,18 +188,19 @@ def authority(rule, args, status):
         if (args.keys() <= {"actor", "audio"} and after["volume"] <= now["volume"] and after["muted"] >= now["muted"]
                 and after["monitor"] <= now["monitor"]):
             return "always", False
-        restores = before == 0 < loudness
-        if restores and now["microphones"]:
+        if before == 0 < loudness and now["microphones"]:
             kind = "devices"
-        return kind, now["mutedBy"] == "operator" and (restores or now["muted"] > after["muted"])
+        louder = after["volume"] > now["volume"] or now["muted"] > after["muted"]
+        return kind, now["mutedBy"] == "operator" and louder
     returns = args.get("action") == "return" and status is not None
     return kind, returns and status["actors"][args["actor"]-1]["awayBy"] == "operator"
 
 
 class Command:
     """One line of the ledger. `args` are the caller's without id, wait and timeoutMs; `sent` are those for the desk."""
-    def __init__(self, seq, ident, tool, args, sent, kind, now, blob=None):
+    def __init__(self, seq, ident, tool, args, sent, kind, now, blob=None, client=None):
         self.seq, self.id, self.tool, self.args, self.sent, self.kind = seq, ident, tool, args, sent, kind
+        self.client = client
         self.actor, self.created, self.blob = args.get("actor"), now, blob
         self.after = args.get("start", {}).get("after")
         # The kind of blob that completes the command. The desk reports only its failure.
@@ -217,7 +220,8 @@ class Command:
 
 
 class Remote:
-    def __init__(self, actor_count, definition, grants=("record",), secrets=(), hooks=None):
+    def __init__(self, actor_count, definition, grants=("record",), secrets=(), hooks=None, typed=()):
+        """secrets are the random tokens of this host, typed what a person entered: a password or a stream key."""
         if type(actor_count) is not int or actor_count not in (1, 2):
             raise ValueError("Expected one or two actors.")
         self.actor_count, self.hooks = actor_count, hooks or Hooks()
@@ -226,7 +230,8 @@ class Remote:
         # Guards everything below. Notified at every change a call can wait for.
         self.changed = threading.Condition()
         self.started = time.monotonic()
-        self.closed = False
+        self.closing = self.closed = False    # no new commands; nothing at all
+        self.opener = None    # the command that opens the desk of a Studio without a window
         # Desk: `desk` is the id of the page that performs, `seen` its last /control, `status` None when it is offline.
         self.desk = self.kind = self.seen = self.status = self.window_seen = None
         self.sections = {}    # replaced as a whole per section, so hooks may read them without the lock
@@ -235,7 +240,9 @@ class Remote:
         self.asked = self.acted = None
         self.stdio = self.paused = False
         self.grants, self.wanted, self.destinations = set(grants), {}, {}
-        self.secrets = frozenset(filter(None, secrets))
+        self.secrets, self.typed = frozenset(filter(None, secrets)), frozenset(filter(None, typed))
+        self.client = None    # the name of the client on stdio
+        self.sessions = OrderedDict()    # and those of the clients on /mcp
         # Ledger and events
         self.seq = self.cursor = 0
         self.commands, self.ids = {}, {}
@@ -251,10 +258,20 @@ class Remote:
         public = ("name", "title", "description", "inputSchema", "annotations")
         return [{key: tool[key] for key in public} for tool in self.specs.values()]
 
-    def call(self, tool, args):
+    def call(self, tool, args, client=None):
         """Run one tool and wait as it asks. Returns (result, images) or raises Refused."""
-        reply = self._begin(tool, args)
+        reply = self._begin(tool, args, client)
         return reply() if callable(reply) else reply
+
+    def save_recording(self, seconds):
+        """Let the page finish its recording, although new commands are refused already."""
+        with self.changed:
+            self._tick()
+            if self.status is None:
+                return
+            args = dict(operation="stop")
+            command = self._submit("studio_record", args, args, "always", internal=True)
+            self._until(lambda: LEVEL[command.state] == 3, time.monotonic() + seconds)
 
     def agent(self, paused=None, grants=None):
         """What the desk shows of the agent, after a change by the person."""
@@ -277,7 +294,7 @@ class Remote:
         """Offer a stream destination to the agent by name."""
         with self.changed:
             self.destinations[name] = dict(name=name, secure=secure)
-            self.secrets = self.secrets.union(filter(None, secrets))
+            self.typed = self.typed.union(filter(None, secrets))
 
     def ages(self):
         """Seconds since the last agent request, /control of a page in a window, and /control of the owner."""
@@ -310,13 +327,22 @@ class Remote:
             self.cursor += 1
             ms = int((time.monotonic() - self.started) * 1000)
             self.events.append(dict(cursor=self.cursor, ms=ms, kind=kind, actor=actor, id=id, code=code,
-                                    text=self.scrub(text)[:400]))
+                                    text=self._clean(text)[:400]))
             self.changed.notify_all()
 
     def scrub(self, text):
-        for secret in sorted(self.secrets, key=len, reverse=True):
-            text = text.replace(secret, "[private]")
-        return text
+        """For text that others wrote: a program, an exception, a page. A stream key can be a plain word such as live,
+        and taking that out of the words of the Studio itself would break them and tell the key."""
+        return without(text, self.secrets | self.typed)
+
+    def session(self, client):
+        """Remember an MCP client on HTTP. Returns the id it sends back with its calls."""
+        with self.changed:
+            ident = token_hex(16)
+            self.sessions[ident] = client
+            if len(self.sessions) > 64:
+                self.sessions.popitem(last=False)
+            return ident
 
     def close(self):
         with self.changed:
@@ -357,7 +383,9 @@ class Remote:
             for event in body.get("events", ()):
                 if event["n"] > self.heard:
                     self.heard = event["n"]
-                    self.event(event["kind"], event["code"], event["text"], event["actor"], event["id"])
+                    text = event["text"]
+                    self.event(event["kind"], event["code"], self.scrub(text) if event["kind"] == "notice"
+                               or event["code"] in ("failed", "lost") else text, event["actor"], event["id"])
             commands = self._waiting()
             for command in commands:
                 command.offered = desk
@@ -413,9 +441,17 @@ class Remote:
         if state in FAILURES:
             code = result.get("code") if result.get("code") in self.definition["codes"] else "internal_error"
             message = str(result.get("message") or "The desk could not do it.")
+            if code in UNPLANNED:
+                message = self.scrub(message)
         elif command.blob_kind and state != "cancelled":
             return
-        self._set(command, state, code, message, result.get("frame"), result.get("data"), result.get("notes") or ())
+        data = dict(result.get("data") or {})
+        if "replacedBy" in data:
+            other = self.ids.get(data["replacedBy"])  # None for what a person did at the desk.
+            data["replacedBy"] = (dict(id=other.id, tool=other.tool, client=other.client) if other
+                                  else dict(id=None, tool=None, client="operator"))
+        notes = [{**note, "text": self.scrub(str(note.get("text", "")))} for note in result.get("notes") or ()]
+        self._set(command, state, code, message, result.get("frame"), data, notes)
 
     def accept(self, header, data):
         """POST /control/blob: a picture, or a profile to save. accepted false: the desk takes the picture again."""
@@ -508,8 +544,9 @@ class Remote:
             raise Refused("held_by_operator", held)
         if kind != "perform" and kind not in self.grants:
             self.wanted[kind] = time.monotonic()
-            raise Refused("grant_required", f"A person must allow {kind} first: on the desk under Agent, "
-                          "or at launch with --agent-allow.", dict(grant=kind))
+            desk = f"on the desk under Agent ({self.opener} opens it)" if self.opener else "on the desk under Agent"
+            raise Refused("grant_required", f"A person must allow {kind} first: {desk}, or at launch with "
+                          "--agent-allow.", dict(grant=kind))
 
     def _find(self, ident):
         if ident not in self.ids:
@@ -528,7 +565,7 @@ class Remote:
 
     def _admit(self, tool, args, ident):
         """(command, class): the command that this id made already, or None if a new one may run. Raises Refused."""
-        if self.closed:
+        if self.closing or self.closed:
             raise Refused("studio_closing", "The Studio is closing.")
         self._tick()
         known = self.ids.get(ident)
@@ -548,14 +585,14 @@ class Remote:
             self._room()
         return None, kind
 
-    def _submit(self, tool, args, sent, kind, ident=None, blob=None, internal=False):
+    def _submit(self, tool, args, sent, kind, ident=None, blob=None, internal=False, client=None):
         now = time.monotonic()
         self.seq += 1
         if not internal and ident is None:
             ident = f"c{self.seq}"
             while ident in self.ids:
                 ident += "_"
-        command = self.commands[self.seq] = Command(self.seq, ident, tool, args, sent, kind, now, blob)
+        command = self.commands[self.seq] = Command(self.seq, ident, tool, args, sent, kind, now, blob, client)
         self.created.append(now)
         if not internal:
             self.ids[ident], self.acted = command, now
@@ -590,6 +627,7 @@ class Remote:
                 if other.after == command.id:
                     self._follow_dependency(other)
         if state == "ended" and command.tool == "studio_quit":
+            self.closing = True
             # The reply goes out first.
             timer = threading.Timer(.25, self.hooks.quit, [command.args.get("finish", True)])
             timer.daemon = True
@@ -618,6 +656,8 @@ class Remote:
         try:
             yield
         except Refused as exc:
+            if exc.code in UNPLANNED:
+                exc.message = self.scrub(exc.message)
             exc.message, exc.details, exc.record = map(self._clean, (exc.message, exc.details, exc.record))
             raise
         except Exception:
@@ -625,13 +665,14 @@ class Remote:
             raise Refused("internal_error", "The Studio failed. Its error output has the reason.") from None
 
     def _clean(self, value):
+        """Take the tokens of this host out. They are random, so no word of the Studio contains one."""
         if isinstance(value, str):
-            return self.scrub(value)
+            return without(value, self.secrets)
         if isinstance(value, dict):
             return {key: self._clean(item) for key, item in value.items()}
         return [self._clean(item) for item in value] if isinstance(value, (list, tuple)) else value
 
-    def _begin(self, tool, args):
+    def _begin(self, tool, args, client=None):
         """Accept a call in order. Returns (result, images), or a function that waits for them."""
         def reply(result, images):
             shown = self._clean(result)
@@ -659,7 +700,7 @@ class Remote:
             if args.get("actor", 1) > self.actor_count:
                 raise Refused("unknown_actor", "This Studio has one performer.")
             reads = dict(studio_status=self._status, studio_wait=self._wait, studio_picture=self._picture)
-            pending = reads[tool](args) if tool in reads else self._act(tool, args)
+            pending = reads[tool](args) if tool in reads else self._act(tool, args, client)
             if not callable(pending):
                 return reply(*pending)
             if tool in reads and not self.reads.acquire(blocking=False):
@@ -671,13 +712,13 @@ class Remote:
         default = limits[tool] if tool in limits else limits[args.get("wait", "applied")]
         return args.get("timeoutMs", default) / 1000
 
-    def _act(self, tool, call):
+    def _act(self, tool, call, client):
         args, ident = {key: value for key, value in call.items() if key not in ENVELOPE}, call.get("id")
         try:
             with self.changed:
                 command, _ = self._admit(tool, args, ident)
             if not command:
-                command = self._start(tool, args, ident)
+                command = self._start(tool, args, ident, client)
         except Refused as exc:
             refusal = Command(0, ident, tool, args, None, None, 0)
             refusal.state, refusal.code = "refused", exc.code
@@ -696,7 +737,7 @@ class Remote:
             return record, []
         return outcome() if call.get("wait") == "none" else outcome
 
-    def _start(self, tool, args, ident):
+    def _start(self, tool, args, ident, client):
         sent, blob = self.hooks.prepare(tool, args)
         job = self.hooks.run(tool, sent, self.status is not None)
         with self.changed:
@@ -706,7 +747,7 @@ class Remote:
                 return command
             if not job:
                 self._need_desk()
-            command = self._submit(tool, args, sent, kind, ident, blob)
+            command = self._submit(tool, args, sent, kind, ident, blob, client=client)
             if job:
                 command.runner = "host"
                 threading.Thread(target=self._run, args=(command, job), daemon=True).start()
@@ -743,6 +784,9 @@ class Remote:
             if record["tool"] == "studio_guest":  # An invitation shows network addresses.
                 record["data"] = {key: value for key, value in record["data"].items() if key != "code"}
         result.update(self.hooks.status(result, include))
+        for part in (result.get(name) for name in ("record", "broadcast", "camera")):
+            if part and part.get("error"):
+                part["error"] = self.scrub(part["error"])
         if "actor" in args:
             def one(part):
                 return {**part, "actors": [actor for actor in part["actors"] if actor["actor"] == args["actor"]]}
@@ -803,12 +847,12 @@ class Remote:
 
     # MCP
 
-    def request(self, rpc):
+    def request(self, rpc, client=None):
         """Answer one JSON-RPC message, or None for a notification. Can wait."""
-        reply = self._answer(rpc)
+        reply = self._answer(rpc, client)
         return reply() if callable(reply) else reply
 
-    def _answer(self, rpc):
+    def _answer(self, rpc, client):
         """The reply, or a function that waits for it."""
         def reply(result):
             return dict(jsonrpc="2.0", id=rpc["id"], result=result)
@@ -848,7 +892,7 @@ class Remote:
             return reply(dict(tools=self.tools()))
         if method != "tools/call":
             return rpc_error(-32601, "Method not found.", rpc["id"])
-        return run(self._begin, params.get("name"), params.get("arguments", {}))
+        return run(self._begin, params.get("name"), params.get("arguments", {}), client)
 
     def serve(self, on_eof, initial=b""):
         """MCP on stdin and stdout. Calls start in order; one that waits does not hold up the next."""
@@ -865,7 +909,9 @@ class Remote:
                         oversized = False
                     elif line.strip():
                         try:
-                            reply = self._answer(json.loads(line.decode("utf-8")))
+                            rpc = json.loads(line.decode("utf-8"))
+                            self.client = client_name(rpc) or self.client
+                            reply = self._answer(rpc, self.client)
                         except (ValueError, RecursionError):
                             reply = rpc_error(-32700, "Invalid JSON.")
                     else:
@@ -903,6 +949,19 @@ class Remote:
             self._write(reply())
         except OSError:
             pass  # The client is gone. The reader sees the end of stdin.
+
+
+def without(text, secrets):
+    longest_first = sorted(secrets, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, longest_first)), "[private]", text) if secrets else text
+
+
+def client_name(rpc):
+    """What a client calls itself in initialize, or None for every other message."""
+    try:
+        return short(rpc["params"]["clientInfo"]["name"]) if rpc["method"] == "initialize" else None
+    except (KeyError, TypeError):
+        return None
 
 
 def rpc_error(code, message, request_id=None):

@@ -65,7 +65,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_status
 
-**Studio status.** Read the live performance: connection, program, performers with their available names and gestures, sound, recording, broadcast, guest, and which grants a person gave. Call it first, and use only names it returns. It never fails when the desk is offline: connected is false. The default reply is about 1.5 KB; ask for more with include.
+**Studio status.** Read the live performance: connection, program, performers with their available names and gestures, sound, recording, broadcast, guest, and which grants a person gave. Call it first, and use only names it returns. It never fails when the desk is offline: connected is false. program.slow is there only while the picture runs clearly below its frame rate, and says what to change. The default reply is about 1.5 KB; ask for more with include.
 
 - Class: **always**
 - Effect: reads only
@@ -301,7 +301,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_set
 
-**Change settings.** Change any settings in one patch: program picture, sound, source, framing, motion, lip sync, hair and mapping. Only what you name changes. Everything is checked first: if one part is wrong, nothing changes. studio_status with include settings returns the same shape. program and audio are shared; every other part needs actor. Muting or lowering the sound is always allowed. Making a silent mix audible again needs the devices grant while a microphone is live, and is refused if a person muted it. The height is locked during a recording, a broadcast and with the virtual camera. Settled when a frame with the change is painted.
+**Change settings.** Change any settings in one patch: program picture, sound, source, framing, motion, lip sync, hair and mapping. Only what you name changes. Everything is checked first: if one part is wrong, nothing changes. studio_status with include settings returns the same shape. program and audio are shared; every other part needs actor. Muting or lowering the sound is always allowed. Making a silent mix audible again needs the devices grant while a microphone is live. While a person holds the mute, neither unmuting nor a higher volume is accepted. The height is locked during a recording, a broadcast and with the virtual camera. Settled when a frame with the change is painted.
 
 - Class: **perform**; muting or lowering the sound: **always**; making a silent mix audible while a microphone is live: **devices**
 - Effect: `session-state`
@@ -431,7 +431,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_profile
 
-**Save or load a performer.** Keep a performer's mapping, settings and looks in one file, pictures included. save writes a NEW .json file and never overwrites. load replaces all settings and looks of the performer at once, or changes nothing if the file is wrong; it fits only the same model (different_model). Loading never starts a camera, microphone or broadcast.
+**Save or load a performer.** Keep a performer's mapping, settings and looks in one file, pictures included. save writes a NEW .json file and never overwrites; it goes into the recordings folder, a folder of the models or one a person allowed. load replaces all settings and looks of the performer at once, or changes nothing if the file is wrong. A model that was edited since still fits if it has every parameter, part and clip the profile uses, with the same ranges: then data.modelChanged is true. Otherwise different_model says what is missing. Loading never starts a camera, microphone or broadcast.
 
 - Class: **perform**
 - Effect: `file-write`, may replace or end something for good
@@ -440,7 +440,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 | --- | --- | --- | --- |
 | `actor` | one of `1`, `2` | yes | Performer, counted from 1 in studio_status order. |
 | `operation` | one of `save`, `load` | yes | save to a new file, or load one. |
-| `path` | string | yes | Absolute path on the Studio's computer, ending in .json, 6 to 4096 characters. save: a new file in an existing folder. load: at most 48 MiB. |
+| `path` | string | yes | Absolute path on the Studio's computer, ending in .json, 6 to 4096 characters. save: a new file in an existing folder that is allowed. load: at most 48 MiB. |
 | `id` | string |  | Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once. |
 | `wait` | one of `none`, `applied`, `settled`, `ended` |  | Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none). |
 | `timeoutMs` | integer, 0 to 25000 |  | Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error. |
@@ -513,7 +513,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_guest
 
-**Remote guest.** Connect two Studios so that a guest's movement drives performer 2 here, or your performer 1 drives one there. Only movement is sent. Host: invite, give data.code to the guest, then accept the guest's reply. Guest: join with the invitation, return data.code, then share. Codes expire after five minutes, show network addresses and appear only in that reply: pass them on privately and call with wait settled. invite, join, accept and share need the guest grant. share is refused with person_only while performer 1 uses a camera or microphone. pause and disconnect are always allowed.
+**Remote guest.** Connect two Studios so that a guest's movement drives performer 2 here, or your performer 1 drives one there. Only movement is sent. Host: invite, give data.code to the guest, then accept the guest's reply. Guest: join with the invitation, return data.code, then share. Codes expire after five minutes, show network addresses and appear only in that reply: pass them on privately and call with wait settled. invite, join, accept and share need the guest grant. share is refused with person_only while a person's movement drives performer 1: camera, microphone, tracker or gamepad. pause and disconnect are always allowed.
 
 - Class: **guest**; `operation` `pause`, `operation` `disconnect`: **always**
 - Effect: `session-state`
@@ -530,7 +530,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_quit
 
-**End the Studio.** End the performance and the Studio for everybody, the person at the desk included. A running recording is saved first and a broadcast ends. The reply comes before the Studio exits. To stop only your movement use studio_stop.
+**End the Studio.** End the performance and the Studio for everybody, the person at the desk included. A running recording is saved first and a broadcast ends. The reply comes before the Studio exits, which takes 17 seconds at most, or 47 while an export runs; new commands are refused with studio_closing. To stop only your movement use studio_stop.
 
 - Class: **perform**
 - Effect: `application-lifecycle`, may replace or end something for good
@@ -544,7 +544,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_start
 
-**Start or join a Studio.** Start the live Studio with one or two saved models, or join one that runs. Afterwards the other studio_ tools work on this connection. It returns {state,port,pid,grants}: ready, or starting if it needs longer; then call studio_status until connected is true. The Studio outlives this host unless exitWithClient is true; end it with studio_quit. Only one per host: a second start is already_active.
+**Start or join a Studio.** Start the live Studio with one or two saved models, or join one that runs. Afterwards the other studio_ tools work on this connection. It returns {state,port,pid,grants}: ready, or starting if it needs longer; then call studio_status until connected is true. A headless Studio ends with this host, with its recording saved; one with a person at its desk goes on unless exitWithClient is true. openDesk is the command that shows a person the desk of a headless one. Only one per host: a second start is already_active, or starting while the first still starts. After studio_quit it waits for the former one to end.
 
 - Class: **perform**
 - Effect: `application-lifecycle`
@@ -557,7 +557,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 | `models` | list of string |  | One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved. |
 | `headless` | boolean |  | true (default) runs without a window. false opens the desk in the person's browser. |
 | `height` | one of `540`, `1080` |  | Program height in pixels. Default 540. |
-| `workers` | integer, 1 to 4 |  | Render processes, 1 to 4. Default 1. More than 1 needs one model. |
+| `workers` | integer, 1 to 4 |  | Render processes, 1 to 4. Default without a window and with one model: half the processors, at most 4. Otherwise 1. More than 1 needs one model. |
 | `recordings` | string |  | Absolute folder for recordings, made if missing. Default: Videos/Soul2D in the home folder. |
 | `assets` | string |  | Absolute folder with the face and hand tracking files. Needed only for the camera. |
 | `oscPort` | integer, 1024 to 65535 |  | Local UDP port for an external tracker, 1024 to 65535. Default: none. |

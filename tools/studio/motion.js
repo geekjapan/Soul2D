@@ -17,8 +17,8 @@ export const channels = {
 }
 export const presets = {
     neutral: {}, smile: {smile: 1, browL: .5, browR: .5, cheek:.5},
-    surprise: {eyeL: 1, eyeR: 1, smile: -.6, mouth: .92, browL: -1, browR: -1},
-    sad: {smile: -1, browL: -.9, browR: -.9, pitch: -.35},
+    surprise: {eyeL: 1, eyeR: 1, smile: -.6, mouth: .92, mouthRound: .8, browL: .8, browR: .8},
+    sad: {smile: -1, browL: .5, browR: .5, pitch: -.35},
     wink: {eyeL: 0, eyeR: 1, smile: 1, roll: .42, cheek:.8, mouthLeft:.68},
 }
 export const refused = (code, message) => Object.assign(Error(message), {code})
@@ -27,6 +27,8 @@ export const absolute = new Set(['eyeL','eyeR','mouth','breath','handL','handR',
     'vowelA','vowelI','vowelU','vowelE','vowelO',...limbAbsolute])
 export const lips = Object.keys(channels).filter(key=>/^(mouth|vowel)/.test(key))
 const follows = {bodyX:'yaw',bodyZ:'roll'} // The torso follows the head unless something drives it.
+export const shows = /^hand[LR]Visible$/
+const showTime = .08 // Seconds in which an agent's hand appears. A half transparent one looks like a ghost.
 export const signedSpeed = 8 // Largest speed the agent may give a signed channel, in units per second.
 const axes = ['yaw','pitch','roll','gazeX','gazeY','bodyX','bodyY','bodyZ']
 const targets = {yaw:['Face::Turn X','Face::Yaw-Pitch'],pitch:['Face::Yaw-Pitch'],roll:['Face::Roll'],
@@ -157,6 +159,13 @@ export class Motion {
                 ? clamp((now-(this.previous[key]??now))/dt*settings.prediction,-.18,.18) : 0
             this.previous[key] = now
             const old = this.state[key]??0
+            if (shows.test(key) && (w || this.led.has(key))) {
+                const to = now<.5?0:1
+                this.state[key] = old+clamp(to-old,-dt/showTime,dt/showTime)
+                if (w || this.state[key]!==to) this.led.add(key)
+                else this.led.delete(key)
+                continue
+            }
             const next = clamp(old+(now+lead-old)*(1-Math.exp(-dt/Math.max(.001,tau))))
             this.state[key] = this.approach(key,old,next,w,dt)
         }

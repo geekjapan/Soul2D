@@ -67,18 +67,65 @@ test('a profile restores the selected outfit and links without starting a device
 
 test('a profile follows a copied model, rejects different files and permits edits in place',async()=>{
     const src=actor(),dest=actor()
+    src.model.params=[{uuid:7,name:'ParamAngleX',min:[-30,0],max:[30,1],defaults:[0,0]}]
+    src.map={yaw:'7:0'}
     src.model.modelId='same-file'
     dest.model={...dest.model,profile:'new-path',modelId:'same-file'}
     src.options.zoom=3
     const saved=new Blob([saveProfile(src)])
-    await loadProfile(dest,saved,noop)
+    dest.model.params=src.model.params
+    assert.equal(await loadProfile(dest,saved,noop),false)
     assert.equal(dest.options.zoom,3)
     dest.model.modelId='different'
+    dest.model.params=[]
     await assert.rejects(loadProfile(dest,saved,noop),{code:'different_model'})
+    dest.model.params=src.model.params
     dest.model.profile=src.model.profile
-    await loadProfile(dest,saved,noop)
+    assert.equal(await loadProfile(dest,saved,noop),true)
     await assert.rejects(loadProfile(dest,file({...JSON.parse(profile(src)),profile:'other-path',modelId:'different'}),noop),
         {code:'different_model'})
+})
+
+test('a profile loads into a changed model that still has all it names, and otherwise says what is missing',async()=>{
+    const axis=(uuid,name,min=-1,max=1)=>({uuid,name,min:[min,0],max:[max,1],defaults:[0,0]})
+    const make=change=>{
+        const slot=actor(),model=slot.model={profile:'old',modelId:'old',parts:{1:'Coat',2:'Badge',3:'Hat'},
+            params:[axis(7,'ParamAngleX',-30,30),axis(8,'ParamCheek',0),axis(9,'ParamSpare')],
+            clips:{Wave:{length:20,dt:.1,targets:['8:0','9:0'],nodes:{3:'Hat'}}}}
+        change?.(model)
+        slot.performance=new PerformanceMix(model)
+        return slot
+    }
+    const src=make()
+    src.map={yaw:'7:0'}
+    src.performance.expressions.push({name:'Blush',mode:'replace',fade:.2,values:{'8:0':1}})
+    src.performance.mixes.push({name:'Hi',clip:'Wave',mode:'replace',fade:.2,weight:1,loop:false,targets:['8:0'],nodes:[3]})
+    src.wardrobe.outfits.push({name:'Plain',visibility:{1:false}})
+    const saved=saveProfile(src)
+    const load=async(change,text=saved)=>{
+        const slot=make(model=>{
+            Object.assign(model,{profile:'new',modelId:'new'})
+            change(model)
+        })
+        return [await loadProfile(slot,new Blob([text]),noop),slot.map.yaw,slot.performance.expressions[0].name]
+    }
+    // More of everything, another order, and what no setting names is gone.
+    const grown=model=>{
+        model.params=[axis(20,'ParamNew'),...model.params.slice(0,2).reverse()]
+        model.parts={1:'Coat',3:'Hat',4:'Bow'}
+        model.clips.Wave.targets=['8:0']
+    }
+    assert.deepEqual(await load(grown),[true,'7:0','Blush'])
+    for (const [change,text] of [
+        [model=>model.params.shift(),/changed here: 1: parameter ParamAngleX\.$/],
+        [model=>{model.params[0].max=[45,1]},/1: parameter ParamAngleX\.$/],
+        [model=>{model.params[1].name='ParamTail'},/1: parameter ParamCheek\.$/],
+        [model=>{model.parts[1]='Cape'},/1: part Coat\.$/],
+        [model=>{delete model.clips.Wave},/1: clip Wave\.$/],
+        [model=>{model.params=[];model.parts={}},/4: parameter ParamAngleX, parameter ParamCheek, part Coat, part Hat\.$/],
+    ]) await assert.rejects(load(change),{code:'different_model',message:text})
+    // An older profile does not say what it needs.
+    await assert.rejects(load(grown,JSON.stringify({...JSON.parse(saved),model:undefined})),{code:'different_model'})
 })
 
 test('invalid profiles cannot replace any live setting or request an external image',async()=>{

@@ -454,12 +454,12 @@ async function perform(info,claim) {
         if (slot.loading) return profileNotice('Wait for the current upload.')
         slot.loading=true
         try {
-            await loadProfile(slot,file,post)
+            const changed=await loadProfile(slot,file,post)
             invalidate()
             if (slot===active()) {
                 slot.loading=false
                 refresh()
-                profileNotice('Profile loaded.')
+                profileNotice(changed?'Profile loaded. The model has changed since it was saved.':'Profile loaded.')
             }
         } catch(e) {
             if (slot===active()) profileNotice(e.message)
@@ -750,7 +750,9 @@ async function perform(info,claim) {
         } catch (e) {
             if (e.code==='not_owner') return leave()
             if (e instanceof TypeError || e.name==='TimeoutError') {
-                halt()
+                const over=halt()
+                // Without a window nobody closes this page, and on Windows its browser outlives a killed host.
+                if (headless) Promise.race([over,wait(2000)]).then(()=>window.close())
                 notice(closing?'Studio closed.':'Studio disconnected. Devices stopped. Reopen Studio to reconnect.')
                 break
             }
