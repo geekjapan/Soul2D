@@ -37,7 +37,12 @@ function studio(t,{locked=false}={}) {
             return Object.assign(new Node(),{stream:{getAudioTracks:()=>[{readyState:'live',stop(){}}]}})
         }
         createBufferSource() {
-            const source=Object.assign(new Node(),{start(at){this.from=at},stop(at=0){this.to=at}})
+            const source=Object.assign(new Node(),{
+                start(at) {
+                    if (at<0) throw RangeError('The start time provided is less than the minimum bound (0).')
+                    this.from=at
+                },
+                stop(at=0) {this.to=at}})
             world.sources.push(source)
             return source
         }
@@ -67,6 +72,15 @@ function studio(t,{locked=false}={}) {
     return {world,mixer,voice,slot,log,say,run}
 }
 const wav=ms=>new ArrayBuffer(ms)
+
+test('speech starts while the audio clock is still at zero',async t=>{
+    const s=studio(t)
+    s.world.skew=-10
+    let reads=0
+    t.mock.method(performance,'now',()=>s.world.time*1000+.1*reads++)
+    await s.say('first',{bytes:wav(300)})
+    assert.equal(s.world.sources[0].from,0)
+})
 
 test('cues blend over 40 ms, also when they follow each other faster, and close on N',()=>{
     const cues=[{t:100,vowel:'A'},{t:300,vowel:'O',level:.5},{t:320,vowel:'I'},{t:500},{t:600,vowel:'U'}]
