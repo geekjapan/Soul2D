@@ -28,9 +28,10 @@ import webbrowser
 
 if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
-from broadcast import MAX_MEDIA, Broadcast, available_cpus, before_rendering
+from broadcast import MAX_MEDIA, Broadcast, available_cpus
 from browser import Browser, BrowserError, Supervisor, find
 from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, client_name, rpc_error
 
@@ -1315,50 +1316,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class Server(http.server.HTTPServer):
-    """Hands each connection to a thread that already runs. On Windows with busy processors a new thread can take
-    seconds to begin, and socketserver.ThreadingMixIn accepts nobody until it has."""
     request_queue_size = 16
-    SPARE = 8  # Threads that wait for a connection.
 
     def __init__(self, *args):
-        self.open = weakref.WeakSet()
-        self.jobs, self.staff = queue.SimpleQueue(), threading.Condition()
-        self.idle, self.closed, self.workers = 0, False, set()
-        self.hirer = threading.Thread(target=self.hire)
-        self.hirer.start()
-        super().__init__(*args)  # It calls server_close() when the port is taken.
-
-    def hire(self):
-        while True:
-            with self.staff:
-                self.staff.wait_for(lambda: self.closed or self.idle < self.SPARE)
-                if self.closed:
-                    return
-                self.idle += 1
-                worker = threading.Thread(target=self.work)
-                self.workers.add(worker)
-            worker.start()
-
-    def work(self):
-        while job := self.jobs.get():
-            with self.staff:
-                self.idle -= 1
-                self.staff.notify_all()
-            try:
-                self.finish_request(*job)
-            except Exception:
-                self.handle_error(*job)
-            finally:
-                self.shutdown_request(job[0])
-            job = None  # The connection must not live on in a thread that waits.
-            with self.staff:
-                if self.idle >= 2*self.SPARE and not self.closed:
-                    self.workers.discard(threading.current_thread())
-                    return
-                self.idle += 1
+        self.open, self.busy = weakref.WeakSet(), set()
+        super().__init__(*args)
 
     def process_request(self, request, client_address):
-        self.jobs.put((request, client_address))
+        self.busy = {done for done in self.busy if not done.is_set()}
+        self.busy.add(crew.run(self.serve, request, client_address))
+
+    def serve(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
 
     def server_bind(self):
         """As in http.server, but without its lookup of the host name. That took 35 s on a Mac."""
@@ -1383,14 +1357,8 @@ class Server(http.server.HTTPServer):
         timer = threading.Timer(2, self.cut, [socket.SHUT_RDWR])
         timer.start()
         super().server_close()
-        with self.staff:
-            self.closed = True
-            self.staff.notify_all()
-        self.hirer.join()
-        for _ in self.workers:
-            self.jobs.put(None)
-        for worker in self.workers:
-            worker.join()
+        for done in self.busy:
+            done.wait()
         timer.cancel()
 
 
@@ -1583,7 +1551,6 @@ def main(web=None, managed=False, initial=b""):
             find(args.browser)
     except BrowserError as error:
         sys.exit(f"{error.code}: {error.message}")
-    before_rendering()
     with contextlib.ExitStack() as stack:
         actors = [stack.enter_context(contextlib.closing(Actor(args.core.resolve(), p))) for p in args.models]
         for actor, path in zip(actors, args.models):

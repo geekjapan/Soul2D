@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import crew
 import host
 from recording import Recording
 from control import Refused
@@ -235,17 +236,16 @@ class TestStudio(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.assertEqual((server.server_name, server.server_port), server.server_address)
 
-    def test_a_server_without_a_port_leaves_no_thread(self):
-        def threads():
-            return {thread for thread in threading.enumerate() if not isinstance(thread, threading.Timer)}
-
-        before = threads()
-        with self.assertRaises(OverflowError):
-            host.Server(("127.0.0.1", 1 << 16), host.Handler)
-        self.assertEqual(threads(), before)
+    def test_work_that_fails_ends_and_leaves_its_thread_usable(self):
+        seen = []
+        with patch.object(threading, "excepthook", lambda failure: seen.append(failure.exc_type)):
+            for _ in range(3*crew.SPARE):
+                self.assertTrue(crew.run(int, "no number").wait(5))
+        self.assertEqual(seen, [ValueError]*3*crew.SPARE)
+        self.assertTrue(crew.run(int).wait(5))
 
     def test_replies_do_not_wait_for_new_threads(self):
-        """On Windows with busy processors a new thread took up to three seconds to begin."""
+        """On Windows under load a new thread took up to three seconds to begin."""
         post = self.serve(host.Studio([Mock()]))
         start, late = threading.Thread.start, threading.Event()
         self.addCleanup(late.set)

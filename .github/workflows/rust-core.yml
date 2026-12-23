@@ -78,7 +78,7 @@ jobs:
         run: |
           node --test tools/studio/test_*.mjs
           python -I -m unittest discover -s tools/studio -p 'test_*.py'
-      - name: Check the priority of a Studio broadcast
+      - name: Test Studio broadcasts
         if: runner.os == 'Windows'
         run: python -I -m unittest discover -s tools/studio -p 'test_broadcast.py'
       - name: Check documentation and package metadata
