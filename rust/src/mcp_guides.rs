@@ -32,7 +32,7 @@ pub const SKILL_URI: &str = "resource://soul2d/skill/operate-soul2d";
 pub const SKILL_FAMILY_PREFIX: &str = "resource://soul2d/skill/operate-soul2d/families/";
 const SKILL_MD: &str = include_str!("../../.cursor/skills/operate-soul2d/SKILL.md");
 /// (family, map text), the files of `families/`; the test below checks the table against the checkout.
-pub const SKILL_FAMILIES: [(&str, &str); 23] = [
+pub const SKILL_FAMILIES: [(&str, &str); 24] = [
     ("animation", include_str!("../../.cursor/skills/operate-soul2d/families/animation.md")),
     ("atlas-export", include_str!("../../.cursor/skills/operate-soul2d/families/atlas-export.md")),
     ("automesh", include_str!("../../.cursor/skills/operate-soul2d/families/automesh.md")),
@@ -55,6 +55,7 @@ pub const SKILL_FAMILIES: [(&str, &str); 23] = [
     ("render-scene", include_str!("../../.cursor/skills/operate-soul2d/families/render-scene.md")),
     ("session", include_str!("../../.cursor/skills/operate-soul2d/families/session.md")),
     ("split", include_str!("../../.cursor/skills/operate-soul2d/families/split.md")),
+    ("studio", include_str!("../../.cursor/skills/operate-soul2d/families/studio.md")),
     ("textures", include_str!("../../.cursor/skills/operate-soul2d/families/textures.md")),
 ];
 

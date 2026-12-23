@@ -11,7 +11,7 @@ program view. Use the same production pipeline for live and emulated inputs. Lea
 | 1. Stage | Launch from the editor and CLI, load saved models, map controls and frame a transparent view. | A real INX produces different decoded frames at two poses. Original bytes stay unchanged. |
 | 2. Input | Add local face, pose and hand inference, microphone analysis, neutral capture, smoothing, prediction and loss recovery. | Drive browser media APIs with synthetic devices. Check numeric signals and loss without physical hardware. |
 | 3. Performance | Combine automatic blink and breath, spring motion, expressions, shortcuts, away mode and timed animation. | Exercise a timed trace and check ranges, independent eyes and reset. Test playback separately from tracking. |
-| 4. Output and integration | Provide OBS browser output, chroma key, optional virtual camera, local external controls, phone tracker relay, events, controller input and two performers. | Separate operator and viewer privileges. Replay local packets and test concurrent views, stage composition and device output with a sink. |
+| 4. Output and integration | Provide OBS browser output, chroma key, optional virtual camera, local external controls, phone tracker relay, events, controller input and two performers. | Separate operator, agent and viewer privileges. Replay local packets and test concurrent views, stage composition and device output with a sink. |
 | 5. Release checks | Run Rust checks, emulator, private browser and packaged smoke tests, document limits and provide a repeatable demo. | Record measurements, failures, exclusions and the deferred device matrix. |
 
 ## Emulator results (Linux x86_64, 2026-12-13)

@@ -24,6 +24,7 @@ How to see and measure the document. This is the main way to confirm a visual re
 | `bounds` | `{values?}` |
 | `evaluate` | `{values?}` the model evaluated at the given parameter values. |
 | `scene_geometry` | `{values?, deformations?}` read only. Each Part has `vertices`, `indices`, `zsort` and its evaluated `opacity`. A Part whose node, or a node above it, is locked (`node_lock_set`) carries `locked: true`. |
+| `scene_pick` | `{point:[x,y], limit?, respectLocks?, alphaThreshold?}` read only. The Parts under a canvas point, front first: `{items:[{uuid, name, type, zsort, alpha}]}`. The first is what a click in the editor selects. |
 | `model_statistics` | `{}` read only: `{nodes, maskReferences, maxOffscreenDepth, offscreenDepthLimit}` over the tree that is rendered. `maxOffscreenDepth` is the deepest nesting of offscreen passes (`Composite` / `DynamicComposite` nodes; CMO3 Parts with offscreen drawing), 0 when there is none. A hidden node is counted, as it is for the limit (run: one `Composite` hidden with `node_visibility_set` still answers 1). Same object at `resource://soul2d/document/statistics`. Any argument is refused. |
 | `scene_overlap` | `{values?, all?}` read only. ArtMeshes whose own triangles overlap in the current pose (flicker risk under advanced blending): by default only meshes with an advanced blend (not Normal, Multiply or LinearDodge; Cubism53 not NORMAL, ADD or MULTIPLY; or alpha not over). Answers `{meshes:[{id, name, blendMode, pairs, triangles}]}`; INX only. |
 | `scene_evaluate` | `{values?, deformations?}` read only. |

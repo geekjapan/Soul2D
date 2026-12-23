@@ -1,6 +1,6 @@
 # Agent control: the contract for MCP, CLI and HTTP
 
-Status: contract for the work on branch `feat/agent-control`, 2026-12-23. The code follows this page. When the two differ, fix one of them in the same commit.
+Status: implemented. This page is the contract between the hosts, their clients and the person at the screen. When the code and this page differ, fix one of them in the same commit. Clients read [http-api.md](http-api.md), [commands.md](commands.md) and [studio-api.md](studio-api.md).
 
 An AI agent must be able to do everything Soul2D can do, and above all perform the VTuber avatar live, over MCP, the command line and a plain HTTP API. A person at the screen keeps the final say.
 
@@ -17,7 +17,7 @@ The Studio desk page stays the only performance engine. It holds the source, loo
 
 ## 2. One definition source per host
 
-- Studio tools are defined in `tools/studio/tools.json`. Stdio MCP, HTTP MCP, `/api`, the core, the editor, the manifest and the reference page are built from it.
+- Studio tools are defined in `tools/studio/tools.json`. Stdio MCP, HTTP MCP, `/api`, the core, the editor, the manifest and [studio-api.md](studio-api.md) are built from it.
 - Core and editor tools are defined in `rust/src/mcp.rs` and the modules it calls. The manifest, OpenAPI, `njc tools describe` and `tool_search` are derived from them.
 - Every input schema is closed. An argument that is not declared is refused before anything runs, with the nearest declared name as a suggestion.
 - Every tool has annotations: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`.
@@ -35,7 +35,7 @@ All hosts listen on loopback by default, and serve:
 | `GET /health` | `{"service":"soul2d","kind":"core"\|"editor"\|"studio","version","pid"}`, no bearer |
 | `GET /api/events` | Server-sent events. Core and editor only. The Studio has `studio_wait` |
 
-Success is `{"ok":true,"result":…}`, with `images:[{mimeType,data}]` when the tool returns pictures. Failure is `{"ok":false,"error":{"code","message","details"}}`. MCP failures carry `isError:true` and the same `error` object in `structuredContent`.
+Success is `{"ok":true,"result":…}`, with `images:[{mimeType,data}]` when the tool returns pictures. The core and the editor repeat `revision` and `poseRevision` of the result beside `ok`, and send the bytes of a single picture when `Accept` names its type. Failure is `{"ok":false,"error":{"code","message","details"}}`. MCP failures carry `isError:true` and the same `error` object in `structuredContent`.
 
 | Status | Codes |
 |---|---|

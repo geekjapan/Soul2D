@@ -22,7 +22,7 @@ ACP preset save/delete calls need host approval for the exact store file and ent
 | `physics_preset_save` | `{name, node?, overwrite?}` and any settings of `physics_set`, a node or a setting or both. Keeps the settings (not `param`) under `name` for the user of this machine; with `node` the settings that node holds, with the settings of the call above them. `nodes`, one axis of the output scale and `preset` are refused. A saved name needs `overwrite:true`. No undo step. |
 | `physics_preset_delete` | `{name}`. A name that is not saved is refused. |
 | `physics_preset_list` | `{}`. Read only. `{presets: {name: {settings}}}`, the same as `resource://soul2d/physics/presets`. |
-| `physics_step` | `{dt}` seconds; answers a snapshot. |
+| `physics_step` | `{dt, compact?}` seconds; answers a snapshot, with `compact: true` only `revision`, `documentFormat`, `values`, `physics` and the active preview. |
 | `physics_reset` / `ViewportCommand_ResetPhysics` | Reset runtime physics to the authored pose. |
 | `Inspector_Apply_SimplePhysicsAngleDamping` / `Inspector_Apply_SimplePhysicsFrequency` / `Inspector_Apply_SimplePhysicsGravity` / `Inspector_Apply_SimplePhysicsLength` / `Inspector_Apply_SimplePhysicsLengthDamping` / `Inspector_Apply_SimplePhysicsLocalOnly` / `Inspector_Apply_SimplePhysicsMapMode` / `Inspector_Apply_SimplePhysicsModelType` / `Inspector_Apply_SimplePhysicsOutputScaleX` / `Inspector_Apply_SimplePhysicsOutputScaleY` | One property each: `{value, context:{nodes:[uuid]}}`. |
 | `puppet_meta_set` | `{property, value}`. Physics globals `pixelsPerMeter` and `gravity` are set here; see session.md. |

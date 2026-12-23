@@ -89,7 +89,7 @@ axis values, not keypoint indexes.
 
 A tool result is the bare value (for example `{"created":[2],"parent":1}`) as JSON
 text in `result.content[0].text`. Failure is `result.isError: true` or a JSON-RPC
-`error`. `njc` exiting zero proves neither.
+`error`. `njc` exits 1 for both.
 
 ## Evidence
 

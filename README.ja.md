@@ -73,6 +73,7 @@ Soul2D で動きをプレビューし、書き出した動画で音声を確認�
 - [オフラインでイラストを分割し、部位を確認して顔と髪を動かす](user-doc/tutorial/ja/05-illustration.md)。
 - [1 枚の PNG から目、唇、前髪を分離した編集可能なモデルを作る](user-doc/tutorial/ja/portrait.md)。
 - [VTuber スタジオ](user-doc/tutorial/ja/06-vtuber-studio.md)で保存済みモデルを動かし、OBS に出力する。
+- [エージェントとコマンドラインで作業する](user-doc/tutorial/ja/07-agents-and-command-line.md)。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
 - [CMO3 と CAN3 の処理上限](doc/authoring-capacity.md)（英語）に、検証済みの編集操作とファイルの制限をまとめています。
   描画用の作業メモリが 640 MiB の上限を超えた場合は、出力画像の幅と高さを小さくして再度お試しください。
@@ -108,6 +109,17 @@ CLI は JSON で応答します。stdio MCP を使うには次を実行します
 ```
 
 GUI にはグラフィカルなデスクトップ環境と OpenGL が必要です。
+
+## エージェント、端末、HTTP から使う
+
+AI エージェントやスクリプトから、Soul2D のすべてのツールを使い、アバターをライブで演じさせることができます。開いているエディタも
+操作できます。`./out/rust/debug/soul2d-editor --mcp-port 0` は空いているポートで MCP と HTTP を提供し、`--mcp` は標準入出力で
+MCP を提供します。エディタを開いていないときは、`soul2d-editor --settings` に `list`、`get KEY`、`set KEY VALUE` を付けて設定を
+読み書きできます。
+
+- はじめに[エージェントとコマンドラインで作業する](user-doc/tutorial/ja/07-agents-and-command-line.md)を読んでください。
+- VTuber スタジオで[エージェントに演じさせる](user-doc/tutorial/ja/06-vtuber-studio.md#エージェントに演じさせる)。
+- リファレンス（英語）：[コマンド](doc/commands.md)、[HTTP API](doc/http-api.md)、[Studio のツール](doc/studio-api.md)。
 
 ## 継続的インテグレーション
 

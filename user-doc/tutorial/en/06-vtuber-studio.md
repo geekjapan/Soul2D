@@ -108,7 +108,7 @@ To trigger the first shortcut while a different window is active, start with `--
 Send `{"actor":0,"action":"cue1"}` to UDP 127.0.0.1 port 39540, or send a positive OSC integer
 to `/studio/0/cue1`. Use 0 or 1 for the performer. For MCP use `studio_play` with
 `{"actor":1,"action":"cue1"}`. MCP numbers performers from 1. The 16 shortcuts cover
-`cue1` through `cue16`. Only the desk starts hardware, recording or broadcasting.
+`cue1` through `cue16`. A shortcut never starts hardware, a recording or a broadcast.
 
 ## Output
 
@@ -290,12 +290,87 @@ movement if you map the same controls on both sides.
    allows up to 15 seconds to reconnect. Use **Revoke invitation** or **Disconnect** to end the
    connection. Start again with a fresh invitation. Local devices stay off until you restart them.
 
-## Control playback from an agent
+## Perform with an agent
 
-Launch `soul2d-editor --studio --mcp model.inx` as a local stdio MCP server. Keep the desk open.
-Call `studio_status` to discover the active performers and available names. Use `studio_play` with
-`{"actor":1,"action":"mix","name":"Wave"}` to trigger a saved cue. Performer numbers start at 1.
-Use `expression` or `clip` for a named look or full clip. Use `stop` without a name to return to idle.
-For a remote guest, `stop` clears the host's local playback and keeps receiving guest movement.
-The agent can check recording and broadcast state. Only the operator can start devices or transmission.
-Closing the MCP connection ends Studio.
+An AI agent can move the avatar, speak with it, change its looks and record it. It can do this beside you on the desk,
+or on its own without a window. You keep the last word.
+
+### Start beside you
+
+Press **VTuber Studio** in the editor. An agent that is connected to this editor can perform on that desk at once.
+[Work with an agent and the command line](07-agents-and-command-line.md) shows how to connect one. From a terminal, use:
+
+```sh
+./out/rust/release/njc start studio -- "$PWD/model.inx"
+```
+
+The desk opens in your browser. The **Agent** panel at its side shows what the agent does.
+
+### Start without a window
+
+```sh
+./out/rust/release/njc start studio -- --headless "$PWD/model.inx"
+./out/rust/release/njc --kind studio call studio_motion actor:=1 gesture=nod
+./out/rust/release/njc --kind studio call studio_picture --save-image now.jpg
+./out/rust/release/njc --kind studio stop
+```
+
+This needs Chromium or Chrome on the computer. Studio finds an installed one. `SOUL2D_STUDIO_BROWSER` names another
+program. An agent that is connected to the editor or to `soul2d-core` does the same with `studio_start`.
+
+To look in later, add `--desk-file desk.txt` after `--headless`. Studio writes the private address of the desk into that
+new file. Open it in your browser. The page says **This page only watches**. **Perform here** moves the show to your page.
+A running recording is saved first and a broadcast ends.
+
+**If the browser does not start.** Chromium puts itself into a sandbox, a wall between the browser and your computer.
+Some Linux systems do not let it build that wall. Studio then stops with `browser_sandbox`. The better way is an AppArmor
+profile that allows it for your browser. `SOUL2D_STUDIO_NO_SANDBOX=1` or `--browser-no-sandbox` starts the browser without
+the wall. The browser opens only the page of Studio, so the risk is small, but it is your choice.
+
+### The Agent panel
+
+| Control | What it does |
+| --- | --- |
+| **Off**, **Connected**, **Acting**, **Paused** | Whether an agent is there and whether it moves the avatar now. |
+| **Pause agent** or the P key | Takes over at once. The agent's movement and speech end and its waiting commands are dropped. Only you control the desk until you press **Resume agent**. |
+| **Let the agent speak** | Appears when the browser holds back sound until you click once on the page. |
+| **Agent permissions** | What the agent may do. Recording is on from the start. Camera and microphone, connecting a guest and going live are off. |
+| **Agent log** | What the agent did last, and what was refused. |
+
+A pause does not stop a clip, a recording or a broadcast. Those go on until you stop them. The agent can still stop
+things, take pictures and choose Away while it is paused. When you press **Away** or mute the sound, the agent cannot undo it.
+
+When the agent needs a permission, the panel shows **The agent asks to …** with an **Allow** button. Clearing a box does
+not stop what already runs. Use its own Stop button. You can also decide at the start: `--agent-allow devices,broadcast`
+after the `--`, or `SOUL2D_STUDIO_ALLOW=devices` before you start the editor. A Studio without a window opens a camera or
+microphone only when you allowed `devices` at the start.
+
+Two more settings help. **Play the agent's voice on these speakers** under **Program audio** lets you hear the speech.
+**Idle life** decides when the avatar looks around by itself: **When an agent performs**, **Always** or **Never**.
+
+### Let it go live
+
+Going live makes the avatar public, so it takes two steps from you.
+
+1. Under **Direct broadcast**, enter the server and the stream key and press **Allow agent to use**.
+2. Tick **Go live** under **Agent permissions**.
+
+The agent then sees a destination with a name. It never sees the address or the key. The key stays in memory until Studio
+ends and is not written to disk. For a Studio without a window, set `SOUL2D_STREAM_SERVER` and `SOUL2D_STREAM_KEY` before
+the start and add `--agent-allow broadcast`.
+
+### When the agent leaves
+
+Everything the agent moves ends by itself. The avatar then returns to its source, or idles with blinks and breath. The
+show does not stop: Studio, a recording and a broadcast go on. End them on the desk, or with `njc --kind studio stop`; it
+saves a running recording first. A Studio that you opened with the editor's button ends with the editor. A Studio without
+a window ends after ten minutes in which no agent asked for anything, unless it records or broadcasts or you have its desk
+open.
+
+### What the agent works with
+
+The agent finds names with `studio_status`, acts with tools such as `studio_pose`, `studio_motion`, `studio_say` and
+`studio_play`, and looks at the result with `studio_picture`. It speaks sound files that it has made itself; Studio has no
+voice of its own. [The performance guide for agents](../../../.cursor/skills/operate-soul2d/families/studio.md) and
+[the list of tools](../../../doc/studio-api.md) are the pages to give it. An agent over MCP can also read the prompt
+`perform-avatar`.

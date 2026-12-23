@@ -24,7 +24,7 @@ One shared history for INP/INX and native documents. Every persistent edit is on
 
 ## Gotchas
 
-- Verified: `history_goto` with a wrong `expectedRevision` fails with "history.goto expected revision 1, but the session is at 95" and changes nothing; with the right one it
+- Verified: `history_goto` with a wrong `expectedRevision` fails with `revision_conflict` ("model edit revision conflict", `details` `{expected, actual}`) and changes nothing; with the right one it
   moved `position` and `revision` rose from 95 to 96. Without `expectedRevision` it fails with "requires an integer expectedRevision".
 - Verified: `undo` raises `revision` (6 to 7 in one run); revision counts changes of state, not entries, so it does not go down with undo.
 - Verified: `history_limit_set {limit:2}` after several edits left two states and raised `revision` (97); `history_clear` raised it again (98).

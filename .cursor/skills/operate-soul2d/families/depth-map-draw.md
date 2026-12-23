@@ -38,6 +38,7 @@ saved operations, or compose DepthDraw layers (grey PNG planes bound to targets)
 | `depth_ops_clear` / `DepthMapCommand_ClearDepthOps` | `{target}` |
 | `depth_ops_apply` / `DepthMapCommand_ApplyDepthOps` | `{target}` bake into depths; answers the depth list. |
 | `depth_edit_apply` | `{target, operations, directEdits?, depths?}` the depth editor's pending edits as one undo step. |
+| `depth_render` | `{target, width, height, path?}` the depths of a GridDeformer as a PNG heat map: blue at `min`, grey half way, orange at `max`, in the grid's own coordinates. `bounds` in the answer maps pixels to them. |
 | `depth_import_psd_plan` / `depth_import_psd` / `DepthMapCommand_ImportPSDDepths` | `{path, ...}` sample a PSD depth map onto grids; the plan changes nothing. |
 
 ## Tools: DepthDraw (session state, separate from the document history)

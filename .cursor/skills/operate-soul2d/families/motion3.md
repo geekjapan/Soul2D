@@ -26,6 +26,7 @@ live2d-expression.md, live2d-physics.md and live2d-pose.md.
 | `motion3_bind` / `Motion3Command_Bind` | `{name, bindings, preserve_unknown?}` INX only. |
 | `motion3_bindings` / `Motion3Command_Bindings` | `{name}` read only. |
 | `motion3_sample` / `Motion3Command_Sample` | `{name, time}` raw curves, no loop or fades. |
+| `motion3_points_read` | `{name, curve}` one curve as keys: `items:[{index, time, value, type, in?, out?}]`. `index` is the `point` of `motion3_point_set`; `in` and `out` are Bezier handles with their own `index`. `curve` counts from 0 in the order of `motion3_sample`. Read only. |
 | `motion3_pose` / `Motion3Command_Pose` | `{name, time}` read only; unmapped curves are listed. A value outside the range of its parameter fails, except the X value of a repeating 1D parameter (`parameter_set_repeat`): that may be any finite value, `values` keep it and the pose wraps it. |
 | `motion3_seek` / `Motion3Command_Seek` | `{name, time, fades?}` runtime values only, no history. `fades: true` plays with fades from this seek: each Parameter curve is weighted (`applied[].weight`; CMO3 PartOpacity is not) by its fade-in over the time played and its fade-out towards the clip end; `snapshot.motion3.fade` shows the clock. |
 | `motion3_advance` / `Motion3Command_Advance` | `{dt, loop?}` needs a prior seek; keeps its fades (also across CMO3 edits, undo and physics or pose attach), and a looping advance never fades out. |

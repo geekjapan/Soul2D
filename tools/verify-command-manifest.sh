@@ -16,3 +16,4 @@ python3 -I tools/verify-operation-inventory.py
 python3 tools/gen-edit-ops.py --check
 python3 tools/gen-op-arguments.py --check
 python3 tools/verify-documented-calls.py
+python3 tools/gen-studio-api.py --check
