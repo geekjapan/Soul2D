@@ -238,16 +238,23 @@ def exercise(args, host, guest, presenter, visitor):
     other = visitor("studio_status")
     assert other["actors"][0]["source"] == "idle"
     for state in (status, other):
-        assert not state["record"] and not state["broadcast"]
+        assert state["record"]["state"] == state["broadcast"]["state"] == "idle"
     assert not any(s in json.dumps(status) for s in ("sdp", "candidate", "desk="))
     print("PASS guest-only pixel changes in program", changes, flush=True)
-    assert not status["actors"][1]["clips"]
+    received = status["actors"][1]
+    assert received["clip"] is None and not received["playing"]
+    try:
+        presenter("studio_play", actor=2, action="clip", name=received["names"]["clips"][0])
+    except RuntimeError as error:
+        assert "guest_controls_pose" in str(error), error
+    else:
+        raise AssertionError("A clip took over the performer that a guest moves")
     for action, fields, expression in (("expression", {"name": "smile"}, "smile"), ("stop", {}, "neutral")):
         assert presenter("studio_play", actor=2, action=action, **fields)["state"] in ("applied", "settled", "ended")
         deadline = time.monotonic()+10
         while time.monotonic() < deadline:
             slot = presenter("studio_status")["actors"][1]
-            assert slot["source"] == "remote" and not slot["clips"]
+            assert slot["source"] == "remote" and slot["clip"] is None and not slot["playing"]
             if slot["expression"] == expression:
                 break
             host.wait_for_timeout(100)

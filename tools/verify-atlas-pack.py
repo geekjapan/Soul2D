@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -113,9 +114,9 @@ def verify_mcp(peer, label):
     tools = {tool['name']: tool for tool in peer.rpc('tools/list', {})['tools']}
     schema = tools['atlas_pack']['inputSchema']
     assert schema['required'] == ['size', 'rectangles']
-    assert schema['properties']['size'] == {'type': 'array', 'minItems': 2, 'maxItems': 2,
+    assert schema['properties']['size'] == {'description': ANY, 'type': 'array', 'minItems': 2, 'maxItems': 2,
         'items': {'type': 'integer', 'minimum': 1, 'maximum': 32768}}
-    assert schema['properties']['rectangles'] == {'type': 'array', 'minItems': 1,
+    assert schema['properties']['rectangles'] == {'description': ANY, 'type': 'array', 'minItems': 1,
         'maxItems': 4096, 'items': {'type': 'array', 'minItems': 2, 'maxItems': 2,
         'items': {'type': 'integer', 'minimum': 1, 'maximum': 4294967295}}}
     read = peer.rpc('resources/read', {'uri': 'resource://vsoul/snapshot'})

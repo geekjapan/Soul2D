@@ -315,7 +315,7 @@ def verify_detach(host, source):
     shared_path = host.run / "shared.cmo3"
     shared_path.write_bytes(SOURCE.encode_caff(original, updated))
     shared_bytes = shared_path.read_bytes()
-    host.call("open-shared", "open", {"path": str(shared_path)})
+    host.replace("open-shared", "open", {"path": str(shared_path)})
     before = host.call("shared-before", "snapshot", {})
     before_view = view(host, "shared-view")
     assert before_view["editable"] is False

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "rust" / "tests" / "fixtures" / "can3-curve-editor.xml"
@@ -28,6 +29,13 @@ EXPECTED_SCHEMAS = {
     },
     "live2d_animation_curve_delete": {"type":"object","properties":{"sceneGuid":{"type":"string"},"trackGuid":{"type":"string"},"curveId":{"type":"string"},"partOpacityMapKey":{"type":"string","minLength":1},"expectedRevision":{"type":"integer","minimum":0}},"required":["sceneGuid","trackGuid","curveId","expectedRevision"],"additionalProperties":False},
 }
+
+
+def described(schema):
+    """`schema` as the host lists it for an edit: each property has a description, and `reply` is offered."""
+    listed = {name: {**rules, "description": ANY} for name, rules in schema["properties"].items()}
+    listed["reply"] = {"type": "string", "enum": ["full", "brief"], "description": ANY}
+    return {**schema, "properties": listed}
 
 
 def load(name, filename):
@@ -195,7 +203,7 @@ def main():
         for name, expected in EXPECTED_SCHEMAS.items():
             live = next(tool for tool in tools if tool["name"] == name)
             entry = manifest_tools[name]
-            assert live["inputSchema"] == expected == entry["inputSchema"], (name, live)
+            assert live["inputSchema"] == described(expected) == entry["inputSchema"], (name, live)
             assert live["description"] == entry["description"], name
             assert expected["additionalProperties"] is False
             assert expected["properties"]["expectedRevision"] == \

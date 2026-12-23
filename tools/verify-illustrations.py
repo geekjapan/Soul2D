@@ -261,31 +261,31 @@ def bust_recognition_checks(client, dest, parts, render):
     def contains_eye(node):
         return node["uuid"] == eye or any(contains_eye(c) for c in node.get("children", []))
 
-    def hidden_eye():
-        client.call("open", source)
+    def hidden_eye(load):
+        load("open", source)
         client.call("node_move", {"nodes":[eye], "parent":head})
         client.call("node_enabled_set", {"id":head, "enabled":False})
         return client.call("snapshot")
 
-    before = hidden_eye()
+    before = hidden_eye(client.call)
     rest = image(client, "render", render)
     accepted = client.call(tool, review(before, "Eye.L"))
     assert [p["node"] for p in accepted["parts"]] == [eye]
     assert contains_eye(client.call("node_get", {"id":head}))
     assert image(client, "render", render) == rest
 
-    before = hidden_eye()
+    before = hidden_eye(client.replace)
     refuse(client, tool, review(before, "Head", "Eye.L"))
     assert client.call("snapshot") == before
 
-    client.call("open", source)
+    client.replace("open", source)
     client.call("node_transform", {"id":eye, "translation":[0,-24,0]})
     rest = image(client, "render", render)
     accepted = client.call(tool, review(client.call("snapshot"), "Head"))
     assert [p["node"] for p in accepted["parts"]] == [head]
     assert image(client, "render", render) == rest, "tied zsort changed the visible eye"
 
-    client.call("open", source)
+    client.replace("open", source)
     before = client.call("snapshot")
     refuse(client, tool, review(before, "Head", divisions=1))
     assert client.call("snapshot") == before
@@ -357,7 +357,7 @@ def check(args, layout):
                                     "automesh":{"algorithm":"grid"}})
         assert client.call("snapshot")["model"] == split["model"]
         assert image(client, "render", render) == stacked
-        client.call("open", {"path":str((dest / "rigged.inx").resolve())})
+        client.replace("open", {"path":str((dest / "rigged.inx").resolve())})
         assert image(client, "render", render) == rest, f"{layout} rest changed after reopening"
         pose = dict(render, values={str(roll):[1,0]})
         assert image(client, "render", pose) == moved, f"{layout} Head rotation changed after reopening"

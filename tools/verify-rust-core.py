@@ -2439,6 +2439,14 @@ def verify_mcp(binary, original, directory):
         assert response['id'] == uid and 'result' in response, response
         return response['result']
 
+    def replace(name, arguments):
+        # Calls open or new over a document that has unsaved changes, and gives them up.
+        before = call('tools/call', {'name': 'snapshot', 'arguments': {}})
+        before = before.get('structuredContent') or json.loads(before['content'][0]['text'])
+        assert before['modified'] is True, before['revision']
+        return call('tools/call', {'name': name, 'arguments': {
+            **arguments, 'discardUnsaved': True, 'expectedRevision': before['revision']}})
+
     try:
         call('initialize', {'protocolVersion': '2024-11-05', 'capabilities': {}, 'clientInfo': {'name': 'verify', 'version': '1'}})
         process.stdin.write(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) + '\n')
@@ -2481,7 +2489,7 @@ def verify_mcp(binary, original, directory):
                 assert state['animation']['frame'] == 2, state
         invalid_step = call('tools/call', {'name': 'animation_advance', 'arguments': {'dt': -1e-100}})
         assert invalid_step.get('isError', False), invalid_step
-        assert not call('tools/call', {'name': 'open', 'arguments': {'path': str(original)}}).get('isError', False)
+        assert not replace('open', {'path': str(original)}).get('isError', False)
         rig_created = call('tools/call', {'name': 'DepthBoneCommand_CreateDepthRigRoot', 'arguments': {'name': 'MCP Rig'}})
         assert not rig_created.get('isError', False), rig_created
         rig_uuid = (rig_created.get('structuredContent') or json.loads(rig_created['content'][0]['text']))['created'][0]['uuid']
@@ -2603,7 +2611,7 @@ def verify_mcp(binary, original, directory):
         assert part_blocked.get('isError', False), part_blocked
         restored = call('tools/call', {'name': 'undo', 'arguments': {}})
         assert not restored.get('isError', False), restored
-        assert not call('tools/call', {'name': 'open', 'arguments': {'path': str(original)}}).get('isError', False)
+        assert not replace('open', {'path': str(original)}).get('isError', False)
         created = call('tools/call', {'name': 'parameter_create', 'arguments': {'name': 'McpParameter', 'dimensions': 1, 'min': [-1, 0], 'max': [1, 1]}})
         assert not created.get('isError', False), created
         uid = created['structuredContent']['uuid']
@@ -2668,14 +2676,14 @@ def verify_mcp(binary, original, directory):
                 'uvs': [[0, 0], [1, 0], [0, 1]],
                 'indices': [0, 1, 2],
             }
-        installed = call('tools/call', {'name': 'new', 'arguments': {'model': {
+        installed = replace('new', {'model': {
             'nodes': {
                 'uuid': 1, 'type': 'Node', 'enabled': True,
                 'transform': {'trans': [0, 0, 0], 'rot': [0, 0, 0], 'scale': [1, 1]},
                 'children': [mcp_part(4), mcp_part(5)],
             },
             'param': [], 'automation': [],
-        }}})
+        }})
         assert not installed.get('isError', False), installed
         welded = call('tools/call', {'name': 'part_set_weld', 'arguments': {
             'part': 4, 'target': 5, 'indices': [0, 1, 2], 'weight': 0.25,

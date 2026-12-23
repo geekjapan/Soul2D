@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -220,11 +221,11 @@ def verify_mcp(peer, label):
     tools = {tool['name']: tool for tool in peer.rpc('tools/list', {})['tools']}
     schema = tools['cv_analyze']['inputSchema']
     assert schema['required'] == ['method', 'size', 'pixels']
-    assert schema['properties']['method'] == {'type': 'string',
+    assert schema['properties']['method'] == {'description': ANY, 'type': 'string',
         'enum': ['distance', 'thin', 'path', 'contours']}
-    assert schema['properties']['size'] == {'type': 'array', 'minItems': 2,
+    assert schema['properties']['size'] == {'description': ANY, 'type': 'array', 'minItems': 2,
         'maxItems': 2, 'items': {'type': 'integer', 'minimum': 1, 'maximum': 65536}}
-    assert schema['properties']['pixels'] == {'type': 'array', 'minItems': 1,
+    assert schema['properties']['pixels'] == {'description': ANY, 'type': 'array', 'minItems': 1,
         'maxItems': 65536, 'items': {'type': 'integer', 'minimum': 0, 'maximum': 255}}
     assert schema['properties']['mode']['enum'] == ['External', 'List', 'Ccomp', 'Tree']
     assert schema['properties']['approximation']['enum'] == \

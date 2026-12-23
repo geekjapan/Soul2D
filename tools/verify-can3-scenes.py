@@ -280,7 +280,7 @@ def unsafe_variants(original):
 def verify(host, run, result):
     manifest = {t["id"]: t for t in json.loads((ROOT / "doc/commands.manifest.json").read_text())["commands"]}
     tools = {t["name"]: t for t in host.tools()}
-    assert tools[TOOL]["inputSchema"] == manifest[TOOL]["inputSchema"] == SCHEMA
+    assert tools[TOOL]["inputSchema"] == manifest[TOOL]["inputSchema"] == CURVES.described(SCHEMA)
     assert tools[TOOL]["description"] == manifest[TOOL]["description"]
     result["checks"].append("literal-live-and-manifest-delete-schema")
     xml = fixture_xml()

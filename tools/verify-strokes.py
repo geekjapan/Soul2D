@@ -214,7 +214,7 @@ def run(args, directory):
             path = str(directory / f"brush-{count}.inp")
             result = client.call("export_inp", dict(path=path, atlasResolution=64, padding=2))
             assert result["atlases"] == count and stroke in result["skippedParts"]
-            client.call(operation, {"path": path})
+            (client.replace if count else client.call)(operation, {"path": path})
             assert client.call("stroke_read", {"node": stroke, "value": .5})["sample"][0]["position"] == [-12, 4]
             for i, pose in enumerate([{}, values]):
                 assert frame(client, directory, f"inp-{count}-{i}", values=pose)[0] == hashes[i]

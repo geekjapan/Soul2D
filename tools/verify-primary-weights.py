@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUTS = ROOT / "build/verification/live2d-inputs-vjq5llby"
@@ -254,11 +255,11 @@ def mcp_requests(binary, requests, tool_name=MCP_TOOL):
     schema = tool["inputSchema"]
     properties = schema.get("properties", {})
     assert schema.get("required") == [], schema
-    assert set(properties) == {"path", "sourceGuid", "parameterValues"}, schema
+    assert set(properties) == {"path", "sourceGuid", "parameterValues", "reply"}, schema
     assert properties["path"].get("type") == "string", schema
     assert properties["sourceGuid"].get("type") == "string", schema
     assert properties["parameterValues"] == {
-        "type": "object", "additionalProperties": {"type": "number"}}, schema
+        "description": ANY, "type": "object", "additionalProperties": {"type": "number"}}, schema
 
     results = []
     for index in range(len(requests)):

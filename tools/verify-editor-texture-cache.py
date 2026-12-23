@@ -345,7 +345,9 @@ def verify(editor, out):
             refused = peer.rpc('tools/call', {'name': 'open', 'arguments': {'path': str(run / 'absent.inx')}})
             assert refused.get('isError') is True, refused
             witness('B-refused-open', B, baseline, True, ['cyan', 'green'], ['magenta'])
-            assert settings.read_bytes() == stored, 'view/file operations changed settings before Quit'
+            expected_settings = {**json.loads(stored), 'prev_projects': [str(sources[1]), str(sources[0])]}
+            assert json.loads(settings.read_text()) == expected_settings, \
+                'view/file operations changed settings other than the recent projects before Quit'
             result['settingsPreQuitSha256'] = digest(settings)
             assert_inputs()
             result['immutableInputsPreQuit'] = True
@@ -354,9 +356,8 @@ def verify(editor, out):
             assert quit_reply['quit']['state'] == 'accepted', quit_reply
             assert proc.wait(timeout=10) == 0, 'editor did not exit naturally with status0'
         final_settings = json.loads(settings.read_text())
-        before_settings = json.loads(stored)
         assert {k: v for k, v in final_settings.items() if k not in GEOMETRY} == {
-            k: v for k, v in before_settings.items() if k not in GEOMETRY}
+            k: v for k, v in expected_settings.items() if k not in GEOMETRY}
         assert all(type(final_settings[k]) is int and 320 <= final_settings[k] <= 16384 for k in ['WinW', 'WinH'])
         assert type(final_settings['WinMax']) is bool
         result.update(settingsFinal=final_settings, settingsFinalSha256=digest(settings))

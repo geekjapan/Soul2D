@@ -103,7 +103,7 @@ def main():
         tools = {tool['name']: tool for tool in host.tools()}
         manifest = {tool['id']: tool for tool in json.loads((ROOT / 'doc/commands.manifest.json').read_text())['commands']}
         for name, schema in CURVES.EXPECTED_SCHEMAS.items():
-            assert tools[name]['inputSchema'] == manifest[name]['inputSchema'] == schema
+            assert tools[name]['inputSchema'] == manifest[name]['inputSchema'] == CURVES.described(schema)
         host.call('open', 'open', {'path': str(source)})
         initial, model = KEY.state(host, 'initial')
         history = host.call('before-explicit-read-history', 'history_summary', {})

@@ -320,7 +320,7 @@ def verify(host, run, result):
     manifest = {t["id"]: t for t in json.loads((ROOT / "doc" / "commands.manifest.json").read_text())["commands"]}
     tools = {t["name"]: t for t in host.tools()}
     for name, schema in SCHEMAS.items():
-        assert tools[name]["inputSchema"] == schema == manifest[name]["inputSchema"], name
+        assert tools[name]["inputSchema"] == CURVES.described(schema) == manifest[name]["inputSchema"], name
         assert tools[name]["description"] == manifest[name]["description"], name
     result["checks"].append("literal-live-and-manifest-schemas")
     seed = run / "tracks.can3"

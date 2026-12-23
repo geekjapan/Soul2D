@@ -232,7 +232,8 @@ def perform(page, remote, args):
     play("clip", name="Sway")
     until(page, "document.querySelector('#source').value==='clip'")
     play("stop")
-    until(page, "document.querySelector('#source').value==='idle'")
+    # Stopping a full clip gives the performer back to the source that ran before it.
+    until(page, "document.querySelector('#source').value==='device'")
     page.click("#editable")
     until(page, "!document.querySelector('#editable').disabled", 120)
     print(json.dumps({"observations":{k:history.count(k) for k in set(history)}}),flush=True)

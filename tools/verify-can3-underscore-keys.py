@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
@@ -91,7 +92,7 @@ def main():
         tools = KEY.rpc(host, 'tools', 'tools', 'list')['tools']
         for name in ['key_set', 'key_add', 'key_delete', 'handle_set', 'curve_type_set']:
             schema = next(t for t in tools if t['name'] == 'live2d_animation_' + name)['inputSchema']
-            assert schema['properties']['partOpacityMapKey'] == {'type': 'string', 'minLength': 1}
+            assert schema['properties']['partOpacityMapKey'] == {'type': 'string', 'minLength': 1, 'description': ANY}
         ids = {'sceneGuid': 'scene-guid', 'trackGuid': 'track-guid', 'curveId': rows[0]['id']}
         KEY.refuse(host, 'bare-duplicate', 'live2d_animation_key_set', {**ids, 'anchorFrame': 0, 'value': 0.4}, 'ambiguous')
         for index, selector in enumerate(['', None, 7, 'missing', 'live2DPartsOpacity:PartArmB']):

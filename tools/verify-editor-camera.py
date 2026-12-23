@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,7 +58,7 @@ def main():
                 if phase == 'headless':
                     tools = peer.rpc('tools/list', {})['tools']
                     schema = next(t for t in tools if t['name'] == 'editor_camera_set')['inputSchema']
-                    assert schema['properties']['mirror'] == {'type': 'boolean'}
+                    assert schema['properties']['mirror'] == {'type': 'boolean', 'description': ANY}
                     assert schema['additionalProperties'] is False
                     response = peer.rpc('tools/call', {'name': 'editor_camera_set', 'arguments': {'mirror': True}})
                     assert response['isError'] is True

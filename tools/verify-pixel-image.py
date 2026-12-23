@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -192,15 +193,15 @@ def verify_mcp(peer, label):
     tools = {tool['name']: tool for tool in peer.rpc('tools/list', {})['tools']}
     schema = tools['image_process']['inputSchema']
     assert schema['required'] == ['method', 'format', 'size', 'pixels']
-    assert schema['properties']['method'] == {'type': 'string',
+    assert schema['properties']['method'] == {'description': ANY, 'type': 'string',
         'enum': ['inspect', 'bleed']}
-    assert schema['properties']['format'] == {'type': 'string',
+    assert schema['properties']['format'] == {'description': ANY, 'type': 'string',
         'enum': ['Mono', 'Rgb', 'Rgba']}
-    assert schema['properties']['size'] == {'type': 'array', 'minItems': 2,
+    assert schema['properties']['size'] == {'description': ANY, 'type': 'array', 'minItems': 2,
         'maxItems': 2, 'items': {'type': 'integer', 'minimum': 0, 'maximum': 65536}}
-    assert schema['properties']['pixels'] == {'type': 'array', 'minItems': 0,
+    assert schema['properties']['pixels'] == {'description': ANY, 'type': 'array', 'minItems': 0,
         'maxItems': 262144, 'items': {'type': 'integer', 'minimum': 0, 'maximum': 255}}
-    assert schema['properties']['iterations'] == {'type': 'integer',
+    assert schema['properties']['iterations'] == {'description': ANY, 'type': 'integer',
         'minimum': -2147483648, 'maximum': 256}
     result = verify(peer, label)
     read = peer.rpc('resources/read', {'uri': 'resource://vsoul/snapshot'})

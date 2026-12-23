@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,6 +55,12 @@ class Peer:
         self.wire.write(json.dumps({'response': response}) + '\n')
         self.wire.flush()
         return response
+
+    def replace(self, op, **args):
+        """Calls open over a document that has unsaved changes, and gives them up."""
+        before = self.request('snapshot')
+        assert before['modified'] is True
+        return self.request(op, discardUnsaved=True, expectedRevision=before['revision'], **args)
 
     def close(self):
         try:
@@ -205,7 +212,7 @@ def verify(peer, run, label):
     assert snapshot['modified'] is True
     checks.append('goto.modifiedTracksSaved')
 
-    reopened = peer.request('open', path=str(saved))
+    reopened = peer.replace('open', path=str(saved))
     assert reopened['history']['position'] == 0
     assert reopened['history']['count'] == 0
     assert len(reopened['history']['states']) == 1
@@ -221,8 +228,8 @@ def verify_mcp(peer, run, label):
     assert tools['history_summary']['inputSchema']['required'] == []
     schema = tools['history_goto']['inputSchema']
     assert schema['required'] == ['index', 'expectedRevision']
-    assert schema['properties']['index'] == {'type': 'integer', 'minimum': 0}
-    assert schema['properties']['expectedRevision'] == {'type': 'integer', 'minimum': 0}
+    assert schema['properties']['index'] == {'type': 'integer', 'minimum': 0, 'description': ANY}
+    assert schema['properties']['expectedRevision'] == {'type': 'integer', 'minimum': 0, 'description': ANY}
     result = verify(peer, run, label)
     read = peer.rpc('resources/read', {'uri': 'resource://vsoul/snapshot'})
     observed = json.loads(read['contents'][0]['text'])
