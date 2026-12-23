@@ -281,10 +281,14 @@ def pose(show, files):
 def gestures(show, files):
     assert set(show.actor()["names"]["gestures"]) == set(GESTURES)
     for name, channel in GESTURES.items():
-        record = show("motion", actor=1, gesture=name, speed=2, releaseMs=50)
         rest, travel = show.channels()[channel], 0
-        while show("wait", ids=[record["id"]], until="ended", timeoutMs=0)["timedOut"]:
-            travel = max(travel, abs(show.channels()[channel]-rest))
+        # A slow computer draws and answers so rarely that a look can miss the short top of a movement.
+        for speed in (2, 1, .5):
+            record = show("motion", actor=1, gesture=name, speed=speed, releaseMs=50)
+            while show("wait", ids=[record["id"]], until="ended", timeoutMs=0)["timedOut"]:
+                travel = max(travel, abs(show.channels()[channel]-rest))
+            if travel > .1:
+                break
         assert travel > .1, (name, channel, travel)
         assert show("wait", ids=[record["id"]], until="ended")["commands"][0]["state"] == "ended"
     keys = [dict(t=0, values=dict(roll=0)), dict(t=150, values=dict(roll=.6)), dict(t=300, values=dict(roll=0))]

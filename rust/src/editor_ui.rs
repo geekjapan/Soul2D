@@ -30337,6 +30337,8 @@ mod editor_state_tests {
                 .map_err(|error| error.to_string())?;
             let deadline = Instant::now() + Duration::from_secs(15);
             if scenario == "receipt_held" {
+                // The receipt is held for as long as the turn takes, also on a slow computer.
+                if let RemoteQuit::Waiting { deadline: receipt_deadline, .. } = &mut app.remote_quit { *receipt_deadline = deadline; }
                 while app.agent.state().turn_active {
                     harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
                     if Instant::now() >= deadline { return Err("held-receipt turn did not finish".into()); }

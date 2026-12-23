@@ -862,7 +862,7 @@ fn a_project_is_edited_without_a_host_and_saved_only_on_request() {
     let video = config.path("video.mp4");
     config.njc(&["--project", &project, "call", "export_video_start", &format!("path={video}")])
         .failed(2, &["goes on after its reply", "soul2d-core export", "njc start core -- --project FILE"]);
-    let models = format!("models:=[\"{project}\"]");
+    let models = format!("models:={}", json!([project]));
     for call in [&["call", "studio_start", &models][..], &["call", "tool_call", "name=studio_start"]] {
         config.njc(&[&["--project", &project], call].concat()).failed(2, &["the Studio goes on", "njc start studio -- FILE"]);
     }
