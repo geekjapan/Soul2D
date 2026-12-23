@@ -2,9 +2,11 @@
 //!
 //! Op edits replace `depth-ops` and, when the list goes from empty to
 //! non-empty, snapshot the current `depths` into `depth-op-base-depths`.
-//! Clearing the list removes that base. `ApplyDepthOps` writes only `depths`,
+//! Emptying the list puts that base back into `depths` and removes it, where D
+//! drops it and loses the depths. `ApplyDepthOps` writes only `depths`,
 //! using the same order as D `ngComputeDepthsFromOps`: all rings, then
-//! attached points, then planes. One undo restores that depths write. Grid
+//! attached points, then planes; without operations it changes nothing. One undo
+//! restores that depths write. Grid
 //! resampling lives in `depth_resample`. PSD import and Bone refresh stay
 //! outside this slice.
 
@@ -15,6 +17,116 @@ use serde_json::{json, Map, Value};
 
 const OPS_KEY: &str = "depth-ops";
 pub(crate) const BASE_KEY: &str = "depth-op-base-depths";
+
+/// One field of a depth operation: name, JSON schema type, default (`null`: always given) and description.
+type Field = (&'static str, &'static str, Value, &'static str);
+
+/// The operation types with their second spelling and the fields each one reads.
+fn op_types() -> [(&'static str, &'static str, Vec<Field>); 3] {
+    [
+        ("attached-point", "AttachedPoint", vec![
+            ("index", "integer", Value::Null, "Vertex of the grid, row by row from the first Y line."),
+            ("amount", "number", Value::Null, "Depth added to that vertex."),
+        ]),
+        ("ring", "Ring", vec![
+            ("p0", "point", Value::Null, "First end in the grid's own coordinates."),
+            ("p1", "point", Value::Null, "Second end in the grid's own coordinates."),
+            ("amount", "number", Value::Null, "Height of the arc: depth added where its angle is 90 degrees."),
+            ("width", "number", json!(1.0), "Fall-off distance across the ring in grid units, at least 0.5."),
+            ("hardness", "number", json!(1.0), "Exponent of the fall-off, at least 0.1."),
+            ("p0Angle", "number", json!(180.0), "Angle of the arc at p0 in degrees."),
+            ("p1Angle", "number", json!(0.0), "Angle of the arc at p1 in degrees."),
+        ]),
+        ("plane", "Plane", vec![
+            ("center", "point", Value::Null, "Centre in the grid's own coordinates."),
+            ("radiusX", "number", json!(1.0), "Half width in grid units, at least 1."),
+            ("radiusY", "number", json!(1.0), "Half height in grid units, at least 1."),
+            ("angle", "number", json!(0.0), "Rotation in degrees."),
+            ("targetDepth", "number", json!(0.0), "Depth to flatten towards. 0 takes the mean depth around the plane."),
+            ("flattenStrength", "number", json!(1.0), "How far the depths go to it, 0 to 1."),
+            ("amount", "number", json!(0.0), "Same as targetDepth, read when that is absent."),
+        ]),
+    ]
+}
+
+/// The schema of one operation, as `set`, `add`, `update` and `edit.apply` read it.
+pub(crate) fn op_schema() -> Value {
+    let minimum = |key: &str| match key {
+        "index" => Some(0.0),
+        "width" => Some(0.5),
+        "hardness" => Some(0.1),
+        "radiusX" | "radiusY" => Some(1.0),
+        _ => None,
+    };
+    let variants: Vec<Value> = op_types()
+        .into_iter()
+        .map(|(name, alias, fields)| {
+            let mut properties = json!({
+                "type": {"type": "string", "enum": [name, alias]},
+                "indexInList": {"type": "integer", "description": "As depth_ops_list returns it. Ignored."},
+            });
+            let mut required = vec!["type"];
+            for (key, kind, default, description) in fields {
+                let mut property = match kind {
+                    "point" => crate::mcp::pair_schema(),
+                    kind => json!({"type": kind}),
+                };
+                property["description"] = json!(description);
+                if let Some(minimum) = minimum(key) {
+                    property["minimum"] = json!(minimum);
+                }
+                if default.is_null() {
+                    required.push(key);
+                } else {
+                    property["default"] = default;
+                }
+                properties[key] = property;
+            }
+            json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false})
+        })
+        .collect();
+    json!({"oneOf": variants})
+}
+
+/// Refuses a field that no operation of that type reads, and a missing one that has no default, as the schema says.
+/// An operation or a field that the target already has passes: another program may have saved it there. Returns the
+/// refusal and its details.
+pub(crate) fn field_refusal(model: &Value, request: &Value) -> Option<(String, Value)> {
+    let single = request.get("operation").map(std::slice::from_ref);
+    let ops = single.or(request["operations"].as_array().map(Vec::as_slice))?;
+    let stored = target_id(request).ok().and_then(|id| read_raw_ops(find_node(model, id)?).ok()).unwrap_or_default();
+    ops.iter().enumerate().find_map(|(index, op)| {
+        let (_, _, fields) = op_types().into_iter().find(|(name, alias, _)| op["type"] == *name || op["type"] == *alias)?;
+        let written = op.as_object()?;
+        let mut bare = op.clone();
+        bare.as_object_mut()?.remove("indexInList");
+        if stored.contains(&bare) {
+            return None;
+        }
+        let place = if single.is_some() { "operation".to_owned() } else { format!("operations[{index}]") };
+        let kind = op["type"].as_str().unwrap_or_default();
+        let known = |key: &String| {
+            matches!(key.as_str(), "type" | "indexInList") || fields.iter().any(|(field, ..)| field == key)
+                || stored.iter().any(|op| op.get(key).is_some())
+        };
+        if let Some(unknown) = written.keys().find(|key| !known(key)) {
+            let unknown = crate::mcp::echoed([unknown.as_str()]);
+            let allowed: Vec<&str> = fields.iter().map(|(field, ..)| *field).collect();
+            return Some((
+                format!("{place} has unknown field {unknown:?}; {kind} takes {}", allowed.join(", ")),
+                json!({"index": index, "unknown": [unknown], "allowed": allowed}),
+            ));
+        }
+        let missing: Vec<&str> = fields.iter()
+            .filter(|(field, _, default, _)| default.is_null() && written.get(*field).is_none_or(Value::is_null))
+            .map(|(field, ..)| *field)
+            .collect();
+        (!missing.is_empty()).then(|| (
+            format!("{place} needs {} for {kind}", missing.join(", ")),
+            json!({"index": index, "missing": missing}),
+        ))
+    })
+}
 
 #[derive(Clone, Debug)]
 struct Ring {
@@ -204,6 +316,9 @@ pub(crate) fn apply_ops(model: &Value, request: &Value) -> Result<Value, String>
     require_grid(node)?;
     let vertices = grid_points(node)?;
     let ops = read_ops(node)?;
+    if ops.is_empty() {
+        return Ok(model.clone());
+    }
     validate_ops(&ops, vertices.len())?;
     let base = read_depth_array(node, BASE_KEY)?;
     let depths = compute_depths(&vertices, &ops, base.as_deref());
@@ -266,6 +381,24 @@ pub(crate) fn edit_apply(model: &Value, request: &Value) -> Result<(Value, &'sta
         }
     };
     Ok(candidate)
+}
+
+/// `depth.edit.apply` with `dryRun`: what the edit would store, without storing it.
+pub(crate) fn edit_preview(model: &Value, request: &Value) -> Result<Value, String> {
+    let (candidate, plan) = edit_apply(model, request)?;
+    let id = target_id(request)?;
+    let depths = |model: &Value| -> Result<Vec<f32>, String> {
+        let node = find_node(model, id).ok_or_else(|| format!("node {id} was not found"))?;
+        Ok(read_depth_array(node, "depths")?.unwrap_or(vec![0.0; grid_vertex_count(node)?]))
+    };
+    let after = depths(&candidate)?;
+    Ok(json!({
+        "target": id,
+        "plan": plan,
+        "min": after.iter().copied().fold(f32::INFINITY, f32::min),
+        "max": after.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        "changed": crate::depth_draw::count_changed_vertices(&depths(model)?, &after),
+    }))
 }
 
 fn compute_depths(vertices: &[[f32; 2]], ops: &[Op], base: Option<&[f32]>) -> Vec<f64> {
@@ -380,7 +513,7 @@ fn canonicalize_input(value: &Value) -> Result<Value, String> {
     Ok(stored)
 }
 
-fn read_depth_array(node: &Value, key: &str) -> Result<Option<Vec<f32>>, String> {
+pub(crate) fn read_depth_array(node: &Value, key: &str) -> Result<Option<Vec<f32>>, String> {
     match node.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(values)) => {
@@ -402,6 +535,7 @@ fn write_ops(node: &mut Value, ops: &[Value]) -> Result<(), String> {
     // including when a leftover depth-op-base-depths array is still present.
     let previous_empty = read_raw_ops(node)?.is_empty();
     let refresh_base = !ops.is_empty() && previous_empty;
+    let vertices = grid_vertex_count(node).unwrap_or(0);
     let snapshot = if refresh_base {
         read_depth_array(node, "depths")?
     } else {
@@ -410,7 +544,13 @@ fn write_ops(node: &mut Value, ops: &[Value]) -> Result<(), String> {
     let object = node.as_object_mut().ok_or("node must be an object")?;
     if ops.is_empty() {
         object.remove(OPS_KEY);
-        object.remove(BASE_KEY);
+        let base = object.remove(BASE_KEY);
+        // A base of another length was no base for the operations either (see `compute_depths`).
+        if let Some(base) = base.filter(|base| !previous_empty && base.as_array().is_some_and(|b| b.len() == vertices)) {
+            object.insert("depths".into(), base);
+        } else if !previous_empty {
+            object.remove("depths");
+        }
         return Ok(());
     }
     if refresh_base {

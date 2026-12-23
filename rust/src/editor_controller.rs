@@ -2,13 +2,15 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use crate::api_error::{classify, ApiError};
+use crate::caller::Caller;
 use crate::Session;
 
 pub mod browser;
 
 pub const FILE_OP_BLOCKED_MESSAGE: &str = "Apply or discard the draft before file operations";
 pub const UNSAVED_REPLACEMENT_MESSAGE: &str =
-    "Save the current document before replacing it";
+    "The document has unsaved changes. Save it, or pass discardUnsaved:true with expectedRevision";
 pub const RESELECT_BLOCKED_MESSAGE: &str =
     "Apply or discard the draft before selecting another edit";
 pub const NODE_ACTION_BLOCKED_MESSAGE: &str =
@@ -281,7 +283,7 @@ pub enum NodeAction<'a> {
 
 /// Check draft and unsaved-document gates for new, open, recovery, import, save and project exports.
 pub fn file_op_gate(dirty_draft: bool, modified: bool, request: &Value) -> Result<(), String> {
-    let replaces = replaces_document(request) || request["op"] == "editor.recovery.restore";
+    let replaces = replaces_document(request) || matches!(request["op"].as_str(), Some("editor.recovery.restore" | "editor.autosave.restore"));
     let writes_inx = request["op"] == "live2d.convert.inx" && request.get("path").is_some();
     if !replaces && !writes_inx && !matches!(request["op"].as_str(), Some("save" | "export.inp")) {
         return Ok(());
@@ -293,6 +295,19 @@ pub fn file_op_gate(dirty_draft: bool, modified: bool, request: &Value) -> Resul
         return Err(UNSAVED_REPLACEMENT_MESSAGE.to_owned());
     }
     Ok(())
+}
+
+/// [`file_op_gate`] for a client's request, which may give up the unsaved changes of the `revision` it names but
+/// never a draft.
+pub fn client_file_op_gate(dirty_draft: bool, modified: bool, revision: u64, request: &Value) -> Result<(), ApiError> {
+    file_op_gate(dirty_draft, false, request).map_err(classify)?;
+    if request["op"] == "editor.autosave.restore" {
+        // An autosave is opened in place of the document.
+        let mut open = request.clone();
+        open["op"] = json!("open");
+        return crate::host_guard::replacement(modified, revision, &open);
+    }
+    crate::host_guard::replacement(modified, revision, request)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +414,7 @@ impl EditDraft {
     }
 }
 
+#[derive(Debug)]
 pub enum DraftView<'a> {
     NodeName {
         id: u64,
@@ -1288,8 +1304,13 @@ impl EditorController {
     }
 
     /// Runs `run` for `caller`, as `Session::with_caller` does.
-    pub fn with_caller<R>(&mut self, caller: crate::caller::Caller, run: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn with_caller<R>(&mut self, caller: Caller, run: impl FnOnce(&mut Self) -> R) -> R {
         crate::caller::scoped(self, caller, |controller| &mut controller.session.caller, run)
+    }
+
+    /// Whose requests the session runs from now on. Returns the caller before.
+    pub fn set_caller(&mut self, caller: Caller) -> Caller {
+        std::mem::replace(&mut self.session.caller, caller)
     }
 
     /// The Studio link of the session, for the threads that serve this editor's clients.
@@ -1303,8 +1324,9 @@ impl EditorController {
         crate::events::HostState {
             revision: self.revision(),
             format: self.snapshot["documentFormat"].as_str().unwrap_or_default().to_owned(),
-            project_path: self.snapshot["projectPath"].as_str().map(Into::into),
+            project_path: self.session.file_path.clone(),
             modified: self.modified(),
+            pose_revision: self.session.pose_revision,
             ..Default::default()
         }
     }
@@ -1326,7 +1348,7 @@ impl EditorController {
         guard: &mut dyn FnMut(&Value, Result<Option<crate::export::ExportConsent<'_>>, String>) -> Result<(), String>,
     ) -> Option<Value> {
         let dirty = self.draft_dirty() || self.panel_drafts;
-        let modified = self.modified();
+        let (modified, revision) = (self.modified(), self.revision());
         let mut replaced = false;
         let mut command = None;
         let refusal = self.replacement_refusal.clone();
@@ -1352,7 +1374,8 @@ impl EditorController {
                     return Err(refusal.clone());
                 }
             }
-            file_op_gate(dirty, modified, core)?;
+            client_file_op_gate(dirty, modified, revision, core)
+                .map_err(|error| session.fail(error.code, error.message, error.details))?;
             command = Some(core.clone());
             Ok(prepared)
         }, |core, succeeded| {
@@ -1407,7 +1430,18 @@ impl EditorController {
         let Some(call) = crate::mcp::editor_request(request) else {
             return self.mcp_request_guarded_with_prepared(request, prepare_exports, guard);
         };
-        let outcome = call.and_then(|call| guard(&call, Ok(None)).and_then(|()| window(self, &call)));
+        // What the window itself asks the session is not for the client, so it is answered in full.
+        let caller = self.set_caller(Caller::default());
+        let outcome = match call {
+            Ok(call) => guard(&call, Ok(None)).and_then(|()| window(self, &call)),
+            // Nothing ran yet, so only the arguments can be wrong.
+            Err(message) => {
+                let error = classify(message);
+                let code = if error.code == "operation_failed" { "invalid_argument" } else { error.code };
+                Err(self.refuse(ApiError { code, ..error }))
+            }
+        };
+        self.set_caller(caller);
         if let Err(message) = &outcome {
             self.status = message.clone();
         }
@@ -1415,15 +1449,46 @@ impl EditorController {
     }
 
     /// The editor state resource: the session's document facts plus `window`, what only the window holds.
-    pub fn editor_state(&self, window: Value) -> Value {
-        crate::mcp::editor_state(&self.session, Some(window))
+    /// `include` is the list of parts `editor_state` was asked for, or null for all of them.
+    pub fn editor_state(&self, window: Value, include: &Value) -> Value {
+        let mut state = crate::mcp::editor_state(&self.session, Some(window));
+        crate::mcp_editor_tools::keep_included(&mut state, include);
+        state
+    }
+
+    /// The `editor.*` request of a call to an editor tool, or of a read of the editor state; `None` for the rest.
+    pub fn editor_call(message: &Value) -> Option<Result<Value, String>> {
+        crate::mcp::editor_request(message)
+    }
+
+    /// The answer to the message that [`Self::editor_call`] took apart.
+    pub fn editor_reply(message: &Value, outcome: Result<Value, String>) -> Option<Value> {
+        crate::mcp::editor_reply(message, outcome)
+    }
+
+    /// Keeps the code and the details of a refusal whose message is all that an operation returns.
+    pub fn refuse(&mut self, error: ApiError) -> String {
+        self.session.fail(error.code, error.message, error.details)
+    }
+
+    /// The error that [`Self::refuse`] kept, if `message` is all that came back of it.
+    pub fn refused(&mut self, message: &str) -> Option<ApiError> {
+        self.session.failure.take().filter(|error| error.message == message)
+    }
+
+    /// The whole error behind the message of the last refusal.
+    pub fn failure(&mut self, message: String) -> ApiError {
+        self.session.failure(message)
     }
 
     /// A document replacement an editor tool asks for, under the gate `mcp_request` puts on `open`: an open
-    /// draft or unsaved changes refuse it. The tool runs the window's post-replacement step itself, at the
-    /// point its own order needs, so this does not raise `take_document_replaced`.
-    pub fn replace_document(&mut self, request: &Value) -> Result<(), String> {
-        file_op_gate(self.draft_dirty() || self.panel_drafts, self.modified(), request)?;
+    /// draft refuses it, and so do unsaved changes that `call` does not give up. The tool runs the window's
+    /// post-replacement step itself, at the point its own order needs, so this does not raise
+    /// `take_document_replaced`.
+    pub fn replace_document(&mut self, request: &Value, call: &Value) -> Result<(), String> {
+        client_file_op_gate(self.draft_dirty() || self.panel_drafts, self.modified(), self.revision(), call)
+            .map_err(|error| self.refuse(error))?;
+        self.discard_unsaved = call["discardUnsaved"] == true;
         let response = self.core_request(request);
         if response["succeeded"].as_bool() != Some(true) {
             return Err(response["message"].as_str().unwrap_or("request failed").to_owned());
@@ -1472,8 +1537,9 @@ impl EditorController {
 
     fn refresh_after(&mut self, request: &Value) {
         match request["op"].as_str() {
-            Some("render" | "bounds" | "scene.geometry" | "scene.evaluate" | "animation.seek" | "animation.advance") =>
-                self.refresh_preview(),
+            Some("render" | "bounds" | "scene.geometry" | "scene.evaluate" | "animation.seek" | "animation.advance"
+                | "value.set" | "values.set" | "live2d.parameter.set" | "physics.step") => self.refresh_preview(),
+            Some(op) if crate::operation_effect(op) == Some("-") => self.refresh_preview(),
             _ => self.refresh(),
         }
     }
@@ -1482,7 +1548,7 @@ impl EditorController {
     /// Never reuse an old model across edits, document replacement or a borrowed panel snapshot.
     fn refresh_preview(&mut self) {
         if let Some(current) = Arc::get_mut(&mut self.snapshot) {
-            let mut fresh = self.session.snapshot_state();
+            let mut fresh = self.session.with_caller(Caller::default(), |session| session.snapshot_state());
             fresh["model"] = current["model"].take();
             *current = fresh;
         } else {
@@ -1491,7 +1557,8 @@ impl EditorController {
     }
 
     fn refresh(&mut self) {
-        self.snapshot = Arc::new(self.session.snapshot());
+        // The window reads this, whatever the caller of the moment asked for.
+        self.snapshot = Arc::new(self.session.with_caller(Caller::default(), |session| session.snapshot()));
         if self.snapshot["documentFormat"].as_str() != Some("inx") {
             self.selection.clear();
         } else {
@@ -1656,6 +1723,17 @@ mod tests {
         for (elapsed, expected) in [(0.25, 2.0), (0.5, 3.0), (0.7, 4.0), (0.5, 5.0), (0.5, 2.0)] {
             let response = editor.tick_viewport(elapsed, true).unwrap();
             assert_eq!(response["result"]["animation"]["frame"], expected);
+        }
+    }
+
+    #[test]
+    fn setting_values_keeps_the_model_that_the_window_has_read() {
+        let mut controller = EditorController::new();
+        let model = |controller: &EditorController| controller.snapshot()["model"]["nodes"]["name"].as_str().unwrap().as_ptr();
+        for (op, kept) in [("value.set", true), ("values.set", true), ("node.rename", false)] {
+            let before = model(&controller);
+            controller.refresh_after(&json!({"op": op}));
+            assert_eq!(model(&controller) == before, kept, "{op}");
         }
     }
 

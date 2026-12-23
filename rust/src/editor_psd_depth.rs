@@ -399,11 +399,8 @@ impl PsdDepthWindow {
         ui.horizontal(|ui| {
             let caption = ui.label("PSD path");
             ui.add(egui::TextEdit::singleline(&mut self.draft.path).desired_width(360.0)).labelled_by(caption.id);
-            if ui.add_enabled(!busy, egui::Button::new("Browse...")).clicked() {
-                if let Some(path) = crate::editor_windows::browse(crate::editor_windows::PromptKind::ImportPsd, &self.draft.path) {
-                    self.draft.path = path;
-                }
-            }
+            ui.add_enabled_ui(!busy, |ui| crate::editor_windows::browse_button(ui, "Browse...".into(),
+                crate::editor_windows::PromptKind::ImportPsd, &mut self.draft.path));
             let usable = !self.draft.path.trim().is_empty() && !busy;
             if ui.add_enabled(usable, egui::Button::new("Plan")).clicked() {
                 self.queue("depth.import_psd.plan");

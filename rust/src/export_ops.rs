@@ -25,7 +25,7 @@ use std::time::Duration;
 
 /// Finished jobs kept for `export.video.status`; older ones are forgotten.
 const KEPT_JOBS: usize = 8;
-/// `export.frames` renders on the caller's thread and cannot be cancelled, so a request is capped at
+/// `export.frames` renders on the caller's thread and holds the session, so a request is capped at
 /// frames times pixels. About 480 frames of 1080p; larger runs go to `export.video.start` with an image codec.
 const MAX_FRAMES_REQUEST_PIXELS: u64 = 1_000_000_000;
 
@@ -452,6 +452,7 @@ impl Session {
             let existed = path.exists();
             // ponytail: each image is read whole, one at a time.
             let written = match source {
+                _ if self.caller.cancel.is_cancelled() => Err(crate::api_error::CANCELLED.into()),
                 Some(source) => fs::read(source)
                     .map_err(|error| format!("could not read {}: {error}", source.display()))
                     .and_then(|data| write_atomic(path, &data, plan.overwrite)),
@@ -527,6 +528,7 @@ impl Session {
                 (codec, preset_options, named.to_string_lossy().into_owned())
             }
         };
+        let preset_options = export::with_encoder_options(request, preset, codec, options.transparency, preset_options)?;
         let path = path.as_str();
         let target = normalized_export_target(raw, Path::new(path), self.file_path.as_deref(), "export.video.start")?;
         // ffmpeg reads names such as `file:x`, `tcp:host:port` and `x-%d.jpg` as protocols or patterns, so it only

@@ -121,7 +121,7 @@ jobs:
           retention-days: 3
       - name: Verify real video encoding, audio timing and decoding
         if: runner.os == 'Linux'
-        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio real_ffmpeg -- --ignored
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio --test one_shot --test agent_gaps real_ffmpeg -- --ignored
       - name: Verify Studio RTMPS trust and final audio and video packets on loopback
         if: runner.os == 'Linux'
         run: python -I tools/studio/verify_rtmps.py --bin out/rust/debug
@@ -148,6 +148,13 @@ jobs:
         run: python -I tools/verify-strokes.py --core out/rust/debug/soul2d-core${{ matrix.exe }} --njc out/rust/debug/njc${{ matrix.exe }}
       - name: Verify MCP stdio initialization
         run: python tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core${{ matrix.exe }} --mcp
+      - name: Verify the HTTP API
+        run: python -I tools/verify-http-api.py --core ./out/rust/debug/soul2d-core${{ matrix.exe }}
+      - name: Verify the editor as an MCP, CLI and HTTP host
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-remote.py --editor ./out/rust/debug/soul2d-editor
       - name: Verify scripted HTTP MCP editing and persistence
         env:
           INOCHI_CONFIG_PATH: ${{ runner.temp }}/scripted-mcp-config

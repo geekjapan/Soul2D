@@ -636,7 +636,7 @@ fn guides_and_prompts_carry_the_d_texts() {
 
     let listed = rpc(&mut session, 2, "prompts/list", json!({}));
     let names: Vec<&str> = listed["prompts"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["resources/find", "resources/get", "selectors/guide", "resources/guide", "tools/guide"]);
+    assert_eq!(names, ["resources/find", "resources/get", "selectors/guide", "resources/guide", "tools/guide", "edit-verify", "perform-avatar"]);
     let prompt = rpc(&mut session, 3, "prompts/get", json!({"name": "selectors/guide"}));
     assert_eq!(prompt["description"], "Selector syntax");
     assert_eq!(prompt["messages"][0]["role"], "assistant");
@@ -710,7 +710,7 @@ fn motion3_set_point_flattens_changes_and_rejects_loose_fields() {
     // The alias fails before any operation runs when the arguments do not have D's shape.
     let loose = call(&mut session, "Motion3Command_SetPoint",
         json!({"name": "m", "curve": 0, "point": 0, "changes": {}, "time": 1.0}));
-    assert_eq!(loose["content"][0]["text"], "Put Motion3 point time/value inside changes");
+    assert_eq!(loose["content"][0]["text"], "unknown argument(s) for Motion3Command_SetPoint: time");
     let unknown = call(&mut session, "Motion3Command_SetPoint",
         json!({"name": "m", "curve": 0, "point": 0, "changes": {"tension": 1.0}}));
     assert_eq!(unknown["content"][0]["text"], "Unknown Motion3 point change: tension");

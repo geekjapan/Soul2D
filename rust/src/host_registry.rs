@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use std::io::{ErrorKind, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const SCHEMA: u32 = 1;
+/// A host answers `/health` without waiting for its session.
+const HEALTH_LIMIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,10 +89,48 @@ pub fn write(record: &HostRecord) -> Result<Registration, String> {
     write_in(&crate::settings::config_dir()?, record)
 }
 
-/// The announced hosts by port. A host that was killed leaves its file, so ask `/health` and compare the pid
-/// before use.
+/// The announced hosts by port. A host that was killed leaves its file; [`live`] sorts those out.
 pub fn list() -> Result<Vec<HostRecord>, String> {
     list_in(&crate::settings::config_dir()?)
+}
+
+/// The announced hosts of `select` that answer now. The file of a host that no longer exists is removed.
+pub fn live(select: impl Fn(&HostRecord) -> bool) -> Result<Vec<HostRecord>, String> {
+    live_in(&crate::settings::config_dir()?, select)
+}
+
+fn live_in(dir: &Path, select: impl Fn(&HostRecord) -> bool) -> Result<Vec<HostRecord>, String> {
+    let hosts: Vec<HostRecord> = list_in(dir)?.into_iter().filter(select).collect();
+    let answers = |host: &HostRecord| {
+        crate::njc::health(host.address, HEALTH_LIMIT).is_some_and(|health| health["pid"] == host.pid)
+    };
+    let alive: Vec<bool> = std::thread::scope(|scope| {
+        let probes: Vec<_> = hosts.iter().map(|host| scope.spawn(move || answers(host))).collect();
+        probes.into_iter().map(|probe| probe.join().unwrap_or(false)).collect()
+    });
+    for (host, _) in hosts.iter().zip(&alive).filter(|(host, alive)| !**alive && !process_exists(host.pid)) {
+        // Another host may have taken the port and the file meanwhile.
+        if list_in(dir)?.contains(host) {
+            let _ = std::fs::remove_file(dir.join(format!("mcp-{}.json", host.address.port())));
+        }
+    }
+    Ok(hosts.into_iter().zip(alive).filter_map(|(host, alive)| alive.then_some(host)).collect())
+}
+
+/// True also where the system cannot tell.
+fn process_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // Signal 0 only asks. Not permitted means that the process is there.
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        pid <= 0 || unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 fn write_in(dir: &Path, record: &HostRecord) -> Result<Registration, String> {
@@ -176,6 +217,45 @@ mod tests {
         assert_eq!(list_in(&dir), Ok(vec![record]));
         drop(registration);
         assert_eq!(list_in(&dir), Ok(Vec::new()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_hosts_that_answer_with_their_pid_are_live_and_dead_ones_lose_their_file() {
+        use std::io::Read;
+        let dir = std::env::temp_dir().join(format!("soul2d-host-live-{}", std::process::id()));
+        // Answers /health for the process `pid`, for as long as the test runs.
+        let serve = |pid: u32| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = [0; 1024];
+                let count = stream.read(&mut head).unwrap();
+                assert!(head[..count].starts_with(b"GET /health HTTP/1.1\r\n"));
+                let body = json!({"service": "soul2d", "kind": "core", "pid": pid}).to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            });
+            address
+        };
+        let record = |address, pid| HostRecord { pid, ..HostRecord::new(HostKind::Core, address, HostAuth::None, "") };
+        let own = std::process::id();
+        let gone = {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list")
+                .stdout(std::process::Stdio::null()).spawn().unwrap();
+            child.wait().unwrap();
+            child.id()
+        };
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let live = record(serve(own), own);
+        // Another process listens on the port of a host that is gone, and one host is there but does not answer.
+        let (replaced, silent) = (record(serve(own), gone), record(closed, own));
+        let files: Vec<_> = [&live, &replaced, &silent].map(|host| write_in(&dir, host).unwrap()).into();
+        assert_eq!(live_in(&dir, |_| true), Ok(vec![live.clone()]));
+        assert_eq!(live_in(&dir, |host| host.address != live.address), Ok(Vec::new()));
+        let left: Vec<bool> = files.iter().map(|file| file.path().exists()).collect();
+        assert_eq!(left, [true, cfg!(not(unix)), true]);
+        drop(files);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

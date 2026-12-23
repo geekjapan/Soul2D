@@ -123,6 +123,32 @@ pub fn settings_path(config_dir: &Path) -> PathBuf {
     config_dir.join(SETTINGS_FILE)
 }
 
+fn lock_file(config_dir: &Path) -> Result<fs::File, String> {
+    ensure_dir(config_dir)?;
+    let path = config_dir.join(format!("{SETTINGS_FILE}.lock"));
+    fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))
+}
+
+/// Says that this process writes the settings file at any time, for as long as the file is held. Several may.
+pub fn lock_for_editor(config_dir: &Path) -> Option<fs::File> {
+    lock_file(config_dir).ok().filter(|file| file.lock_shared().is_ok())
+}
+
+/// The settings file for one command. An editor that holds the settings would write over the change. Another command,
+/// or a child process that has not started its program yet, holds them for a moment only.
+pub fn lock_for_command(config_dir: &Path) -> Result<fs::File, String> {
+    let file = lock_file(config_dir)?;
+    for _ in 0..25 {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(fs::TryLockError::Error(error)) => return Err(format!("cannot lock the settings: {error}")),
+        }
+    }
+    Err("An open editor holds the settings. Close it, or use editor_settings_set over MCP".into())
+}
+
 pub fn imgui_ini_path(config_dir: &Path) -> PathBuf {
     config_dir.join("imgui.ini")
 }
@@ -252,12 +278,14 @@ pub struct Loaded {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     values: Map<String, Value>,
+    /// Values of the command line. They hide the stored ones and are never saved.
+    run: Map<String, Value>,
 }
 
 impl Settings {
     /// Empty store, no defaults applied.
     pub fn empty() -> Self {
-        Self { values: Map::new() }
+        Self { values: Map::new(), run: Map::new() }
     }
 
     /// Defaults D applies for new users (no file, or a corrupt one).
@@ -275,7 +303,7 @@ impl Settings {
         let text = std::str::from_utf8(bytes).map_err(|error| format!("settings file is not UTF-8: {error}"))?;
         match serde_json::from_str::<Value>(text).map_err(|error| error.to_string())? {
             Value::Object(values) if values.is_empty() => Err("Settings file is empty".to_string()),
-            Value::Object(values) => Ok(Self { values }),
+            Value::Object(values) => Ok(Self { values, run: Map::new() }),
             _ => Err("settings file is not a JSON object".to_string()),
         }
     }
@@ -317,11 +345,16 @@ impl Settings {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.values.contains_key(name)
+        self.raw(name).is_some()
     }
 
     pub fn raw(&self, name: &str) -> Option<&Value> {
-        self.values.get(name)
+        self.run.get(name).or_else(|| self.values.get(name))
+    }
+
+    /// Uses `value` until the process ends or the setting is [`set`](Self::set), without storing it.
+    pub fn set_for_run(&mut self, name: &str, value: Value) {
+        self.run.insert(name.to_string(), value);
     }
 
     /// Value or `T::default()` when absent. A present value of the wrong type is an error (D throws).
@@ -330,7 +363,7 @@ impl Settings {
     }
 
     pub fn get_or<T: SettingValue>(&self, name: &str, default: T) -> Result<T, String> {
-        match self.values.get(name) {
+        match self.raw(name) {
             Some(value) => T::from_json(value).map_err(|error| format!("setting {name}: {error}")),
             None => Ok(default),
         }
@@ -338,6 +371,7 @@ impl Settings {
 
     pub fn set<T: SettingValue>(&mut self, name: &str, value: T) -> Result<(), String> {
         let json = value.to_json().map_err(|error| format!("setting {name}: {error}"))?;
+        self.run.remove(name);
         self.values.insert(name.to_string(), json);
         Ok(())
     }
@@ -345,10 +379,12 @@ impl Settings {
 
 /// `YYYYMMDDTHHMMSS.nnnnnnnnnZ` for the current UTC time.
 pub(crate) fn iso_timestamp_utc() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let secs = now.as_secs() as i64;
+    iso_timestamp(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default())
+}
+
+/// `since_epoch` as `YYYYMMDDTHHMMSS.<nanoseconds>Z`.
+pub(crate) fn iso_timestamp(since_epoch: std::time::Duration) -> String {
+    let secs = since_epoch.as_secs() as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil-from-days (Howard Hinnant).
     let z = days + 719_468;
@@ -365,7 +401,7 @@ pub(crate) fn iso_timestamp_utc() -> String {
         rem / 3_600,
         rem % 3_600 / 60,
         rem % 60,
-        now.subsec_nanos()
+        since_epoch.subsec_nanos()
     )
 }
 
@@ -561,5 +597,25 @@ impl ShortcutRegistry {
             }
         }
         Ok(skipped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_value_for_this_run_hides_the_stored_one_and_is_not_saved() {
+        let path = std::env::temp_dir().join(format!("soul2d-settings-run-{}.json", std::process::id()));
+        let mut settings = Settings::empty();
+        settings.set("ACP.Command", "stored".to_string()).unwrap();
+        settings.set_for_run("ACP.Command", Value::from("given"));
+        assert_eq!(settings.get::<String>("ACP.Command").unwrap(), "given");
+        settings.save(&path).unwrap();
+        let saved = Settings::load(&path).unwrap().settings;
+        fs::remove_file(&path).unwrap();
+        assert_eq!(saved.get::<String>("ACP.Command").unwrap(), "stored");
+        settings.set("ACP.Command", "typed".to_string()).unwrap();
+        assert_eq!(settings.get::<String>("ACP.Command").unwrap(), "typed");
     }
 }

@@ -50,7 +50,7 @@ Edit the vertices of a Part mesh (rest shape) and write per-keypoint vertex offs
   Brush shape, selection and options are fixed for the hold. No brush mirroring or native CMO3/CAN3 acceptance is claimed.
   `deform_edit` accepts `expectedRevision` to refuse a stale edit. GUI holds always use their starting revision and cancel if it changes.
 
-- Verified: `mesh_edit {op:"add", pos}` without `connect` stores the point and answers `vertices: N+1`. The point is in no
+- Verified: `mesh_edit {id, edits:[{op:"add", pos}]}` without `connect` stores the point and answers `vertices: N+1`. The point is in no
   triangle, so the triangle count does not change and it draws nothing until edges join it. Pass
   `connect: <vertex index>` (an integer) or add `connect {a,b}` edits to build triangles. Read the mesh again before
   using vertex indexes: when the points form a grid the vertices are sorted and the triangles renumbered (`grid: true`).

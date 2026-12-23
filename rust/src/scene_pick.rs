@@ -1,7 +1,8 @@
-//! Which Parts lie at a point of the canvas. The editor's viewport picks with it, and `scene_pick` will (part D2).
+//! Which Parts lie at a point of the canvas. The editor's viewport and `scene_pick` pick with it.
 
-use crate::Session;
-use serde_json::Value;
+use crate::{nodes, render, valid_id, Session};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashSet};
 
 type V2 = [f64; 2];
 
@@ -85,8 +86,99 @@ pub fn parts_under(parts: &[PartGeom], point: V2, selected: Option<u32>, by_size
     found.into_iter().map(|part| part.id).collect()
 }
 
+/// The document as it is drawn at the current parameter values, or at `values`: its evaluated nodes and the result of
+/// `scene.geometry`.
+fn drawn(session: &mut Session, values: Option<&Value>) -> Result<(Value, Value), String> {
+    let request = values.map_or(json!({}), |values| json!({"values": values}));
+    let native = session.document.is_native() || session.document.is_animation();
+    let evaluated = if native { session.native_render_scene(&request)?.0 } else { session.evaluate_scene(&request)?.0 };
+    Ok((evaluated, session.op_scene_geometry(&request)?))
+}
+
 /// `scene_pick {point, limit?, respectLocks?, alphaThreshold?}` to `{items: [{uuid, name, type, zsort, alpha}]}`, front first.
-#[allow(dead_code)] // part D2 calls it from mcp_edit_tools::dispatch
-pub(crate) fn pick(_session: &Session, _request: &Value) -> Result<Value, String> {
-    Err("scene_pick is not implemented".into())
+pub(crate) fn pick(session: &mut Session, request: &Value) -> Result<Value, String> {
+    let point = crate::required_pair(request, "point")?;
+    let limit = match request.get("limit") {
+        None => 10,
+        Some(limit) => limit.as_u64().filter(|limit| *limit > 0).ok_or("limit must be a positive integer")? as usize,
+    };
+    let respect_locks =
+        request.get("respectLocks").map_or(Ok(true), |lock| lock.as_bool().ok_or("respectLocks must be a boolean"))?;
+    let threshold = request.get("alphaThreshold").map_or(Ok(0.0), |alpha| crate::finite_number(alpha, "alphaThreshold"))?;
+    let (evaluated, geometry) = drawn(session, None)?;
+    let blobs = if session.document.is_native() || session.document.is_animation() {
+        session.active_native_scene()?.textures()
+    } else {
+        session.document.textures()
+    };
+    let mut decoded: BTreeMap<usize, render::CpuTexture> = BTreeMap::new();
+    let mut items = Vec::new();
+    for (at, part) in parse_geometry(&geometry)?.iter().enumerate().rev() {
+        if items.len() == limit {
+            break;
+        }
+        if (respect_locks && part.locked) || !covers(part, point) {
+            continue;
+        }
+        let node = nodes::find_node(&evaluated, part.id).ok_or_else(|| format!("node {} was not found", part.id))?;
+        let slot = render::texture_slot(&node["textures"][0], u64::from(part.id), 0)?;
+        let drawn = &geometry["parts"][at];
+        let mut alpha = drawn["opacity"].as_f64().unwrap_or(1.0);
+        if let Some(slot) = slot {
+            if let std::collections::btree_map::Entry::Vacant(entry) = decoded.entry(slot) {
+                let blob = blobs.get(slot).ok_or_else(|| format!("texture slot {slot} is missing"))?;
+                entry.insert(render::decode_texture(blob, slot)?);
+            }
+            alpha *= texture_alpha(part, node, &decoded[&slot], point);
+        }
+        if alpha >= threshold {
+            items.push(json!({
+                "uuid": part.id, "name": node["name"], "type": node["type"], "zsort": drawn["zsort"], "alpha": alpha,
+            }));
+        }
+    }
+    Ok(json!({"items": items}))
+}
+
+/// Alpha of the texel that `part` shows at `point`, the largest where its triangles overlap.
+fn texture_alpha(part: &PartGeom, node: &Value, texture: &render::CpuTexture, point: V2) -> f64 {
+    let uvs = &node["mesh"]["uvs"];
+    let mut alpha = 0u8;
+    for t in &part.tris {
+        let [a, b, c] = t.map(|i| part.verts[i]);
+        if !crate::geometry::point_in_triangle(point, [a, b, c]).unwrap_or(false) {
+            continue;
+        }
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        let v = ((point[0] - a[0]) * (c[1] - a[1]) - (point[1] - a[1]) * (c[0] - a[0])) / area;
+        let w = ((b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0])) / area;
+        let uv = [0, 1].map(|side| {
+            let at = |i: usize| uvs[2 * i + side].as_f64().unwrap_or(0.0);
+            at(t[0]) * (1.0 - v - w) + at(t[1]) * v + at(t[2]) * w
+        });
+        let texel = |value: f64, size: u32| (value * f64::from(size)).clamp(0.0, f64::from(size - 1)) as usize;
+        let place = texel(uv[1], texture.height) * texture.width as usize + texel(uv[0], texture.width);
+        alpha = alpha.max(texture.rgba[4 * place + 3]);
+    }
+    f64::from(alpha) / 255.0
+}
+
+/// `bounds` with `nodes`: the smallest rectangle around the drawn vertices of those nodes and of what is below them.
+pub(crate) fn bounds_of(session: &mut Session, request: &Value) -> Result<Value, String> {
+    let (evaluated, geometry) = drawn(session, request.get("values"))?;
+    let mut wanted = HashSet::new();
+    let bad = "nodes must be a non-empty array of node UUIDs";
+    for id in request["nodes"].as_array().filter(|ids| !ids.is_empty()).ok_or(bad)? {
+        let id = id.as_u64().and_then(valid_id).ok_or(bad)?;
+        let node = nodes::find_node(&evaluated, id).ok_or_else(|| format!("node {id} was not found"))?;
+        nodes::collect_node_ids(node, &mut wanted);
+    }
+    let parts = parse_geometry(&geometry)?;
+    let bounds = union_bounds(parts.iter().filter(|part| wanted.contains(&part.id)).filter_map(PartGeom::bounds))
+        .ok_or("none of the nodes is drawn, so they have no bounds")?;
+    let mut result = json!({"bounds": bounds});
+    if let Some(warnings) = geometry.get("warnings") {
+        result["warnings"] = warnings.clone();
+    }
+    Ok(result)
 }

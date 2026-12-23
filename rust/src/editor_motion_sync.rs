@@ -1,13 +1,11 @@
 
 use eframe::egui;
 use serde_json::{json, Map, Value};
-use soul2d_core::motion_sync::SHAPES;
+use soul2d_core::motion_sync::{openness, SHAPES};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(200);
-
-const OPENNESS: [f64; 9] = [0.0, 0.25, 0.6, 1.0, 0.6, 0.25, 0.2, 0.6, 0.0];
 
 struct MappingRow {
     parameter: Option<u32>,
@@ -272,10 +270,7 @@ impl MotionSyncPanel {
                             .on_hover_text("Fill closed-to-wide values over the axis range; editable")
                             .clicked()
                         {
-                            let (min, max) = (param.min[row.axis], param.max[row.axis]);
-                            for (slot, value) in row.values.iter_mut().enumerate() {
-                                *value = min + (max - min) * OPENNESS[slot];
-                            }
+                            row.values = openness(param.min[row.axis], param.max[row.axis]);
                         }
                     }
                     if ui.button(format!("Remove mapping {}", row_index + 1)).clicked() {

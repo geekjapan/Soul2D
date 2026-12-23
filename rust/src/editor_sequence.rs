@@ -250,6 +250,61 @@ impl SequencePanel {
                 || self.step != *step || self.placement != *placement)
     }
 
+    /// What is typed and for which track and frame.
+    pub fn content(&self) -> String {
+        format!("{:?}", (&self.at, self.image_frame, &self.interpolation, self.step, self.placement))
+    }
+
+    /// Drops what is typed; the next frame reads the fields again.
+    pub fn reset(&mut self) {
+        self.at = None;
+        self.original = None;
+    }
+
+    /// The clip, the frame and one request for each group of fields that was changed.
+    pub fn requests(&self, snapshot: &Value) -> Option<(String, i64, Vec<Value>)> {
+        let (name, _, frame, ..) = self.at.as_ref()?;
+        let (image_frame, interpolation, step, placement) = self.original.as_ref()?;
+        let clip = &snapshot["model"]["animations"][name];
+        let mut requests = Vec::new();
+        if self.placement != *placement {
+            requests.push(self.placement_request(name));
+        }
+        if self.image_frame != *image_frame || self.interpolation != *interpolation {
+            let timing = &clip["images"][self.selected]["timeRemap"];
+            requests.push(self.time_request(name, json!(keys_with(timing, *frame, Some(json!(self.image_frame))))));
+        }
+        if self.step != *step {
+            requests.push(self.step_request(name, json!(keys_with(self.exposure(clip), *frame, Some(json!(self.step))))));
+        }
+        Some((name.clone(), *frame, requests))
+    }
+
+    fn placement_request(&self, name: &str) -> Value {
+        let [x, y, scale, opacity] = self.placement;
+        json!({"op":"animation.image.set", "name":name, "index":self.selected, "x":x,"y":y,"scale":scale,"opacity":opacity})
+    }
+
+    fn time_request(&self, name: &str, keys: Value) -> Value {
+        json!({"op": "animation.image.time", "name": name, "index": self.selected, "keyframes": keys,
+            "interpolation": self.interpolation})
+    }
+
+    fn step_request(&self, name: &str, keys: Value) -> Value {
+        let mut request = json!({"op": "animation.frame_step", "name": name, "keyframes": keys});
+        if let Some(id) = self.group {
+            request["parameterGroup"] = json!(id);
+        }
+        request
+    }
+
+    fn exposure<'a>(&self, clip: &'a Value) -> &'a Value {
+        match self.group {
+            Some(id) => &clip["frameStepGroups"][id.to_string()],
+            None => &clip["frameStep"],
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -282,10 +337,7 @@ impl SequencePanel {
         {
             self.group = None;
         }
-        let exposure = match self.group {
-            Some(id) => &clip["frameStepGroups"][id.to_string()],
-            None => &clip["frameStep"],
-        };
+        let exposure = self.exposure(clip);
         let at = (
             name.to_owned(),
             snapshot["revision"].as_u64().unwrap_or_default(),
@@ -405,11 +457,7 @@ impl SequencePanel {
                     }
                 });
                 if ui.button("Apply image placement").clicked() {
-                    let [x, y, scale, opacity] = self.placement;
-                    requests.push(
-                        json!({"op":"animation.image.set", "name":name, "index":self.selected,
-                        "x":x,"y":y,"scale":scale,"opacity":opacity}),
-                    );
+                    requests.push(self.placement_request(name));
                 }
                 ui.separator();
                 ui.label(format!("Time remapping on clip frame {frame}"));
@@ -425,10 +473,7 @@ impl SequencePanel {
                             ui.selectable_value(&mut self.interpolation, mode.to_owned(), mode);
                         }
                     });
-                let time = |keys: Value| {
-                    json!({"op": "animation.image.time", "name": name, "index": self.selected,
-                    "keyframes": keys, "interpolation": self.interpolation})
-                };
+                let time = |keys: Value| self.time_request(name, keys);
                 ui.horizontal(|ui| {
                     if ui.button("Set timing key").clicked() {
                         requests.push(time(json!(keys_with(
@@ -501,14 +546,7 @@ impl SequencePanel {
                 }
             }
         });
-        let step = |keys: Value| {
-            let mut request =
-                json!({"op": "animation.frame_step", "name": name, "keyframes": keys});
-            if let Some(id) = self.group {
-                request["parameterGroup"] = json!(id);
-            }
-            request
-        };
+        let step = |keys: Value| self.step_request(name, keys);
         ui.horizontal(|ui| {
             if ui.button("Set frame step key").clicked() {
                 requests.push(step(json!(keys_with(

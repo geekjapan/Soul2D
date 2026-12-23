@@ -169,7 +169,7 @@ class Host:
             time.sleep(0.2)
 
     def call(self, label, name, arguments, expected_error=False, timeout=60):
-        command = [str(self.njc), "--port", str(self.port),
+        command = [str(self.njc), "--port", str(self.port), "--ignore-tool-error",
                    "tools", "call", name, "--json", json.dumps(arguments)]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=timeout)
         with (self.run / "commands.jsonl").open("a") as wire:

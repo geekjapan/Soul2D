@@ -109,6 +109,37 @@ impl Panel {
         self.fields = self.original.clone();
     }
 
+    /// What is typed and for which key.
+    pub(super) fn content(&self) -> String {
+        format!("{:?}", (&self.at, &self.fields.value, &self.fields.interpolation, self.fields.tension))
+    }
+
+    /// The clip, the frame and the request of the Set button; the key is the one the fields were read from.
+    pub(super) fn key_request(&self, snapshot: &Value) -> Option<(String, i64, Value)> {
+        let (revision, name, frame, audio, index, channel) = self.at.as_ref()?;
+        let clip = &snapshot["model"]["animations"][name];
+        let local = if *audio { frame - clip["audio"][*index]["frame"].as_i64()? } else { *frame };
+        let typed = self.fields.value.trim().parse::<f64>().ok().filter(|value| value.is_finite())?;
+        let mut request = self.set_request(*audio, soul2d_core::IMAGE_CHANNELS[*channel], local, typed);
+        request["op"] = json!(if *audio { "animation.audio.set" } else { "animation.image.set" });
+        request["index"] = json!(index);
+        request["name"] = json!(name);
+        request["expectedRevision"] = json!(revision);
+        (local >= 0).then(|| (name.clone(), *frame, request))
+    }
+
+    fn set_request(&self, audio: bool, channel: &str, frame: i64, value: f64) -> Value {
+        let mode = &self.fields.interpolation;
+        if audio {
+            return json!({"volumeKey":{"frame":frame,"value":value,"type":mode}});
+        }
+        let mut key = json!({"id":channel,"frame":frame,"value":value,"interpolation":mode});
+        if mode == "Bezier" {
+            key["tension"] = json!(self.fields.tension);
+        }
+        json!({"motionKey":key})
+    }
+
     pub(super) fn applied(&mut self, request: &Value) {
         if (request["op"] == "animation.image.set" && request["motionKey"]["value"].is_number())
             || (request["op"] == "animation.audio.set"
@@ -274,17 +305,7 @@ impl Panel {
         let label = if self.audio { tr("Set volume key") } else { tr("Set image key") };
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(local >= 0 && typed.is_some(), egui::Button::new(label)).clicked() {
-                let mode = &self.fields.interpolation;
-                let changes = if self.audio {
-                    json!({"volumeKey":{"frame":local,"value":typed,"type":mode}})
-                } else {
-                    let mut key = json!({"id":id,"frame":local,"value":typed,"interpolation":mode});
-                    if mode == "Bezier" {
-                        key["tension"] = json!(self.fields.tension);
-                    }
-                    json!({"motionKey":key})
-                };
-                send(set(changes));
+                send(set(self.set_request(self.audio, id, local, typed.unwrap_or_default())));
             }
             if ui.add_enabled(current.is_some(), egui::Button::new(tr("Delete media key"))).clicked() {
                 send(set(if self.audio {

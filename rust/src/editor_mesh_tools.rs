@@ -870,7 +870,6 @@ impl MeshTools {
             .map_or_else(Vec::new, |a| Tool::offered(a.target.mode, a.geometry.kind))
     }
 
-    #[cfg(test)]
     /// The node "Edit Mesh" can start for (selected, no armed parameter), as of the last `sync`.
     pub fn edit_mesh_target(&self) -> Option<u32> {
         self.edit_mesh_for
@@ -1939,6 +1938,15 @@ impl MeshTools {
 
     pub fn can_redo_edit(&self) -> bool {
         !self.undone.is_empty()
+    }
+
+    /// The unapplied edits and the ones taken back, for the identity of the draft.
+    pub fn content(&self) -> String {
+        format!("{:?}", (&self.vertex_for, &self.pending, &self.undone))
+    }
+
+    pub fn edits(&self) -> usize {
+        self.pending.len()
     }
 
     /// Triangulate button: replaces the connections by a Delaunay triangulation, shown as the preview.

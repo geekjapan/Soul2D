@@ -140,7 +140,7 @@ fn configure(stream: &TcpStream) -> std::io::Result<()> {
     stream.set_nonblocking(false)
 }
 
-fn url_of(addr: SocketAddr) -> String {
+pub(crate) fn url_of(addr: SocketAddr) -> String {
     match addr {
         SocketAddr::V4(v4) => format!("http://{}:{}/mcp", v4.ip(), v4.port()),
         SocketAddr::V6(v6) => format!("http://[{}]:{}/mcp", v6.ip(), v6.port()),

@@ -912,6 +912,27 @@ impl FormEditor {
         self.main.is_dirty() || self.stored.is_dirty()
     }
 
+    /// Which sections are edited. Every edit of one gives it a new epoch.
+    pub fn content(&self) -> String {
+        format!("{:?}", (self.input_context, self.main_epoch, self.form_epoch, self.source_epoch, self.main.is_dirty(),
+            self.stored.form_dirty(), self.stored.source_dirty()))
+    }
+
+    /// Runs Apply of each edited section, or reads the form again.
+    pub fn resolve_draft(&mut self, controller: &mut EditorController, apply: bool) -> Result<(), String> {
+        if !apply {
+            self.perform_native_input_action(FormsInputAction::ReloadForm, &Value::Null);
+            return Ok(());
+        }
+        let kind = controller.snapshot()["model"]["sources"].as_array().into_iter().flatten()
+            .find(|source| source["guid"].as_str() == Some(self.stored.key.source.as_str()))
+            .and_then(|source| source["data"]["type"].as_str()).unwrap_or_default().to_owned();
+        let applied = (!self.main.is_dirty() || self.apply(controller))
+            && (!self.stored.form_dirty() || self.apply_stored(controller, Half::Form, &kind))
+            && (!self.stored.source_dirty() || self.apply_stored(controller, Half::Source, &kind));
+        if applied { Ok(()) } else { Err(self.error.clone()) }
+    }
+
     fn input_identity(&self, action: FormsInputAction) -> Option<String> {
         self.input_context?;
         match action {

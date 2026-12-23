@@ -14,6 +14,9 @@ use eframe::egui::{self, TextBuffer};
 use serde_json::{json, Map, Value};
 use soul2d_core::acp::{Block, Client, Incoming, LaunchSpec, McpHttp, Plan, PermissionRequest, PromptAttemptStamp, PromptId, PromptOutcome, RoleKind};
 use soul2d_core::editor_controller::FlipOperation;
+use crate::editor_stdio::Aside;
+use soul2d_core::http_front::{is_aside, refusal};
+use soul2d_core::mcp_discovery::canonical_call;
 use soul2d_core::mcp_http::{handle_connection_deferred, HttpDispatch, PendingReply, RpcReply};
 use soul2d_core::settings::Settings;
 use std::io::Write;
@@ -30,6 +33,8 @@ const REPAINT_EVERY: Duration = Duration::from_millis(50);
 const MAX_DRAW_CHARS: usize = 4000;
 const LABEL_MAX_CHARS: usize = 15;
 const STDERR_TAIL_LINES: usize = 12;
+/// The longest text of one entry of `editor_coding_agent_read`.
+const READ_MAX_CHARS: usize = 4_000;
 const TOOL_FOCUS_KEYS: [&str; 4] = ["rawInput", "rawOutput", "content", "contents"];
 const ALLOW_ONCE: &str = "allow-once";
 const HOST_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -417,6 +422,10 @@ pub(crate) enum ApprovalTarget {
     SourceFile(PathBuf),
     SourceDirectory(PathBuf),
     Recovery(PathBuf),
+    /// `studio_start` or `studio_quit`; the call says the rest.
+    Studio,
+    /// `editor_draft_resolve`; the call says the panel, the action and the identity of the draft.
+    Draft,
 }
 
 struct ApprovalRequest {
@@ -433,6 +442,8 @@ pub(crate) struct HostApproval {
     active: bool,
     request: Option<ApprovalRequest>,
     defer_current: bool,
+    /// The call may run, but on another thread: it waits for the Studio.
+    pub(crate) answer_aside: bool,
     invocation: Option<AcpInvocation>,
     input_context: Option<(u64, PromptId, u64)>,
     input_occurrences: Vec<AcpInvocation>,
@@ -470,9 +481,19 @@ impl HostApproval {
             || matches!(call["op"].as_str(), Some("automesh.preset.save" | "automesh.preset.delete" | "physics.preset.save" |
                 "physics.preset.delete" | "live2d.physics3.preset.save" | "live2d.physics3.preset.delete" |
                 "animation.template.save" | "animation.template.delete"))
-            || (matches!(call["op"].as_str(), Some("render" | "animation.onion" | "live2d.cdi3.export" |
+            || (matches!(call["op"].as_str(), Some("render" | "depth.render" | "animation.onion" | "live2d.cdi3.export" |
                 "live2d.physics3.export" | "live2d.userdata3.export" | "live2d.convert.inx")) && call["path"].as_str().is_some())
-            || soul2d_core::editor_controller::replaces_document(call) || call["op"] == "editor.recovery.restore"
+            || soul2d_core::editor_controller::replaces_document(call)
+            || matches!(call["op"].as_str(), Some("editor.recovery.restore" | "editor.autosave.restore" | "editor.recovery.delete"
+                | "editor.draft.resolve"))
+            || (call["op"] == "editor.window.set" && call["welcome"] == "done")
+            || (call["op"] == "studio.call" && matches!(call["tool"].as_str(), Some("studio_start" | "studio_quit")))
+    }
+
+    /// The tool of `call`, for the review and the manifest.
+    fn tool(call: &Value) -> String {
+        call["tool"].as_str().filter(|_| call["op"] == "studio.call")
+            .map_or_else(|| call["op"].as_str().unwrap_or_default().replace('.', "_"), str::to_owned)
     }
 
     pub(crate) fn quit_target(&self) -> Result<AcpInvocation, String> {
@@ -591,7 +612,7 @@ impl HostApproval {
             return Err("The host is reviewing another operation".into());
         }
         let (target, document) = match target.and_then(|target| {
-            let document = if matches!(target, ApprovalTarget::Settings(_) | ApprovalTarget::Store(_) | ApprovalTarget::Stop(_) | ApprovalTarget::CodingAgentSet(_) | ApprovalTarget::CodingAgentNewSession(_) | ApprovalTarget::CodingAgentDraft(_) | ApprovalTarget::ObjectDiscard(_) | ApprovalTarget::PanelDiscard(_)) { None }
+            let document = if matches!(target, ApprovalTarget::Settings(_) | ApprovalTarget::Store(_) | ApprovalTarget::Stop(_) | ApprovalTarget::CodingAgentSet(_) | ApprovalTarget::CodingAgentNewSession(_) | ApprovalTarget::CodingAgentDraft(_) | ApprovalTarget::ObjectDiscard(_) | ApprovalTarget::PanelDiscard(_) | ApprovalTarget::Studio) { None }
                 else { Some(document.ok_or("The operation needs the current document state")?) };
             Ok((target, document))
         }) {
@@ -614,13 +635,14 @@ impl HostApproval {
             return Err(soul2d_core::editor_controller::FILE_OP_BLOCKED_MESSAGE.into());
         }
         if matches!(target, ApprovalTarget::Settings(None)) { return Ok(()) }
-        let tool = call["op"].as_str().unwrap_or_default().replace('.', "_");
+        let tool = Self::tool(call);
         let effect = soul2d_core::manifest::effect_of(&tool).filter(|effect| {
             if let ApprovalTarget::PanelDiscard(PanelDiscardTarget { input: PanelDiscardInput::Browser(input), .. }) = &target {
                 return input.operation.effect() == *effect
                     && soul2d_core::editor_controller::browser::effect(&tool) == Some(*effect);
             }
             matches!(*effect, "file-write" | "project-reset" | "import" | "application-lifecycle")
+            || matches!(target, ApprovalTarget::Studio | ApprovalTarget::Draft | ApprovalTarget::Settings(_))
             || (*effect == "editor-state" && matches!(target, ApprovalTarget::CodingAgentDraft(_) | ApprovalTarget::ObjectDiscard(_) | ApprovalTarget::PanelDiscard(_)))
             || matches!(&target, ApprovalTarget::PanelDiscard(target) if matches!(&target.input,
                 PanelDiscardInput::FlipOperation(input) if matches!((&input.operation,*effect),
@@ -637,7 +659,7 @@ impl HostApproval {
                 created: std::time::Instant::now() });
             self.defer_current = true;
         }
-        Err(format!("Waiting for host approval of {}", call["op"].as_str().unwrap().replace('.', "_")))
+        Err(format!("Waiting for host approval of {}", Self::tool(call)))
     }
 
     fn resolved(&self) -> bool {
@@ -661,8 +683,10 @@ impl HostApproval {
             return;
         }
         egui::Window::new("Coding agent operation approval").collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(format!("Tool: {}", request.call["op"].as_str().unwrap_or_default().replace('.', "_")));
+            ui.label(format!("Tool: {}", Self::tool(&request.call)));
             ui.label(format!("Effect: {}", request.effect));
+            let discards = request.call["discardUnsaved"] == true;
+            if discards { ui.label("Unsaved changes of the open document will be lost."); }
             match request.call["op"].as_str() {
                 Some("editor.settings.set") => {
                     ui.label(format!("Setting: {}   Value: {}", request.call["key"].as_str().unwrap_or_default(), request.call["value"]));
@@ -673,6 +697,11 @@ impl HostApproval {
                 Some("editor.panel.set") => {
                     ui.label(format!("Panel: {}   Visible: {}", request.call["panel"].as_str().unwrap_or_default(), request.call["visible"]));
                 }
+                Some("editor.draft.resolve") => {
+                    ui.label(format!("Panel: {}   Action: {}", request.call["panel"].as_str().unwrap_or_default(),
+                        request.call["action"].as_str().unwrap_or_default()));
+                }
+                Some("editor.window.set") => { ui.label("Marks the quick setup as done, so the start page skips it."); }
                 Some("editor.layout.reset") => {
                     ui.label("Layout: Reset Layout (panel visibility, panel sizes and window positions)");
                 }
@@ -685,7 +714,8 @@ impl HostApproval {
                 ApprovalTarget::Quit(_) => {
                     ui.label("Target: this Soul2D editor window and this initiating ACP prompt");
                     ui.label("Allow this original request once. After its reply is written and this prompt finishes successfully, Soul2D stops this agent and rechecks whether it can close safely.");
-                    ui.label("This does not save or discard work. Failed delivery or new work cancels Quit. The agent may be stopped while the editor stays open if the final check refuses.");
+                    if !discards { ui.label("This does not save or discard work."); }
+                    ui.label("Failed delivery or new work cancels Quit. The agent may be stopped while the editor stays open if the final check refuses.");
                 },
                 ApprovalTarget::Stop(_) => {
                     ui.label("Target: this owned coding-agent run and its conversation");
@@ -871,7 +901,24 @@ impl HostApproval {
                 ApprovalTarget::SourceDirectory(path) => { ui.label(format!("Input folder: {}", path.display())); },
                 ApprovalTarget::Recovery(path) => {
                     ui.label(format!("Recovery snapshot: {}", request.call["id"].as_str().unwrap_or_default()));
-                    ui.label(format!("Input file: {}", path.display()));
+                    let deletes = request.call["op"] == "editor.recovery.delete";
+                    ui.label(format!("{}: {}", if deletes { "Delete this file for good" } else { "Input file" }, path.display()));
+                }
+                ApprovalTarget::Studio => {
+                    ui.label(if request.call["tool"] == "studio_start" {
+                        "Starts the VTuber Studio, or joins the one that runs. It works outside this window and may use the devices and outputs that you allow there."
+                    } else {
+                        "Ends the VTuber Studio. A recording is finished first; a broadcast stops."
+                    });
+                    let arguments = request.call["arguments"].to_string();
+                    let mut shown = arguments.as_str();
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        ui.add(egui::TextEdit::multiline(&mut shown).font(egui::TextStyle::Monospace)
+                            .desired_width(400.0).interactive(false));
+                    });
+                }
+                ApprovalTarget::Draft => {
+                    ui.label("The draft holds input that was typed or drawn in this window and is not in the document yet.");
                 }
                 ApprovalTarget::Settings(None) => {},
             }
@@ -881,7 +928,8 @@ impl HostApproval {
                 ui.label(format!("Document revision: {}", document.revision));
                 if request.call["op"] == "render" { ui.label("Captures the current preview when this call runs."); }
             }
-            if soul2d_core::editor_controller::replaces_document(&request.call) || request.call["op"] == "editor.recovery.restore" {
+            if soul2d_core::editor_controller::replaces_document(&request.call)
+                || matches!(request.call["op"].as_str(), Some("editor.recovery.restore" | "editor.autosave.restore")) {
                 ui.label("Replaces the current document. Source paths are read when this call runs.");
             }
             ui.label("The original call waits here. Allow applies this exact change once.");
@@ -901,6 +949,8 @@ struct Run<W: Write> {
     id: u64,
     stop_epoch: u64,
     client: Client<W>,
+    /// When each entry of the conversation appeared.
+    block_times: Vec<String>,
     endpoint: Option<McpEndpoint>,
     /// The briefing went with the first prompt of this run.
     briefed: bool,
@@ -914,8 +964,8 @@ impl<W: Write> Run<W> {
     fn clear_approval(&mut self, reason: &str) -> bool {
         self.host_approval.set_active(false);
         if let Some((_, pending)) = self.pending_reply.take() {
-            if let Err(error) = pending.finish(&mut |message| RpcReply::plain(Some(json!({"jsonrpc":"2.0", "id":message["id"], "result":{
-                "isError":true, "content":[{"type":"text", "text":reason}]}})))) {
+            if let Err(error) = pending.finish(&mut |message| RpcReply::plain(Some(json!({"jsonrpc":"2.0", "id":message["id"],
+                "result":soul2d_core::api_error::ApiError::new("approval_denied", reason).tool_result()})))) {
                 eprintln!("acp-mcp: response failed: {error}");
                 return false;
             }
@@ -1260,6 +1310,8 @@ impl SendSnapshot {
 }
 
 pub struct AgentPanel<W: Write = ChildStdin> {
+    /// What answers the calls that wait, without the UI thread.
+    pub(crate) aside: Aside,
     enabled: bool,
     opt_in_epoch: u64,
     status: String,
@@ -1286,6 +1338,21 @@ impl Default for AgentPanel<ChildStdin> {
     }
 }
 
+/// Gives `message` to `handler`, or marks it to be answered on another thread.
+fn respond(message: &Value, approval: &mut HostApproval, handler: &mut dyn FnMut(&Value, &mut HostApproval) -> RpcReply) -> RpcReply {
+    let mut message = message.clone();
+    if let Err(error) = canonical_call(&mut message) {
+        return RpcReply::plain(Some(refusal(&message, &error)));
+    }
+    let name = message["params"]["name"].as_str().unwrap_or_default();
+    // The Studio's calls pass the approval in `handler` first.
+    if is_aside(&message) && !soul2d_core::studio_host::route(name) {
+        approval.answer_aside = true;
+        return RpcReply::plain(None);
+    }
+    handler(&message, approval)
+}
+
 fn mcp_entry(settings: &Settings, endpoint: &McpEndpoint) -> Result<McpHttp, String> {
     let mut mcp = McpHttp::from_settings(settings, endpoint.url())?;
     mcp.headers = authorized_headers(&mcp.headers, &endpoint.token);
@@ -1305,6 +1372,7 @@ impl<W: Write> AgentPanel<W> {
             launch,
             run: None,
             next_run: 0,
+            aside: Aside::default(),
             #[cfg(test)]
             before_tick_for_test: None,
         }
@@ -1365,7 +1433,7 @@ impl<W: Write> AgentPanel<W> {
             Ok(()) => { self.status = "Initializing...".to_string(); true }
             Err(error) => { self.fail("Initialize failed", error); false }
         };
-        self.run = Some(Run { id, stop_epoch: 0, client, endpoint, briefed: false, closed: false,
+        self.run = Some(Run { id, stop_epoch: 0, client, block_times: Vec::new(), endpoint, briefed: false, closed: false,
             host_approval: HostApproval::default(), pending_reply: None, next_call: 0 });
         initialized
     }
@@ -1644,6 +1712,29 @@ impl<W: Write> AgentPanel<W> {
         }
     }
 
+    /// `editor_coding_agent_read`.
+    pub(crate) fn read(&self, call: &Value) -> Value {
+        let run = self.run.as_ref();
+        let blocks = run.map_or(&[][..], |run| &run.client.conversation.blocks);
+        let since = call["since"].as_u64().map_or(0, |since| (since as usize).min(blocks.len()));
+        let end = blocks.len().min(since + call["limit"].as_u64().unwrap_or(50) as usize);
+        let items: Vec<Value> = (since..end).map(|index| {
+            let block = &blocks[index];
+            let text = if block.kind == RoleKind::Tool {
+                let view = block_view(block, false);
+                format!("{} {}\n{}", view.header, view.status, view.body.join("\n"))
+            } else { block.lines.join("\n") };
+            json!({"index": index, "role": block.role, "text": text.chars().take(READ_MAX_CHARS).collect::<String>(),
+                "time": run.and_then(|run| run.block_times.get(index))})
+        }).collect();
+        // The last entry grows while the agent writes, so it is read again.
+        let grows = end == blocks.len() && run.is_some_and(|run| run.client.prompt_active());
+        json!({"items": items, "plan": run.and_then(|run| run.client.conversation.plan.as_ref()).map_or_else(Vec::new, plan_lines),
+            "status": self.status, "error": self.error, "next": if grows { end.saturating_sub(1).max(since) } else { end },
+            "pendingPermission": self.permission().map(|request| json!({
+                "summary": ellipsize(&request.reason, LABEL_MAX_CHARS * 4), "tool": request.params["toolCall"]["title"]}))})
+    }
+
     pub fn controls(&self) -> Controls {
         controls(&self.state())
     }
@@ -1882,6 +1973,10 @@ impl<W: Write> AgentPanel<W> {
                 | Incoming::Other(_) => {}
             }
         }
+        if let Some(run) = self.run.as_mut() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_secs());
+            run.block_times.resize_with(run.client.conversation.blocks.len(), || soul2d_core::autosave::saved_at(now));
+        }
         self.sync_approval();
     }
 
@@ -1917,11 +2012,15 @@ impl<W: Write> AgentPanel<W> {
         let mut served = 0;
         if run.host_approval.resolved() {
             if let Some((call, pending)) = run.pending_reply.take() {
-                if let Err(error) = pending.finish(&mut |message| {
+                // A Studio call depends on nothing here that could have changed since the review.
+                if run.host_approval.request.as_ref().is_some_and(|request|
+                    request.target == ApprovalTarget::Studio && matches!(request.decision, ApprovalDecision::AllowedOnce)) {
+                    self.aside.answer(pending);
+                } else if let Err(error) = pending.finish(&mut |message| {
                     run.host_approval.defer_current = false;
                     run.host_approval.invocation = run.client.active_prompt().map(|prompt| AcpInvocation {
                         run: run.id, prompt, call, permissions: run.client.permission_epoch() });
-                    handler(message, &mut run.host_approval)
+                    respond(message, &mut run.host_approval, handler)
                 }) {
                     eprintln!("acp-mcp: response failed: {error}");
                 }
@@ -1949,8 +2048,10 @@ impl<W: Write> AgentPanel<W> {
                     run.client.active_prompt().map(|prompt| AcpInvocation {
                         run: run.id, prompt, call: occurrence, permissions: run.client.permission_epoch() })
                 });
-                let response = handler(message, &mut run.host_approval);
-                if run.host_approval.defer_current {
+                let response = respond(message, &mut run.host_approval, handler);
+                if run.host_approval.answer_aside {
+                    HttpDispatch::Defer
+                } else if run.host_approval.defer_current {
                     staged = run.host_approval.request.take();
                     HttpDispatch::Defer
                 } else {
@@ -1958,7 +2059,9 @@ impl<W: Write> AgentPanel<W> {
                 }
             });
             if let Err(error) = &pending { eprintln!("acp-mcp: response failed: {error}"); }
-            if let (Ok(Some(pending)), Some(request)) = (pending, staged) {
+            if std::mem::take(&mut run.host_approval.answer_aside) {
+                if let Ok(Some(pending)) = pending { self.aside.answer(pending); }
+            } else if let (Ok(Some(pending)), Some(request)) = (pending, staged) {
                 run.host_approval.request = Some(request);
                 run.pending_reply = Some((occurrence, pending));
             } else if run.host_approval.defer_current {
@@ -4126,7 +4229,7 @@ mod tests {
 
     #[test]
     fn parked_document_file_calls_expire_without_executing() {
-        for (tool, event) in ["save", "render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
+        for (tool, event) in ["save", "render", "depth.render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
             "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export",
             "live2d.convert.inx", "texture.export", "portrait.generate"]
@@ -4148,7 +4251,7 @@ mod tests {
                 "new" | "live2d.animation.create" => (json!({"op":tool}), ApprovalTarget::NewDocument),
                 "editor.recovery.restore" => (json!({"op":tool,"id":"rust-recovery-test.inx"}), ApprovalTarget::Recovery(path)),
                 "import.folder" => (json!({"op":tool,"path":std::env::temp_dir()}), ApprovalTarget::SourceDirectory(std::env::temp_dir())),
-                "save" | "render" | "export.inp" | "export.image" | "export.video.start" | "export.gltf" | "export.gif" | "view.screenshot" |
+                "save" | "render" | "depth.render" | "export.inp" | "export.image" | "export.video.start" | "export.gltf" | "export.gif" | "view.screenshot" |
                 "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" | "live2d.cdi3.export" |
                 "live2d.physics3.export" | "live2d.userdata3.export" => (json!({"op":tool,"path":path}), ApprovalTarget::Output(soul2d_core::normalize_target_path(&path).unwrap())),
                 _ => (json!({"op":tool,"path":path}), ApprovalTarget::SourceFile(path)),

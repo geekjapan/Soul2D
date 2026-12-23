@@ -527,7 +527,7 @@ fn the_mcp_tool_maps_to_the_operation() {
     properties.sort_unstable();
     assert_eq!(
         properties,
-        ["boneTable", "dryRun", "frame", "key", "parameter", "path", "root", "storeBoneTable", "translationScale"]
+        ["boneTable", "dryRun", "expectedRevision", "frame", "key", "parameter", "path", "reply", "root", "storeBoneTable", "translationScale"]
     );
 }
 

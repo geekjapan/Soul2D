@@ -212,10 +212,19 @@ impl LoadedObject {
     }
 
     fn has_draft(&self) -> bool {
-        self.name.dirty() || self.id.dirty() || match &self.details {
-            ObjectDetails::Parameter { range } => range.dirty(),
-            ObjectDetails::Source { parent, destination, .. } =>
-                parent.as_ref().is_some_and(FieldDraft::dirty) || destination.as_ref().is_some_and(FieldDraft::dirty),
+        [ObjectAction::ApplyName, ObjectAction::ApplyId, ObjectAction::Move, ObjectAction::Retarget, ObjectAction::ApplyRange]
+            .into_iter().any(|action| self.dirty(action))
+    }
+
+    /// Whether the field that `action` writes is edited.
+    fn dirty(&self, action: ObjectAction) -> bool {
+        match (action, &self.details) {
+            (ObjectAction::ApplyName, _) => self.name.dirty(),
+            (ObjectAction::ApplyId, _) => self.id.dirty(),
+            (ObjectAction::ApplyRange, ObjectDetails::Parameter { range }) => range.dirty(),
+            (ObjectAction::Move, ObjectDetails::Source { parent, .. }) => parent.as_ref().is_some_and(FieldDraft::dirty),
+            (ObjectAction::Retarget, ObjectDetails::Source { destination, .. }) => destination.as_ref().is_some_and(FieldDraft::dirty),
+            _ => false,
         }
     }
 
@@ -277,6 +286,25 @@ impl ObjectEditor {
         self.advance_range_widgets();
     }
     pub fn has_draft(&self) -> bool { self.loaded.as_ref().is_some_and(LoadedObject::has_draft) }
+
+    /// Which object and which state of its fields; every edit advances the generation.
+    pub fn content(&self) -> String {
+        format!("{:?}", (&self.input_instance, self.input_generation, self.loaded.as_ref().map(|loaded| &loaded.guid)))
+    }
+
+    /// Runs Apply of each edited field, or "Reload and discard".
+    pub fn resolve_draft(&mut self, controller: &mut EditorController, apply: bool) -> Result<(), String> {
+        if !apply {
+            self.reload_discard(controller.snapshot());
+            return Ok(());
+        }
+        for action in [ObjectAction::ApplyName, ObjectAction::ApplyId, ObjectAction::Move, ObjectAction::Retarget, ObjectAction::ApplyRange] {
+            if self.loaded.as_ref().is_some_and(|loaded| loaded.dirty(action)) && !self.dispatch(action, controller) {
+                return Err(self.error.clone());
+            }
+        }
+        Ok(())
+    }
 
     fn advance_inputs(&mut self) { self.input_generation = self.input_generation.saturating_add(1); }
 

@@ -489,7 +489,7 @@ fn the_mcp_tool_maps_to_the_operation() {
     assert_eq!(
         properties,
         [
-            "animation", "axis", "boneTable", "dryRun", "frames", "morphs", "other", "parameter", "path", "root",
+            "animation", "axis", "boneTable", "dryRun", "expectedRevision", "frames", "morphs", "other", "parameter", "path", "reply", "root",
             "storeBoneTable", "translationScale"
         ]
     );

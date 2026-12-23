@@ -422,6 +422,26 @@ impl Motion3Panel {
         self.point.as_ref().is_some_and(PointDraft::dirty) || self.bindings.as_ref().is_some_and(BindingDraft::dirty)
     }
 
+    /// Which motion and which state of its sections; every edit of one gives it a new epoch.
+    pub fn content(&self) -> String {
+        format!("{:?}", (self.selection_epoch, self.point_epoch, self.bindings_epoch))
+    }
+
+    /// Runs Apply, or Discard, of each edited section.
+    pub fn resolve_draft(&mut self, controller: &mut EditorController, apply: bool) -> Result<(), String> {
+        let point = self.point.as_ref().is_some_and(PointDraft::dirty);
+        let bindings = self.bindings.as_ref().is_some_and(BindingDraft::dirty);
+        for (dirty, click) in [(point, if apply { Click::ApplyPoint } else { Click::DiscardPoint }),
+            (bindings, if apply { Click::ApplyBindings } else { Click::DiscardBindings })] {
+            if dirty {
+                let snapshot = controller.snapshot().clone();
+                self.perform(click, controller, &snapshot, &mut Outcome::default());
+                if !self.error.is_empty() { return Err(self.error.clone()); }
+            }
+        }
+        Ok(())
+    }
+
     fn input_identity(&self, action: Motion3InputAction) -> Option<String> {
         self.selection_epoch?;
         match action {

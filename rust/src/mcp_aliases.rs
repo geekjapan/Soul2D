@@ -91,9 +91,6 @@ pub(crate) fn request(name: &str, args: &Map<String, Value>) -> Option<Result<Va
             Ok(Value::Object(request))
         }
         "Motion3Command_SetPoint" => (|| {
-            if args.contains_key("time") || args.contains_key("value") {
-                return Err("Put Motion3 point time/value inside changes".to_owned());
-            }
             let changes = args
                 .get("changes")
                 .and_then(Value::as_object)
@@ -126,7 +123,7 @@ fn prop(kind: &str) -> Value {
 fn shaped(name: &str, description: &str, props: &[(&str, &str)], required: &[&str]) -> Value {
     let properties: Map<String, Value> = props.iter().map(|(key, kind)| ((*key).to_owned(), prop(kind))).collect();
     json!({ "name": name, "description": description,
-            "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": true } })
+            "inputSchema": { "type": "object", "properties": properties, "required": required, "additionalProperties": false } })
 }
 
 /// Tool definitions of the aliases. `existing` is the tool list so far: an alias of a plain operation copies
@@ -135,15 +132,9 @@ pub(crate) fn tools(existing: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for (alias, op) in DIRECT {
         let own = op.replace('.', "_");
-        let found = existing.iter().find(|tool| tool["name"] == own.as_str());
-        let (description, schema) = match found {
-            Some(tool) => (tool["description"].clone(), tool["inputSchema"].clone()),
-            None => (
-                json!(format!("D command {alias} (operation {op}).")),
-                json!({ "type": "object", "additionalProperties": true }),
-            ),
-        };
-        out.push(json!({ "name": alias, "description": description, "inputSchema": schema }));
+        let mut tool = existing.iter().find(|tool| tool["name"] == own.as_str()).expect("the operation has a tool").clone();
+        tool["name"] = json!(alias);
+        out.push(tool);
     }
     out.push(shaped("Motion3Command_SetPoint", "Update optional time or value fields on a Motion3 curve point.",
         &[("name", "s"), ("curve", "i"), ("point", "i"), ("changes", "o")], &["name", "curve", "point", "changes"]));

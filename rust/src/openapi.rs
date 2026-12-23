@@ -34,6 +34,8 @@ pub fn document(tools: &[Value], base: &str) -> Value {
                 "Success": {"type": "object", "required": ["ok", "result"], "properties": {
                     "ok": {"const": true},
                     "result": {},
+                    "revision": {"type": "integer"},
+                    "poseRevision": {"type": "integer"},
                     "images": {"type": "array", "items": {"type": "object", "required": ["mimeType", "data"],
                         "properties": {"mimeType": {"type": "string"}, "data": {"type": "string", "contentEncoding": "base64"}}}},
                 }},

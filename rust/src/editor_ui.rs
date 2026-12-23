@@ -1,5 +1,7 @@
 mod animated_inx;
 mod can3_linked;
+mod drafts;
+mod window_set;
 mod media_tracks;
 mod recognition;
 mod strokes;
@@ -14,11 +16,13 @@ use std::time::{Duration, Instant};
 use soul2d_core::editor_controller::{
     node_convert_classes, parameter_usage, DraftView, DropSite, EditorController, NodeAction,
     ParameterUse, Can3KeyTarget, Can3ScalarKind, Can3HandleSide, Can3HandlePoint, Can3CurveType,
-    NODE_CREATE_CLASSES, NODE_INSERT_CLASSES,
+    NODE_CREATE_CLASSES, NODE_INSERT_CLASSES, UNSAVED_REPLACEMENT_MESSAGE,
 };
 
+use crate::editor_host::{EditorHost, Launch};
 use crate::editor_stdio::{self, HostMessage};
-use soul2d_core::mcp_listener::{self, McpServer, McpSettings};
+use crate::editor_windows::short;
+use soul2d_core::mcp_listener::{self, McpSettings};
 use soul2d_core::mcp_http::RpcReply;
 use soul2d_core::window_shell::{self, Choice, DropAction, Gate, WindowGeometry};
 
@@ -56,7 +60,7 @@ enum Can3ScalarAction {
     Command(Value),
 }
 
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq)]
 struct Can3SceneDraft {
     name: String,
     fps: f64,
@@ -71,8 +75,20 @@ impl Default for Can3SceneDraft {
 
 impl Can3SceneDraft {
     fn is_dirty(&self) -> bool { self != &Self::default() }
+
+    fn request(&self, revision: u64) -> Value {
+        json!({"op":"live2d.animation.scene.add", "name":self.name, "fps":self.fps,
+            "durationFrames":self.duration_frames, "expectedRevision":revision})
+    }
 }
 
+/// The scene that was added last.
+fn newest_scene(snapshot: &Value) -> String {
+    snapshot["model"]["scenes"].as_array().and_then(|scenes| scenes.last())
+        .and_then(|scene| scene["guid"].as_str()).unwrap_or_default().to_owned()
+}
+
+#[derive(Debug)]
 struct Can3TrackDraft {
     scene_guid: String,
     expected_revision: u64,
@@ -83,6 +99,11 @@ struct Can3TrackDraft {
 
 impl Can3TrackDraft {
     fn is_dirty(&self) -> bool { self.name != "Track" || self.resource_guid != self.initial_resource_guid }
+
+    fn request(&self) -> Value {
+        json!({"op":"live2d.animation.track.add", "sceneGuid":self.scene_guid,
+            "resourceGuid":self.resource_guid, "name":self.name, "expectedRevision":self.expected_revision})
+    }
 }
 
 struct TrackDeleteConfirmation {
@@ -106,9 +127,46 @@ enum Can3DeleteConfirmation {
     Curve(CurveDeleteConfirmation),
 }
 
-#[derive(Clone, Copy, PartialEq)]
+impl Can3DeleteConfirmation {
+    fn expected_revision(&self) -> Option<u64> {
+        Some(match self {
+            Self::Scene(pending) => pending.expected_revision,
+            Self::Track(pending) => pending.expected_revision,
+            Self::Curve(pending) => pending.expected_revision,
+        })
+    }
+
+    /// What the Confirm button runs.
+    fn request(&self) -> Value {
+        match self {
+            Self::Scene(pending) => Self::scene_request(pending),
+            Self::Track(pending) => Self::track_request(pending),
+            Self::Curve(pending) => Self::curve_request(pending),
+        }
+    }
+
+    fn scene_request(pending: &SceneDeleteConfirmation) -> Value {
+        json!({"op":"live2d.animation.scene.delete", "sceneGuid":pending.scene_guid, "expectedRevision":pending.expected_revision})
+    }
+
+    fn track_request(pending: &TrackDeleteConfirmation) -> Value {
+        json!({"op":"live2d.animation.track.delete", "sceneGuid":pending.scene_guid,
+            "trackGuid":pending.track_guid, "expectedRevision":pending.expected_revision})
+    }
+
+    fn curve_request(pending: &CurveDeleteConfirmation) -> Value {
+        let op = if pending.field() == "tracks" { "live2d.animation.curve.delete" } else { "live2d.animation.channel.delete" };
+        let mut request = json!({"op":op, "sceneGuid":pending.scene_guid,
+            "trackGuid":pending.track_guid, "curveId":pending.curve_id, "expectedRevision":pending.expected_revision});
+        if let Some(key) = &pending.map_key { request["partOpacityMapKey"] = json!(key); }
+        request
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Can3CurveKind { Parameter, PartOpacity }
 
+#[derive(Debug)]
 struct Can3CurveDraft {
     scene_guid: String,
     track_guid: String,
@@ -120,6 +178,19 @@ struct Can3CurveDraft {
     target_id: String,
 }
 
+impl Can3CurveDraft {
+    fn is_dirty(&self) -> bool { self.kind != Can3CurveKind::Parameter || !self.target_id.is_empty() }
+
+    fn request(&self) -> Value {
+        let mut request = json!({"op":"live2d.animation.curve.add", "sceneGuid":self.scene_guid,
+            "trackGuid":self.track_guid, "modelPath":self.model_path, "expectedRevision":self.expected_revision});
+        if let Some(id) = self.runtime_attachment { request["expectedAttachmentId"] = json!(id); }
+        request[match self.kind { Can3CurveKind::Parameter => "parameterId", Can3CurveKind::PartOpacity => "partId" }] = json!(self.target_id);
+        request
+    }
+}
+
+#[derive(Debug)]
 struct Can3KeyDraft {
     scene_guid: String,
     track_guid: String,
@@ -132,14 +203,30 @@ struct Can3KeyDraft {
     point: Option<Can3PointDraft>,
 }
 
+impl Can3KeyDraft {
+    fn request(&self) -> Value {
+        let mut request = json!({"sceneGuid":self.scene_guid, "trackGuid":self.track_guid,
+            "curveId":self.curve_id, "anchorFrame":self.frame, "expectedRevision":self.expected_revision});
+        if let Some(point) = &self.point {
+            request["op"] = json!(if point.editing { "live2d.animation.point.set" } else { "live2d.animation.point.add" });
+            request["x"] = json!(self.value);
+            request["y"] = json!(point.y);
+            if !point.editing { request["corner"] = json!(point.corner); }
+        } else {
+            request["op"] = json!("live2d.animation.key.add");
+            request["value"] = json!(self.value);
+            request["type"] = json!(self.curve_type);
+            if let Some(key) = &self.map_key { request["partOpacityMapKey"] = json!(key); }
+        }
+        request
+    }
+}
+
+#[derive(Debug)]
 struct Can3PointDraft {
     y: f64,
     corner: bool,
     editing: bool,
-}
-
-impl Can3CurveDraft {
-    fn is_dirty(&self) -> bool { self.kind != Can3CurveKind::Parameter || !self.target_id.is_empty() }
 }
 
 #[derive(Default)]
@@ -156,6 +243,17 @@ struct CurveDeleteConfirmation {
     family: &'static str,
     keys: usize,
     expected_revision: u64,
+}
+
+impl CurveDeleteConfirmation {
+    /// The track list of the scene that holds the curve.
+    fn field(&self) -> &'static str {
+        match self.family {
+            "visualCurves" | "pointChannels" => "imageTracks",
+            "soundCurves" => "soundTracks",
+            _ => "tracks",
+        }
+    }
 }
 
 struct SceneDeleteConfirmation {
@@ -287,6 +385,10 @@ fn pending_action_kind(action: &PendingAction) -> &'static str {
     }
 }
 
+fn unsaved_changes(revision: u64) -> soul2d_core::api_error::ApiError {
+    soul2d_core::api_error::ApiError::with_details("unsaved_changes", UNSAVED_REPLACEMENT_MESSAGE, json!({"revision": revision}))
+}
+
 const DRAFT_BLOCKS_MESSAGE: &str = "Apply or discard the open draft before replacing or closing the document";
 const MOTION3_DRAFT_MESSAGE: &str = "Apply or discard Motion3 drafts before saving";
 const FORM_DRAFT_MESSAGE: &str = "Apply or reload the Live2D form draft before saving";
@@ -298,6 +400,7 @@ const CAN3_SCENE_DRAFT_MESSAGE: &str = "Add or discard the new CAN3 scene before
 const RECOVERY_PATH_MESSAGE: &str = "Choose another path; recovery snapshots are kept intact";
 const TOOL_EDITS_MESSAGE: &str = "Apply or discard the unapplied mesh or depth edits in the editor first";
 const VALUE_DRAFT_MESSAGE: &str = "Apply or reload the unapplied binding values in the editor first";
+const VIEWPORT_DRAG_MESSAGE: &str = "Finish the drag in the viewport of the editor first";
 const DIALOG_PENDING_MESSAGE: &str = "A dialog in the editor waits for the user's answer; have the user answer it there first";
 const CLOSING_MESSAGE: &str = "The editor is closing; its recovery snapshots can no longer be changed";
 
@@ -1032,6 +1135,11 @@ struct EditorView<'a> {
     unsaved: &'a Option<UnsavedState>,
     /// The user confirmed closing: the exit releases the adopted snapshot and deletes it.
     closing: &'a bool,
+    /// The quit under way gives up the unsaved changes.
+    quit_discards: &'a mut bool,
+    dialogs: &'a mut DialogWatch,
+    mcp_server: &'a Option<EditorHost>,
+    mcp_error: &'a Option<String>,
     viewport: &'a mut crate::editor_viewport::ViewportState,
     parameters: &'a mut ParameterPanelState,
     parameter_filter: &'a mut String,
@@ -1083,6 +1191,8 @@ struct EditorView<'a> {
     controller_places: &'a mut (Value, Value),
     form_places: &'a mut (Value, Vec<[f64; 2]>),
     /// Holds the panel sizes a workspace saves and restores.
+    node_options: &'a mut NodeTreeOptions,
+    form_edit: &'a mut bool,
     ctx: &'a egui::Context,
 }
 
@@ -1124,6 +1234,10 @@ macro_rules! editor_view {
             psd_depth_open: $app.psd_depth.open,
             unsaved: &$app.unsaved,
             closing: &$app.closing,
+            quit_discards: &mut $app.quit_discards,
+            dialogs: &mut $app.dialogs,
+            mcp_server: &$app.mcp_server,
+            mcp_error: &$app.mcp_error,
             viewport: &mut $app.viewport,
             parameters: &mut $app.parameters,
             parameter_filter: &mut $app.parameter_filter,
@@ -1169,10 +1283,16 @@ macro_rules! editor_view {
             form_read: &mut $app.form_read,
             controller_places: &mut $app.controller_places,
             form_places: &mut $app.form_places,
+            node_options: &mut $app.node_options,
+            form_edit: &mut $app.form_edit,
             ctx: $ctx,
         }
     };
 }
+
+#[path = "editor_remote.rs"]
+mod remote;
+use remote::{DialogWatch, Hosting, ANSWER_IS_PERSONAL};
 
 fn mesh_tool_id(tool: crate::editor_mesh_tools::Tool) -> &'static str {
     use crate::editor_mesh_tools::Tool;
@@ -1225,6 +1345,13 @@ impl EditorView<'_> {
         }
         let mut browser_scope = BrowserDispatchScope::default();
         let reply_capable = matches!(origin, McpOrigin::Client);
+        let refusal = std::cell::RefCell::new(None);
+        let refuse = |error: soul2d_core::api_error::ApiError| {
+            let message = error.message.clone();
+            *refusal.borrow_mut() = Some(error);
+            message
+        };
+        let ran = std::cell::RefCell::new(None);
         let control_reply_capable = matches!(origin, McpOrigin::Client | McpOrigin::Agent(_));
         let identified_stop = control_reply_capable && message["jsonrpc"] == "2.0" && message.get("id").is_some_and(|id|
             id.is_string() || id.as_i64().is_some() || id.as_u64().is_some());
@@ -1403,6 +1530,11 @@ impl EditorView<'_> {
         })();
         let acp_quit = match &origin { McpOrigin::Agent(approval) => approval.quit_target().ok(), _ => None };
         let is_quit = message["method"] == "tools/call" && message["params"]["name"] == "editor_quit";
+        if is_quit && !self.remote_quit.active() {
+            let arguments = &message["params"]["arguments"];
+            *self.quit_discards = arguments["discardUnsaved"] == true
+                && arguments["expectedRevision"] == controller.snapshot()["revision"];
+        }
         let read_only = matches!(message["method"].as_str(), Some("tools/list" | "resources/list" | "resources/templates/list" | "resources/read" | "ping" | "initialize"))
             || (message["method"] == "tools/call" && message["params"]["name"].as_str()
                 .is_some_and(|name| soul2d_core::manifest::effect_of(name) == Some("-")));
@@ -1443,7 +1575,7 @@ impl EditorView<'_> {
         let mut stop_receipt = None;
         self.viewport.reconcile_views(controller.snapshot());
         self.parameters.reconcile(controller.snapshot(), self.animation_name, self.seek_frame);
-        controller.replacement_refusal = self.replacement_refusal(controller.snapshot());
+        controller.replacement_refusal = self.replacement_refusal(controller);
         let settings_path = self.tools.store_path.clone();
         let settings_locales = self.tools.locales.clone();
         let recovery_directory = self.tools.config_dir.clone();
@@ -1451,14 +1583,22 @@ impl EditorView<'_> {
         let replacement_refusal = controller.replacement_refusal.clone();
         let approval_snapshot = matches!(&origin, McpOrigin::Agent(_)).then(|| controller.snapshot().clone());
         let modified = controller.snapshot()["modified"].as_bool() == Some(true);
+        let revision = controller.snapshot()["revision"].as_u64().unwrap_or(0);
         let dirty = controller.draft_dirty() || controller.panel_drafts;
         let approval_document = controller.snapshot()["revision"].as_u64().map(|revision|
             crate::editor_agent::ApprovalDocument { revision,
                 draft_dirty: controller.draft_dirty() || controller.panel_drafts,
                 path: controller.project_path().map(Path::to_owned) });
         let mut attachment_request = false;
-        let response = controller.mcp_request_with_prepared(message, matches!(&origin, McpOrigin::Agent(_)), &mut |call, prepared| {
+        let mut response = controller.mcp_request_with_prepared(message, matches!(&origin, McpOrigin::Agent(_)), &mut |call, prepared| {
             attachment_request |= matches!(call["op"].as_str(), Some("live2d.model.attach" | "live2d.animation.attach"));
+            if matches!(call["op"].as_str(), Some("open" | "save")) {
+                *ran.borrow_mut() = Some(call.clone());
+            }
+            if call["op"] == "editor.quit" {
+                // The unsaved changes themselves are left to `quit_work_refusal`; this checks how they are given up.
+                soul2d_core::host_guard::replacement(false, revision, call).map_err(&refuse)?;
+            }
             if let McpOrigin::Agent(approval) = &mut origin {
                 if call["op"] == "editor.command.browser.set" && call["open"] == false {
                     return Err("Use editor_command_browser_edit with action close and the current Browser identity.".into());
@@ -1507,25 +1647,36 @@ impl EditorView<'_> {
                         id.is_string() || id.as_i64().is_some() || id.as_u64().is_some()) {
                         return Err("ACP Quit requires an identified request with a reply writer".into());
                     }
-                    let target = quit_target.clone()?;
+                    let target = quit_target.clone().inspect_err(|message| {
+                        if message == UNSAVED_REPLACEMENT_MESSAGE { refuse(unsaved_changes(revision)); }
+                    })?;
                     return approval.guard(call, Ok(crate::editor_agent::ApprovalTarget::Quit(target)), approval_document.clone());
                 }
                 if call["op"] == "split.apply" {
                     return Err("Split application needs human review. Use Apply reviewed split in Part split review.".to_owned());
                 }
-                if call["op"] == "studio.call" && matches!(call["tool"].as_str(), Some("studio_start" | "studio_quit")) {
-                    // Part C replaces this with an approval request.
-                    return Err("Starting or ending the VTuber Studio needs approval by the person at the editor".into());
+                if call["op"] == "editor.dialog.answer" {
+                    return Err(ANSWER_IS_PERSONAL.into());
+                }
+                if call["op"] == "editor.draft.resolve" && call["panel"] == "recognition" && call["action"] == "apply" {
+                    return Err(drafts::RECOGNITION_IS_PERSONAL.into());
+                }
+                if call["op"] == "studio.call" {
+                    approval.guard(call, Ok(crate::editor_agent::ApprovalTarget::Studio), None)?;
+                    approval.answer_aside = true;
+                    return Err("The Studio answers this call".into());
                 }
                 if call["op"] == "deformer.accept_recognition" {
-                    return Err("Recognition needs human review. Use Apply reviewed roles in Part recognition.".into());
+                    return Err(drafts::RECOGNITION_IS_PERSONAL.into());
                 }
                 if call["op"] == "editor.settings.set" {
                     crate::editor_windows::validate_setting(&settings_locales,
-                        call["key"].as_str().unwrap_or_default(), &call["value"])?;
+                        call["key"].as_str().unwrap_or_default(), &call["value"])
+                        .map_err(|message| refuse(crate::editor_windows::settings_refusal(message)))?;
                 }
                 if call["op"] == "editor.shortcut.set" {
-                    crate::editor_windows::validate_shortcut(call["command"].as_str().unwrap_or_default(), &call["shortcut"])?;
+                    crate::editor_windows::validate_shortcut(call["command"].as_str().unwrap_or_default(), &call["shortcut"])
+                        .map_err(|message| refuse(crate::editor_windows::settings_refusal(message)))?;
                 }
                 // The link in meta.psdSource comes from the document, so an agent names the file it merges.
                 if matches!(call["op"].as_str(), Some("merge.psd.plan" | "merge.psd.apply"))
@@ -1541,11 +1692,13 @@ impl EditorView<'_> {
                 }
                 let target = (|| {
                     use crate::editor_agent::ApprovalTarget;
-                    soul2d_core::editor_controller::file_op_gate(dirty, modified, call)?;
-                    if soul2d_core::editor_controller::replaces_document(call) || call["op"] == "editor.recovery.restore" {
+                    soul2d_core::editor_controller::client_file_op_gate(dirty, modified, revision, call).map_err(&refuse)?;
+                    if soul2d_core::editor_controller::replaces_document(call)
+                        || matches!(call["op"].as_str(), Some("editor.recovery.restore" | "editor.autosave.restore")) {
                         if let Some(refusal) = &replacement_refusal { return Err(refusal.clone()) }
                     }
                     Ok(match call["op"].as_str() {
+                        Some("editor.draft.resolve") => ApprovalTarget::Draft,
                         Some("new" | "live2d.animation.create") => ApprovalTarget::NewDocument,
                         Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
@@ -1558,7 +1711,9 @@ impl EditorView<'_> {
                                 ApprovalTarget::SourceFile(path)
                             }
                         }
-                        Some("editor.recovery.restore") => {
+                        Some("editor.autosave.restore") => ApprovalTarget::Recovery(
+                            remote::autosave_named(recovery_directory.as_deref(), call["id"].as_str().unwrap_or_default())?.path),
+                        Some("editor.recovery.restore" | "editor.recovery.delete") => {
                             let snapshots = recovery_snapshots(recovery_directory.as_deref(), own_recovery.as_deref())?;
                             let path = autosave::recovery_named(&snapshots, call["id"].as_str().unwrap_or_default())?;
                             ApprovalTarget::Recovery(path.canonicalize().map_err(|error| format!("could not resolve recovery snapshot: {error}"))?)
@@ -1628,7 +1783,7 @@ impl EditorView<'_> {
                             };
                             ApprovalTarget::AnimatedInx { output, animation, attachment }
                         }
-                        Some(op @ ("render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
+                        Some(op @ ("render" | "depth.render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
                             "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" |
                             "live2d.cdi3.export" |
                             "live2d.physics3.export" | "live2d.userdata3.export")) => {
@@ -1866,7 +2021,10 @@ impl EditorView<'_> {
                     QuitOrigin::Acp { target: target.clone(), admitted_at: Instant::now(), turn_deadline: Instant::now() + ACP_QUIT_TURN_TIMEOUT }
                 } else {
                     if self.remote_quit.active() { return Err("Quit already pending; read editor state".into()); }
-                    if let Some(reason) = self.quit_refusal(controller) { return Err(reason); }
+                    if let Some(reason) = self.quit_refusal(controller) {
+                        if reason == UNSAVED_REPLACEMENT_MESSAGE { return Err(controller.refuse(unsaved_changes(revision))); }
+                        return Err(reason);
+                    }
                     QuitOrigin::External
                 };
                 let attempt = if matches!(origin, QuitOrigin::Acp { .. }) { self.remote_quit.attempt() }
@@ -1946,6 +2104,12 @@ impl EditorView<'_> {
                     }
                 }
             }
+        }
+        // Only a quit that is under way may give up the changes.
+        *self.quit_discards &= self.remote_quit.active();
+        self.explain(controller, &mut response, refusal.take());
+        if let Some(call) = ran.take().filter(|_| response.as_ref().is_none_or(|reply| reply["result"]["isError"] == false)) {
+            self.after_file_call(controller, &call, response.as_mut());
         }
         if attachment_request && response.as_ref().is_none_or(|reply| reply["result"]["isError"] == false) {
             *self.can3_part_choices = Can3PartChoices::default();
@@ -2106,14 +2270,15 @@ impl EditorView<'_> {
         else if matches!(&*self.agent_new_session, RemoteAgentLaunch::Reviewing { .. } | RemoteAgentLaunch::Waiting { .. }) {
             "Quit refused: a coding-agent New session request is pending"
         }
-        else if self.dialog_waits() || self.windows.quit_pending(&self.tools.store) { DIALOG_PENDING_MESSAGE }
-        else if !controller.can_close() { "Quit refused: save the document and apply or cancel its drafts first" }
-        else if self.mesh_tools.editing() || self.depth_tools.editing() || self.tool_edits()
-            || self.viewport.editing() || self.parameters.values.editing_trs() {
+        else if self.dialog_waits() || self.windows.other_quit_pending(&self.tools.store) { DIALOG_PENDING_MESSAGE }
+        else if self.mesh_tools.editing() || self.depth_tools.editing() || self.viewport.editing() {
             "Quit refused: finish the active mesh or depth editor first"
-        } else if self.retained_document_edits(controller.snapshot()) {
-            "Quit refused: unapplied animation, parameter, object, physics or merge edits remain"
         }
+        else if let Some(draft) = self.dirty_draft(controller) {
+            if draft.holds_save { "Quit refused: save the document and apply or cancel its drafts first" }
+            else { "Quit refused: unapplied animation, parameter, object, physics or merge edits remain" }
+        }
+        else if !controller.can_close() && !*self.quit_discards { UNSAVED_REPLACEMENT_MESSAGE }
         else if controller.snapshot()["partSplit"]["open"] == true && controller.snapshot()["partSplit"]["applied"] != true {
             "Quit refused: an unapplied split plan remains"
         } else if self.psd_depth_open { "Quit refused: finish the depth import editor first" }
@@ -2124,29 +2289,13 @@ impl EditorView<'_> {
         Some(reason.to_owned())
     }
 
-    fn retained_document_edits(&self, snapshot: &Value) -> bool {
-        self.other_retained_document_edits(snapshot) || self.windows.has_document_draft()
-    }
-
-    fn other_retained_document_edits(&self, snapshot: &Value) -> bool {
-        self.animation_draft.has_draft() || self.timeline_value_draft.is_some()
-            || self.timeline_tension_draft.is_some() || self.timeline_weight_draft.is_some() || self.form_time_draft.is_some()
-            || self.sequence_panel.has_draft() || self.media_tracks.has_draft() || self.parameters.has_draft()
-            || self.objects.has_draft() || self.physics_groups.has_draft() || self.strokes.has_draft()
-            || self.recognition.has_draft()
-            || self.tools.merge.planned.is_some() || !self.tools.merge.rows.is_empty()
-            || self.viewport.editing() || self.parameters.values.editing_trs()
-            || self.marker_at.as_ref().is_some_and(|(name, frame)| {
-                let markers = timeline_markers(snapshot, name);
-                *self.marker_to != *frame || self.marker_text.as_str() != markers.iter()
-                    .find(|marker| marker.frame == *frame).map_or("", |marker| marker.text.as_str())
-            })
-    }
-
-    fn replacement_refusal(&self, snapshot: &Value) -> Option<String> {
+    fn replacement_refusal(&self, controller: &EditorController) -> Option<String> {
         self.refuse_under_a_dialog().err()
-            .or_else(|| self.windows.quit_pending(&self.tools.store).then(|| DIALOG_PENDING_MESSAGE.to_owned()))
-            .or_else(|| self.retained_document_edits(snapshot).then(|| DRAFT_BLOCKS_MESSAGE.to_owned()))
+            .or_else(|| self.windows.other_quit_pending(&self.tools.store).then(|| DIALOG_PENDING_MESSAGE.to_owned()))
+            // The others hold up a save too, so the gate on file operations names them.
+            .or_else(|| self.drafts(controller).iter().any(|draft| draft.dirty && !draft.holds_save)
+                .then(|| DRAFT_BLOCKS_MESSAGE.to_owned()))
+            .or_else(|| self.viewport.editing().then(|| VIEWPORT_DRAG_MESSAGE.to_owned()))
     }
 
     fn flip_save_refusal(&self, controller: &EditorController) -> Option<String> {
@@ -2156,8 +2305,8 @@ impl EditorView<'_> {
             Some(CLOSING_MESSAGE.to_owned())
         } else if self.dialog_waits() || self.windows.other_quit_pending(&self.tools.store) {
             Some(DIALOG_PENDING_MESSAGE.to_owned())
-        } else if controller.draft_dirty() || controller.panel_drafts || self.other_retained_document_edits(snapshot)
-            || self.mesh_tools.editing() || self.depth_tools.editing() || self.tool_edits()
+        } else if self.drafts(controller).iter().any(|draft| draft.dirty && draft.panel != "windows")
+            || self.viewport.editing() || self.mesh_tools.editing() || self.depth_tools.editing()
             || (snapshot["partSplit"]["open"] == true && snapshot["partSplit"]["applied"] != true)
             || self.psd_depth_open || snapshot["deformPending"] == true {
             Some(DRAFT_BLOCKS_MESSAGE.to_owned())
@@ -2178,11 +2327,12 @@ impl EditorView<'_> {
             if controller.playing() {
                 return Err("pause the current preview before starting another".into());
             }
-            self.refuse_over_unapplied_edits()?;
-            if controller.panel_drafts || controller.draft_dirty() || self.motion3.has_draft()
-                || self.retained_document_edits(controller.snapshot())
-            {
+            self.refuse_over_unapplied_edits(controller)?;
+            if self.dirty_draft(controller).is_some() {
                 return Err(DRAFT_BLOCKS_MESSAGE.into());
+            }
+            if self.viewport.editing() {
+                return Err(VIEWPORT_DRAG_MESSAGE.into());
             }
             let response = if let Some(name) = call["animation"].as_str() {
                 controller.play_inx(name, *self.snap_to_framerate)
@@ -2222,6 +2372,9 @@ impl EditorView<'_> {
         let ids = |value: &Value| value.as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<u64>>();
         match call["op"].as_str().unwrap_or_default() {
             "editor.state" => {}
+            "editor.window.set" => return self.set_window(controller, call),
+            "editor.coding_agent.read" => return Err("The built-in coding agent has its own conversation at hand".into()),
+            "editor.draft.resolve" => return self.resolve_draft(controller, call),
             "editor.native_parameters.set" => {
                 if !matches!(controller.snapshot()["documentFormat"].as_str(), Some("live2d.cmo3" | "live2d.can3")) {
                     return Err("the native parameter panel is available only for CMO3 and CAN3 documents".into());
@@ -2234,7 +2387,7 @@ impl EditorView<'_> {
                 }
                 let name = call["animation"].as_str().unwrap_or(self.animation_name).to_owned();
                 if call.get("animation").is_some() && !controller.snapshot()["model"]["animations"][&name].is_object() {
-                    return Err(format!("animation {name:?} was not found"));
+                    return Err(format!("animation {:?} was not found", short(&name)));
                 }
                 let bookmark = match call.get("bookmark") {
                     Some(value) if value.is_null() => Some(None),
@@ -2255,7 +2408,7 @@ impl EditorView<'_> {
                 }
             }
             "editor.selection.set" => {
-                self.refuse_over_unapplied_edits()?;
+                self.refuse_over_unapplied_edits(controller)?;
                 // Everything is checked before anything changes, so a refused call leaves the selection as it was.
                 let nodes = call.get("nodes").map(ids);
                 let bindings = match call["bindings"].as_array() {
@@ -2310,7 +2463,7 @@ impl EditorView<'_> {
                 }
             }
             "editor.armed.set" => {
-                self.refuse_over_unapplied_edits()?;
+                self.refuse_over_unapplied_edits(controller)?;
                 let id = call["parameter"].as_u64().and_then(|id| u32::try_from(id).ok());
                 if let Some(id) = id.filter(|id| find_plain(&controller.snapshot()["model"]["param"], *id).is_none()) {
                     return Err(format!("parameter {id} was not found"));
@@ -2371,15 +2524,21 @@ impl EditorView<'_> {
             "editor.tool.set" => self.set_tool(call["tool"].as_str().unwrap_or_default())?,
             "editor.recovery.list" => return Ok(json!({"snapshots": self.recovery_entries()?})),
             "editor.recovery.keep" => self.recovery_offer.clear(),
+            "editor.recovery.delete" => return self.delete_recovery(call),
+            "editor.autosave.list" => return self.autosave_list(),
+            "editor.autosave.restore" => {
+                self.refuse_under_a_dialog()?;
+                self.restore_autosave(controller, call, browser_scope)?;
+            }
             "editor.recovery.restore" => {
                 self.refuse_under_a_dialog()?;
-                self.restore_recovery(controller, call["id"].as_str().unwrap_or_default(), browser_scope)?;
+                self.restore_recovery(controller, call, browser_scope)?;
             }
             "editor.settings.get" => return Ok(self.settings()),
             "editor.settings.set" => {
                 return self.set_setting(controller, call["key"].as_str().unwrap_or_default(), &call["value"]);
             }
-            "editor.shortcut.set" => return self.set_shortcut(call),
+            "editor.shortcut.set" => return self.set_shortcut(controller, call),
             "editor.guides.set" => {
                 self.viewport.guides.apply(call);
                 if let Some(open) = call["open"].as_bool() {
@@ -2452,18 +2611,18 @@ impl EditorView<'_> {
             "editor.workspace.apply" => {
                 let name = call["name"].as_str().unwrap_or_default();
                 let saved = crate::editor_windows::saved_workspaces(&self.tools.store)?;
-                let workspace = saved.get(name).ok_or_else(|| format!("workspace {name:?} was not found"))?;
+                let workspace = saved.get(name).ok_or_else(|| format!("workspace {:?} was not found", short(name)))?;
                 let workspace = serde_json::from_str::<Value>(workspace)
                     .ok()
                     .filter(Value::is_object)
-                    .ok_or_else(|| format!("workspace {name:?} in the settings file is not a layout"))?;
+                    .ok_or_else(|| format!("workspace {:?} in the settings file is not a layout", short(name)))?;
                 apply_workspace(self.ctx, &mut self.tools.store, &workspace)?;
                 self.save_store()?;
             }
             "editor.workspace.delete" => {
                 let name = call["name"].as_str().unwrap_or_default();
                 let mut saved = crate::editor_windows::saved_workspaces(&self.tools.store)?;
-                saved.remove(name).ok_or_else(|| format!("workspace {name:?} was not found"))?;
+                saved.remove(name).ok_or_else(|| format!("workspace {:?} was not found", short(name)))?;
                 self.store_workspaces(saved)?;
             }
             "editor.about.set" => self.windows.set_about_open(call["open"].as_bool().unwrap()),
@@ -2530,7 +2689,7 @@ impl EditorView<'_> {
             }
             _ => return Err("unknown editor request".into()),
         }
-        Ok(controller.editor_state(self.state(controller)))
+        Ok(controller.editor_state(self.state(controller), &call["include"]))
     }
 
     /// The unsaved-changes dialog or the restore prompt waits for an answer, and the recovery offer hides
@@ -2627,21 +2786,22 @@ impl EditorView<'_> {
     fn recovery_entries(&self) -> Result<Vec<Value>, String> {
         let entry = |path: &PathBuf| {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-            json!({"id": name, "format": path.extension().and_then(|ext| ext.to_str())})
+            json!({"id": name, "format": path.extension().and_then(|ext| ext.to_str()), "identity": autosave::recovery_identity(path)})
         };
         Ok(self.recovery_snapshots()?.iter().map(entry).collect())
     }
 
     /// The Restore button: open the snapshot as an untitled, modified document, then take it over as this
     /// session's snapshot. The document gate is the one `open` has, not the window's dialog.
-    fn restore_recovery(&mut self, controller: &mut EditorController, id: &str, browser_scope: &mut BrowserDispatchScope) -> Result<(), String> {
-        if let Some(reason) = self.replacement_refusal(controller.snapshot()) { return Err(reason); }
+    fn restore_recovery(&mut self, controller: &mut EditorController, call: &Value, browser_scope: &mut BrowserDispatchScope) -> Result<(), String> {
+        if let Some(reason) = self.replacement_refusal(controller) { return Err(reason); }
         let snapshots = self.recovery_snapshots()?;
+        let id = call["id"].as_str().unwrap_or_default();
         let path = autosave::recovery_named(&snapshots, id)?.to_path_buf();
         // The session names the file in some of its errors; the caller only knows the id.
         let named = path.to_string_lossy().into_owned();
         controller
-            .replace_document(&autosave::recovery_open_request(&path)?)
+            .replace_document(&autosave::recovery_open_request(&path)?, call)
             .map_err(|message| message.replace(&named, id))?;
         self.after_document_replaced(&browser_document(controller), browser_scope);
         *self.file_path = String::new();
@@ -2655,6 +2815,7 @@ impl EditorView<'_> {
         json!({
             "settings": crate::editor_windows::settings_list(&mut tools.store, &tools.lang, &tools.locales),
             "shortcuts": crate::editor_windows::shortcut_list(&tools.store, &tools.shortcuts),
+            "privateSettings": crate::editor_windows::private_settings(&tools.store),
         })
     }
 
@@ -2662,7 +2823,9 @@ impl EditorView<'_> {
     fn set_setting(&mut self, controller: &mut EditorController, key: &str, value: &Value) -> Result<Value, String> {
         use crate::editor_windows::Request;
         let tools = &mut *self.tools;
-        let request = crate::editor_windows::set_setting(&mut tools.store, &tools.locales, key, value)?;
+        let request = crate::editor_windows::set_setting(&mut tools.store, &tools.locales, key, value)
+            .map_err(|message| controller.refuse(crate::editor_windows::settings_refusal(message)))?;
+        if key.starts_with("Autosave") { tools.autosave_changed(); }
         // The change is applied before the file is written, so a failed write is not a refusal. The error
         // of the write names the settings file; the caller gets no path.
         let not_saved = |_| format!("{key} changed for this session, but the settings file could not be written");
@@ -2687,9 +2850,10 @@ impl EditorView<'_> {
 
     /// Rebinds or unbinds one command's shortcut as the Shortcuts pane does, then saves the settings file. The
     /// binding is applied before the file is written, so a failed write is not a refusal.
-    fn set_shortcut(&mut self, call: &Value) -> Result<Value, String> {
+    fn set_shortcut(&mut self, controller: &mut EditorController, call: &Value) -> Result<Value, String> {
         let command = call["command"].as_str().unwrap_or_default();
-        let chord = crate::editor_windows::validate_shortcut(command, &call["shortcut"])?;
+        let chord = crate::editor_windows::validate_shortcut(command, &call["shortcut"])
+            .map_err(|message| controller.refuse(crate::editor_windows::settings_refusal(message)))?;
         let tools = &mut *self.tools;
         let displaced = crate::editor_windows::set_shortcut(&mut tools.shortcuts, command, chord, call["repeat"].as_bool());
         let not_saved =
@@ -2724,22 +2888,12 @@ impl EditorView<'_> {
         self.preview_bounds.get_or_insert_with(|| (controller.snapshot()["revision"].as_u64().unwrap_or(0), Value::Null));
     }
 
-    /// The mesh or depth tool holds edits that Apply has not committed.
-    fn tool_edits(&self) -> bool {
-        self.mesh_tools.can_undo_edit() || self.depth_tools.can_undo_edit()
-    }
-
     /// A new selection or armed parameter makes the tools drop their unapplied edits and the binding value
     /// editor reload over its unapplied list. A click in the window is the user's own choice; a remote caller
     /// is refused instead.
-    fn refuse_over_unapplied_edits(&self) -> Result<(), String> {
-        if self.tool_edits() {
-            Err(TOOL_EDITS_MESSAGE.to_owned())
-        } else if self.parameters.values.has_draft() {
-            Err(VALUE_DRAFT_MESSAGE.to_owned())
-        } else {
-            Ok(())
-        }
+    fn refuse_over_unapplied_edits(&self, controller: &EditorController) -> Result<(), String> {
+        let held = |draft: &drafts::Draft| draft.dirty && matches!(draft.panel, "meshEdit" | "depthEdit" | "bindingValues");
+        self.drafts(controller).iter().find(|draft| held(draft)).map_or(Ok(()), |draft| Err(draft.refusal.to_owned()))
     }
 
     fn set_tool(&mut self, name: &str) -> Result<(), String> {
@@ -2753,7 +2907,7 @@ impl EditorView<'_> {
             return Ok(());
         }
         let state = self.tool_state();
-        Err(format!("tool {name:?} is not offered in {} mode; offered: {}", state["mode"], state["offered"]))
+        Err(format!("tool {:?} is not offered in {} mode; offered: {}", short(name), state["mode"], state["offered"]))
     }
 
     /// Edit mode and tool as of the last drawn frame: the frame derives the mode from the selection and the
@@ -2762,16 +2916,18 @@ impl EditorView<'_> {
         use crate::editor_mesh_tools::Mode;
         if self.depth_tools.captures() {
             let offered = crate::editor_depth::Tool::ALL.map(depth_tool_id);
-            return json!({"mode": "depth", "tool": depth_tool_id(self.depth_tools.tool), "offered": offered});
+            return json!({"mode": "depth", "tool": depth_tool_id(self.depth_tools.tool), "offered": offered,
+                "options": self.tool_options()});
         }
         let Some(mode) = self.mesh_tools.mode() else {
-            return json!({"mode": "model", "tool": null, "offered": []});
+            return json!({"mode": "model", "tool": null, "offered": [], "options": {}});
         };
         let offered: Vec<&str> = self.mesh_tools.tool_offered().into_iter().map(mesh_tool_id).collect();
         json!({
             "mode": match mode { Mode::Vertex => "vertex", Mode::Deform => "deform" },
             "tool": mesh_tool_id(self.mesh_tools.tool),
             "offered": offered,
+            "options": self.tool_options(),
         })
     }
 
@@ -2881,7 +3037,7 @@ impl EditorView<'_> {
                 }}))},
             "physicsPreview": {"enabled": self.viewport.physics, "available": snapshot["documentFormat"] == "inx"},
             "workspaces": crate::editor_windows::workspace_names(&self.tools.store),
-            "drafts": {"panels": controller.draft_dirty() || controller.panel_drafts, "tools": self.tool_edits()},
+            "drafts": self.draft_state(controller),
         });
         state["live2dObjectInputs"] = object_inputs;
         state["live2dObjectDiscard"] = self.object_discard.state();
@@ -2899,6 +3055,7 @@ impl EditorView<'_> {
         state["commandBrowserView"] = self.windows.browser_view_state();
         state["commandBrowserOperation"] = self.panel_discards[6].state();
         state["transport"] = controller.playback_state(*self.looping);
+        self.host_state(controller, &mut state);
         state
     }
 }
@@ -2922,7 +3079,6 @@ enum HostDrainEffect {
 }
 
 pub struct EditorApp {
-    studio: crate::editor_studio::Studio,
     browser_pending: Option<crate::editor_windows::NativeBrowserRequest>,
     #[cfg(test)]
     browser_transitions_for_test: Vec<crate::editor_agent::ObjectDiscardDocument>,
@@ -2950,6 +3106,7 @@ pub struct EditorApp {
     close_blocked: bool,
     /// The user confirmed closing (Save, Don't save, or the setting): the next close request passes.
     closing: bool,
+    quit_discards: bool,
     close_sent: bool,
     /// The unsaved-changes dialog and what it will do once answered.
     unsaved: Option<UnsavedState>,
@@ -2957,8 +3114,10 @@ pub struct EditorApp {
     discarding: bool,
     window: WindowGeometry,
     last_title: String,
-    mcp_server: Option<McpServer>,
+    mcp_server: Option<EditorHost>,
     mcp_error: Option<String>,
+    hosting: Hosting,
+    dialogs: DialogWatch,
     motion3: crate::editor_motion3::Motion3Panel,
     part_split_review: crate::editor_part_split::PartSplitReview,
     strokes: strokes::Panel,
@@ -3062,17 +3221,32 @@ impl EditorApp {
         cc: &eframe::CreationContext<'_>,
         open: Option<String>,
         mcp: bool,
+        launch: Launch,
     ) -> Self {
-        let app = Self::build(mcp.then(|| editor_stdio::spawn_stdin(&cc.egui_ctx)), open, app_settings::app_config_dir());
+        let ctx = cc.egui_ctx.clone();
+        let hosting = Hosting::new(launch, std::sync::Arc::new(move || ctx.request_repaint()));
+        let mut app = Self::build_with(None, open, app_settings::app_config_dir(), hosting);
+        if mcp {
+            app.host_rx = Some(editor_stdio::spawn_stdin(&cc.egui_ctx, app.hosting.aside.clone()));
+        }
         cc.egui_ctx.set_fonts(fonts(crate::editor_windows::use_open_dyslexic(&app.tools.store)));
         app
     }
 
-    /// The editor without a window: settings come from `config_dir`, `host_rx` carries stdin MCP messages.
+    #[cfg(test)]
     fn build(host_rx: Option<Receiver<HostMessage>>, open: Option<String>, config_dir: Result<PathBuf, String>) -> Self {
-        let (tools, problems) = ToolsState::load(config_dir);
+        Self::build_with(host_rx, open, config_dir, Hosting::new(Launch::default(), std::sync::Arc::new(|| {})))
+    }
+
+    /// The editor without a window: settings come from `config_dir`, `host_rx` carries stdin MCP messages.
+    fn build_with(host_rx: Option<Receiver<HostMessage>>, open: Option<String>, config_dir: Result<PathBuf, String>, hosting: Hosting) -> Self {
+        let (mut tools, problems) = ToolsState::load(config_dir);
+        for (key, value) in [("ACP.Command", &hosting.launch.agent_command), ("ACP.Workdir", &hosting.launch.agent_workdir)] {
+            if let Some(value) = value {
+                tools.store.set_for_run(key, json!(value));
+            }
+        }
         let mut app = Self {
-            studio: Default::default(),
             browser_pending: None,
             #[cfg(test)]
             browser_transitions_for_test: Vec::new(),
@@ -3099,6 +3273,7 @@ impl EditorApp {
             stdin_closed: false,
             close_blocked: false,
             closing: false,
+            quit_discards: false,
             close_sent: false,
             unsaved: None,
             discarding: false,
@@ -3106,6 +3281,8 @@ impl EditorApp {
             last_title: String::new(),
             mcp_server: None,
             mcp_error: None,
+            hosting,
+            dialogs: DialogWatch::default(),
             motion3: crate::editor_motion3::Motion3Panel::new(),
             part_split_review: crate::editor_part_split::PartSplitReview::default(),
             strokes: strokes::Panel::default(),
@@ -3190,7 +3367,11 @@ impl EditorApp {
         if let Some(dir) = app.tools.config_dir.clone() {
             app.controller.with_session(|session| session.set_config_dir(dir));
         }
+        let local_illustration = app.hosting.launch.local_illustration;
+        app.controller.with_session(|session| session.set_local_illustration_provider(local_illustration));
         app.controller.core_request(&crate::editor_windows::history_limit_request(&app.tools.store));
+        app.hosting.aside.studio = app.controller.studio().clone();
+        app.agent.aside = app.hosting.aside.clone();
         app.apply_mcp();
         if let Some(path) = &open {
             app.request_open(path);
@@ -3212,30 +3393,25 @@ impl EditorApp {
         }
     }
 
-    fn pending_panel_message(&self) -> Option<&'static str> {
-        if self.media_tracks.has_draft() {return Some("Set or reset the media fields before saving.");}
-        if self.strokes.has_draft() {return Some("Apply or discard the stroke draft before saving.");}
-        if self.recognition.has_draft() {return Some("Apply or discard the proposed part roles before saving.");}
-        None
+    fn drafts(&mut self) -> Vec<drafts::Draft> {
+        editor_view!(self, &egui::Context::default()).drafts(&self.controller)
     }
 
-    fn native_save_refusal(&self, target: &str) -> Option<&'static str> {
-        if let Some(message) = self.pending_panel_message() {return Some(message);}
-        if self.can3_key_draft.is_some() {return Some(CAN3_KEY_DRAFT_MESSAGE);}
-        if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {return Some(CAN3_CURVE_DRAFT_MESSAGE);}
-        if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {return Some(CAN3_TRACK_DRAFT_MESSAGE);}
-        if self.can3_scene_draft.is_dirty() {return Some(CAN3_SCENE_DRAFT_MESSAGE);}
-        if autosave::is_recovery_path(Path::new(target)) {return Some(RECOVERY_PATH_MESSAGE);}
-        if self.motion3.has_draft() {return Some(MOTION3_DRAFT_MESSAGE);}
-        if self.forms.has_draft() {return Some(FORM_DRAFT_MESSAGE);}
-        if self.objects.has_draft() {return Some(OBJECT_DRAFT_MESSAGE);}
-        None
+    fn can3_creation_dirty(&mut self) -> bool {
+        self.drafts().iter().any(|draft| draft.dirty && matches!(draft.panel, "can3Scene" | "can3Track" | "can3Curve" | "can3Key"))
+    }
+
+    fn save_blocking_draft(&mut self) -> Option<drafts::Draft> {
+        self.drafts().into_iter().find(|draft| draft.dirty && draft.holds_save)
+    }
+
+    fn native_save_refusal(&mut self, target: &str) -> Option<&'static str> {
+        self.save_blocking_draft().map(|draft| draft.refusal)
+            .or_else(|| autosave::is_recovery_path(Path::new(target)).then_some(RECOVERY_PATH_MESSAGE))
     }
 
     fn native_replace_has_draft(&mut self) -> bool {
-        self.controller.draft_dirty() || self.motion3.has_draft() || self.forms.has_draft()
-            || self.parameters.values.has_draft() || self.can3_creation_dirty()
-            || editor_view!(self, &egui::Context::default()).retained_document_edits(self.controller.snapshot())
+        self.viewport.editing() || self.drafts().iter().any(|draft| draft.dirty)
     }
 
     fn run_command(&mut self, request: Value, mut execution: Option<&mut crate::editor_windows::BrowserExecutionContext>) -> BrowserActionResult {
@@ -3311,10 +3487,6 @@ impl EditorApp {
 
     // Only a successful open becomes the document path; a failed path must not
     // turn into the next Save As destination.
-    fn open_at(&mut self, path: &str) {
-        let _ = self.open_at_in(path, None);
-    }
-
     fn open_at_in(&mut self, path: &str, execution: Option<&mut crate::editor_windows::BrowserExecutionContext>) -> BrowserActionResult {
         self.controller.allow_replace_unsaved(self.discarding);
         let response = self.controller.core_request(&json!({"op":"open", "path":path}));
@@ -3364,39 +3536,29 @@ impl EditorApp {
     }
 
     fn drain_host(&mut self, ctx: &egui::Context) -> HostDrainEffect {
-        let mut drained = Vec::new();
+        let started = Instant::now();
         let mut disconnected = false;
         let mut eof = false;
         let mut failed = false;
-        if let Some(rx) = &self.host_rx {
-            loop {
-                match rx.try_recv() {
-                    Ok(message) => drained.push(message),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        disconnected = true;
+        while let Some(rx) = self.host_rx.as_ref().filter(|_| !disconnected) {
+            match rx.try_recv() {
+                Ok(HostMessage::Rpc { request, caller, reply }) => {
+                    if !caller.cancel.is_cancelled() {
+                        let _ = reply.try_send(self.serve_client(ctx, &request, caller));
+                    }
+                    if started.elapsed() >= remote::FRAME_BUDGET {
+                        ctx.request_repaint();
                         break;
                     }
                 }
-            }
-        }
-        for message in drained {
-            match message {
-                HostMessage::Rpc { request, reply } => {
-                    let revision = self.controller.snapshot()["revision"].clone();
-                    self.sync_panel_drafts();
-                    let response = editor_view!(self, ctx).mcp(&mut self.controller, &request, McpOrigin::Client);
-                    if self.controller.snapshot()["revision"] != revision {
-                        self.notice.clear();
-                    }
-                    let _ = reply.try_send(response);
-                }
-                HostMessage::StdinClosed => { disconnected = true; eof = true; }
-                HostMessage::Failed => {
+                Ok(HostMessage::StdinClosed) => { disconnected = true; eof = true; }
+                Ok(HostMessage::Failed) => {
                     disconnected = true;
                     failed = true;
                     self.notice = "The stdin MCP transport failed; the editor remains open".into();
                 }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => disconnected = true,
             }
         }
         if disconnected {
@@ -4735,8 +4897,7 @@ impl EditorApp {
             let mut discard = false;
             ui.horizontal(|ui| {
                 if ui.add_enabled(enabled && !stale && has_resource, egui::Button::new("Add CAN3 track")).clicked() {
-                    request = Some(json!({"op":"live2d.animation.track.add", "sceneGuid":draft.scene_guid,
-                        "resourceGuid":draft.resource_guid, "name":draft.name, "expectedRevision":draft.expected_revision}));
+                    request = Some(draft.request());
                 }
                 discard = ui.add_enabled(draft.is_dirty(), egui::Button::new("Discard new track")).clicked();
             });
@@ -4844,11 +5005,7 @@ impl EditorApp {
                 if ui.add_enabled(enabled && supports_curves && !stale && bound && choices.iter().any(|(id,_)| id == &draft.target_id),
                     egui::Button::new("Add CAN3 curve")).clicked()
                 {
-                    let mut add = json!({"op":"live2d.animation.curve.add", "sceneGuid":draft.scene_guid,
-                        "trackGuid":draft.track_guid, "modelPath":draft.model_path,"expectedRevision":draft.expected_revision});
-                    if let Some(id) = draft.runtime_attachment { add["expectedAttachmentId"] = json!(id); }
-                    add[match draft.kind { Can3CurveKind::Parameter => "parameterId", Can3CurveKind::PartOpacity => "partId" }] = json!(draft.target_id);
-                    request = Some(add);
+                    request = Some(draft.request());
                 }
                 discard = ui.add_enabled(draft.is_dirty(), egui::Button::new("Discard new curve")).clicked();
             });
@@ -4913,19 +5070,7 @@ impl EditorApp {
             });
         });
         if add {
-            let mut request = json!({"sceneGuid":draft.scene_guid, "trackGuid":draft.track_guid,
-                "curveId":draft.curve_id, "anchorFrame":draft.frame, "expectedRevision":draft.expected_revision});
-            if let Some(point) = &draft.point {
-                request["op"] = json!(if point.editing { "live2d.animation.point.set" } else { "live2d.animation.point.add" });
-                request["x"] = json!(draft.value);
-                request["y"] = json!(point.y);
-                if !point.editing { request["corner"] = json!(point.corner); }
-            } else {
-                request["op"] = json!("live2d.animation.key.add");
-                request["value"] = json!(draft.value);
-                request["type"] = json!(draft.curve_type);
-                if let Some(key) = &draft.map_key { request["partOpacityMapKey"] = json!(key); }
-            }
+            let request = draft.request();
             if matches!(self.command_in(request, None), BrowserActionResult::Succeeded) {
                 self.can3_key_draft = None;
             }
@@ -5005,13 +5150,10 @@ impl EditorApp {
             });
             ui.horizontal(|ui| {
                 if ui.add_enabled(can_edit, egui::Button::new("Add CAN3 scene")).clicked() {
-                    self.command(json!({"op":"live2d.animation.scene.add", "name":self.can3_scene_draft.name,
-                        "fps":self.can3_scene_draft.fps, "durationFrames":self.can3_scene_draft.duration_frames,
-                        "expectedRevision":revision}));
+                    self.command(self.can3_scene_draft.request(revision));
                     if self.controller.snapshot()["revision"].as_u64() != Some(revision) {
                         self.can3_scene_draft = Can3SceneDraft::default();
-                        self.native_scene_guid = self.controller.snapshot()["model"]["scenes"].as_array()
-                            .and_then(|scenes| scenes.last()).and_then(|scene| scene["guid"].as_str()).unwrap_or_default().to_owned();
+                        self.native_scene_guid = newest_scene(self.controller.snapshot());
                         self.seek_frame = 0.0;
                     }
                 }
@@ -5186,8 +5328,7 @@ impl EditorApp {
                     cancel = ui.button("Cancel scene deletion").clicked();
                 });
             });
-        let request = confirm.then(|| json!({"op":"live2d.animation.scene.delete",
-            "sceneGuid":pending.scene_guid, "expectedRevision":pending.expected_revision}));
+        let request = confirm.then(|| Can3DeleteConfirmation::scene_request(pending));
         if cancel || !open {
             self.can3_delete = None;
         } else if let Some(request) = request {
@@ -5235,8 +5376,7 @@ impl EditorApp {
                     cancel = ui.button("Cancel track deletion").clicked();
                 });
             });
-        let request = confirm.then(|| json!({"op":"live2d.animation.track.delete", "sceneGuid":pending.scene_guid,
-            "trackGuid":pending.track_guid, "expectedRevision":pending.expected_revision}));
+        let request = confirm.then(|| Can3DeleteConfirmation::track_request(pending));
         if cancel || !open { self.can3_delete = None; }
         else if let Some(request) = request {
             self.command(request);
@@ -5249,11 +5389,7 @@ impl EditorApp {
         let snapshot = self.controller.snapshot();
         let stale = snapshot["documentFormat"] != "live2d.can3"
             || snapshot["revision"].as_u64() != Some(pending.expected_revision);
-        let field = match pending.family {
-            "visualCurves" | "pointChannels" => "imageTracks",
-            "soundCurves" => "soundTracks",
-            _ => "tracks",
-        };
+        let field = pending.field();
         let curve = snapshot["model"]["scenes"].as_array()
             .and_then(|scenes| scenes.iter().find(|scene| scene["guid"] == pending.scene_guid))
             .and_then(|scene| scene[field].as_array())
@@ -5278,13 +5414,7 @@ impl EditorApp {
                     cancel = ui.button("Cancel curve deletion").clicked();
                 });
             });
-        let request = confirm.then(|| {
-            let op = if field == "tracks" { "live2d.animation.curve.delete" } else { "live2d.animation.channel.delete" };
-            let mut request = json!({"op":op, "sceneGuid":pending.scene_guid,
-                "trackGuid":pending.track_guid, "curveId":pending.curve_id, "expectedRevision":pending.expected_revision});
-            if let Some(key) = &pending.map_key { request["partOpacityMapKey"] = json!(key); }
-            request
-        });
+        let request = confirm.then(|| Can3DeleteConfirmation::curve_request(pending));
         if cancel || !open { self.can3_delete = None; }
         else if let Some(request) = request {
             self.command(request);
@@ -6479,6 +6609,7 @@ fn bookmark_view(mut view: ParameterView, ids: &[u32]) -> ParameterView {
     view
 }
 
+#[derive(Debug)]
 struct ParameterEditDraft {
     id: u32,
     name: String,
@@ -8758,7 +8889,7 @@ impl EditorApp {
     fn save_flip_pairs(&mut self, ctx: &egui::Context, request: crate::editor_windows::FlipSaveRequest, authority: FlipStorageAuthority<'_>)
         -> crate::editor_windows::FlipSaveResult {
         use crate::editor_agent::ObjectDiscardDocument;
-        use crate::editor_windows::{FlipWriteAnswer, FLIP_CONFIG_KEY};
+        use crate::editor_windows::FlipWriteAnswer;
         self.sync_panel_drafts();
         let before = ObjectDiscardDocument {revision:self.controller.snapshot()["revision"].as_u64().expect("host snapshot revision"),
             path:self.controller.project_path().map(Path::to_owned)};
@@ -8770,14 +8901,7 @@ impl EditorApp {
             Some("The Flip inputs changed before they could be saved".to_owned())
         } else { editor_view!(self, ctx).flip_save_refusal(&self.controller) };
         let answer = if let Some(message) = refusal { FlipWriteAnswer::Refused(message) } else {
-            let payload = request.payload();
-            let response = self.controller.core_request(&json!({"op":"extdata.set", "key":FLIP_CONFIG_KEY,
-                "base64":payload.map(|bytes|base64::engine::general_purpose::STANDARD.encode(bytes))}));
-            let unchanged = self.controller.snapshot()["revision"].as_u64() == Some(before.revision)
-                && self.controller.project_path() == before.path.as_deref();
-            let answer = flip_save_answer(&response,payload,unchanged);
-            if matches!(answer,FlipWriteAnswer::Saved {..}) {self.preview_dirty=true;}
-            answer
+            editor_view!(self, ctx).write_flip_pairs(&mut self.controller, &request)
         };
         let after = ObjectDiscardDocument {revision:self.controller.snapshot()["revision"].as_u64().expect("host snapshot revision"),
             path:self.controller.project_path().map(Path::to_owned)};
@@ -8921,10 +9045,14 @@ impl eframe::App for EditorApp {
         self.finish_agent_launch(crate::editor_agent::AgentLaunchAction::NewSession, ctx);
         self.finish_agent_draft(ctx);
         self.finish_agent_send(ctx);
-        self.agent.tick(ctx);
-        let controller = &mut self.controller;
-        let mut view = editor_view!(self, ctx);
-        self.agent.serve_mcp(approval_path.as_deref(), &mut |message, approval| view.mcp(controller, message, McpOrigin::Agent(approval)));
+        // An admitted Stop, Set or Cancel runs once its client has the answer; the agent does not get ahead of it.
+        if !matches!(self.agent_stop, RemoteAgentStop::Waiting { .. }) && !matches!(self.agent_set, RemoteAgentSet::Waiting { .. })
+            && !matches!(self.agent_cancel, RemoteAgentCancel::Waiting { .. }) {
+            self.agent.tick(ctx);
+            let controller = &mut self.controller;
+            let mut view = editor_view!(self, ctx);
+            self.agent.serve_mcp(approval_path.as_deref(), &mut |message, approval| view.mcp(controller, message, McpOrigin::Agent(approval)));
+        }
         self.finish_agent_cancel(ctx);
         self.finish_agent_stop(ctx);
         self.finish_agent_set(ctx);
@@ -8988,11 +9116,7 @@ impl eframe::App for EditorApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.file_path).desired_width(360.0),
                 );
-                if ui.button(tr("Browse...")).clicked() {
-                    if let Some(path) = crate::editor_windows::browse(crate::editor_windows::PromptKind::Open, &self.file_path) {
-                        self.file_path = path;
-                    }
-                }
+                crate::editor_windows::browse_button(ui, tr("Browse..."), crate::editor_windows::PromptKind::Open, &mut self.file_path);
                 if ui.button(tr("Open")).clicked() {
                     let path = self.file_path.trim().to_owned();
                     self.request_open(&path);
@@ -9025,7 +9149,7 @@ impl eframe::App for EditorApp {
                     self.command(json!({"op":"live2d.animation.create","name":"Scene","fps":30,
                         "durationFrames":60,"expectedRevision":self.controller.snapshot()["revision"]}));
                 }
-                let running = self.studio.running();
+                let running = self.controller.studio().running();
                 let saved = self.controller.project_path().filter(|path| {
                     path.extension().and_then(|s| s.to_str())
                         .is_some_and(|s| s.eq_ignore_ascii_case("inx") || s.eq_ignore_ascii_case("inp"))
@@ -9036,10 +9160,12 @@ impl eframe::App for EditorApp {
                     .clicked()
                 {
                     if running {
-                        self.studio.stop();
+                        // A Studio that a client started is asked to end, which can take seconds.
+                        let studio = self.controller.studio().clone();
+                        std::thread::spawn(move || studio.stop().inspect_err(|error| eprintln!("VTuber Studio: {}", error.message)));
                     } else if let Some(path) = saved {
-                        if let Err(error) = self.studio.start(path) {
-                            self.tools.info = format!("VTuber Studio: {error}");
+                        if let Err(error) = self.controller.studio().open_desk(path) {
+                            self.tools.info = format!("VTuber Studio: {}", error.message);
                         }
                     }
                 }
@@ -9276,36 +9402,7 @@ impl eframe::App for EditorApp {
                         Vec::new()
                     };
                     let mesh_requests = if inx {
-                        let snapshot = self.controller.snapshot();
-                        let armed_key = self.parameters.armed.and_then(|id| {
-                            let parameter = find_plain(&snapshot["model"]["param"], id)?;
-                            closest_keypoint(parameter, value_pair(snapshot, id)).map(|(key, _)| (id, key))
-                        });
-                        let frame = selected
-                            .and_then(|id| u32::try_from(id).ok())
-                            .and_then(|id| self.viewport.world_matrix(id))
-                            .and_then(|matrix| crate::editor_mesh_tools::Frame::from_world_matrix(&matrix));
-                        let tool_ctx = crate::editor_mesh_tools::Ctx {
-                            revision: snapshot["revision"].as_u64().unwrap_or(0),
-                            model: &snapshot["model"],
-                            selected,
-                            armed: armed_key,
-                            frame,
-                            zoom: self.viewport.camera.zoom,
-                        };
-                        self.mesh_tools.sync(&tool_ctx);
-                        let depth_ctx = crate::editor_depth::Ctx {
-                            model: &snapshot["model"],
-                            selected,
-                            armed: armed_key.is_some(),
-                            frame,
-                            zoom: self.viewport.camera.zoom,
-                            draw_key: (
-                                snapshot["depthDraw"]["revision"].as_u64().unwrap_or(0),
-                                snapshot["revision"].as_u64().unwrap_or(0),
-                            ),
-                        };
-                        self.depth_tools.sync(&depth_ctx);
+                        editor_view!(self, ctx).sync_edit_tools(&self.controller);
                         let picture = crate::editor_mesh_tools::Picture {
                             rect,
                             camera: self.viewport.camera,
@@ -9437,12 +9534,14 @@ impl eframe::App for EditorApp {
         self.finish_object_discard(ctx);
         if frame_close.issued { self.panel_discards[6].close(&mut self.agent); }
         self.finish_panel_discards(ctx);
+        self.observe(ctx, "", "");
         if frame_close.issued {
             if let Some(request) = self.browser_pending.take() { self.windows.reject_browser(&request,"Window close issued"); }
         }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.close_hosts();
         self.sync_panel_drafts();
         self.agent.stop();
         if let Some(job) = &self.tools.video_job {
@@ -13040,6 +13139,16 @@ fn locale_dirs(
     dirs
 }
 
+fn locales_with(config_i18n: Option<&Path>) -> Vec<i18n::LocaleEntry> {
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    i18n::scan_locales(&locale_dirs(config_i18n, exe_dir.as_deref(), Platform::current(), &|name| std::env::var(name).ok()))
+}
+
+/// The languages an editor with this configuration offers.
+pub(crate) fn settings_locales(config_dir: &Path) -> Vec<i18n::LocaleEntry> {
+    locales_with(app_settings::ensure_locale_dir(config_dir).ok().as_deref())
+}
+
 // ------------------------------------------------------------------------------ PSD / Krita import and merge
 
 /// The layered file formats the import and merge sections read; the typed path's extension picks one.
@@ -13475,6 +13584,8 @@ struct ToolsState {
     store: app_settings::Settings,
     /// `None` when settings could not be read: nothing is written then, so a bad file is never overwritten.
     store_path: Option<PathBuf>,
+    /// Keeps `--settings` of another process away from the file.
+    _settings_lock: Option<std::fs::File>,
     autosave_settings: autosave::Settings,
     autosave_form: AutosaveForm,
     autosave: Option<Autosave>,
@@ -13529,6 +13640,7 @@ impl ToolsState {
         let config_dir = config_dir.map_err(|error| problems.push(format!("Settings unavailable: {error}"))).ok();
         let mut store = app_settings::Settings::new_user_defaults();
         let mut store_path = None;
+        let settings_lock = config_dir.as_deref().and_then(app_settings::lock_for_editor);
         if let Some(dir) = &config_dir {
             let path = app_settings::settings_path(dir);
             match app_settings::Settings::load(&path) {
@@ -13549,13 +13661,7 @@ impl ToolsState {
         let config_i18n = config_dir.as_deref().and_then(|dir| {
             app_settings::ensure_locale_dir(dir).map_err(|error| problems.push(error)).ok()
         });
-        let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-        let locales = i18n::scan_locales(&locale_dirs(
-            config_i18n.as_deref(),
-            exe_dir.as_deref(),
-            Platform::current(),
-            &|name| std::env::var(name).ok(),
-        ));
+        let locales = locales_with(config_i18n.as_deref());
         let lang = store.get_or::<String>("lang", "en".to_owned()).unwrap_or_else(|error| {
             problems.push(error);
             "en".to_owned()
@@ -13581,6 +13687,7 @@ impl ToolsState {
             config_dir,
             store,
             store_path,
+            _settings_lock: settings_lock,
             autosave_settings,
             autosave_form: Self::form_of(&autosave_settings),
             lifecycle: Lifecycle::default(),
@@ -13984,21 +14091,22 @@ impl EditorApp {
         }
     }
 
-    fn resolve_prompt(&mut self, choice: PromptChoice) {
+    fn resolve_prompt(&mut self, choice: PromptChoice) -> BrowserActionResult {
         if choice != PromptChoice::Cancel && self.objects.has_draft() {
             self.notice = OBJECT_DRAFT_MESSAGE.to_owned();
-            return;
+            return BrowserActionResult::TargetFailed;
         }
-        let Some(prompt) = self.tools.prompt.take() else { return };
-        let Some(config_dir) = self.tools.config_dir.clone() else { return };
+        let (Some(prompt), Some(config_dir)) = (self.tools.prompt.take(), self.tools.config_dir.clone()) else {
+            return BrowserActionResult::TargetFailed;
+        };
         if choice == PromptChoice::Restore {
             self.controller.allow_replace_unsaved(self.discarding);
         }
-        match choice {
-            PromptChoice::Cancel => {}
+        let outcome = match choice {
+            PromptChoice::Cancel => BrowserActionResult::Succeeded,
             PromptChoice::Discard => match autosave::discard(&config_dir, Path::new(&prompt.project)) {
-                Ok(_) => self.open_at(&prompt.project),
-                Err(error) => self.notice = error,
+                Ok(_) => self.open_at_in(&prompt.project, None),
+                Err(error) => { self.notice = error; BrowserActionResult::TargetFailed }
             },
             PromptChoice::Restore => {
                 match restore_newest_backup(&mut self.controller, &config_dir, &prompt.project) {
@@ -14006,13 +14114,15 @@ impl EditorApp {
                         crate::editor_windows::note_opened(&prompt.project, &mut self.tools.store, self.tools.store_path.as_deref());
                         self.file_path = prompt.project;
                         self.after_document_replaced();
+                        BrowserActionResult::Succeeded
                     }
-                    Err(error) => self.notice = format!("Restore failed: {error}"),
+                    Err(error) => { self.notice = format!("Restore failed: {error}"); BrowserActionResult::TargetFailed }
                 }
             }
-        }
+        };
         self.discarding = false;
         self.controller.allow_replace_unsaved(false);
+        outcome
     }
 
     // ---------------------------------------------------------------------- unsaved changes
@@ -14047,18 +14157,12 @@ impl EditorApp {
         }
     }
 
-    fn carry_out(&mut self, action: PendingAction, discard: bool) {
-        let _ = self.carry_out_in(action, discard, None);
-    }
-
     fn carry_out_in(&mut self, action: PendingAction, discard: bool, execution: Option<&mut crate::editor_windows::BrowserExecutionContext>) -> BrowserActionResult {
-        // A new panel draft can arrive after the confirmation dialog was opened.
-        if self.pending_panel_message().is_some() {
-            self.notice = DRAFT_BLOCKS_MESSAGE.to_owned();
-            return BrowserActionResult::TargetFailed;
-        }
-        if self.objects.has_draft() {
-            self.notice = OBJECT_DRAFT_MESSAGE.to_owned();
+        // A new panel draft can arrive after the confirmation dialog was opened. Closing asks for no more than
+        // `handle_close_request` does.
+        let closes = matches!(action, PendingAction::Close);
+        if let Some(draft) = self.drafts().into_iter().find(|draft| draft.dirty && (draft.holds_save || !closes)) {
+            self.notice = if draft.panel == "objects" { OBJECT_DRAFT_MESSAGE } else { DRAFT_BLOCKS_MESSAGE }.to_owned();
             return BrowserActionResult::TargetFailed;
         }
         self.discarding = discard;
@@ -14090,29 +14194,8 @@ impl EditorApp {
     }
 
     fn save_for_dialog(&mut self, typed: &str) -> Result<(), String> {
-        if let Some(message) = self.pending_panel_message() {
+        if let Some(message) = self.native_save_refusal("") {
             return Err(message.to_owned());
-        }
-        if self.can3_key_draft.is_some() {
-            return Err(CAN3_KEY_DRAFT_MESSAGE.to_owned());
-        }
-        if self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty) {
-            return Err(CAN3_CURVE_DRAFT_MESSAGE.to_owned());
-        }
-        if self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty) {
-            return Err(CAN3_TRACK_DRAFT_MESSAGE.to_owned());
-        }
-        if self.can3_scene_draft.is_dirty() {
-            return Err(CAN3_SCENE_DRAFT_MESSAGE.to_owned());
-        }
-        if self.motion3.has_draft() {
-            return Err(MOTION3_DRAFT_MESSAGE.to_owned());
-        }
-        if self.forms.has_draft() {
-            return Err(FORM_DRAFT_MESSAGE.to_owned());
-        }
-        if self.objects.has_draft() {
-            return Err(OBJECT_DRAFT_MESSAGE.to_owned());
         }
         let target = window_shell::save_target(self.controller.project_path(), typed).ok_or("Enter a path to save to")?;
         if autosave::is_recovery_path(Path::new(&target)) {
@@ -14134,21 +14217,29 @@ impl EditorApp {
     }
 
     fn draw_unsaved(&mut self, ctx: &egui::Context) {
-        let Some(mut state) = self.unsaved.take() else { return };
         let has_path = self.controller.project_path().is_some();
-        match crate::editor_shell::unsaved_dialog(ctx, &mut state.dialog, has_path, &tr) {
-            None => self.unsaved = Some(state),
-            Some(Choice::Cancel) => {}
-            Some(Choice::DontSave) => self.carry_out(state.action, true),
-            Some(Choice::Save) => match self.save_for_dialog(&state.dialog.path) {
-                Ok(()) => self.carry_out(state.action, false),
-                Err(message) => {
+        let Some(state) = self.unsaved.as_mut() else { return };
+        if let Some(choice) = crate::editor_shell::unsaved_dialog(ctx, &mut state.dialog, has_path, &tr) {
+            let _ = self.resolve_unsaved(choice);
+        }
+    }
+
+    fn resolve_unsaved(&mut self, choice: Choice) -> BrowserActionResult {
+        let Some(mut state) = self.unsaved.take() else { return BrowserActionResult::TargetFailed };
+        match choice {
+            Choice::Cancel => return BrowserActionResult::Succeeded,
+            Choice::DontSave => {}
+            Choice::Save => {
+                let has_path = self.controller.project_path().is_some();
+                if let Err(message) = self.save_for_dialog(&state.dialog.path) {
                     state.dialog.focus_path = !has_path;
                     state.dialog.message = message;
                     self.unsaved = Some(state);
+                    return BrowserActionResult::TargetFailed;
                 }
-            },
+            }
         }
+        self.carry_out_in(state.action, choice == Choice::DontSave, None)
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
@@ -14160,7 +14251,7 @@ impl EditorApp {
             self.notice = DIALOG_PENDING_MESSAGE.to_owned();
             return;
         }
-        if self.controller.draft_dirty() || self.windows.has_document_draft() || self.has_panel_drafts() {
+        if self.has_panel_drafts() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_blocked = true;
             return;
@@ -14230,25 +14321,10 @@ impl EditorApp {
 
     // ---------------------------------------------------------------------- MCP server from settings
 
-    /// Starts, restarts or stops the editor's own MCP server from the `MCP.*` settings.
-    fn apply_mcp(&mut self) {
-        self.mcp_server = None;
-        self.mcp_error = None;
-        let settings = McpSettings::load(&self.tools.store);
-        if !settings.enabled {
-            return;
-        }
-        let configured = std::env::var(mcp_listener::ENV_BEARER).ok();
-        match McpServer::start(&settings, configured) {
-            Ok(server) => self.mcp_server = Some(server),
-            Err(error) => self.mcp_error = Some(error),
-        }
-    }
-
     fn mcp_status(&self) -> crate::editor_windows::McpStatus {
         crate::editor_windows::McpStatus {
             url: self.mcp_server.as_ref().map(|server| server.url().to_owned()),
-            token: match self.mcp_server.as_ref().map(McpServer::auth) {
+            token: match self.mcp_server.as_ref().map(EditorHost::auth) {
                 Some(mcp_listener::Auth::Generated(token)) => Some(token.clone()),
                 _ => None,
             },
@@ -14256,34 +14332,12 @@ impl EditorApp {
         }
     }
 
-    fn can3_creation_dirty(&self) -> bool {
-        self.can3_scene_draft.is_dirty()
-            || self.can3_track_draft.as_ref().is_some_and(Can3TrackDraft::is_dirty)
-            || self.can3_curve_draft.as_ref().is_some_and(Can3CurveDraft::is_dirty)
-            || self.can3_key_draft.is_some()
-    }
-
-    fn has_panel_drafts(&self) -> bool {
-        self.motion3.has_draft() || self.forms.has_draft() || self.objects.has_draft()
-            || self.pending_panel_message().is_some()
-            || self.parameters.values.has_draft() || self.can3_creation_dirty()
+    fn has_panel_drafts(&mut self) -> bool {
+        self.save_blocking_draft().is_some()
     }
 
     fn sync_panel_drafts(&mut self) {
         self.controller.panel_drafts = self.has_panel_drafts();
-    }
-
-    fn serve_mcp(&mut self, ctx: &egui::Context) {
-        self.sync_panel_drafts();
-        let Some(server) = &self.mcp_server else { return };
-        let controller = &mut self.controller;
-        let mut view = editor_view!(self, ctx);
-        server.serve_pending(
-            mcp_listener::MAX_CONNECTIONS_PER_FRAME,
-            mcp_listener::CONNECTION_BUDGET,
-            &mut |message| view.mcp(controller, message, McpOrigin::Client),
-        );
-        ctx.request_repaint_after(Duration::from_millis(100));
     }
 
     /// Startup offer of the snapshots earlier sessions left for unsaved documents.
@@ -14945,7 +14999,7 @@ mod tools_tests {
         let mut controller = open_controller(&project);
         controller.core_request(&json!({"op": "node.rename", "id": 5, "name": "Unsaved"}));
         let error = restore_newest_backup(&mut controller, &config, project.to_str().unwrap()).unwrap_err();
-        assert_eq!(error, "Save the current document before replacing it");
+        assert_eq!(error, soul2d_core::editor_controller::UNSAVED_REPLACEMENT_MESSAGE);
         assert_eq!(part_name(&controller), "Unsaved");
     }
 
@@ -15160,7 +15214,7 @@ mod tools_tests {
         assert_eq!(controller.snapshot()["canUndo"], true);
 
         let error = run_automesh(&mut controller, 6, &draft).unwrap_err();
-        assert_eq!(error, "node 6 is not a Part");
+        assert_eq!(error, "node 6 is not a Part: automesh traces the texture of a Part. Edit a MeshGroup with mesh.edit");
         let bad = AutomeshDraft { algorithm: AutomeshAlgorithm::Grid, preset: "Normal parts".into(), saved: Vec::new() };
         assert_eq!(run_automesh(&mut controller, 5, &bad).unwrap_err(), "the grid algorithm has no presets");
     }
@@ -15932,7 +15986,7 @@ mod tools_tests {
 
         // The document has unsaved changes now, so another import is refused by the controller.
         import.path = base_psd(&dir);
-        assert_eq!(run_import(&mut controller, &import).unwrap_err(), "Save the current document before replacing it");
+        assert_eq!(run_import(&mut controller, &import).unwrap_err(), soul2d_core::editor_controller::UNSAVED_REPLACEMENT_MESSAGE);
         let undone = controller.core_request(&json!({"op": "undo"}));
         assert_eq!((undone["succeeded"].clone(), controller.snapshot()["modified"].clone()), (json!(true), json!(false)));
         assert!(run_import(&mut controller, &import).is_ok());
@@ -15981,7 +16035,7 @@ mod tools_tests {
         assert_eq!((snapshot["modified"].clone(), snapshot["history"]["count"].clone()), (json!(true), json!(1)));
 
         // The unsaved-changes gate covers the Krita import like the PSD one.
-        assert_eq!(run_import(&mut controller, &import).unwrap_err(), "Save the current document before replacing it");
+        assert_eq!(run_import(&mut controller, &import).unwrap_err(), soul2d_core::editor_controller::UNSAVED_REPLACEMENT_MESSAGE);
 
         // A PSD behind a .kra name is a format error, not a silent PSD import.
         let disguised = dir.join("really.kra");
@@ -16507,7 +16561,7 @@ mod shell_flow_tests {
         let target = dir.join("unexpected.inx");
         assert!(app.save_for_dialog(target.to_str().unwrap()).is_err());
         assert!(!target.exists());
-        app.carry_out(PendingAction::Close, true);
+        app.carry_out_in(PendingAction::Close, true, None);
         assert!(!app.closing && app.has_panel_drafts());
         assert_eq!(app.controller.snapshot(), &before);
     }
@@ -16584,8 +16638,8 @@ mod shell_flow_tests {
     fn acp_cannot_start_or_end_the_studio_without_a_person() {
         let (mut app, _dir) = app("acp-studio");
         let harness = Harness::new();
-        for (name, agent, text) in [("studio_start", true, "needs approval"), ("studio_quit", true, "needs approval"),
-            ("studio_status", true, "No VTuber Studio"), ("studio_start", false, "cannot start")] {
+        for (name, agent, text) in [("studio_start", true, "need an active, uncancelled prompt"),
+            ("studio_quit", true, "need an active, uncancelled prompt"), ("studio_status", true, "The Studio answers this call"), ("studio_start", false, "no saved document is open")] {
             let call = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":{}}});
             let mut approval = crate::editor_agent::HostApproval::default();
             let origin = if agent { McpOrigin::Agent(&mut approval) } else { McpOrigin::Client };
@@ -17930,7 +17984,7 @@ mod shell_flow_tests {
             "mcp_save"=>{
                 let (sender,receiver)=std::sync::mpsc::channel();app.host_rx=Some(receiver);
                 let (reply,written)=sync_channel(1);
-                sender.send(HostMessage::Rpc {request:json!({"jsonrpc":"2.0","id":"forms-raw-save","method":"tools/call",
+                sender.send(HostMessage::Rpc { caller: Default::default(), request:json!({"jsonrpc":"2.0","id":"forms-raw-save","method":"tools/call",
                     "params":{"name":"save","arguments":{"path":target}}}),reply}).unwrap();
                 let output=harness.frame(Vec::new(),|ctx|app.update(ctx,&mut frame));
                 response=written.try_recv().unwrap().into_message();output
@@ -18063,7 +18117,7 @@ mod shell_flow_tests {
             "mcp_save" => {
                 let (sender, receiver) = std::sync::mpsc::channel(); app.host_rx = Some(receiver);
                 let (reply, written) = sync_channel(1);
-                sender.send(HostMessage::Rpc { request:json!({"jsonrpc":"2.0", "id":"motion3-raw-save", "method":"tools/call",
+                sender.send(HostMessage::Rpc { caller: Default::default(), request:json!({"jsonrpc":"2.0", "id":"motion3-raw-save", "method":"tools/call",
                     "params":{"name":"save", "arguments":{"path":target}}}), reply }).unwrap();
                 let output = harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
                 response = written.try_recv().unwrap().into_message(); output
@@ -18234,7 +18288,7 @@ mod shell_flow_tests {
             "params":{"uri":"resource://soul2d/editor/state"}});
         let reply = editor_view!(app,&ctx).mcp(&mut app.controller,&message,McpOrigin::Client).into_message().unwrap();
         let state: Value = serde_json::from_str(reply["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(state["drafts"]["panels"],true);
+        assert_eq!((&state["drafts"][0]["panel"],&state["drafts"][0]["dirty"]),(&json!("objects"),&json!(true)));
         assert_eq!(app.controller.snapshot(),&before); assert!(app.objects.has_draft());
     }
 
@@ -18402,7 +18456,7 @@ mod shell_flow_tests {
         use std::io::{Read,Write};
         use std::net::TcpStream;
         assert!(app.objects.has_draft());
-        let server = mcp_listener::McpServer::start(&McpSettings {
+        let server = editor_state_tests::test_host(&McpSettings {
             enabled:true,host:"127.0.0.1".into(),port:0,auth:true,
         },Some("owned-object-draft-token".into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
@@ -18422,7 +18476,7 @@ mod shell_flow_tests {
                 let mut stream = TcpStream::connect(address).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-                write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-draft-token\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-draft-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
                 let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
             });
             let deadline = Instant::now()+Duration::from_secs(5); let ctx = egui::Context::default();
@@ -18628,7 +18682,7 @@ mod shell_flow_tests {
             "params":{"uri":"resource://soul2d/editor/state"}});
         let reply = editor_view!(app,&ctx).mcp(&mut app.controller,&message,McpOrigin::Client).into_message().unwrap();
         let state: Value = serde_json::from_str(reply["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(state["drafts"]["panels"],true); assert!(!reply.to_string().contains("pending-invalid-range"));
+        assert_eq!(state["drafts"][0]["panel"],"objects"); assert!(!reply.to_string().contains("pending-invalid-range"));
         let target = dir.join("blocked.cmo3");
         assert!(app.save_for_dialog(target.to_str().unwrap()).is_err());
         app.command(json!({"op":"new"})); assert!(app.unsaved.is_none());
@@ -19010,7 +19064,7 @@ mod shell_flow_tests {
         let post = move |token: String| {
             use std::io::{Read, Write};
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
             reply
@@ -19036,7 +19090,7 @@ mod shell_flow_tests {
         let client = std::thread::spawn(move || {
             use std::io::{Read, Write};
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{refused_body}", refused_body.len()).unwrap();
+            write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{refused_body}", refused_body.len()).unwrap();
             let mut reply = String::new();
             stream.read_to_string(&mut reply).unwrap();
             reply
@@ -19257,11 +19311,30 @@ mod editor_state_tests {
         static CTX: egui::Context = egui::Context::default();
     }
 
+    pub(super) fn test_host(settings: &McpSettings, token: Option<String>) -> Result<EditorHost, String> {
+        let test = std::thread::current();
+        EditorHost::start(settings, token, &Launch::default(), Default::default(), Default::default(),
+            std::sync::Arc::new(move || test.unpark()))
+    }
+
+    /// Waits until the host of `test_host` woke this thread: a request waits, or a tracked reply was delivered.
+    pub(super) fn woken() {
+        std::thread::park_timeout(Duration::from_secs(5));
+    }
+
+    /// Runs `step` until the answer that `lane` of the editor state waits for has reached its client.
+    fn delivered(app: &mut EditorApp, lane: &str, mut step: impl FnMut(&mut EditorApp)) {
+        step(app);
+        while state(app)[lane]["state"] == "waiting_for_reply" {
+            woken();
+            step(app);
+        }
+    }
+
     /// One MCP message through the path every editor entry point uses (listener, stdin, palette, agent).
     fn rpc(app: &mut EditorApp, method: &str, params: Value) -> Value {
         let message = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        app.sync_panel_drafts();
-        let response = CTX.with(|ctx| editor_view!(app, ctx).mcp(&mut app.controller, &message, McpOrigin::Client).into_message()).unwrap();
+        let response = CTX.with(|ctx| app.answer_client(ctx, &message).into_message()).unwrap();
         assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
     }
@@ -19269,6 +19342,12 @@ mod editor_state_tests {
     fn agent_rpc(app: &mut EditorApp, approval: &mut crate::editor_agent::HostApproval, message: &Value) -> Option<Value> {
         app.sync_panel_drafts();
         CTX.with(|ctx| editor_view!(app, ctx).mcp(&mut app.controller, message, McpOrigin::Agent(approval)).into_message())
+    }
+
+    /// The panels the state reports with unapplied input.
+    fn dirty_panels(app: &mut EditorApp) -> Vec<String> {
+        state(app)["drafts"].as_array().unwrap().iter().filter(|draft| draft["dirty"] == true)
+            .map(|draft| draft["panel"].as_str().unwrap().to_owned()).collect()
     }
 
     fn state(app: &mut EditorApp) -> Value {
@@ -19286,6 +19365,14 @@ mod editor_state_tests {
         let result = rpc(app, "tools/call", json!({"name": name, "arguments": arguments}));
         assert_eq!(result["isError"], true, "{name}: {result}");
         result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    /// The structured error of a refused call.
+    fn error(app: &mut EditorApp, name: &str, arguments: Value) -> Value {
+        let result = rpc(app, "tools/call", json!({"name": name, "arguments": arguments}));
+        assert_eq!(result["isError"], true, "{name}: {result}");
+        assert_eq!(result["structuredContent"]["error"]["message"], result["content"][0]["text"], "{name}");
+        result["structuredContent"]["error"].clone()
     }
 
     /// What no editor tool may change: the model, its revision, the modified flag, undo and the values.
@@ -19422,7 +19509,7 @@ mod editor_state_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (reply, written) = std::sync::mpsc::sync_channel(1);
         app.host_rx = Some(receiver);
-        sender.send(HostMessage::Rpc { request: json!({"jsonrpc":"2.0", "id":"lifecycle-stdio",
+        sender.send(HostMessage::Rpc { caller: Default::default(), request: json!({"jsonrpc":"2.0", "id":"lifecycle-stdio",
             "method":"resources/read", "params":{"uri":STATE}}), reply }).unwrap();
         peer.before_tick(&mut app, lifecycle_initialize());
         let snapshot = app.controller.snapshot().clone();
@@ -19610,15 +19697,15 @@ mod editor_state_tests {
         app.agent.set_enabled(true);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-new-session-http-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap(); stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = start_message().to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        app.mcp_server = Some(server); CTX.with(|ctx| app.serve_mcp(ctx));
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.mcp_server = Some(server); woken(); CTX.with(|ctx| app.serve_mcp(ctx));
         assert_eq!(lifecycle_http_result(stream, "start-admission")["structuredContent"]["codingAgentStart"]["state"], "admitted");
         assert!(!app.agent.state().has_client && app.agent.error().is_none());
-        finish_agent_start(&mut app);
+        delivered(&mut app, "codingAgentStart", finish_agent_start);
         assert_eq!(state(&mut app)["codingAgentStart"]["state"], "start_failed");
         assert!(!app.agent.state().has_client);
     }
@@ -19639,7 +19726,7 @@ mod editor_state_tests {
         let (flushed, flush) = std::sync::mpsc::sync_channel(1);
         let bytes = Arc::new(Mutex::new(Vec::new())); let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive); writeln!(writer, "{}", start_message()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !matches!(app.agent_start, RemoteAgentLaunch::Waiting { .. }) {
@@ -19942,7 +20029,7 @@ mod editor_state_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (reply, written) = std::sync::mpsc::sync_channel(1);
         app.host_rx = Some(receiver);
-        sender.send(HostMessage::Rpc { request:start_message(), reply }).unwrap();
+        sender.send(HostMessage::Rpc { caller: Default::default(), request:start_message(), reply }).unwrap();
         let mut harness = Harness::new();
         harness.next_input = Some(Box::new(|input| input.viewports.entry(egui::ViewportId::ROOT)
             .or_default().events.push(egui::ViewportEvent::Close)));
@@ -20195,7 +20282,7 @@ mod editor_state_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (reply, written) = std::sync::mpsc::sync_channel(1);
         app.host_rx = Some(receiver);
-        sender.send(HostMessage::Rpc { request:new_session_message(), reply }).unwrap();
+        sender.send(HostMessage::Rpc { caller: Default::default(), request:new_session_message(), reply }).unwrap();
         let mut harness = Harness::new();
         harness.next_input = Some(Box::new(|input| input.viewports.entry(egui::ViewportId::ROOT)
             .or_default().events.push(egui::ViewportEvent::Close)));
@@ -20578,15 +20665,15 @@ mod editor_state_tests {
         let mut peer = LifecyclePeer::attach(&mut app, None); lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-new-session-http-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap(); stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = new_session_message().to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        app.mcp_server = Some(server); CTX.with(|ctx| app.serve_mcp(ctx));
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.mcp_server = Some(server); woken(); CTX.with(|ctx| app.serve_mcp(ctx));
         assert_eq!(lifecycle_http_result(stream, "new-session-admission")["structuredContent"]["codingAgentNewSession"]["state"], "admitted");
         assert!(app.agent.state().has_client);
-        finish_agent_new_session(&mut app);
+        delivered(&mut app, "codingAgentNewSession", finish_agent_new_session);
         assert_eq!(state(&mut app)["codingAgentNewSession"]["state"], "start_failed");
         assert!(!app.agent.state().has_client);
         peer.finish(&mut app);
@@ -20608,7 +20695,7 @@ mod editor_state_tests {
         let (flushed, flush) = std::sync::mpsc::sync_channel(1);
         let bytes = Arc::new(Mutex::new(Vec::new())); let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive); writeln!(writer, "{}", new_session_message()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !matches!(app.agent_new_session, RemoteAgentLaunch::Waiting { .. }) {
@@ -20921,14 +21008,14 @@ mod editor_state_tests {
         use std::io::Write;
         let mut app=app("coding-agent-send-http");let mut peer=ready_send_peer(&mut app);
         let settings=McpSettings{enabled:true,host:"127.0.0.1".into(),port:0,auth:true};let token="owned-send-http-token";
-        let server=mcp_listener::McpServer::start(&settings,Some(token.into())).unwrap();
+        let server=test_host(&settings,Some(token.into())).unwrap();
         let address=server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream=std::net::TcpStream::connect(address).unwrap();stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body=send_message(&app).to_string();
-        write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
-        app.mcp_server=Some(server);CTX.with(|ctx|app.serve_mcp(ctx));
+        write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        app.mcp_server=Some(server);woken();CTX.with(|ctx|app.serve_mcp(ctx));
         assert_eq!(lifecycle_http_result(stream,"send-admission")["structuredContent"]["codingAgentSend"]["state"],"admitted");
-        assert!(!app.agent.state().turn_active);finish_agent_send(&mut app);
+        assert!(!app.agent.state().turn_active);delivered(&mut app, "codingAgentSend", finish_agent_send);
         assert_eq!(state(&mut app)["codingAgentSend"]["state"],"local_ok");peer.finish(&mut app);
     }
 
@@ -20943,7 +21030,7 @@ mod editor_state_tests {
         let mut app=app("coding-agent-send-stdio");let mut peer=ready_send_peer(&mut app);
         let (reader,mut writer)=std::io::pipe().unwrap();let (host,receive)=sync_channel(1);let(flushed,flush)=sync_channel(1);
         let bytes=Arc::new(Mutex::new(Vec::new()));let output=Output(bytes.clone(),flushed);
-        let worker=std::thread::spawn(move||crate::editor_stdio::serve_lines(std::io::BufReader::new(reader),output,&host,&egui::Context::default()));
+        let worker=std::thread::spawn(move||crate::editor_stdio::serve_lines(std::io::BufReader::new(reader),output,&host,&egui::Context::default(), &Default::default()));
         app.host_rx=Some(receive);writeln!(writer,"{}",send_message(&app)).unwrap();
         let deadline=Instant::now()+Duration::from_secs(5);
         while !app.agent_send.pending(){assert!(Instant::now()<deadline);CTX.with(|ctx| assert!(matches!(app.drain_host(ctx), HostDrainEffect::None)));std::thread::yield_now();}
@@ -21364,13 +21451,13 @@ mod editor_state_tests {
         use std::io::{Read,Write};use std::net::TcpStream;
         let (mut app,_) = object_discard_app("object-discard-http",true);
         let before=app.controller.snapshot().clone();
-        let server=McpServer::start(&McpSettings {enabled:true,host:"127.0.0.1".into(),port:0,auth:true},Some("owned-object-discard-token".into())).unwrap();
+        let server=test_host(&McpSettings {enabled:true,host:"127.0.0.1".into(),port:0,auth:true},Some("owned-object-discard-token".into())).unwrap();
         let address=server.url().strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
         app.mcp_server=Some(server);let body=object_discard_message(&app).to_string();
         let client=std::thread::spawn(move||{
             let mut stream=TcpStream::connect(address).unwrap();stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-            write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-discard-token\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-object-discard-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             let mut response=String::new();stream.read_to_string(&mut response).unwrap();response
         });
         let ctx=egui::Context::default();let deadline=Instant::now()+Duration::from_secs(5);
@@ -21398,7 +21485,7 @@ mod editor_state_tests {
         let before=app.controller.snapshot().clone();let message=format!("{}\n",object_discard_message(&app));
         let output=Output(std::sync::Arc::new(std::sync::Mutex::new((Vec::new(),0))));let writer=output.clone();
         let (sender,receiver)=sync_channel(1);app.host_rx=Some(receiver);
-        let worker=std::thread::spawn(move||editor_stdio::serve_lines(std::io::Cursor::new(message),writer,&sender,&egui::Context::default()));
+        let worker=std::thread::spawn(move||editor_stdio::serve_lines(std::io::Cursor::new(message),writer,&sender,&egui::Context::default(), &Default::default()));
         let mut harness=Harness::new();let mut frame=eframe::Frame::_new_kittest();let deadline=Instant::now()+Duration::from_secs(5);
         while !worker.is_finished() || app.object_discard.pending() || !app.stdin_closed {
             assert!(Instant::now()<deadline);harness.frame(Vec::new(),|ctx|app.update(ctx,&mut frame));std::thread::yield_now();
@@ -21743,7 +21830,7 @@ mod editor_state_tests {
         for forms in [false, true] {
             let (mut app, _) = panel_discard_app(&format!("panel-discard-http-{forms}"), forms, true);
             let snapshot = app.controller.snapshot().clone();
-            let server = McpServer::start(&McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true },
+            let server = test_host(&McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true },
                 Some("owned-panel-discard-token".into())).unwrap();
             let address = server.url().strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
             app.mcp_server = Some(server);
@@ -21752,7 +21839,7 @@ mod editor_state_tests {
                 let mut stream = TcpStream::connect(address).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-                write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-panel-discard-token\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-panel-discard-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
             });
             let deadline = Instant::now() + Duration::from_secs(5);
@@ -21787,7 +21874,7 @@ mod editor_state_tests {
             let message = format!("{}\n", panel_discard_message(&app, forms, if forms {"reload_form"} else {"reload_point"}));
             let output = Output(std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), 0)))); let writer = output.clone();
             let (sender, receiver) = sync_channel(1); app.host_rx = Some(receiver);
-            let worker = std::thread::spawn(move ||editor_stdio::serve_lines(std::io::Cursor::new(message), writer, &sender, &egui::Context::default()));
+            let worker = std::thread::spawn(move ||editor_stdio::serve_lines(std::io::Cursor::new(message), writer, &sender, &egui::Context::default(), &Default::default()));
             let mut harness = Harness::new(); let mut frame = eframe::Frame::_new_kittest();
             let deadline = Instant::now() + Duration::from_secs(5);
             while !worker.is_finished() || app.panel_discards.iter().any(RemotePanelDiscard::pending) || !app.stdin_closed {
@@ -22026,7 +22113,7 @@ mod editor_state_tests {
                 harness.click(Role::Button, "Flip Pairing", |ctx|app.update(ctx, &mut frame));
                 harness.click(Role::Button, "Face (Part)", |ctx|app.update(ctx, &mut frame));
                 harness.click(Role::Button, "Add as new row", |ctx|app.update(ctx, &mut frame));
-                assert!(app.windows.has_document_draft() && app.controller.can_close());
+                assert!(app.windows.has_document_draft());
                 let snapshot = app.controller.snapshot().clone();
 
                 harness.next_input = Some(Box::new(|input|input.viewports.entry(egui::ViewportId::ROOT).or_default()
@@ -22039,8 +22126,8 @@ mod editor_state_tests {
                 assert_eq!(app.controller.snapshot(), &snapshot);
 
                 let saved = source.parent().unwrap().join("ordinary-save.inx");
-                let save = call(&mut app, "save", json!({"path":saved}));
-                assert!(saved.exists(), "ordinary document Save remains available: {save}");
+                assert_eq!(refused(&mut app, "save", json!({"path":saved})), FILE_OP_BLOCKED_MESSAGE);
+                assert!(!saved.exists());
                 assert!(app.windows.has_document_draft());
                 let before_release = app.controller.snapshot().clone();
                 harness.click(Role::Button, release, |ctx|app.update(ctx, &mut frame));
@@ -22187,7 +22274,7 @@ mod editor_state_tests {
                             pressed:false,modifiers:egui::Modifiers::NONE}]
                     },
                     "revision"=>{call(&mut app,"node_rename",json!({"id":2,"name":"Changed after admission"}));Vec::new()},
-                    "path"=>{call(&mut app,"save",json!({"path":source.with_file_name("changed-basis.inx")}));Vec::new()},
+                    "path"=>{app.controller.core_request(&json!({"op":"save","path":source.with_file_name("changed-basis.inx")}));Vec::new()},
                     "same_path"=>{call(&mut app,"open",json!({"path":source}));Vec::new()},
                     _=>{
                         harness.next_input=Some(Box::new(|input|input.viewports.entry(egui::ViewportId::ROOT).or_default()
@@ -22505,7 +22592,7 @@ mod editor_state_tests {
             let select=|pressed|egui::Event::Key {key:egui::Key::A,physical_key:None,pressed,repeat:false,modifiers:egui::Modifiers::COMMAND};
             harness.frame(vec![select(true),egui::Event::Text("Private process sibling".into()),select(false)],|ctx|app.update(ctx,&mut frame));
             assert!(app.parameters.has_draft());
-            app.host_rx=Some(editor_stdio::spawn_stdin(&harness.ctx));
+            app.host_rx=Some(editor_stdio::spawn_stdin(&harness.ctx, Default::default()));
             let deadline=Instant::now()+Duration::from_secs(30);
             let mut cleared=false;
             while harness.close_requests==0 {
@@ -22667,7 +22754,7 @@ mod editor_state_tests {
             let mut stdio_client=None;
             let mut stdio_worker=None;
             if transport == "http" {
-                let server=McpServer::start(&McpSettings {enabled:true,host:"127.0.0.1".into(),port:0,auth:true},Some(token.clone())).unwrap();
+                let server=test_host(&McpSettings {enabled:true,host:"127.0.0.1".into(),port:0,auth:true},Some(token.clone())).unwrap();
                 address=Some(server.url().strip_prefix("http://").unwrap().trim_end_matches("/mcp").to_owned());
                 app.mcp_server=Some(server);
             } else if transport == "acp" {
@@ -22679,7 +22766,7 @@ mod editor_state_tests {
                 let (server,_)=listener.accept().unwrap(); server.set_nodelay(true).unwrap();
                 let (sender,receiver)=sync_channel(1); app.host_rx=Some(receiver);
                 let reader=BufReader::new(server.try_clone().unwrap());
-                stdio_worker=Some(std::thread::spawn(move ||editor_stdio::serve_lines(reader,server,&sender,&egui::Context::default())));
+                stdio_worker=Some(std::thread::spawn(move ||editor_stdio::serve_lines(reader,server,&sender,&egui::Context::default(), &Default::default())));
                 stdio_client=Some(client);
             }
             let mut counter=0;
@@ -23587,7 +23674,7 @@ mod editor_state_tests {
                 assert_eq!(std::fs::read(path).unwrap(), source);
             } else {
                 let path = app.controller.project_path().unwrap().parent().unwrap().join("new-basis.inx");
-                call(&mut app, "save", json!({"path":path}));
+                assert_eq!(app.controller.core_request(&json!({"op":"save", "path":path}))["succeeded"], true);
                 assert!(path.exists());
             }
             let changed = app.controller.snapshot().clone();
@@ -23629,7 +23716,7 @@ mod editor_state_tests {
         let (mut app, mut harness) = flip_cancel_app("flip-cancel-http", true);
         app.timeline_weight_draft = Some(("Other retained input".into(), 0.4));
         let snapshot = app.controller.snapshot().clone();
-        let server = McpServer::start(&McpSettings {enabled:true, host:"127.0.0.1".into(), port:0, auth:true},
+        let server = test_host(&McpSettings {enabled:true, host:"127.0.0.1".into(), port:0, auth:true},
             Some("owned-flip-client-token".into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().split('/').next().unwrap().to_owned();
         app.mcp_server = Some(server);
@@ -23638,7 +23725,7 @@ mod editor_state_tests {
             let mut stream = TcpStream::connect(address).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-flip-client-token\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-flip-client-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             let mut response = String::new(); stream.read_to_string(&mut response).unwrap(); response
         });
         let mut frame = eframe::Frame::_new_kittest();
@@ -23674,7 +23761,7 @@ mod editor_state_tests {
         let output = Output(std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), 0))));
         let writer = output.clone();
         let (sender, receiver) = sync_channel(1); app.host_rx = Some(receiver);
-        let worker = std::thread::spawn(move ||editor_stdio::serve_lines(std::io::Cursor::new(line), writer, &sender, &egui::Context::default()));
+        let worker = std::thread::spawn(move ||editor_stdio::serve_lines(std::io::Cursor::new(line), writer, &sender, &egui::Context::default(), &Default::default()));
         let mut frame = eframe::Frame::_new_kittest();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !worker.is_finished() || app.panel_discards[4].pending() || !app.stdin_closed {
@@ -23844,7 +23931,7 @@ mod editor_state_tests {
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = request.to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         stream
     }
 
@@ -24121,15 +24208,15 @@ mod editor_state_tests {
         use std::io::Write;
         let mut app = app("coding-agent-draft-http"); app.agent.set_enabled(true);
         app.tools.store.set("Outline.visible", false).unwrap();
-        let server = mcp_listener::McpServer::start(&McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true }, Some("owned-draft-token".into())).unwrap();
+        let server = test_host(&McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true }, Some("owned-draft-token".into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = draft_message(&app, "exact HTTP draft").to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-draft-token\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        app.mcp_server = Some(server);
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer owned-draft-token\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.mcp_server = Some(server); woken();
         let mut frame = eframe::Frame::_new_kittest();
-        Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        delivered(&mut app, "codingAgentDraftEdit", |app| { Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame)); });
         assert_eq!(lifecycle_http_result(stream, "draft-edit")["structuredContent"]["codingAgentDraftEdit"]["state"], "admitted");
         assert_eq!(app.agent.prompt_text_for_test(), "exact HTTP draft");
         assert!(!app.agent.state().has_client && app.agent.mcp_url().is_none());
@@ -24384,7 +24471,7 @@ mod editor_state_tests {
             let mut stream = std::net::TcpStream::connect(&address).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             stream
         };
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
@@ -24525,20 +24612,20 @@ mod editor_state_tests {
         lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-stop-http-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = json!({"jsonrpc":"2.0", "id":"stop-http", "method":"tools/call",
             "params":{"name":"editor_coding_agent_set", "arguments":{"enabled":false}}}).to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         app.mcp_server = Some(server);
-        CTX.with(|ctx| app.serve_mcp(ctx));
+        woken(); CTX.with(|ctx| app.serve_mcp(ctx));
         let result = lifecycle_http_result(stream, "stop-http");
         assert_eq!(result["isError"], false, "{result}");
         assert_eq!(result["structuredContent"]["codingAgentSet"]["state"], "admitted");
         assert!(app.agent.state().has_client);
-        finish_agent_set(&mut app);
+        delivered(&mut app, "codingAgentSet", finish_agent_set);
         assert!(!app.agent.state().has_client);
         peer.finish(&mut app);
     }
@@ -24564,7 +24651,7 @@ mod editor_state_tests {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive);
         writeln!(writer, "{}", draft_message(&app, "stdio replacement")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -24612,7 +24699,7 @@ mod editor_state_tests {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive);
         writeln!(writer, "{}", json!({"jsonrpc":"2.0", "id":"stop-stdio", "method":"tools/call",
             "params":{"name":"editor_coding_agent_set", "arguments":{"enabled":false}}})).unwrap();
@@ -24844,14 +24931,14 @@ mod editor_state_tests {
         lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-stop-order-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = json!({"jsonrpc":"2.0", "id":"before-second-stop", "method":"tools/call",
             "params":{"name":"editor_coding_agent_set", "arguments":{"enabled":false}}}).to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        app.mcp_server = Some(server);
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.mcp_server = Some(server); woken();
         let called = Arc::new(AtomicBool::new(false));
         let observed = called.clone();
         app.agent.before_next_tick_for_test(move || {
@@ -24860,7 +24947,7 @@ mod editor_state_tests {
             observed.store(true, Ordering::SeqCst);
         });
         let mut frame = eframe::Frame::_new_kittest();
-        Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        delivered(&mut app, "codingAgentSet", |app| { Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame)); });
         assert!(called.load(Ordering::SeqCst));
         assert_eq!(lifecycle_http_result(stream, "before-second-stop")["isError"], false);
         assert!(!app.agent.state().has_client);
@@ -25033,7 +25120,7 @@ mod editor_state_tests {
             let mut stream = std::net::TcpStream::connect(&address).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             stream
         };
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
@@ -25238,20 +25325,20 @@ mod editor_state_tests {
         lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-stop-http-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = json!({"jsonrpc":"2.0", "id":"stop-http", "method":"tools/call",
             "params":{"name":"editor_coding_agent_stop", "arguments":{}}}).to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         app.mcp_server = Some(server);
-        CTX.with(|ctx| app.serve_mcp(ctx));
+        woken(); CTX.with(|ctx| app.serve_mcp(ctx));
         let result = lifecycle_http_result(stream, "stop-http");
         assert_eq!(result["isError"], false, "{result}");
         assert_eq!(result["structuredContent"]["codingAgentStop"]["state"], "admitted");
         assert!(app.agent.state().has_client);
-        finish_agent_stop(&mut app);
+        delivered(&mut app, "codingAgentStop", finish_agent_stop);
         assert!(!app.agent.state().has_client);
         peer.finish(&mut app);
     }
@@ -25277,7 +25364,7 @@ mod editor_state_tests {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive);
         writeln!(writer, "{}", json!({"jsonrpc":"2.0", "id":"stop-stdio", "method":"tools/call",
             "params":{"name":"editor_coding_agent_stop", "arguments":{}}})).unwrap();
@@ -25378,14 +25465,14 @@ mod editor_state_tests {
         lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-stop-order-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = json!({"jsonrpc":"2.0", "id":"before-second-stop", "method":"tools/call",
             "params":{"name":"editor_coding_agent_stop", "arguments":{}}}).to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        app.mcp_server = Some(server);
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.mcp_server = Some(server); woken();
         let called = Arc::new(AtomicBool::new(false));
         let observed = called.clone();
         app.agent.before_next_tick_for_test(move || {
@@ -25394,7 +25481,7 @@ mod editor_state_tests {
             observed.store(true, Ordering::SeqCst);
         });
         let mut frame = eframe::Frame::_new_kittest();
-        Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+        delivered(&mut app, "codingAgentStop", |app| { Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame)); });
         assert!(called.load(Ordering::SeqCst));
         assert_eq!(lifecycle_http_result(stream, "before-second-stop")["isError"], false);
         assert!(!app.agent.state().has_client);
@@ -25747,7 +25834,7 @@ mod editor_state_tests {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let output = Output(bytes.clone(), flushed);
         let worker = std::thread::spawn(move || crate::editor_stdio::serve_lines(
-            std::io::BufReader::new(input), output, &host, &egui::Context::default()));
+            std::io::BufReader::new(input), output, &host, &egui::Context::default(), &Default::default()));
         app.host_rx = Some(receive);
         writeln!(writer, "{}", json!({"jsonrpc":"2.0", "id":"stdio-cancel", "method":"tools/call",
             "params":{"name":"editor_coding_agent_cancel", "arguments":{}}})).unwrap();
@@ -25781,19 +25868,19 @@ mod editor_state_tests {
         lifecycle_prompt(&mut app, &peer);
         let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
         let token = "owned-cancel-http-token";
-        let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+        let server = test_host(&settings, Some(token.into())).unwrap();
         let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
         let mut stream = std::net::TcpStream::connect(address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let request = json!({"jsonrpc":"2.0", "id":"http-cancel", "method":"tools/call",
             "params":{"name":"editor_coding_agent_cancel", "arguments":{}}}).to_string();
-        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{request}", request.len()).unwrap();
+        write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{request}", request.len()).unwrap();
         app.mcp_server = Some(server);
-        CTX.with(|ctx| app.serve_mcp(ctx));
+        woken(); CTX.with(|ctx| app.serve_mcp(ctx));
         let result = lifecycle_http_result(stream, "http-cancel");
         assert_eq!(result["structuredContent"]["codingAgentCancel"]["state"], "admitted");
         assert!(!app.agent.state().cancelling);
-        finish_agent_cancel(&mut app);
+        delivered(&mut app, "codingAgentCancel", finish_agent_cancel);
         assert!(app.agent.state().cancelling);
         assert_eq!(state(&mut app)["codingAgentCancel"]["state"], "requested");
         peer.finish(&mut app);
@@ -25838,17 +25925,17 @@ mod editor_state_tests {
                 peer.before_tick(&mut app, ready);
                 let settings = McpSettings { enabled:true, host:"127.0.0.1".into(), port:0, auth:true };
                 let token = "owned-order-token";
-                let server = mcp_listener::McpServer::start(&settings, Some(token.into())).unwrap();
+                let server = test_host(&settings, Some(token.into())).unwrap();
                 let address = server.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap();
                 let mut stream = std::net::TcpStream::connect(address).unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                 use std::io::Write;
                 let request = json!({"jsonrpc":"2.0", "id":"before-second", "method":"tools/call",
                     "params":{"name":"editor_coding_agent_cancel", "arguments":{}}}).to_string();
-                write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{request}", request.len()).unwrap();
-                app.mcp_server = Some(server);
+                write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{request}", request.len()).unwrap();
+                app.mcp_server = Some(server); woken();
                 let mut frame = eframe::Frame::_new_kittest();
-                Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
+                delivered(&mut app, "codingAgentCancel", |app| { Harness::new().frame(Vec::new(), |ctx| app.update(ctx, &mut frame)); });
                 let result = lifecycle_http_result(stream, "before-second");
                 assert_eq!(result["isError"], false, "{result}");
             } else {
@@ -25990,10 +26077,10 @@ mod editor_state_tests {
         assert_eq!((&fresh["document"]["format"], &fresh["document"]["modified"]), (&json!("inx"), &json!(false)));
         assert_eq!(fresh["selection"], json!({"nodes": [], "bindings": [], "vertices": null, "timeline": null}));
         assert_eq!(fresh["armed"], Value::Null);
-        assert_eq!(fresh["tool"], json!({"mode": "model", "tool": null, "offered": []}));
+        assert_eq!(fresh["tool"], json!({"mode": "model", "tool": null, "offered": [], "options": {}}));
         assert_eq!(fresh["camera"], json!({"centre": [0.0, 0.0], "zoom": 1.0, "mirror": false, "viewSize": [512.0, 512.0]}));
         assert_eq!(fresh["panels"], json!({"outline": true, "timeline": true}));
-        assert_eq!(fresh["drafts"], json!({"panels": false, "tools": false}));
+        assert_eq!(fresh["drafts"], json!([]));
         assert_eq!(fresh["grid"], json!({"show": false, "spacing": 100.0, "colour": [128, 128, 128, 128]}));
         assert_eq!(fresh["guides"], json!({"show": true, "snap": false, "colour": [0, 200, 255, 255], "lines": []}));
         assert_eq!(fresh["solo"], json!({"show": false, "colour": [128, 128, 128, 192]}));
@@ -26017,7 +26104,7 @@ mod editor_state_tests {
         assert_eq!(seen["camera"]["centre"], json!([3.0, -4.0]));
         assert_eq!((&seen["camera"]["zoom"], &seen["camera"]["mirror"]), (&json!(2.0), &json!(true)));
         assert_eq!(seen["panels"], json!({"outline": false, "timeline": true}));
-        assert_eq!(seen["drafts"], json!({"panels": true, "tools": false}));
+        assert_eq!((&seen["drafts"][0]["panel"], &seen["drafts"][0]["summary"]), (&json!("nodeName"), &json!("Face -> Renamed")));
         // An armed parameter that no longer exists is not reported as armed.
         app.parameters.armed = Some(99);
         assert_eq!(state(&mut app)["armed"], Value::Null);
@@ -28966,7 +29053,7 @@ mod editor_state_tests {
                 let role = output.iter().find(|(_, node)| name_of(&output, node).as_deref() == Some("STEP")).map(|(_, node)| node.role()).unwrap();
                 harness.click(role, "STEP", |ctx| draw_can3_scalar_gui(&mut app, ctx));
             }
-            assert_eq!(state(&mut app)["drafts"]["panels"], true);
+            assert_eq!(dirty_panels(&mut app), ["can3Value"]);
             assert_eq!(request_quit(&mut app).into_message().unwrap()["result"]["isError"], true);
             assert!(matches!(app.remote_quit, RemoteQuit::Idle));
             let before = document(&app);
@@ -29248,7 +29335,7 @@ mod editor_state_tests {
                 app.command(json!({"op":"save","path":path}));assert_eq!(app.notice,CAN3_TRACK_DRAFT_MESSAGE);
                 assert_eq!(app.save_for_dialog(path.to_str().unwrap()),Err(CAN3_TRACK_DRAFT_MESSAGE.into()));
                 assert_eq!(refused(&mut app,"save",json!({"path":path})),FILE_OP_BLOCKED_MESSAGE);
-                assert_eq!(state(&mut app)["drafts"]["panels"],true);assert!(!path.exists());
+                assert_eq!(dirty_panels(&mut app), ["can3Track"]);assert!(!path.exists());
             }
             app.command(json!({"op":"new"}));
             let message=if pending {DIALOG_PENDING_MESSAGE} else {DRAFT_BLOCKS_MESSAGE};assert_eq!(app.notice,message);
@@ -29262,7 +29349,7 @@ mod editor_state_tests {
             assert_eq!(document(&app),before);
             if pending {harness.click(Role::Button,"Cancel track deletion",|ctx|draw_can3_scene_gui(&mut app,ctx));}
             else {harness.click(Role::Button,"Discard new track",|ctx|draw_can3_scene_gui(&mut app,ctx));}
-            assert_eq!(state(&mut app)["drafts"]["panels"],false);
+            assert!(dirty_panels(&mut app).is_empty());
             call(&mut app,"new",json!({}));assert!(app.can3_track_draft.is_none() && app.can3_delete.is_none());
         }
     }
@@ -29494,7 +29581,7 @@ mod editor_state_tests {
         set_can3_key_fields(&mut app,&mut harness,-5,0.4,"STEP");let before=document(&app);
         let saved=temp_dir(name).join("saved.can3");app.command(json!({"op":"save","path":saved}));assert_eq!(app.notice,CAN3_KEY_DRAFT_MESSAGE);
         assert_eq!(app.save_for_dialog(saved.to_str().unwrap()),Err(CAN3_KEY_DRAFT_MESSAGE.into()));
-        assert_eq!(refused(&mut app,"save",json!({"path":saved})),FILE_OP_BLOCKED_MESSAGE);assert!(!saved.exists());assert_eq!(state(&mut app)["drafts"]["panels"],true);
+        assert_eq!(refused(&mut app,"save",json!({"path":saved})),FILE_OP_BLOCKED_MESSAGE);assert!(!saved.exists());assert_eq!(dirty_panels(&mut app), ["can3Key"]);
         app.command(json!({"op":"new"}));assert_eq!(app.notice,DRAFT_BLOCKS_MESSAGE);assert_eq!(refused(&mut app,"new",json!({})),FILE_OP_BLOCKED_MESSAGE);
         harness.next_input=Some(Box::new(|input|input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close)));
         harness.frame(Vec::new(),|ctx|app.handle_close_request(ctx));assert!(!app.closing);
@@ -29719,7 +29806,7 @@ mod editor_state_tests {
                 let path=temp_dir(name).join("saved.can3");app.command(json!({"op":"save","path":path}));assert_eq!(app.notice,CAN3_CURVE_DRAFT_MESSAGE);
                 assert_eq!(app.save_for_dialog(path.to_str().unwrap()),Err(CAN3_CURVE_DRAFT_MESSAGE.into()));
                 assert_eq!(refused(&mut app,"save",json!({"path":path})),FILE_OP_BLOCKED_MESSAGE);assert!(!path.exists());
-                assert_eq!(state(&mut app)["drafts"]["panels"],true);
+                assert_eq!(dirty_panels(&mut app), ["can3Curve"]);
             }
             app.command(json!({"op":"new"}));assert_eq!(app.notice,if pending {DIALOG_PENDING_MESSAGE} else {DRAFT_BLOCKS_MESSAGE});
             assert_eq!(refused(&mut app,"new",json!({})),if pending {DIALOG_PENDING_MESSAGE} else {FILE_OP_BLOCKED_MESSAGE});
@@ -29959,7 +30046,7 @@ mod editor_state_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let (reply, written) = std::sync::mpsc::sync_channel(1);
         app.host_rx = Some(receiver);
-        sender.send(HostMessage::Rpc { request: json!({"jsonrpc":"2.0","id":"quit-red","method":"tools/call",
+        sender.send(HostMessage::Rpc { caller: Default::default(), request: json!({"jsonrpc":"2.0","id":"quit-red","method":"tools/call",
             "params":{"name":"editor_quit","arguments":{}}}), reply }).unwrap();
         let output = egui::Context::default().run(Default::default(), |ctx| assert!(matches!(app.drain_host(ctx), HostDrainEffect::None)));
         let response = written.try_recv().unwrap().into_message();
@@ -30510,7 +30597,7 @@ mod editor_state_tests {
         app.command(json!({"op":"new"}));
         assert_eq!(app.notice,DRAFT_BLOCKS_MESSAGE);
         assert_eq!(refused(&mut app,"new",json!({})),FILE_OP_BLOCKED_MESSAGE);
-        assert_eq!(state(&mut app)["drafts"]["panels"],true);
+        assert_eq!(dirty_panels(&mut app), ["can3Scene"]);
         let mut harness=Harness::new();
         harness.next_input=Some(Box::new(|input|input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close)));
         harness.frame(Vec::new(),|ctx|app.handle_close_request(ctx));
@@ -30519,7 +30606,7 @@ mod editor_state_tests {
         assert!(!saved.exists());
         harness.click(Role::Button,"Discard new scene",|ctx|draw_can3_scene_gui(&mut app,ctx));
         assert!(!app.can3_scene_draft.is_dirty());
-        assert_eq!(state(&mut app)["drafts"]["panels"],false);
+        assert!(dirty_panels(&mut app).is_empty());
         call(&mut app,"new",json!({}));
         assert!(app.can3_delete.is_none() && !app.can3_scene_draft.is_dirty());
     }
@@ -30547,6 +30634,8 @@ mod editor_state_tests {
                 _ => json!({"path":project}),
             };
             call(&mut app, tool, arguments);
+            // An open is remembered as a recent project; the rest leaves the settings alone.
+            let settings = if tool == "open" { std::fs::read(&path).ok() } else { settings };
             let replaced = state(&mut app);
             let expected = json!({"loading":false,"pending":null,"loaded":null,"hasError":false});
             assert_eq!(replaced["windows"]["textureViewerLoadState"], expected, "{tool}");
@@ -31047,6 +31136,11 @@ mod editor_state_tests {
         assert!(matches!(&request.operation,CapturedBrowserOperation::Action(_)),"{id}");
         assert!(app.windows.command_browser_open(),"proposal closed Browser: {id}");
         (harness,request)
+    }
+
+    mod remote_client {
+        use super::*;
+        include!("editor_ui/remote_tests.rs");
     }
 
     mod remote_browser {
@@ -32582,7 +32676,7 @@ mod editor_state_tests {
                 "lines[0].memo must be a string of at most 256 characters".to_owned()),
             (json!({"lines": [{"axis": "vertical", "position": 0, "colur": [1, 2, 3, 4]}]}),
                 "unknown key in lines[0]: colur".to_owned()),
-            (json!({"line": []}), "unknown argument(s) for editor_guides_set: line".to_owned()),
+            (json!({"line": []}), "unknown argument(s) for editor_guides_set: line (did you mean lines?)".to_owned()),
         ] {
             assert_eq!(refused(&mut app, "editor_guides_set", arguments.clone()), expected, "{arguments}");
         }
@@ -32640,10 +32734,12 @@ mod editor_state_tests {
             let _ = ctx.run(egui::RawInput::default(), |ctx| app.update(ctx, &mut frame));
         }
         let before = document(&app);
-        let tool = state(&mut app)["tool"].clone();
+        let mut tool = state(&mut app)["tool"].clone();
+        assert_eq!(tool.as_object_mut().unwrap().remove("options").unwrap()["mirrorHorizontal"], json!({"value": false}));
         assert_eq!(tool, json!({"mode": "deform", "tool": "point", "offered": ["point", "brush", "lasso", "path_deform"]}));
         assert_eq!(call(&mut app, "editor_tool_set", json!({"tool": "brush"}))["tool"]["tool"], "brush");
         assert_eq!(app.mesh_tools.tool, Tool::Brush);
+        assert_eq!(state(&mut app)["tool"]["options"]["radius"], json!({"value": 300.0, "min": 1.0, "max": 2000.0}));
         let message = refused(&mut app, "editor_tool_set", json!({"tool": "grid"}));
         assert!(message.starts_with(r#"tool "grid" is not offered in "deform" mode"#), "{message}");
         assert_eq!(refused(&mut app, "editor_tool_set", json!({})), "missing required argument(s) for editor_tool_set: tool");
@@ -32664,7 +32760,7 @@ mod editor_state_tests {
         let model = app.controller.snapshot()["model"].clone();
         app.mesh_tools.sync(&Ctx { revision: 0, model: &model, selected: Some(2), armed: None, frame: Frame::from_world_matrix(&identity), zoom: 1.0 });
         assert_eq!(state(&mut app)["tool"]["mode"], "vertex");
-        assert_eq!(state(&mut app)["drafts"]["tools"], false);
+        assert_eq!((&state(&mut app)["drafts"][0]["panel"], &state(&mut app)["drafts"][0]["dirty"]), (&json!("meshEdit"), &json!(false)));
         // Vertex selection addresses the active edit's working points.
         let count = app.mesh_tools.points().len();
         assert!(count > 0);
@@ -32679,7 +32775,7 @@ mod editor_state_tests {
         call(&mut app, "editor_selection_set", json!({"nodes": [2], "vertices": [0]}));
         assert_eq!(state(&mut app)["selection"]["vertices"], json!({"node": 2, "indices": [0]}), "same primary: allowed");
         app.mesh_tools.flip(false);
-        assert_eq!(state(&mut app)["drafts"]["tools"], true);
+        assert_eq!(dirty_panels(&mut app), ["meshEdit"]);
         assert_eq!(refused(&mut app, "editor_selection_set", json!({"nodes": [1]})), TOOL_EDITS_MESSAGE);
         assert_eq!(refused(&mut app, "editor_armed_set", json!({"parameter": 10})), TOOL_EDITS_MESSAGE);
         assert_eq!((app.controller.selected_nodes(), app.parameters.armed), (&[2u64][..], None));
@@ -32693,7 +32789,7 @@ mod editor_state_tests {
     fn an_unapplied_binding_value_list_keeps_the_selection_and_the_armed_parameter() {
         let mut app = app("editor-state-value-draft");
         app.parameters.values = crate::editor_binding_values::ValuesEditor::with_draft();
-        assert_eq!(state(&mut app)["drafts"], json!({"panels": true, "tools": false}));
+        assert_eq!(dirty_panels(&mut app), ["bindingValues"]);
         assert_eq!(refused(&mut app, "editor_selection_set", json!({"nodes": [2]})), VALUE_DRAFT_MESSAGE);
         assert_eq!(refused(&mut app, "editor_armed_set", json!({"parameter": 10})), VALUE_DRAFT_MESSAGE);
         assert!(app.controller.selected_nodes().is_empty() && app.parameters.armed.is_none());
@@ -32880,11 +32976,13 @@ mod editor_state_tests {
     fn recovery_list_names_the_snapshots_earlier_sessions_left() {
         let mut app = app_with_two_snapshots("editor-recovery-list");
         let before = document(&app);
+        let identity = |id: &str| autosave::recovery_identity(&recovery_dir_of(&app).join(id)).unwrap();
+        let (new, old) = (identity(SNAPSHOT_NEW), identity(SNAPSHOT_OLD));
         assert_eq!(
             call(&mut app, "editor_recovery_list", json!({})),
             json!({"snapshots": [
-                {"id": "rust-recovery-20000000000-7.inx", "format": "inx"},
-                {"id": "rust-recovery-10000000000-7.inx", "format": "inx"},
+                {"id": "rust-recovery-20000000000-7.inx", "format": "inx", "identity": new},
+                {"id": "rust-recovery-10000000000-7.inx", "format": "inx", "identity": old},
             ]})
         );
         // The snapshot this session writes for its own document is not one of them.
@@ -33020,7 +33118,8 @@ mod editor_state_tests {
         ];
         for id in ids {
             let message = refused(&mut app, "editor_recovery_restore", json!({"id": id}));
-            assert_eq!(message, format!("there is no recovery snapshot {id:?}"));
+            let named: String = id.chars().take(48).collect();
+            assert_eq!(message, format!("there is no recovery snapshot {named:?}"));
         }
         assert_eq!(document(&app), before, "nothing was restored");
         assert!(app.controller.project_path().is_some());
@@ -33177,14 +33276,27 @@ mod editor_state_tests {
         assert!(dir.join(SNAPSHOT_NEW).exists() && dir.join(SNAPSHOT_OLD).exists());
     }
 
-    /// Deleting a snapshot cannot be undone, so only the offer window's Delete button does it.
+    /// Deleting a snapshot cannot be undone, so the caller names the file as it was listed.
+    #[cfg(unix)]
     #[test]
-    fn recovery_snapshots_cannot_be_deleted_over_mcp() {
-        let mut app = app_with_two_snapshots("editor-recovery-no-delete");
-        app.recovery_offer.clear();
-        let message = refused(&mut app, "editor_recovery_delete", json!({"id": SNAPSHOT_NEW}));
-        assert_eq!(message, "unknown tool: editor_recovery_delete");
-        assert!(recovery_dir_of(&app).join(SNAPSHOT_NEW).exists());
+    fn a_recovery_snapshot_is_deleted_only_as_listed_and_only_when_its_editor_is_gone() {
+        let mut app = app_with_two_snapshots("editor-recovery-delete");
+        let dir = recovery_dir_of(&app);
+        let listed = call(&mut app, "editor_recovery_list", json!({}))["snapshots"][0].clone();
+        assert_eq!(listed["id"], SNAPSHOT_NEW);
+        std::fs::write(dir.join(SNAPSHOT_NEW), b"rewritten").unwrap();
+        let stale = json!({"id": SNAPSHOT_NEW, "expectedIdentity": listed["identity"]});
+        assert_eq!(error(&mut app, "editor_recovery_delete", stale)["code"], "identity_conflict");
+        let running = format!("rust-recovery-1-{}.inx", std::process::id());
+        std::fs::write(dir.join(&running), model_bytes()).unwrap();
+        let identity = autosave::recovery_identity(&dir.join(&running)).unwrap();
+        assert_eq!(error(&mut app, "editor_recovery_delete", json!({"id": running, "expectedIdentity": identity}))["code"], "busy");
+        assert!(dir.join(SNAPSHOT_NEW).exists() && dir.join(&running).exists());
+
+        let identity = autosave::recovery_identity(&dir.join(SNAPSHOT_NEW)).unwrap();
+        call(&mut app, "editor_recovery_delete", json!({"id": SNAPSHOT_NEW, "expectedIdentity": identity}));
+        assert!(!dir.join(SNAPSHOT_NEW).exists() && dir.join(SNAPSHOT_OLD).exists());
+        assert_eq!(app.recovery_offer, [dir.join(SNAPSHOT_OLD)], "the startup offer no longer names it");
     }
 
     fn setting(listing: &Value, key: &str) -> Value {
@@ -33214,7 +33326,7 @@ mod editor_state_tests {
         );
         assert_eq!(
             setting(&listing, "AutosaveInterval"),
-            json!({"key": "AutosaveInterval", "label": "Save Interval (Minutes)", "type": "integer", "min": 1, "max": 1440, "value": 5, "writable": false})
+            json!({"key": "AutosaveInterval", "label": "Save Interval (Minutes)", "type": "integer", "min": 1, "max": 1440, "value": 5, "writable": true})
         );
         assert_eq!(
             setting(&listing, "KeepLayerFolder"),
@@ -33222,7 +33334,7 @@ mod editor_state_tests {
         );
         assert_eq!(
             setting(&listing, "SaveProjectOnClose"),
-            json!({"key": "SaveProjectOnClose", "label": "Save project on close", "type": "string", "allowed": ["Ask", "dontSave"], "value": "Ask", "writable": false})
+            json!({"key": "SaveProjectOnClose", "label": "Save project on close", "type": "string", "allowed": ["Ask", "dontSave"], "value": "Ask", "writable": true})
         );
         assert_eq!(
             setting(&listing, "DarkMode"),
@@ -33241,8 +33353,10 @@ mod editor_state_tests {
         if !cfg!(target_os = "macos") {
             expected.push("UIScale");
         }
-        expected.extend(["useOpenDyslexic", "MaxUndoHistory", "KeepLayerFolder", "LayerGroupReplacement", "NerdStats"]);
-        assert_eq!(writable, expected, "the settings that guard unsaved work, the backups and the endpoint are read-only");
+        expected.extend(["useOpenDyslexic", "MaxUndoHistory", "AutosaveEnabled", "AutosaveInterval", "AutosaveFileLimit",
+            "SaveProjectOnClose", "KeepLayerFolder", "LayerGroupReplacement", "NerdStats"]);
+        assert_eq!(writable, expected, "the settings of the endpoint are read-only");
+        assert_eq!(listing["privateSettings"], json!({"agentCommand": "unset", "agentWorkdir": "unset", "mcpHeaders": "unset"}));
         let shortcuts = listing["shortcuts"].as_array().unwrap();
         assert_eq!(shortcuts[0]["command"], "FileCommand.NewFile");
         assert_eq!(shortcuts[0]["label"], "New");
@@ -33493,23 +33607,20 @@ mod editor_state_tests {
     }
 
     #[test]
-    fn settings_set_cannot_turn_off_the_unsaved_changes_confirmation() {
+    fn settings_set_changes_the_unsaved_changes_confirmation() {
         let mut app = app("editor-settings-close");
-        for value in ["dontSave", "Ask", "ask"] {
-            let arguments = json!({"key": "SaveProjectOnClose", "value": value});
-            assert_eq!(refused(&mut app, "editor_settings_set", arguments), window_only("SaveProjectOnClose"), "{value}");
-        }
+        assert_eq!(refused(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": "ask"})),
+            "SaveProjectOnClose must be one of: Ask, dontSave");
         assert!(!app.tools.store.contains("SaveProjectOnClose"), "nothing was stored");
-        let close = window_shell::close_setting(&mut app.tools.store);
-        assert_eq!(window_shell::gate(true, close), Gate::Ask, "unsaved changes still raise the dialog");
-        // What the user chose in the Settings window stays too.
-        window_shell::set_close_setting(&mut app.tools.store, window_shell::CloseSetting::DontSave).unwrap();
-        refused(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": "Ask"}));
-        assert_eq!(setting(&call(&mut app, "editor_settings_get", json!({})), "SaveProjectOnClose")["value"], "dontSave");
+        for (value, gate) in [("dontSave", Gate::Proceed), ("Ask", Gate::Ask)] {
+            call(&mut app, "editor_settings_set", json!({"key": "SaveProjectOnClose", "value": value}));
+            let close = window_shell::close_setting(&mut app.tools.store);
+            assert_eq!(window_shell::gate(true, close), gate, "{value}");
+        }
     }
 
     #[test]
-    fn settings_set_cannot_change_autosave_so_the_backups_stay() {
+    fn settings_set_changes_autosave_and_the_next_backup_follows_it() {
         let mut app = app("editor-settings-autosave");
         let config = app.tools.config_dir.clone().unwrap();
         let project = app.controller.project_path().unwrap().to_path_buf();
@@ -33522,16 +33633,13 @@ mod editor_state_tests {
             app.tools.autosave.as_mut().unwrap().autosave_now(&settings, now, write).unwrap()
         };
         let kept = [backup(&mut app), backup(&mut app)];
-        for (key, value) in [("AutosaveFileLimit", json!(1)), ("AutosaveEnabled", json!(false)), ("AutosaveInterval", json!(1440))] {
-            assert_eq!(refused(&mut app, "editor_settings_set", json!({"key": key, "value": value})), window_only(key));
-            assert!(!app.tools.store.contains(key), "{key} was not stored");
-        }
-        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(true, 5, 3), "the timer keeps the user's settings");
-        // The next backup prunes by the limit the timer holds: a limit of 1 would delete both of these.
+        call(&mut app, "editor_settings_set", json!({"key": "AutosaveFileLimit", "value": 2}));
+        call(&mut app, "editor_settings_set", json!({"key": "AutosaveInterval", "value": 1440}));
+        assert_eq!(app.tools.autosave_settings, autosave::Settings::new(true, 1440, 2), "the timer follows at once");
         let newest = backup(&mut app);
         let listed: Vec<PathBuf> = autosave::list_backups(&config, &project).unwrap().into_iter().map(|backup| backup.path).collect();
-        assert_eq!(listed, [newest, kept[1].clone(), kept[0].clone()]);
-        assert!(kept.iter().all(|path| path.exists()));
+        assert_eq!(listed, [newest, kept[1].clone()]);
+        assert!(!kept[0].exists());
     }
 
     #[test]
@@ -33595,9 +33703,9 @@ mod editor_state_tests {
             ("MaxUndoHistory", json!(1001), "MaxUndoHistory must be an integer from 2 to 1000".to_owned()),
             ("MaxUndoHistory", json!("50"), "MaxUndoHistory must be an integer from 2 to 1000".to_owned()),
             ("MaxUndoHistory", json!(50.5), "MaxUndoHistory must be an integer from 2 to 1000".to_owned()),
-            ("AutosaveInterval", json!(0), window_only("AutosaveInterval")),
-            ("AutosaveFileLimit", json!(1001), window_only("AutosaveFileLimit")),
-            ("AutosaveEnabled", json!("yes"), window_only("AutosaveEnabled")),
+            ("AutosaveInterval", json!(0), "AutosaveInterval must be an integer from 1 to 1440".to_owned()),
+            ("AutosaveFileLimit", json!(1001), "AutosaveFileLimit must be an integer from 1 to 1000".to_owned()),
+            ("AutosaveEnabled", json!("yes"), "AutosaveEnabled must be true or false".to_owned()),
             ("DarkMode", json!(1), "DarkMode must be true or false".to_owned()),
             ("useOpenDyslexic", Value::Null, "useOpenDyslexic must be true or false".to_owned()),
             ("KeepLayerFolder", json!("Never"), "KeepLayerFolder must be one of: Ask, Preserve, NotPreserve".to_owned()),
@@ -33647,7 +33755,7 @@ mod editor_state_tests {
             let client = std::thread::spawn(move || {
                 use std::io::{Read, Write};
                 let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-                write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                write!(stream, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
                 let mut reply = String::new();
                 stream.read_to_string(&mut reply).unwrap();
                 reply

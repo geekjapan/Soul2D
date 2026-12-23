@@ -10,7 +10,12 @@ const REPLACING: &[&str] = &[
     "import.folder", "editor.recovery.restore", "recovery.restore", "editor.quit", "host.shutdown",
 ];
 
-fn replaces(request: &Value) -> bool {
+/// The refusal of a call that was written for another revision of the document.
+pub(crate) fn stale_revision(expected: u64, actual: u64) -> ApiError {
+    ApiError::with_details("revision_conflict", "model edit revision conflict", json!({"expected": expected, "actual": actual}))
+}
+
+pub(crate) fn replaces(request: &Value) -> bool {
     request["op"].as_str().is_some_and(|op| REPLACING.contains(&op))
 }
 
@@ -31,8 +36,7 @@ pub fn replacement(modified: bool, revision: u64, request: &Value) -> Result<(),
             value => value.as_u64().ok_or_else(|| ApiError::new("invalid_argument", BAD_REVISION))?,
         };
         if expected != revision {
-            return Err(ApiError::with_details("revision_conflict", "model edit revision conflict",
-                json!({"expected": expected, "actual": revision})));
+            return Err(stale_revision(expected, revision));
         }
     } else if modified {
         return Err(ApiError::with_details("unsaved_changes",

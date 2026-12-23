@@ -47,9 +47,9 @@ Take the shape from the row of the name you call, never by analogy with its twin
 either has one shape for both or shows both. Three rules cover whole classes of D names:
 
 - A D name that edits nodes and shows `context:{nodes}` (`NodeCommand_ConvertTo`, `_CopyNode`, `_CutNode`, `_MoveNode`, `_DeleteNode`, `Node_Insert_*`, `Node_ConvertTo_*`, `Inspector_Apply_*`, `VertexCommand_*`)
-  reads its targets from `context.nodes` only, lists `context` as required, and is refused with "missing required argument(s) for <tool>: context" when given a bare `nodes` or `id`. The snake_case node tools read explicit arguments only (`node_paste {context:{nodes}}` fails with "paste parent is required").
+  reads its targets from `context.nodes` only, lists `context` as required, and is refused with "unknown argument(s) for <tool>: nodes" when given a bare `nodes` or `id`. The snake_case node tools read explicit arguments only (`node_paste` refuses `context` with "unknown argument(s) for node_paste: context").
 - A D name that fixes a class or a property in its name (`Node_Add_*`, `Node_Insert_*`, `Node_ConvertTo_*`, `Inspector_Apply_*`) must be called with the row's arguments and nothing else:
-  the host refuses an argument that would replace a value the alias sets (a stray `className`, `property`, `component`, `nodes` or `id`) with "<tool> sets <key> itself: do not pass the argument <name>" (shown in nodes-inspector.md, Gotchas).
+  the host refuses every argument that the tool's schema does not declare (a stray `className`, `property`, `component`, `nodes` or `id`) with "unknown argument(s) for <tool>: <names>", for these and for all other tools.
 - The host refuses a call that leaves out an argument the manifest lists in `required`, before anything runs, with "missing required argument(s) for <tool>: <names>". An argument the host can default is
   not listed, and neither is one it also reads under another name: the snake_case node tools take `id`, then `ids`, in place of `nodes`, `node_move` and `node_paste` take `newParent` for `parent`, the depth tools take `id` for `target`
   (such a call with no target at all fails in the operation: "node UUIDs are required", "target must be a node UUID"). The tools that create a node are the exception: `className` (`node_create`, `node_insert`, `NodeCommand_AddNode`) and

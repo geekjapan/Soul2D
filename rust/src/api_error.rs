@@ -76,9 +76,12 @@ pub(crate) const NEEDS_EDITOR: &str = " needs the editor: this host has no windo
 pub(crate) const DEFORM_PENDING: &str = "a deform refresh is still pending";
 pub(crate) const NOT_FOR_CAN3: &str = "operation is not supported for the active CAN3 animation document";
 pub(crate) const NOT_FOR_LIVE2D: &str = "operation is not supported for the active Live2D document";
+/// An export that stopped because its client cancelled it or left.
+pub(crate) const CANCELLED: &str = "the client cancelled the export; the files it had made were removed";
 pub(crate) const PANICKED: &str = "internal panic while handling request";
-/// How every revision refusal of the session ends.
+/// How the revision refusals of the session end.
 const REVISION_CONFLICT: &str = "revision conflict";
+const REVISION_MISMATCH: &str = "expectedRevision does not match the document";
 /// How the session ends a message about a node, parameter or clip that is not there.
 const NOT_FOUND: &str = " was not found";
 
@@ -129,6 +132,7 @@ pub fn classify(message: String) -> ApiError {
     let code = match text {
         ARGUMENTS_NOT_OBJECT | BAD_REVISION => "invalid_argument",
         DEFORM_PENDING => "busy",
+        CANCELLED => "cancelled",
         NOT_FOR_CAN3 | NOT_FOR_LIVE2D => "wrong_format",
         PANICKED => "internal_error",
         FILE_OP_BLOCKED_MESSAGE => "draft_open",
@@ -136,7 +140,7 @@ pub fn classify(message: String) -> ApiError {
         _ if text.starts_with(UNKNOWN_TOOL) => "unknown_tool",
         _ if text.starts_with(UNKNOWN_ARGUMENTS) || text.starts_with(MISSING_ARGUMENTS) => "invalid_argument",
         _ if text.ends_with(NEEDS_EDITOR) => "needs_editor",
-        _ if text.ends_with(REVISION_CONFLICT) => "revision_conflict",
+        _ if text.ends_with(REVISION_CONFLICT) || text.ends_with(REVISION_MISMATCH) => "revision_conflict",
         _ if text.ends_with(NOT_FOUND) => "not_found",
         _ => "operation_failed",
     };
@@ -158,11 +162,13 @@ mod tests {
     use super::*;
     use crate::Session;
 
-    fn refusal(session: &mut Session, name: &str, arguments: Value) -> &'static str {
+    fn refusal(session: &mut Session, name: &str, arguments: Value) -> Value {
         let reply = session.handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}})).unwrap();
         assert_eq!(reply["result"]["isError"], true, "{reply}");
-        classify(reply["result"]["content"][0]["text"].as_str().unwrap().to_owned()).code
+        let error = &reply["result"]["structuredContent"]["error"];
+        assert_eq!(error["message"], reply["result"]["content"][0]["text"], "{name}");
+        error["code"].clone()
     }
 
     #[test]
@@ -174,6 +180,7 @@ mod tests {
             ("open", json!({}), "invalid_argument"),
             ("node_rename", json!({"id": 1, "name": "x", "expectedRevision": -1}), "invalid_argument"),
             ("node_rename", json!({"id": 1, "name": "x", "expectedRevision": 99}), "revision_conflict"),
+            ("animation_audio_delete", json!({"name": "a", "index": 0, "expectedRevision": 99}), "revision_conflict"),
             ("node_get", json!({"id": 99}), "not_found"),
             ("editor_quit", json!({}), "needs_editor"),
             ("open", json!({"path": "/no/such/file.inx"}), "operation_failed"),

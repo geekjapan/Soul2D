@@ -1671,7 +1671,7 @@ pub(crate) fn generate_for_part(
     let algorithm = algorithm_from_request(request)?;
     let node = crate::nodes::find_node(model, id).ok_or_else(|| format!("node {id} was not found"))?;
     if node.get("type").and_then(Value::as_str) != Some("Part") {
-        return Err(format!("node {id} is not a Part"));
+        return Err(format!("node {id} is not a Part: automesh traces the texture of a Part. Edit a MeshGroup with mesh.edit"));
     }
     reject_unsupported_payload(model, node, id)?;
     let alpha = part_texture_alpha(node, id, textures)?;

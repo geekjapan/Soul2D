@@ -115,7 +115,7 @@ def main():
             return response if response is not None else json.loads(completed.stdout)
 
         def tool(label, name, arguments=None, refused=False):
-            response = rpc(label, ["tools", "call", name, "--json", json.dumps(arguments or {})])
+            response = rpc(label, ["--ignore-tool-error", "tools", "call", name, "--json", json.dumps(arguments or {})])
             assert "error" not in response, (label, response)
             value = response["result"]
             assert bool(value.get("isError", False)) == refused, (label, value)

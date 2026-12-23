@@ -74,6 +74,20 @@ impl ValuesEditor {
         matches!(&self.deform, Some(Ok(draft)) if draft.dirty())
     }
 
+    /// The request behind "Apply manual deformation". A transform field writes itself when its edit ends.
+    pub fn apply_request(&self) -> Result<Value, String> {
+        match (&self.loaded, &self.deform) {
+            (Some(at), Some(Ok(draft))) if !draft.conflict =>
+                binding_values::deform_request(at.parameter, at.node, at.key, &draft.offsets),
+            _ => Err("The binding values hold no list that can be applied; discard them".into()),
+        }
+    }
+
+    /// What is typed, for the identity of the draft.
+    pub fn content(&self) -> String {
+        format!("{:?}", (&self.loaded, &self.trs, self.deform.as_ref().map(|deform| deform.as_ref().map(|draft| &draft.offsets))))
+    }
+
     fn reload(&mut self, model: &Value, at: &Loaded) {
         self.trs = Some(binding_values::read_trs(model, at.parameter, at.node, at.key));
         self.deform = Some(binding_values::read_deform(model, at.parameter, at.node, at.key).map(|original| DeformDraft {

@@ -279,13 +279,17 @@ fn mcp_atlas_pack_reports_schema_and_shared_state() {
         tool["inputSchema"]["required"],
         json!(["size", "rectangles"])
     );
+    let mut properties = tool["inputSchema"]["properties"].clone();
+    for key in ["size", "rectangles"] {
+        assert!(properties[key].as_object_mut().unwrap().remove("description").is_some());
+    }
     assert_eq!(
-        tool["inputSchema"]["properties"]["size"],
+        properties["size"],
         json!({"type":"array","items":{"type":"integer","minimum":1,"maximum":32768},
             "minItems":2,"maxItems":2})
     );
     assert_eq!(
-        tool["inputSchema"]["properties"]["rectangles"],
+        properties["rectangles"],
         json!({"type":"array","minItems":1,"maxItems":4096,
             "items":{"type":"array","minItems":2,"maxItems":2,
                 "items":{"type":"integer","minimum":1,"maximum":4294967295u64}}})
