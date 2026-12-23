@@ -24,6 +24,14 @@ if os.name == "nt":
     URGENT["creationflags"] |= subprocess.ABOVE_NORMAL_PRIORITY_CLASS
 
 
+def before_rendering():
+    """Let this process answer while rendering uses every CPU. Its children keep the usual priority."""
+    if os.name == "nt":
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.SetPriorityClass(ctypes.c_void_p(kernel.GetCurrentProcess()), subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
+
+
 def settings(data):
     try:
         server, key = data["server"], data["key"]

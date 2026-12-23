@@ -30,7 +30,7 @@ if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
-from broadcast import MAX_MEDIA, Broadcast, available_cpus
+from broadcast import MAX_MEDIA, Broadcast, available_cpus, before_rendering
 from browser import Browser, BrowserError, Supervisor, find
 from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, client_name, rpc_error
 
@@ -1537,6 +1537,7 @@ def main(web=None, managed=False, initial=b""):
             find(args.browser)
     except BrowserError as error:
         sys.exit(f"{error.code}: {error.message}")
+    before_rendering()
     with contextlib.ExitStack() as stack:
         actors = [stack.enter_context(contextlib.closing(Actor(args.core.resolve(), p))) for p in args.models]
         for actor, path in zip(actors, args.models):

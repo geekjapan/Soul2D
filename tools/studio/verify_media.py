@@ -49,10 +49,13 @@ async drop=>{
     const {Capture}=await import('/camera.js')
     const read=Capture.prototype.read
     const stats={sent:0,replies:0,used:0,withheld:false,recovered_ms:null}
-    let last=0,stamp=-Infinity,gap=0,stalled=0,camera
+    let last=0,stamp=-Infinity,gap=0,stalled=0,camera,seen=0,missed=0
+    const pictures=()=>camera?.srcObject?.getVideoTracks()[0]?.stats?.totalFrames
+        ??camera?.getVideoPlaybackQuality?.().totalVideoFrames??0
     Capture.prototype.read=function(){
         const sample=read.call(this)
         camera=this.video
+        if (!fixture.start) seen=pictures()
         // Observe new poses actually read by the desk, including gaps across interval boundaries.
         if (fixture.start && this.face.stamp>=fixture.start && this.face.stamp>stamp && Number.isFinite(sample.yaw)) {
             const now=performance.now()
@@ -60,6 +63,8 @@ async drop=>{
             stats.used++
             gap=Math.max(gap,now-(last||fixture.start))
             last=now
+            missed=Math.max(missed,pictures()-seen)
+            seen=pictures()
             if (stats.withheld && stats.recovered_ms===null) stats.recovered_ms=now-stalled
         }
         return sample
@@ -90,6 +95,7 @@ async drop=>{
         return {...stats,source_frames:input?.totalFrames,delivered_frames:input?.deliveredFrames,
             camera_muted:track?.muted,paused:camera?.paused,
             video_frames:camera?.getVideoPlaybackQuality?.().totalVideoFrames,
+            max_gap_pictures:Math.max(missed,pictures()-seen),
             max_gap_ms:Math.max(gap,performance.now()-(last||fixture.start))}
     }
 }
@@ -534,12 +540,13 @@ def main():
 
 
 def check_tracking(runs, drop):
-    # The fixture cycles through 90 pictures at 25 Hz. Allow three complete cycles plus scheduling slack.
+    # The fixture cycles through 90 pictures, 30 with a face. Allow three complete cycles plus scheduling slack. Count
+    # pictures, not time: a busy computer slows the virtual camera from 25 pictures a second to fewer than 10.
     last = runs[-1]["tracking"]
     assert last["used"]>0, ("No fresh face pose after recording started", last)
     for row in runs:
         stats = row["tracking"]
-        assert stats["max_gap_ms"]<=12000, ("Virtual face tracking stalled", stats)
+        assert stats["max_gap_pictures"]<=300 and stats["max_gap_ms"]<=60000, ("Virtual face tracking stalled", stats)
     if drop:
         assert last["withheld"] and last["recovered_ms"] is not None, ("Face reply recovery missing", last)
 

@@ -103,10 +103,13 @@ class BroadcastTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Only Windows lets a user raise a priority")
     def test_the_encoder_goes_before_rendering_on_windows(self):
-        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetPriorityClass(ctypes.c_void_p(-1)))"
-        shown = [int(subprocess.check_output([sys.executable, "-I", "-c", ask], **group))
-                 for group in (broadcast.OWN_GROUP, broadcast.URGENT)]
-        self.assertEqual(shown, [subprocess.NORMAL_PRIORITY_CLASS, subprocess.ABOVE_NORMAL_PRIORITY_CLASS])
+        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetPriorityClass(ctypes.c_void_p(-1)), flush=True)"
+        host = (f"import subprocess, sys; sys.path.insert(0, {str(Path(broadcast.__file__).parent)!r}); import broadcast; "
+                f"broadcast.before_rendering(); {ask}; subprocess.run([sys.executable, '-I', '-c', {ask!r}])")
+        shown = [subprocess.check_output([sys.executable, "-I", "-c", code], text=True, **group).split()
+                 for code, group in ((ask, broadcast.OWN_GROUP), (ask, broadcast.URGENT), (host, broadcast.OWN_GROUP))]
+        usual, before = str(subprocess.NORMAL_PRIORITY_CLASS), str(subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
+        self.assertEqual(shown, [[usual], [before], [before, usual]])
 
     def test_capped_540p_keeps_the_light_encoder(self):
         args = broadcast.command("ffmpeg", 540, 1600, False, "capped")
