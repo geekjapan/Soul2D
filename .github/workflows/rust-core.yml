@@ -125,6 +125,11 @@ jobs:
       - name: Verify Studio RTMPS trust and final audio and video packets on loopback
         if: runner.os == 'Linux'
         run: python -I tools/studio/verify_rtmps.py --bin out/rust/debug
+      - name: Perform the avatar as an agent over MCP and HTTP, without a person
+        if: runner.os == 'Linux'
+        env:
+          SOUL2D_STUDIO_NO_SANDBOX: 1
+        run: python -I tools/studio/verify_agent.py --bin out/rust/debug
       - name: Verify editable media, linked scenes and decoded audio and video over MCP
         if: runner.os == 'Linux'
         run: python -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc --check-video
