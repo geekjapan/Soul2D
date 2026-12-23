@@ -205,7 +205,14 @@ impl Stage {
             if INTERRUPTED.load(Ordering::Relaxed) {
                 // The job is still writing files by name. Under another name the folder gets no new ones.
                 let gone = dir.with_extension("gone");
-                let _ = fs::remove_dir_all(if fs::rename(&dir, &gone).is_ok() { &gone } else { &dir });
+                let folder = if fs::rename(&dir, &gone).is_ok() { &gone } else { &dir };
+                // A file it was just creating can still appear while the others are removed.
+                for _ in 0..50 {
+                    if fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
                 eprintln!("soul2d-core: cancelled");
                 std::process::exit(1);
             }
