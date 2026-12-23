@@ -456,11 +456,12 @@ def crash(show, files):
     def codes(cursor):
         return {(event["kind"], event["code"]) for event in show("wait", after=cursor, timeoutMs=0)["events"]}
 
+    take = Path(show("record", operation="start", wait="settled")["data"]["directory"])
+    until(lambda: show.status()["record"]["bytes"], 10, "a take with something in it")
     show("set", program=dict(background="green"), wait="ended")
     show("play", actor=1, action="expression", name="Proud", wait="ended")
     show("play", actor=1, action="outfit", name="Bare", wait="ended")
-    take = Path(show("record", operation="start", wait="settled")["data"]["directory"])
-    time.sleep(.5)  # A take with something in it. The look is with the host by now.
+    time.sleep(.5)  # The look is with the host by now.
     cursor = show.status()["cursor"]
     os.kill(show.browser(), signal.SIGKILL)
     began = time.monotonic()
