@@ -37,6 +37,7 @@ def certificate(directory, name, subject):
     openssl("x509", "-req", "-in", request, "-CA", root, "-CAkey", ca_key, "-CAcreateserial", "-days", "1",
             "-sha256", "-extfile", extensions, "-out", cert)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
     return context, root
 
