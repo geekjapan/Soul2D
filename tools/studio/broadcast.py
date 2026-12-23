@@ -17,6 +17,11 @@ MAX_MEDIA = 4 * 1024 * 1024
 MAX_PENDING_BYTES = 5 * MAX_MEDIA
 MAX_PENDING_CHUNKS = 20
 DEADLINE = 12
+# Rendering and tracking use every CPU that they find. On Windows they took the time of the encoder, whose queue then
+# filled until the stream was lost. Other systems let a user only lower a priority.
+URGENT = dict(OWN_GROUP)
+if os.name == "nt":
+    URGENT["creationflags"] |= subprocess.ABOVE_NORMAL_PRIORITY_CLASS
 
 
 def settings(data):
@@ -119,7 +124,7 @@ class Connection:
         self.threads = []
         try:
             self.sender = subprocess.Popen(sender_args,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **OWN_GROUP)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **URGENT)
             address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
@@ -139,7 +144,7 @@ class Connection:
         """Start the encoder once the first data tells how the colours are coded."""
         try:
             self.encoder = subprocess.Popen(self.arguments(full_range(data)),
-                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **OWN_GROUP)
+                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **URGENT)
             self.sender.stdin.close()
             self.work(self.feed)
         except OSError:

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -99,6 +100,13 @@ class BroadcastTest(unittest.TestCase):
                 patch.object(broadcast.os, "cpu_count", side_effect=[8, None]):
             self.assertEqual(broadcast.available_cpus(), 8)
             self.assertEqual(broadcast.available_cpus(), 1)
+
+    @unittest.skipUnless(os.name == "nt", "Only Windows lets a user raise a priority")
+    def test_the_encoder_goes_before_rendering_on_windows(self):
+        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetPriorityClass(ctypes.c_void_p(-1)))"
+        shown = [int(subprocess.check_output([sys.executable, "-I", "-c", ask], **group))
+                 for group in (broadcast.OWN_GROUP, broadcast.URGENT)]
+        self.assertEqual(shown, [subprocess.NORMAL_PRIORITY_CLASS, subprocess.ABOVE_NORMAL_PRIORITY_CLASS])
 
     def test_capped_540p_keeps_the_light_encoder(self):
         args = broadcast.command("ffmpeg", 540, 1600, False, "capped")
