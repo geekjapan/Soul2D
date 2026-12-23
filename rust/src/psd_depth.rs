@@ -187,7 +187,8 @@ fn options_from(request: &Value) -> Result<Options, String> {
         for entry in value.as_array().ok_or("layers must be an array")? {
             let object = entry.as_object().ok_or("layers entries must be objects")?;
             if let Some(key) = object.keys().find(|key| !LAYER_OPTION_KEYS.contains(&key.as_str())) {
-                return Err(format!("unknown layer option: {key}"));
+                return Err(format!("unknown layer option: {}; a layer takes {}", crate::mcp::echoed([key.as_str()]),
+                    LAYER_OPTION_KEYS.join(", ")));
             }
             let path = entry
                 .get("layerPath")

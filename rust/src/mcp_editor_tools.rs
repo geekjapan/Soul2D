@@ -1,5 +1,5 @@
-//! Editor tools whose schema and request checks live here instead of `mcp.rs` (parts C2 to C4). The window runs
-//! the `editor.*` request that [`request`] makes; a host without a window refuses the tool.
+//! Editor tools whose schema and request checks live here instead of `mcp.rs`. The window runs the
+//! `editor.*` request that [`request`] makes; a host without a window refuses the tool.
 
 use crate::mcp::{closed_schema, string_schema, tool};
 use serde_json::{json, Value};

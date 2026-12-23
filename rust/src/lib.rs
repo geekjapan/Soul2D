@@ -760,7 +760,7 @@ impl Session {
                     .into_iter()
                     .flatten()
                     .find(|parameter| parameter["id"].as_str() == Some(id.as_str()))
-                    .ok_or_else(|| format!("unknown native parameter ID {id:?}"))?;
+                    .ok_or_else(|| unknown_live2d_parameter(source, id))?;
                 let min = parameter["minimum"]
                     .as_f64()
                     .ok_or("native parameter minimum is missing")?;
@@ -1624,11 +1624,11 @@ impl Session {
         let name = motion3_name(request)?;
         if self.document.is_native() {
             return self.native_motions.get(name)
-                .ok_or_else(|| format!("Motion3 {name:?} was not found"));
+                .ok_or_else(|| not_among("Motion3", name, self.native_motions.keys()));
         }
-        let document = motion3_registry(&self.document.model)?
-            .and_then(|motions| motions.get(name))
-            .ok_or_else(|| format!("Motion3 {name:?} was not found"))?;
+        let motions = motion3_registry(&self.document.model)?;
+        let document = motions.and_then(|motions| motions.get(name))
+            .ok_or_else(|| not_among("Motion3", name, motions.into_iter().flat_map(Map::keys)))?;
         motion3::validate(document)?;
         Ok(document)
     }
@@ -2078,7 +2078,10 @@ impl Session {
         if let Some(preview) = &self.native_motion_preview { signals.extend(preview.pose_signals.clone()); }
         if let Some(values) = request.get("signals") {
             for (id, value) in values.as_object().ok_or("pose signals must be an object")? {
-                if !candidate.signals.contains_key(id) { return Err(format!("unknown pose signal {id:?}")); }
+                if !candidate.signals.contains_key(id) {
+                    let known = mcp::known_names(id, candidate.signals.keys().map(String::as_str));
+                    return Err(format!("unknown pose signal {}; the pose has {known}", mcp::echoed([id.as_str()])));
+                }
                 signals.insert(id.clone(), value.as_f64().filter(|v| v.is_finite())
                     .ok_or("pose signal must be finite")?);
             }
@@ -2115,7 +2118,7 @@ impl Session {
             .ok_or("parameter value must be a finite number")?;
         let parameter = source["parameters"].as_array().ok_or("native parameters are missing")?
             .iter()
-            .find(|parameter| parameter["id"] == id).ok_or("unknown Live2D parameter ID")?;
+            .find(|parameter| parameter["id"] == id).ok_or_else(|| unknown_live2d_parameter(&source, id))?;
         let minimum = parameter["minimum"].as_f64().unwrap();
         let maximum = parameter["maximum"].as_f64().unwrap();
         let repeat = parameter["repeat"] == true;
@@ -3130,8 +3133,7 @@ impl Session {
     fn op_animation_image_read(&self, request: &Value) -> Result<Value, String> {
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
-        let animation = self.document.model["animations"].get(name)
-            .ok_or_else(|| format!("animation {name:?} was not found"))?;
+        let animation = clip_named(&self.document.model, name)?;
         let length = animation::validate_animation_header(animation)?;
         frame_step::validate(&self.document.model, animation, length)?;
         let images = animation.get("images").and_then(Value::as_array).into_iter().flatten()
@@ -5695,7 +5697,7 @@ impl Session {
                     .ok_or("index must be a nonnegative integer")?;
                 nodes::MaskEdit::Move { source, index }
             }
-            other => return Err(format!("unknown mask action {other}")),
+            other => return Err(format!("unknown mask action {other}; expected add, remove, mode or move")),
         };
         let (candidate, masks) = nodes::edit_masks(&self.document.model, id, &edit)?;
         self.commit_model(candidate)?;
@@ -6874,8 +6876,7 @@ impl Session {
             return Err(format!("already recording into animation {:?}", recording.name));
         }
         let name = required_string(request, "name")?;
-        let animation = self.document.model["animations"].get(name)
-            .ok_or_else(|| format!("animation {name:?} was not found"))?;
+        let animation = clip_named(&self.document.model, name)?;
         let length = animation::validate_animation_header(animation)?;
         let timestep =
             animation["timestep"].as_f64().filter(|step| *step > 0.0).ok_or("animation.timestep must be positive")?;
@@ -7886,6 +7887,22 @@ fn motion3_name(request: &Value) -> Result<&str, String> {
         return Err("Motion3 name must be nonempty and at most 1024 bytes".into());
     }
     Ok(name)
+}
+
+/// Why `name` was refused, with the names that are there. The end tells `api_error::classify` its code.
+fn not_among<'a>(kind: &str, name: &str, known: impl IntoIterator<Item = &'a String>) -> String {
+    let known = mcp::known_names(name, known.into_iter().map(String::as_str));
+    format!("the document has {known}: {kind} {:?} was not found", mcp::echoed([name]))
+}
+
+fn clip_named<'a>(model: &'a Value, name: &str) -> Result<&'a Value, String> {
+    let clips = &model["animations"];
+    clips.get(name).ok_or_else(|| not_among("animation", name, clips.as_object().into_iter().flat_map(Map::keys)))
+}
+
+fn unknown_live2d_parameter(source: &Value, id: &str) -> String {
+    let known = source["parameters"].as_array().into_iter().flatten().filter_map(|parameter| parameter["id"].as_str());
+    format!("unknown Live2D parameter ID {}; the model has {}", mcp::echoed([id]), mcp::known_names(id, known))
 }
 
 fn motion3_registry(model: &Value) -> Result<Option<&Map<String, Value>>, String> {

@@ -1,11 +1,12 @@
-//! `edit_batch`, `values_set` and `parameters_list`: many edits in one undo step, many preview values with one
-//! refresh, and the small way to find a parameter.
+//! `edit_batch`, `values_set`, `parameters_list` and `animations_list`: many edits in one undo step, many preview
+//! values with one refresh, and the small ways to find a parameter or a clip.
 
 use crate::api_error::{classify, ApiError};
 use crate::caller::ReplyMode;
 use crate::mcp::{closed_schema, tool, ModuleTool};
 use crate::{
-    bone_deform, checked_parameter_value, dirty, evaluation, mcp_discovery, native_range_value, parse_pair, HistoryState, Session,
+    bone_deform, checked_parameter_value, dirty, evaluation, find_parameter, mcp_discovery, native_range_value, nodes, parse_pair,
+    HistoryState, Session,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
@@ -21,10 +22,13 @@ pub(crate) const TOOLS: &[ModuleTool] = &[
     ModuleTool { name: "edit_batch", op: "edit.batch", effect: "document-edit", native: true, animation: true, pending_deform: false },
     ModuleTool { name: "values_set", op: "values.set", effect: "session-state", native: true, animation: true, pending_deform: false },
     ModuleTool { name: "parameters_list", op: "parameters.list", effect: "-", native: true, animation: true, pending_deform: true },
+    ModuleTool { name: "animations_list", op: "animations.list", effect: "-", native: false, animation: false, pending_deform: true },
 ];
 
-/// Edits that move through the history or belong to a batch as a whole.
-const NOT_IN_A_BATCH: &[&str] = &["undo", "redo", "history_goto", "deform_continue", "edit_batch"];
+/// Edits that move through the history, that belong to a batch as a whole, or that only a person may apply for the
+/// built-in coding agent: the editor sees the batch and not the edits in it.
+const NOT_IN_A_BATCH: &[&str] =
+    &["undo", "redo", "history_goto", "deform_continue", "edit_batch", "deformer_accept_recognition"];
 
 /// The keys of `Session::snapshot`. An edit that answers with one describes the fork; the batch answers for the document.
 const SNAPSHOT_KEYS: &[&str] = &[
@@ -42,9 +46,11 @@ pub(crate) fn tools() -> Vec<Value> {
             "Run up to 256 document edits in order as one undo step, or none of them: when an edit fails, the document, \
              revision, history, clipboards and playback stay as they were, and the error names the edit. Use it for every \
              change that takes more than one call. Allowed are the tools whose effect is document-edit, without undo, redo, \
-             history_goto and deform_continue. Anywhere in the arguments of a later edit, {\"$ref\": NAME, \"path\": POINTER} \
-             stands for a value from the result of the earlier edit whose as is NAME; POINTER is a JSON Pointer such as \
-             /created/0/uuid.",
+             history_goto, deform_continue and deformer_accept_recognition. Anywhere in the arguments of a later edit, \
+             {\"$ref\": NAME, \"path\": POINTER} stands for a value from the result of the earlier edit whose as is NAME. \
+             POINTER is a JSON Pointer to anything in that result, brief or full: /created/0/uuid after node_create, /uuid \
+             after parameter_create. A brief reply lists in results, by index, only the edits that made something or have \
+             an as; reply full lists all.",
             closed_schema(&[
                 ("edits", json!({"type": "array", "minItems": 1, "maxItems": MAX_EDITS, "description": "The edits, run in order.",
                     "items": {"type": "object", "properties": {
@@ -75,6 +81,10 @@ pub(crate) fn tools() -> Vec<Value> {
                 ("limit", json!({"type": "integer", "minimum": 1, "maximum": MAX_ROWS,
                     "description": "Most parameters to return, default 200."})),
             ], &[])),
+        tool("animations_list",
+            "List the animations (clips) of the INP/INX document: name, length in frames, fps and the number of lanes. \
+             animation_sample reads one, animation_seek shows it. The scenes of a CAN3 are in live2d_animation_list.",
+            closed_schema(&[], &[])),
     ]
 }
 
@@ -83,6 +93,7 @@ pub(crate) fn dispatch(session: &mut Session, op: &str, request: &Value) -> Opti
         "edit.batch" => edit_batch(session, request),
         "values.set" => values_set(session, request),
         "parameters.list" => parameters_list(session, request),
+        "animations.list" => Ok(animations_list(session)),
         _ => return None,
     };
     Some(result.map_err(|error| session.fail(error.code, error.message, error.details)))
@@ -103,7 +114,7 @@ struct Edit {
     arguments: Value,
     /// The tool requires `expectedRevision`, which the batch supplies.
     takes_revision: bool,
-    /// A later edit reads the result, so it has to be the whole one.
+    /// A later edit reads the result, so the whole one is needed too.
     referenced: bool,
 }
 
@@ -181,14 +192,30 @@ fn read_edit(item: &Value, earlier: &mut [Edit]) -> Result<Edit, ApiError> {
     Ok(Edit { name, tool: tool.to_owned(), arguments, takes_revision, referenced: false })
 }
 
-/// Puts the values that `later` edits, the first of which is edit `next`, take from `result` in their place.
-fn resolve(name: &str, result: &Value, later: &mut [Edit], next: usize) -> Result<(), ApiError> {
+/// Pointers to the first values in `value`, at most ten.
+fn pointers(value: &Value, at: &str, found: &mut Vec<String>) {
+    let mut each = |key: &str, value| pointers(value, &format!("{at}/{}", key.replace('~', "~0").replace('/', "~1")), found);
+    match value {
+        Value::Object(object) if !object.is_empty() => object.iter().for_each(|(key, value)| each(key, value)),
+        Value::Array(items) if !items.is_empty() => items.iter().take(10).enumerate()
+            .for_each(|(index, value)| each(&index.to_string(), value)),
+        _ if found.len() < 10 => found.push(at.to_owned()),
+        _ => {}
+    }
+}
+
+/// Puts the values that `later` edits, the first of which is edit `next`, take from the result of `name` in their
+/// place: from its `short` form, or else from the `full` one.
+fn resolve(name: &str, short: &Value, full: &Value, later: &mut [Edit], next: usize) -> Result<(), ApiError> {
     for (offset, edit) in later.iter_mut().enumerate() {
         references(&mut edit.arguments, &mut |reference| {
             if reference["$ref"] == name {
                 let path = reference["path"].as_str().unwrap_or_default();
-                *reference = result.pointer(path).cloned()
-                    .ok_or_else(|| invalid(format!("the result of {name} has nothing at the path of this $ref")))?;
+                *reference = short.pointer(path).or_else(|| full.pointer(path)).cloned().ok_or_else(|| {
+                    let mut known = Vec::new();
+                    pointers(short, "", &mut known);
+                    invalid(format!("the result of {name} has nothing at the path of this $ref; it has {}", known.join(", ")))
+                })?;
             }
             Ok(())
         }).map_err(|error| in_edit(next + offset, &edit.tool, error))?;
@@ -209,7 +236,33 @@ fn without_state(mut result: Value) -> Value {
     result
 }
 
+/// Whether two values are the same, `1` and `1.0` too.
+fn equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b)),
+        _ => a == b,
+    }
+}
+
+/// Whether `result` only has what the edit was given, or is the short form of a node or parameter that was there
+/// before it.
+fn repeats(fork: &Session, arguments: &Value, result: &Value, edited: bool) -> bool {
+    let given = |(key, value): (&String, &Value)| arguments.get(key).is_some_and(|given| equal(given, value));
+    if result.is_null() || result.as_object().is_some_and(|result| result.iter().all(given)) {
+        return true;
+    }
+    let known = |key: &str| result[key].as_u64().and_then(crate::valid_id);
+    let before = &fork.history[fork.history_position - usize::from(edited)].model;
+    match (known("uuid"), known("id")) {
+        (Some(id), _) if result["childCount"].is_u64() => nodes::find_node(before, id).is_some(),
+        (_, Some(id)) if result["dimensions"].is_u64() => find_parameter(before, id).is_some(),
+        _ => false,
+    }
+}
+
 fn run_edits(fork: &mut Session, mut edits: Vec<Edit>) -> Result<Vec<Value>, ApiError> {
+    let brief = fork.caller.reply == ReplyMode::Brief;
     let mut results = Vec::with_capacity(edits.len());
     for index in 0..edits.len() {
         let (done, later) = edits.split_at_mut(index + 1);
@@ -217,10 +270,11 @@ fn run_edits(fork: &mut Session, mut edits: Vec<Edit>) -> Result<Vec<Value>, Api
         if edit.takes_revision {
             edit.arguments["expectedRevision"] = json!(fork.revision);
         }
-        if edit.referenced || fork.caller.reply == ReplyMode::Full {
+        if edit.referenced || !brief {
             edit.arguments["reply"] = json!("full");
         }
-        let result = crate::mcp::run_tool(fork, &edit.tool, &edit.arguments)
+        let revision = fork.revision;
+        let mut result = crate::mcp::run_tool(fork, &edit.tool, &edit.arguments)
             .and_then(|result| {
                 while fork.deform_cursor.is_some() {
                     crate::mcp::run_tool(fork, "deform_continue", &json!({}))?;
@@ -228,10 +282,20 @@ fn run_edits(fork: &mut Session, mut edits: Vec<Edit>) -> Result<Vec<Value>, Api
                 Ok(result)
             })
             .map_err(|error| in_edit(index, &edit.tool, error))?;
+        let edited = fork.revision != revision;
         if let Some(name) = edit.name.as_deref().filter(|_| edit.referenced) {
-            resolve(name, &result, later, index + 1)?;
+            let mut short = result.clone();
+            fork.shorten(&mut short, edited);
+            resolve(name, &short, &result, later, index + 1)?;
+            if brief {
+                result = short;
+            }
         }
-        let mut row = json!({"tool": edit.tool, "result": without_state(result)});
+        let result = without_state(result);
+        if brief && edit.name.is_none() && repeats(fork, &edit.arguments, &result, edited) {
+            continue;
+        }
+        let mut row = json!({"index": index, "tool": edit.tool, "result": result});
         if let Some(name) = &edit.name {
             row["as"] = json!(name);
         }
@@ -354,11 +418,12 @@ fn edit_batch(session: &mut Session, request: &Value) -> Result<Value, ApiError>
             .map_err(|error| in_edit(index, item["tool"].as_str().unwrap_or("no tool"), error))?;
         edits.push(edit);
     }
+    let count = edits.len();
     let (fork, results) = session.on_fork(|fork| run_edits(fork, edits))?;
     if !dry_run {
         session.adopt_batch(fork, label);
     }
-    Ok(json!({"committed": !dry_run, "revision": session.revision, "poseRevision": session.pose_revision, "results": results}))
+    Ok(json!({"committed": !dry_run, "edits": count, "revision": session.revision, "poseRevision": session.pose_revision, "results": results}))
 }
 
 /// The parameters of an INX model in tree order, without the groups.
@@ -380,6 +445,11 @@ fn leaf_parameters(model: &Value) -> Vec<&Value> {
 fn native_parameters(session: &Session) -> Result<&Vec<Value>, ApiError> {
     session.native_model_source().and_then(|source| source["parameters"].as_array())
         .ok_or_else(|| ApiError::new("no_document", "attach a model to the CAN3 first"))
+}
+
+fn unknown_parameter<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> ApiError {
+    ApiError::new("not_found", format!("parameter {} was not found; the document has {}", crate::mcp::echoed([name]),
+        crate::mcp::known_names(name, known)))
 }
 
 fn values_set(session: &mut Session, request: &Value) -> Result<Value, ApiError> {
@@ -419,7 +489,7 @@ fn set_inx_values(session: &mut Session, input: &Map<String, Value>) -> Result<V
             (Some(id), _) | (None, Some(&[id])) => id,
             (None, Some(ids)) => return Err(ApiError::with_details("invalid_argument",
                 format!("{} parameters are named {shown}: use a UUID", ids.len()), json!({"uuids": ids}))),
-            (None, None) => return Err(ApiError::new("not_found", format!("parameter {shown} was not found"))),
+            (None, None) => return Err(unknown_parameter(key, by_name.keys().copied())),
         };
         let parameter = by_id[&id];
         let pair = parameter["is_vec2"] == true;
@@ -466,7 +536,7 @@ fn set_native_values(session: &mut Session, input: &Map<String, Value>) -> Resul
     for (key, value) in input {
         let shown = crate::mcp::echoed([key.as_str()]);
         let parameter = parameters.iter().find(|parameter| parameter["id"] == key.as_str())
-            .ok_or_else(|| ApiError::new("not_found", format!("parameter {shown} was not found")))?;
+            .ok_or_else(|| unknown_parameter(key, parameters.iter().filter_map(|parameter| parameter["id"].as_str())))?;
         let value = value.as_f64().ok_or_else(|| invalid(format!("the value of {shown} must be a number")))?;
         let (Some(minimum), Some(maximum)) = (parameter["minimum"].as_f64(), parameter["maximum"].as_f64()) else {
             return Err(ApiError::new("operation_failed", format!("parameter {shown} has no range")));
@@ -481,6 +551,14 @@ fn set_native_values(session: &mut Session, input: &Map<String, Value>) -> Resul
         physics.rewind();
     }
     Ok(answer)
+}
+
+fn animations_list(session: &Session) -> Value {
+    let items: Vec<Value> = session.document.model["animations"].as_object().into_iter().flatten().map(|(name, clip)| {
+        json!({"name": name, "length": clip["length"], "lanes": clip["lanes"].as_array().map_or(0, Vec::len),
+            "fps": clip["timestep"].as_f64().filter(|step| *step > 0.0).map(|step| (1000.0 / step).round() / 1000.0)})
+    }).collect();
+    json!({"items": items, "total": items.len()})
 }
 
 fn parameters_list(session: &Session, request: &Value) -> Result<Value, ApiError> {

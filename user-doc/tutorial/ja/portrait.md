@@ -147,3 +147,7 @@ Soul2D が出力した原寸 PNG と、Compression Streams 対応のブラウザ
 INX のバインドは Soul2D 側に残ります。
 公式のランタイム用ファイルを Cubism で書き出し、[使用先で検収](https://github.com/geekjapan/Soul2D/issues/27)します。
 [形式に関する設計判断](../../../doc/adr/0004-no-moc3-writer.md)も参照してください。
+
+エージェントは `resource://soul2d/guides/portrait`（`njc resources read`）で全項目の形式を読めます。手を追加するには
+`"gloves":{"left":[292,346],"right":[60,346],"width":50}` を指定します。left と right はキャラクター自身の左手と右手の
+手首なので、left は画像の右側です。width は手のひらの幅で、24～512 ピクセルです。

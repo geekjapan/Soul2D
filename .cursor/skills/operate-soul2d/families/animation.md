@@ -62,6 +62,7 @@ Native GUI input requires a separate run.
 
 | Tool | Purpose and minimum arguments |
 | --- | --- |
+| `animations_list` | `{}` name, length, fps and lane count of each INX clip. The cheap read; scenes of a CAN3 are in `live2d_animation_list`. |
 | `animation_create` | `{name}` |
 | `animation_take_import` | `{name, fps?, durationMs, samples: [{ms, values: {"13": [x, y]}}], expectedRevision?}` creates a new editable INX clip in one undo step. Use 1 to 60 fps (default 30), 1 to 60,000 ms, 1 to 7,201 samples and up to 250,000 input axis values. Split longer takes into separate clips. Timestamps from zero through the duration must never decrease. Use a parameter UUID and an in-range pair, with zero Y for 1D. Empty maps are valid. Times round to the nearest frame inside the clip. The last value per parameter on a frame wins. Returns `{name, length, keys, lanes}` with frame, key and lane counts. |
 | `animation_set` | `{name, length?, timestep?, leadIn?, leadOut?, additive?, animationWeight?, loopEditing?}` |

@@ -103,7 +103,7 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | [automesh](families/automesh.md) | `automesh_generate`, `automesh_preset_*`, `cv_analyze` | 5 | run |
 | [deformers](families/deformers.md) | Grid, Path, MeshGroup, recognition and generation | 32 | run |
 | [parameters-bindings](families/parameters-bindings.md) | parameters, groups, links, bindings, keypoints, `value_set`, `values_set`, flip pairs, default form lock | 52 | run |
-| [animation](families/animation.md) | INX animations and keys | 75 | run |
+| [animation](families/animation.md) | INX animations and keys | 76 | run |
 | [depth-map-draw](families/depth-map-draw.md) | depth values, depth operations, DepthDraw layers, PSD depth import, heat map | 41 | run (PSD import and several DepthDraw tools not) |
 | [depth-bones-rig](families/depth-bones-rig.md) | DepthRigRoot, bones, sources, posing, MMD, glTF rig and mesh import | 47 | run for create, skeleton, bones, sources, influence rule, drag; rest manifest only |
 | [physics](families/physics.md) | SimplePhysics (INX) | 18 | run for `physics_set`, `physics_step`, `physics_reset`; two `Inspector_Apply_SimplePhysics*` names run, the rest inferred |

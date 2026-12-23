@@ -1186,11 +1186,31 @@ fn did_you_mean(name: Option<&str>) -> String {
 
 const MAX_ECHOED: usize = 8;
 const MAX_ECHOED_CHARS: usize = 48;
+const MAX_KNOWN: usize = 10;
 
 /// Names or keys as a refusal repeats them: the caller wrote them, so only so many, and only the start of each.
 pub(crate) fn echoed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     let names: Vec<String> = names.into_iter().take(MAX_ECHOED).map(|name| name.chars().take(MAX_ECHOED_CHARS).collect()).collect();
     names.join(", ")
+}
+
+/// The names that are valid where `wanted` is not: the ten most like it, and of how many.
+pub(crate) fn known_names<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) -> String {
+    let words = |name: &str| -> std::collections::BTreeSet<String> {
+        name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+    };
+    let written: Vec<char> = wanted.chars().take(MAX_ECHOED_CHARS).collect();
+    let sought = words(wanted);
+    let mut names: Vec<&str> = names.into_iter().collect();
+    names.sort_by_cached_key(|name| {
+        (std::cmp::Reverse(words(name).intersection(&sought).count()), edit_distance(&written, name))
+    });
+    let shown: Vec<String> = names.iter().take(MAX_KNOWN).map(|name| echoed([*name])).collect();
+    match (names.len(), shown.join(", ")) {
+        (0, _) => "none".into(),
+        (total, shown) if total > MAX_KNOWN => format!("{shown} and {} more", total - MAX_KNOWN),
+        (_, shown) => shown,
+    }
 }
 
 /// Validate the selected tool using the same argument checks as an ordinary call. Keep the public
@@ -2496,16 +2516,15 @@ fn define_tools() -> Vec<Value> {
         ),
         tool(
             "export_video_start",
-            "Start encoding the animation of the open INP/INX document with ffmpeg (arguments only, no shell) on a \
-             background thread and return its job id; poll export_video_status. One encode runs at a time. \
-             A failed or cancelled encode can leave a partial output file, and with overwrite an existing \
-             file is already replaced when the encode starts. bitrateKbps and pixelFormat set the quality and the pixel format; other ffmpeg options are a host setting, not a request \
-             field, and win over both. preset (instead of codec) picks the encoder and the extension: mp4 (H.264, no transparency), \
-             webm (VP9, with alpha under transparency) or mov (ProRes 4444 with alpha, 422 HQ without). audio names \
-             a sound file to mux in with the container's audio codec (AAC in mp4 and mov), padded with silence \
-             or cut to the video's length. Without it the clip's unmuted audio tracks (animation_audio_add) are \
-             mixed in, each starting where its frame first shows; audioLeftOut in the reply names the tracks \
-             that cannot play. The clip's image tracks (animation_image_add) are drawn with the model; imagesLeftOut in the reply names the ones that cannot be drawn.",
+            "Export an animation of the open INP/INX document as a video. ffmpeg runs in the background, one job at a \
+             time; the job id returned is for export_video_status. An encode that fails or is cancelled can leave a \
+             partial file, also where overwrite replaced a whole one. preset (instead of codec) picks the encoder and \
+             the extension: mp4 (H.264, no transparency), webm (VP9, with alpha under transparency) or mov (ProRes \
+             4444 with alpha, 422 HQ without). ffmpeg options set on the host win over bitrateKbps and pixelFormat. \
+             audio names a sound file to mux in, padded with silence or cut to the video's length. Without it the \
+             clip's unmuted audio tracks (animation_audio_add) are mixed in; audioLeftOut in the reply names those \
+             that cannot play. Its image tracks (animation_image_add) are drawn too; imagesLeftOut names those that \
+             cannot be.",
             schema(&{
                 let mut properties = export_video_properties();
                 properties.push(("codec", string_schema()));
@@ -3108,19 +3127,17 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_property_set",
-            "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, \
-             opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, \
+            "Set one property of a node in one undo step: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, \
+             mask_threshold, blend_mode, alphaBlend (Part, DynamicComposite, Composite); emissionStrength (Part, \
              DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); \
-             viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue \
-             and Color, which are not modes of INX: render draws them with their formula, render_packet refuses \
-             them, and a program that knows the INX names only does not know them. alphaBlend (Part, \
-             DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; \
-             absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which \
-             render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, \
-             ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. \
-             On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. \
-             The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. \
-             MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
+             viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and \
+             Color, which are not in INX: render draws them, render_packet refuses them, other INX programs do not \
+             know them. alphaBlend, not in INX either, is the Cubism alpha composition Over (default), Atop, Out, \
+             Conjoint or Disjoint. Any but Over draws the Cubism formula of blend_mode, which render_packet refuses; \
+             Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower take Over only. \
+             Imported materials take nativeColorBlend and nativeAlphaBlend with the uppercase source tokens, and \
+             ADD_R2 or MULTIPLY_R2 for alpha composition. MeshGroup, deformer and SimplePhysics settings use \
+             deformer_set and physics_set.",
             schema(
                 &[("id", integer_schema()), ("property", string_schema()), ("value", json!({}))],
                 &["id", "property", "value"],
@@ -4381,7 +4398,15 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "mesh_edit",
-            "Vertex-definition edits of a Part or MeshGroup mesh, or moves of PathDeformer control points (the mesh editor's Point, Connect, Edge cutter and Grid tools) as one undo step. Edits run in order: add {pos, connect?}, remove {indices | at}, move {indices, delta}, connect/disconnect/toggle {a, b}, cut {from, to}, grid_create {bounds, cuts?}, grid_axes {ys, xs}, grid_add_axis {pos}, grid_remove_axis {vertex}, grid_move {vertex, to}, triangulate (merges coincident vertices first), flip {axis}, path_deform {path, target, indices?, resolution?}, reset (the quad a default import gives the Part's texture, half sizes rounded down, as Cubism Reset mesh), merge {distance?} (vertices at most distance apart, 0 by default, become the lowest-numbered one). Triangles are rebuilt from the vertex connections, wound counter-clockwise, and UVs are position / texture size + 0.5. Deform bindings are carried over to the new vertices; welds, depth data and skinning weights are rejected when vertices change.",
+            "Edit the vertices of a Part or MeshGroup mesh, or move PathDeformer control points, as one undo step. \
+             Edits run in order: add {pos, connect?}, remove {indices | at}, move {indices, delta}, \
+             connect/disconnect/toggle {a, b}, cut {from, to}, grid_create {bounds, cuts?}, grid_axes {ys, xs}, \
+             grid_add_axis {pos}, grid_remove_axis {vertex}, grid_move {vertex, to}, triangulate (merges coincident \
+             vertices first), flip {axis}, path_deform {path, target, indices?, resolution?}, reset (the quad a \
+             default import gives the Part's texture), merge {distance?} (vertices at most distance apart, default 0, \
+             become the lowest-numbered one). Triangles are rebuilt from the connections, and UVs are position / \
+             texture size + 0.5. Deform bindings are carried over; welds, depth data and skinning weights are \
+             rejected when vertices change.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -4424,7 +4449,22 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "deform_edit",
-            "Deform-mode tool gesture on the keypoint key of a parameter, written as one undo step through binding_set_deform. tool is translate {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp and perspective are the temporary deform tool (GEO21): warp lays a lattice of (columns+1)x(rows+1) points (1 to 64 cells a side), row-major from the top left, over the bounding box of the vertices and moves them with it, each cell bilinear (one cell zooms, rotates, transforms freely or distorts); perspective moves the box corners (top left, top right, bottom left, bottom right) to corners, which must make a convex quad, through a projective map. Inflate applies p += (p-center)*amount*brushWeight to current positions in sample order; finite amount in [-1,1], positive expands and negative contracts. At most 4096 samples. Brush kinds include line {radius, angle}: a strip with positive half-width radius, angle in radians, zero horizontal in node-local coordinates, linear falloff across the strip. The vertices a tool works on come from selected, rect or lasso (brush, inflate, path_deform, warp, perspective and reset default to every vertex; reset with none of them returns the whole key to the rest shape). Optional mirror {horizontal, vertical, origin} and zoom; brush, inflate, path_deform, warp and perspective do not apply mirror. space canvas reads every point of the request on the canvas. For translate on a Part (PAR18, without mirror) it reads delta as a canvas move of the vertices as drawn at the current parameter values and solves each vertex's local move through the deformers above it (Newton steps); it answers {id, residual} and is refused, changing nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set the parameter onto the edited key first: between keys the key moves by more than delta. Physics bending a PathDeformer and preview poses are not part of the solve.",
+            "Deform the vertices of a node on the keypoint key of a parameter, as one undo step. tool is translate \
+             {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, \
+             path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, \
+             bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice of 1 to \
+             64 cells a side over the bounding box of the vertices and moves them with it, each cell bilinear. \
+             perspective moves the corners of that box, to a convex quad. inflate applies p += \
+             (p-center)*amount*brushWeight in sample order: amount -1 to 1, positive expands; at most 4096 samples. A \
+             line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local \
+             horizontal, linear falloff across it. The vertices come from selected, rect or lasso; brush, inflate, \
+             path_deform, warp, perspective and reset default to every vertex, and reset with none of them returns \
+             the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror \
+             {horizontal, vertical, origin}. space canvas reads every point of the request on the canvas. For \
+             translate on a Part, without mirror, delta is then a move of the vertices as drawn at the current \
+             parameter values, solved through the deformers above; it answers {id, residual} and is refused, changing \
+             nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set \
+             the parameter onto the edited key first. Physics and preview poses are not part of the solve.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -5660,7 +5700,12 @@ flip-pair partners. The clipboard is used up.",
             ], &["provider", "expectedRevision", "draftRevision"])),
         tool(
             "portrait_generate",
-            "Build an editable INX portrait, layered PSD, pose previews and transfer tables from a PNG and reviewed JSON guide. Supply a new output directory. Optional plateLayers names up to eight layers for full-size PNG retouching. Keeps the current document and split draft unchanged.",
+            "Make a character from one PNG picture of a face: an INX model that blinks, talks and turns its head, \
+             with a layered PSD, pose previews and tables of its parts and controls. guidePath is a JSON file that \
+             you write first, with the places of the eyes, mouth and chin; read its format and a complete example in \
+             resource://soul2d/guides/portrait (MCP resources/read, or njc resources read). output is a new folder. \
+             The result names the layers, parameters and animations. The open document does not change: open the \
+             portrait.inx to edit it.",
             schema(
                 &[
                     ("path", string_schema()), ("guidePath", string_schema()), ("output", string_schema()),
@@ -5918,10 +5963,11 @@ flip-pair partners. The clipboard is used up.",
         tool("view_screenshot", "Save a PNG of the whole puppet; the longest side is size pixels (default 1024).",
             schema(&[("path", string_schema()), ("size", json!({"type": "integer", "minimum": 16, "maximum": 8192}))], &["path"])),
         tool("values_reset", "Put every parameter back to its default value and end previews. The document does not change.", schema(&[], &[])),
-        tool("editor_quit", "Action: Request an editor exit after this identified reply is locally flushed and a final safety check passes. \
-             Refuses unsaved changes unless discardUnsaved is true and expectedRevision is the current revision, and always refuses unapplied drafts, active tools/work and pending dialogs. Acceptance is conditional: new work or failed \
-             delivery cancels exit. Drafts are never discarded. ACP requires exact human lifecycle approval, the initiating uncancelled \
-             end_turn and release of its owned client before the fresh final check. Headless, notifications and internal calls refuse.",
+        tool("editor_quit", "Action: quit the editor once this reply is delivered and a final check passes. Refuses unsaved \
+             changes unless discardUnsaved is true and expectedRevision is current, and always refuses unapplied drafts, active \
+             tools or work and pending dialogs. New work or a failed delivery cancels the exit; drafts are never discarded. The \
+             built-in coding agent needs the approval of the person, and its turn has to end first. Refused without a window, \
+             as a notification and as an internal call.",
             schema(&[], &[])),
         tool("editor_coding_agent_cancel", "Action: admit cancellation of the coding agent's current queued or running turn. \
              After this identified reply is locally delivered, the editor rechecks the same run and prompt before using native Cancel. \
@@ -7095,7 +7141,10 @@ fn prompt_get(params: &Value) -> Result<Value, (i64, String)> {
     let (_, _, description, text) = crate::mcp_guides::PROMPTS
         .iter()
         .find(|(candidate, ..)| *candidate == name)
-        .ok_or_else(|| (-32602, format!("prompt {name:?} was not found")))?;
+        .ok_or_else(|| {
+            let known = known_names(name, crate::mcp_guides::PROMPTS.iter().map(|(name, ..)| *name));
+            (-32602, format!("the prompts are {known}: prompt {name:?} was not found"))
+        })?;
     Ok(json!({ "description": description,
                "messages": [{ "role": "assistant", "content": { "type": "text", "text": text } }] }))
 }

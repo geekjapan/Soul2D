@@ -8,19 +8,24 @@ pub const INSTRUCTIONS: &str = "Soul2D is a 2D avatar editor. One document is op
 nodes_list its nodes, parameters_list its parameters; every tool takes the UUIDs those return, never a guess.
 Work in a loop: read, act, then check with render or a read. A failed call changes nothing, and its error has a code \
 and details.
-There are over 600 tools. tool_search finds one by words, tool_describe shows its arguments, and tool_call runs one that \
-is not in your list. An argument that a tool does not declare is refused.
-Pass expectedRevision, the revision you last read, with every edit: revision_conflict means that somebody else edited, so \
-read again. edit_batch does many edits as one undo step or not at all. values_set previews a pose without editing.
+The full tool list is long: ?tools=core in the URL, or --tools core on the host, lists everyday ones. \
+tool_search finds the others, tool_describe shows their arguments, tool_call runs them.
+Pass expectedRevision, the revision you last read, with every edit: on revision_conflict somebody else edited, so read \
+again. edit_batch does many edits in one undo step or none. values_set previews a pose without editing.
 Replies are brief; reply:\"full\" gives the whole result.
-Opening or replacing a document with unsaved changes is refused until you save, or pass discardUnsaved:true.
-wait_for_change waits for an edit, a job or the person instead of polling. editor_* tools need the editor window.
+A call that would lose unsaved changes is refused until you save, or pass discardUnsaved:true.
+wait_for_change waits for an edit or a job. editor_* tools need the window.
+portrait_generate makes a character from one picture: read resource://soul2d/guides/portrait first.
 The live avatar runs in the Studio: studio_start opens it with a saved model, and the studio_* tools then work on this \
 connection. Read studio_status first, perform with studio_pose, studio_motion, studio_say and studio_play, and look at \
 studio_picture. A person can pause you and grants broadcasting and devices.
 The manual is resource://soul2d/skill/operate-soul2d; the prompts edit-verify and perform-avatar are short workflows.";
 
-pub const GUIDE_URIS: [(&str, &str); 3] = [
+/// The format of the guide that `portrait_generate` reads.
+pub const PORTRAIT_GUIDE_URI: &str = "resource://soul2d/guides/portrait";
+
+pub const GUIDE_URIS: [(&str, &str); 4] = [
+    (PORTRAIT_GUIDE_URI, "Portrait Guide: make a character from one picture, the format of guidePath"),
     ("resource://soul2d/guides/resources", "Resources Guide"),
     ("resource://soul2d/guides/selectors", "Selectors Guide"),
     ("resource://soul2d/guides/find", "Find Guide"),
@@ -70,6 +75,7 @@ pub fn skill(uri: &str) -> Option<&'static str> {
 
 pub fn guide(uri: &str) -> Option<&'static str> {
     Some(match uri {
+        PORTRAIT_GUIDE_URI => include_str!("portrait/guide.md"),
         "resource://soul2d/guides/resources" => GUIDES_RESOURCES,
         "resource://soul2d/guides/selectors" => GUIDES_SELECTORS,
         "resource://soul2d/guides/find" => GUIDES_FIND,
@@ -568,7 +574,7 @@ const TITLES: &[(&str, &str)] = &[
     ("part_set_weld", "Weld Parts"),
     ("physics_preset_list", "List physics presets"),
     ("physics_step", "Step physics"),
-    ("portrait_generate", "Generate portrait model"),
+    ("portrait_generate", "Generate character from portrait"),
     ("puppet_meta_set", "Set model metadata"),
     ("random_pose_seek", "Preview random pose"),
     ("recovery_list", "List recovery snapshots"),
@@ -634,13 +640,11 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
         "New value of the setting that the command is named after: a number, true or false, a name, or a list of \
         numbers."),
     ("*", "expectedRevision",
-        "Document revision that you last read. The call is refused with revision_conflict when the document \
-        changed since."),
+        "The revision you last read. Another one is a revision_conflict."),
     ("*", "reply",
-        "How much of the result to return: brief leaves out the model and shortens long lists, full gives \
-        everything."),
+        "full gives the whole result."),
     ("*", "discardUnsaved",
-        "true gives up unsaved changes of the open document. Without it the call is refused while there are any."),
+        "true gives up unsaved changes. Without it the call is refused while there are any."),
     ("split_apply split_part_set split_propose", "draftRevision",
         "Revision of the split draft that you last read, in the reply of the split_* tools."),
     ("new", "model", "A whole INX model to install in place of the empty one, as snapshot returns it."),
@@ -1661,9 +1665,10 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
     ("default_form_lock_set", "locked", "true refuses edits of the default forms."),
     ("view_select view_remove", "id", "Id of the view, as view_list shows it."),
     ("view_sync_set", "synchronized", "true gives every view the same parameter values."),
-    ("portrait_generate", "guidePath", "JSON guide with the reviewed places of the features, as an absolute path."),
+    ("portrait_generate", "guidePath", "JSON file with the places of the eyes, mouth and chin, as an absolute path. Its format is the resource \
+        resource://soul2d/guides/portrait."),
     ("portrait_generate", "output", "New folder for the results, as an absolute path."),
-    ("portrait_generate", "plateLayers", "Names of the layers to write as full-size PNGs for retouching."),
+    ("portrait_generate", "plateLayers", "Names of the layers to write as full-size PNGs for retouching, such as Head or Closed.L."),
     ("split_apply", "parent", "UUID of the node that gets the Parts. Default: the root."),
     ("split_apply", "plan", "A plan of split_plan to replay in place of the open draft."),
     ("split_apply", "automesh", "true meshes the new Parts, or the arguments of automesh_generate without id."),

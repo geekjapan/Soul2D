@@ -60,18 +60,29 @@ const DIGITS: [Digit; 5] = [
 impl Gloves {
     pub(super) fn layers(&self, [w, h]: [u32; 2]) -> Result<Vec<Layer>, String> {
         if !(24.0..=512.0).contains(&self.width) {
-            return Err("Use a glove palm width of 24 to 512 pixels".into());
+            return Err("gloves.width must be 24 to 512 pixels".into());
         }
         let scale = self.width / 100.0;
         let mut parts = Vec::with_capacity(14);
         for (side, [wx, wy], sign) in [("L", self.left, 1.), ("R", self.right, -1.)] {
             let x = |u: f64| wx + sign * u * scale;
             let y = |v: f64| wy - v * scale;
-            if ![x(-110.), x(85.)].iter().all(|p| (0.0..=w as f64).contains(p))
-                || ![y(-98.), y(235.)].iter().all(|p| (0.0..=h as f64).contains(p))
+            // How far the hand reaches from the wrist to each side, in palm widths.
+            let (before, after) = if sign > 0. { (1.10, 0.85) } else { (0.85, 1.10) };
+            let (above, below) = (2.35, 0.98);
+            let [w, h] = [w, h].map(f64::from);
+            if ![x(-110.), x(85.)].iter().all(|p| (0.0..=w).contains(p))
+                || ![y(-98.), y(235.)].iter().all(|p| (0.0..=h).contains(p))
             {
-                return Err(format!(
-                    "Move the {side} wrist inward or reduce glove width to fit the whole hand"
+                return Err(misfit(
+                    ["left", "right"][usize::from(side == "R")],
+                    self.width,
+                    [
+                        [before * self.width, w - after * self.width],
+                        [above * self.width, h - below * self.width],
+                    ],
+                    [wx / before, (w - wx) / after, wy / above, (h - wy) / below],
+                    [w / (before + after), h / (above + below)],
                 ));
             }
             let mut draw = |name: &str, [u0, v0, u1, v1]: [f64; 4], color: &dyn Fn(Point, f64) -> Rgba<u8>| {
@@ -171,6 +182,28 @@ impl Gloves {
             ]
         };
         [sign * (u - point[0]) * scale, (point[1] - v) * scale]
+    }
+}
+
+/// Why a hand does not fit: where its wrist can be at this width, and which width fits where the wrist is.
+fn misfit(side: &str, width: f64, [xs, ys]: [[f64; 2]; 2], here: [f64; 4], anywhere: [f64; 2]) -> String {
+    // A limit such as 1.1 * 50 is not a whole number in floating point.
+    let least = |limit: f64| (limit - 1e-6).ceil();
+    let most = |limit: f64| (limit + 1e-6).floor();
+    let widest = most(anywhere[0].min(anywhere[1]));
+    if width > widest {
+        return format!("gloves.width {width} is too large for this picture: at most {widest} fits");
+    }
+    let place = format!(
+        "gloves.{side}: at width {width} the wrist must have x from {} to {} and y from {} to {}",
+        least(xs[0]),
+        most(xs[1]),
+        least(ys[0]),
+        most(ys[1])
+    );
+    match most(here.into_iter().fold(f64::INFINITY, f64::min)) {
+        smaller if smaller >= 24.0 => format!("{place}, or keep it there with a width of at most {smaller}"),
+        _ => place,
     }
 }
 

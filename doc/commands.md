@@ -102,6 +102,7 @@ soul2d-core export model.inx frames/ --animation Sway --fps 10
 | Option | Meaning |
 | --- | --- |
 | `--overwrite` | Replace the output. In a folder, only its `frame-N.png` files. |
+| `--report` | For `convert`, `export` and `validate`: add everything the import and the conversion say. Without it the result has only `warnings`. |
 | `--model FILE` | The `.cmo3` or `.model3.json` of a `.can3`. Default: the file it names, in the same folder. |
 | `--units-per-metre N` | Canvas units in one metre of a `.gltf` or `.glb`. Default 1000. |
 | `--acknowledge-rights` | Write a `.gltf` or `.glb` although the model carries rights data. |

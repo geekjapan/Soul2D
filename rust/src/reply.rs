@@ -100,7 +100,8 @@ impl Session {
             return response;
         }
         let hint = match request["op"].as_str() {
-            Some("snapshot") => "Pass reply:\"brief\", or reply:\"full\" for all of it",
+            Some("snapshot") => "Read a part with nodes_list, parameters_list, animations_list or node_get, or pass \
+                reply:\"brief\"; reply:\"full\" gives all of it",
             Some("parameters") => "Pass reply:\"full\", or use parameters_list",
             _ => "Pass reply:\"full\"",
         };
@@ -116,7 +117,7 @@ impl Session {
     }
 
     /// Replaces every whole node and parameter inside `value` with its short form.
-    fn shorten(&self, value: &mut Value, edited: bool) {
+    pub(crate) fn shorten(&self, value: &mut Value, edited: bool) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(|item| self.shorten(item, edited)),
             Value::Object(object) => {

@@ -441,8 +441,35 @@ fn rights_data_goes_into_a_gltf_only_with_consent() {
     }
     let message = fails(&dir, 1, &["convert", "licensed.inx", "x.glb"]);
     assert!(message.contains("--acknowledge-rights") && message.contains("example.invalid/terms"), "{message}");
-    let reply = ok(&dir, &["convert", "licensed.inx", "x.glb", "--acknowledge-rights", "--units-per-metre", "50"]);
+    let reply = ok(&dir, &["convert", "licensed.inx", "x.glb", "--acknowledge-rights", "--units-per-metre", "50", "--report"]);
     assert_eq!(reply["report"]["export.gltf"]["unitsPerMetre"], 50.0);
+}
+
+#[test]
+fn a_conversion_says_what_it_loses_in_a_few_lines() {
+    let dir = temp_dir();
+    let mut many = model(true);
+    let part = many["nodes"]["children"][0].clone();
+    for index in 0..40 {
+        let mut copy = part.clone();
+        copy["uuid"] = json!(1000 + index);
+        copy["tint"] = json!([0.5, 1.0, 1.0]);
+        many["nodes"]["children"].as_array_mut().unwrap().push(copy);
+    }
+    fs::write(dir.join("many.inx"), inx_bytes(&many, &[Texture { tag: 0, data: png(4, 4, BODY) }]).unwrap()).unwrap();
+    let brief = ok(&dir, &["convert", "many.inx", "a.glb"]);
+    assert!(brief.get("report").is_none() && brief.to_string().len() < 2000, "{brief}");
+    let warnings: Vec<&str> = brief["warnings"].as_array().unwrap().iter().map(|text| text.as_str().unwrap()).collect();
+    assert!(warnings.contains(&"animation dropped: motion is not exported (2 times)"), "{brief}");
+    assert!(warnings.iter().any(|text| text.contains(" times)")), "a loss of many Parts is one line: {brief}");
+    let full = ok(&dir, &["convert", "many.inx", "b.glb", "--report"]);
+    assert_eq!(full["warnings"], brief["warnings"]);
+    assert!(full["report"]["export.gltf"]["items"].as_array().unwrap().len() > 2 * warnings.len(), "{full}");
+    assert!(ok(&dir, &["export", "many.inx", "frames/", "--width", "16"]).get("report").is_none());
+
+    fs::write(dir.join("model.cmo3"), CMO3).unwrap();
+    let live2d = ok(&dir, &["convert", "model.cmo3", "c.inx"]);
+    assert!(live2d["warnings"].as_array().unwrap().iter().any(|text| text == "not converted: physics true"), "{live2d}");
 }
 
 /// The columns where the first and the last drawn pixel of row `y` are.
@@ -553,6 +580,24 @@ fn a_video_that_fails_or_is_stopped_leaves_the_old_file() {
     assert_eq!(child.wait().unwrap().code(), Some(1));
     assert_eq!(names(), left);
     assert_eq!(fs::read(dir.join("old.mp4")).unwrap(), b"mine");
+}
+
+/// Without a terminal the progress is a line at each quarter, however long the encoder takes.
+#[cfg(unix)]
+#[test]
+fn the_progress_of_a_video_in_a_log_is_a_few_lines() {
+    let dir = temp_dir();
+    let mut long = model(true);
+    long["animations"]["Idle"]["length"] = json!(400);
+    fs::write(dir.join("long.inx"), inx_bytes(&long, &[Texture { tag: 0, data: png(4, 4, BODY) }]).unwrap()).unwrap();
+    // Takes one frame of 64 x 64 pixels in RGBA after the other, slower than they are drawn.
+    let path = fake_ffmpeg(&dir, "while [ \"$(head -c 163840 | wc -c)\" -gt 0 ]; do sleep 0.2; done");
+    let output = core(&dir).env("PATH", path)
+        .args(["export", "long.inx", "a.mp4", "--animation", "Idle", "--width", "64", "--height", "64"]).output().unwrap();
+    let (code, log) = status(&output);
+    assert_eq!(code, Some(0), "{log}");
+    let frames: Vec<&str> = log.lines().filter(|line| line.starts_with("frame ")).collect();
+    assert!((1..=4).contains(&frames.len()), "{log}");
 }
 
 #[cfg(unix)]

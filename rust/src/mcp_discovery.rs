@@ -17,12 +17,12 @@ const MAX_SUMMARY_CHARS: usize = 160;
 /// The everyday tools `?tools=core` lists, with every Studio tool (see [`in_core_profile`]).
 const CORE_TOOLS: &[&str] = &[
     "tool_search", "tool_describe", "tool_call", "wait_for_change", "history_summary", "new", "open", "save",
-    "import_psd", "nodes_list", "node_create", "node_rename", "node_transform", "node_property_set", "node_move",
-    "node_delete", "parameters_list", "parameter_create", "parameter_get", "values_set", "values_reset",
+    "import_psd", "portrait_generate", "nodes_list", "node_create", "node_rename", "node_transform", "node_property_set",
+    "node_move", "node_delete", "parameters_list", "parameter_create", "parameter_get", "values_set", "values_reset",
     "binding_set_trs", "binding_keypoint", "binding_multi_edit", "mesh_edit", "deform_edit", "deformer_set",
-    "depth_edit_apply", "edit_batch", "undo", "redo", "scene_pick", "bounds", "render", "animation_create",
-    "animation_key_set", "animation_seek", "export_video_start", "export_video_status", "editor_state",
-    "editor_dialog_answer", "editor_draft_resolve", "editor_quit",
+    "edit_batch", "undo", "redo", "scene_pick", "bounds", "render", "animations_list",
+    "animation_create", "animation_key_set", "animation_seek", "export_video_start", "export_video_status",
+    "editor_state", "editor_dialog_answer", "editor_draft_resolve", "editor_quit",
 ];
 
 pub fn in_core_profile(name: &str) -> bool {
@@ -124,9 +124,10 @@ const EFFECTS: &[&str] = &[
 pub(crate) fn tools() -> Vec<Value> {
     vec![
         tool("tool_search",
-            "Find tools by what they do. Words match in the name first, then in the description; the best matches come \
-             first. An empty query lists every tool by name. Read a tool's arguments with tool_describe and run it by name, \
-             or with tool_call when your client only knows the tools it was given.",
+            "Find tools by what they do; the best matches come first. This is the way to the hundreds of tools that the \
+             core profile (--tools core, or ?tools=core in the URL) leaves out of the tool list. An empty query lists every \
+             tool by name. Read a tool's arguments with tool_describe and run it by name, or with tool_call when your client \
+             only knows the tools it was given.",
             closed_schema(&[
                 ("query", json!({"type": "string", "description": "Words such as rename node or eye blink."})),
                 ("effect", json!({"type": "string", "enum": EFFECTS, "description": "Only tools with this effect; - is a tool that only reads."})),
@@ -167,16 +168,56 @@ fn summary(description: &str) -> String {
     format!("{}...", cut.rsplit_once(' ').map_or(cut.as_str(), |(words, _)| words))
 }
 
-/// `text` in lower case with a space before each word and none of its punctuation.
+/// Words too common to tell one tool from another.
+const FILLERS: &[&str] = &["the", "an", "and", "of", "to", "in", "on", "for", "with", "from", "my", "it", "is", "into"];
+/// What a match counts in the name, the title, the description and the arguments of a tool, and there for a word that
+/// only starts with the one sought.
+const WEIGHTS: [f64; 4] = [3.0, 2.0, 1.0, 0.4];
+const PREFIX: f64 = 0.3;
+/// An everyday tool counts this much more than another one that matches as well.
+const EVERYDAY: f64 = 1.3;
+
+/// The words of `text` in lower case, without their ending, each between spaces.
 fn words(text: &str) -> String {
-    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(|word| format!(" {word}")).collect()
+    let stem = |word: &str| -> String {
+        ["ing", "s"].iter().find_map(|end| word.strip_suffix(end).filter(|stem| stem.chars().count() >= 4)).unwrap_or(word).to_owned()
+    };
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty())
+        .fold(" ".to_owned(), |all, word| all + &stem(word) + " ")
 }
 
-/// What a search looks at: a tool's name with the names of its aliases, its title and its description, as [`words`].
+/// The names, choices and descriptions in the input schema `schema`.
+fn argument_text(schema: &Value, text: &mut String) {
+    for (key, value) in schema.as_object().into_iter().flatten() {
+        match (key.as_str(), value) {
+            ("properties", Value::Object(properties)) => for (name, property) in properties {
+                *text += &format!(" {name}");
+                argument_text(property, text);
+            },
+            ("description", Value::String(description)) => *text += &format!(" {description}"),
+            ("enum", Value::Array(choices)) => choices.iter().for_each(|choice| *text += &format!(" {choice}")),
+            ("anyOf" | "oneOf", Value::Array(branches)) => branches.iter().for_each(|branch| argument_text(branch, text)),
+            ("items" | "additionalProperties", _) => argument_text(value, text),
+            _ => {}
+        }
+    }
+}
+
+/// What a search looks at: a tool's name with the names of its aliases, its title, its description and its
+/// arguments, as [`words`].
 struct Entry {
     tool: &'static Value,
     name: &'static str,
-    texts: [(u32, String); 3],
+    texts: [String; 4],
+}
+
+impl Entry {
+    /// How well each text matches `word`, 0 to 1.
+    fn matches(&self, word: &str) -> [f64; 4] {
+        self.texts.each_ref().map(|text| {
+            if text.contains(&format!(" {word} ")) { 1.0 } else if text.contains(&format!(" {word}")) { PREFIX } else { 0.0 }
+        })
+    }
 }
 
 fn index() -> &'static [Entry] {
@@ -191,12 +232,37 @@ fn index() -> &'static [Entry] {
         let mut entries: Vec<Entry> = crate::mcp::tools().iter().filter_map(|tool| {
             let name = tool["name"].as_str().filter(|name| !is_alias(name))?;
             let text = |key: &str| words(tool[key].as_str().unwrap_or_default());
+            let mut arguments = String::new();
+            argument_text(&tool["inputSchema"], &mut arguments);
             let all_names = words(name) + &names.remove(name).unwrap_or_default();
-            Some(Entry { tool, name, texts: [(3, all_names), (2, text("title")), (1, text("description"))] })
+            Some(Entry { tool, name, texts: [all_names, text("title"), text("description"), words(&arguments)] })
         }).collect();
         entries.sort_by_key(|entry| entry.name);
         entries
     })
+}
+
+/// The entries that have a word of `query`, best first. A word counts more the fewer tools have it, and a tool more
+/// the more of the query it has.
+fn ranked<'a>(entries: &[&'a Entry], query: &str) -> Vec<&'a Entry> {
+    let sought: Vec<&str> = query.split_whitespace().filter(|word| word.chars().count() > 1 && !FILLERS.contains(word)).collect();
+    let matches: Vec<Vec<[f64; 4]>> = entries.iter().map(|entry| sought.iter().map(|word| entry.matches(word)).collect()).collect();
+    let rarity: Vec<f64> = (0..sought.len()).map(|word| {
+        let having = matches.iter().filter(|tool| tool[word][..3].iter().any(|found| *found > 0.0)).count();
+        ((entries.len() + 1) as f64 / having.max(1) as f64).ln()
+    }).collect();
+    let all: f64 = rarity.iter().sum();
+    let mut found: Vec<(f64, &Entry)> = entries.iter().zip(&matches).map(|(entry, tool)| {
+        let (mut score, mut covered) = (0.0, 0.0);
+        for (found, rarity) in tool.iter().zip(&rarity).filter(|(found, _)| found.iter().any(|found| *found > 0.0)) {
+            score += rarity * found.iter().zip(WEIGHTS).map(|(found, weight)| found * weight).sum::<f64>();
+            covered += rarity / all;
+        }
+        (score * covered * if in_core_profile(entry.name) { EVERYDAY } else { 1.0 }, *entry)
+    }).filter(|(score, _)| *score > 0.0).collect();
+    // Stable, so equal matches stay in the order of their names.
+    found.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    found.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn search(caller: &Caller, request: &Value) -> Result<Value, ApiError> {
@@ -216,20 +282,12 @@ fn search(caller: &Caller, request: &Value) -> Result<Value, ApiError> {
             .ok_or_else(|| invalid(format!("limit must be 1 to {MAX_SEARCH_ITEMS}")))?,
     };
     let query = words(&query);
-    // Nearly every description has a word that starts with any one letter.
-    let sought: Vec<String> = query.split_whitespace().filter(|word| word.chars().count() > 1).map(|word| format!(" {word}")).collect();
-    let mut found: Vec<(u32, &Entry)> = index().iter()
+    let entries: Vec<&Entry> = index().iter()
         .filter(|entry| !(caller.headless && is_editor_tool(entry.tool)))
         .filter(|entry| wanted.is_none_or(|wanted| effect(entry.tool) == wanted))
-        .map(|entry| {
-            let score = |word: &String| entry.texts.iter().filter(|(_, text)| text.contains(word)).map(|(weight, _)| weight).sum::<u32>();
-            (sought.iter().map(score).sum(), entry)
-        })
-        .filter(|(score, _)| *score > 0 || query.is_empty())
         .collect();
-    // Stable, so equal matches stay in the order of their names.
-    found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-    let items: Vec<Value> = found.iter().take(limit as usize).map(|(_, entry)| {
+    let found = if query.trim().is_empty() { entries } else { ranked(&entries, &query) };
+    let items: Vec<Value> = found.iter().take(limit as usize).map(|entry| {
         json!({"name": entry.name, "title": entry.tool["title"], "summary": summary(entry.tool["description"].as_str().unwrap_or_default()),
             "effect": effect(entry.tool),
             "required": entry.tool["inputSchema"].get("required").unwrap_or(&json!([]))})

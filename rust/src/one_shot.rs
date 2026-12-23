@@ -3,10 +3,10 @@
 //! Each job is a fixed sequence of session operations. Its output is made in a private folder beside OUT and moved
 //! to OUT when it is complete, so a refusal, a failed encoder or Ctrl-C leaves nothing behind.
 
-use crate::{export, model_import, normalize_target_path, Session};
+use crate::{export, mcp, model_import, normalize_target_path, Session};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 pub const COMMANDS: [&str; 4] = ["convert", "render", "export", "validate"];
 
 pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--model FILE]
-                           [--units-per-metre N] [--acknowledge-rights]
+                           [--units-per-metre N] [--acknowledge-rights] [--report]
        soul2d-core render IN OUT.png [--width N] [--height N] [--value NAME=N[,N]]...
                           [--animation NAME [--frame N]] [--overwrite] [--model FILE]
        soul2d-core export IN OUT.(mp4|webm|mov|gif)|FOLDER/ [--animation NAME] [--fps N]
                           [--width N] [--height N] [--audio FILE] [--overwrite] [--model FILE]
-       soul2d-core validate IN [--model FILE]
+                          [--report]
+       soul2d-core validate IN [--model FILE] [--report]
 
   --overwrite           replace OUT; of a FOLDER, its frame-N.png files
   --model FILE          the .cmo3 or .model3.json of a .can3; default: the file it names, in the same folder
@@ -29,6 +30,7 @@ pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--mode
   --acknowledge-rights  write a .gltf or .glb although the model carries rights data
   --width, --height     default 1024; for export, the size of the model's camera when it has one, and always even
   --value NAME=N[,N]    a parameter by name, UUID or Live2D id
+  --report              add to the result all that the import and the conversion say, not only the warnings
 ";
 
 /// What `convert` reads and writes.
@@ -59,13 +61,13 @@ impl From<String> for Failure {
 pub fn run(session: &mut Session, args: &[String], progress: &mut dyn Write) -> Result<Value, Failure> {
     let (command, rest) = args.split_first().map_or(("", args), |(command, rest)| (command.as_str(), rest));
     match command {
-        "convert" => convert(session, &Args::parse(rest, 2, &["--overwrite", "--acknowledge-rights"],
+        "convert" => convert(session, &Args::parse(rest, 2, &["--overwrite", "--acknowledge-rights", "--report"],
             &["--model", "--units-per-metre"])?, progress),
         "render" => render(session, &Args::parse(rest, 2, &["--overwrite"],
             &["--width", "--height", "--value", "--animation", "--frame", "--model"])?, progress),
-        "export" => export_clip(session, &Args::parse(rest, 2, &["--overwrite"],
+        "export" => export_clip(session, &Args::parse(rest, 2, &["--overwrite", "--report"],
             &["--animation", "--fps", "--width", "--height", "--audio", "--model"])?, progress),
-        "validate" => validate(session, &Args::parse(rest, 1, &[], &["--model"])?, progress),
+        "validate" => validate(session, &Args::parse(rest, 1, &["--report"], &["--model"])?, progress),
         _ => Err(usage(format!("expected one of {}", COMMANDS.join(", ")))),
     }
 }
@@ -450,7 +452,7 @@ fn convert(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Resu
         _ => drop(call(session, json!({"op": "save", "path": made}))?),
     }
     stage.publish(&made, &target, overwrite)?;
-    Ok(json!({"path": out, "bytes": size(&target), "from": kind, "to": to, "report": report}))
+    Ok(reported(args, json!({"path": out, "bytes": size(&target), "from": kind, "to": to}), report))
 }
 
 fn render(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Result<Value, Failure> {
@@ -529,7 +531,8 @@ fn set_value(session: &mut Session, name: &str, numbers: &[f64]) -> Result<(Stri
         .filter(|parameter| parameter["name"] == name || text(&parameter[key]) == name).collect();
     let parameter = match named.as_slice() {
         [parameter] => *parameter,
-        [] => return Err(format!("parameter {name} was not found")),
+        [] => return Err(format!("parameter {} was not found; there are: {}", mcp::echoed([name]),
+            mcp::known_names(name, list.iter().filter_map(|parameter| parameter[if live2d { "id" } else { "name" }].as_str())))),
         many => return Err(format!("{} parameters are named {name}; use one of {}", many.len(),
             many.iter().map(|parameter| text(&parameter[key])).collect::<Vec<_>>().join(", "))),
     };
@@ -570,7 +573,8 @@ fn clip(session: &Session, name: Option<&str>) -> Result<String, String> {
         let names: Vec<&str> = clips.iter().map(|(name, key)| if name.trim().is_empty() { key } else { name }.as_str()).collect();
         match (name, names.is_empty()) {
             (_, true) => "the document has no animation".into(),
-            (Some(name), false) => format!("animation {name} was not found; there are: {}", names.join(", ")),
+            (Some(name), false) => format!("animation {} was not found; there are: {}", mcp::echoed([name]),
+                mcp::known_names(name, names.iter().copied())),
             (None, false) => unreachable!("the first clip matches"),
         }
     })
@@ -678,8 +682,7 @@ fn export_clip(session: &mut Session, args: &Args, progress: &mut dyn Write) -> 
     done["path"] = json!(out);
     done["from"] = json!(kind);
     done["animation"] = json!(animation);
-    done["report"] = json!(report);
-    Ok(done)
+    Ok(reported(args, done, report))
 }
 
 /// Gives the document a camera of `width` by `height` that shows all its first camera does. A document without a
@@ -732,7 +735,9 @@ fn find_camera(node: &Value) -> Option<&Value> {
 }
 
 fn wait_for_video(session: &mut Session, job: &Value, progress: &mut dyn Write) -> Result<(), String> {
-    let mut told = Instant::now();
+    // A log gets a line at each quarter. A person who watches gets one each second.
+    let watched = std::io::stderr().is_terminal();
+    let (mut told, mut quarter) = (Instant::now(), 0);
     loop {
         let status = call(session, json!({"op": "export.video.status", "job": job}))?;
         match status["state"].as_str() {
@@ -740,9 +745,11 @@ fn wait_for_video(session: &mut Session, job: &Value, progress: &mut dyn Write) 
             Some("finished") => return Ok(()),
             _ => return Err(status["error"].as_str().unwrap_or("the video export was cancelled").to_owned()),
         }
-        if told.elapsed() >= Duration::from_secs(1) {
-            told = Instant::now();
-            let _ = writeln!(progress, "frame {} of {}", status["framesDone"], status["framesTotal"]);
+        let [done, total] = ["framesDone", "framesTotal"].map(|key| status[key].as_u64().unwrap_or(0));
+        let reached = done * 4 / total.max(1);
+        if if watched { told.elapsed() >= Duration::from_secs(1) } else { reached > quarter } {
+            (told, quarter) = (Instant::now(), reached);
+            let _ = writeln!(progress, "frame {} of {}", done, total);
         }
         thread::sleep(POLL);
     }
@@ -776,9 +783,21 @@ fn validate(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Res
             Err(error) => problems.push(error),
         }
     }
+    let mut done = reported(args, json!({"path": input, "format": kind, "counts": counts, "bounds": bounds}), report);
+    let imported = strings(&done["warnings"]).filter(|text| !problems.contains(text)).collect::<Vec<_>>();
+    problems.extend(imported);
+    done["warnings"] = json!(problems);
+    Ok(done)
+}
+
+/// `done` with the warnings of `report`, and with all of it when the caller asked for that.
+fn reported(args: &Args, mut done: Value, report: Map<String, Value>) -> Value {
     let report = json!(report);
-    problems.extend(warnings(&report).into_iter().filter(|text| !problems.contains(text)).collect::<Vec<_>>());
-    Ok(json!({"path": input, "format": kind, "counts": counts, "bounds": bounds, "warnings": problems, "report": report}))
+    done["warnings"] = json!(warnings(&report));
+    if args.has("--report") {
+        done["report"] = report;
+    }
+    done
 }
 
 fn count_types(node: &Value, types: &mut Map<String, Value>) {
@@ -789,12 +808,39 @@ fn count_types(node: &Value, types: &mut Map<String, Value>) {
     }
 }
 
-/// Every text under a `warnings` key of `report`, once, and what an import says it left out.
+fn strings(texts: &Value) -> impl Iterator<Item = String> + '_ {
+    texts.as_array().into_iter().flatten().filter_map(|text| text.as_str().map(str::to_owned))
+}
+
+/// What the items of a conversion report lose, one text for each kind of loss.
+fn losses(items: &Value) -> Vec<String> {
+    let mut found: Vec<(String, usize)> = Vec::new();
+    for item in items.as_array().into_iter().flatten() {
+        let [outcome, feature, reason] = ["outcome", "feature", "reason"].map(|key| item[key].as_str().unwrap_or_default());
+        if !matches!(outcome, "dropped" | "approximated" | "refused") {
+            continue;
+        }
+        let text = format!("{feature} {outcome}: {reason}");
+        match found.iter_mut().find(|(known, _)| *known == text) {
+            Some((_, count)) => *count += 1,
+            None => found.push((text, 1)),
+        }
+    }
+    found.into_iter().map(|(text, count)| if count > 1 { format!("{text} ({count} times)") } else { text }).collect()
+}
+
+/// Every text under a `warnings` key of `report`, once, and what an import or a conversion says it left out.
 fn warnings(report: &Value) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for (key, value) in report.as_object().into_iter().flatten() {
         let texts = if key == "warnings" {
-            value.as_array().into_iter().flatten().filter_map(|text| text.as_str().map(str::to_owned)).collect()
+            strings(value).collect()
+        } else if key == "items" {
+            losses(value)
+        } else if key == "notConverted" {
+            value.as_object().into_iter().flatten()
+                .filter(|(_, left)| !(**left == json!(false) || **left == json!(0) || **left == json!([])))
+                .map(|(what, left)| format!("not converted: {what} {left}")).collect()
         } else if matches!(key.as_str(), "skippedLayers" | "blendModesNotApplied" | "groupBlendNotApplied") {
             vec![format!("{key}: {value}")]
         } else {

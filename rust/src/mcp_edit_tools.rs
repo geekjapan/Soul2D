@@ -1,4 +1,4 @@
-//! Core tools and extended operations whose schema and code live outside `mcp.rs` and `lib.rs` (part D).
+//! Core tools and extended operations whose schema and code live outside `mcp.rs` and `lib.rs`.
 
 use crate::caller::{ReplyMode, Surface};
 use crate::mcp::{closed_schema, integer_schema, number_schema, pair_schema, string_schema, tool, ModuleTool};
@@ -91,8 +91,8 @@ pub(crate) fn tools() -> Vec<Value> {
     ]
 }
 
-const CANVAS: &str = "local (default) is the node's own coordinates. canvas is those of render bounds, mapped by the \
-    node's transform at the current parameter values; what a deformer above does to its vertices is not undone.";
+const CANVAS: &str = "local is the node's own coordinates, canvas those of render bounds, mapped by the node's transform at the \
+    current parameter values; what a deformer above does to its vertices is not undone.";
 
 fn space_schema(description: &str) -> Value {
     json!({"type": "string", "enum": ["local", "canvas"], "default": "local", "description": description})
@@ -136,7 +136,7 @@ pub(crate) fn patches() -> Vec<Patch> {
     });
     let constraint = crate::bone_edit::constraint_schema();
     let rect = "Positions, rect and lasso. ";
-    let edits = "Every point, move and list of points in the request; brush sizes and mirror directions stay the node's own. ";
+    let edits = "All points and moves in the request; brush sizes and mirror directions stay the node's own. ";
     let mut patches = vec![
         patch("depth_edit_apply", json!({"operations": operations, "dryRun": {"type": "boolean", "default": false,
             "description": "Change nothing and answer {target, plan, min, max, changed}: what the edit would do, the range \
@@ -150,9 +150,8 @@ pub(crate) fn patches() -> Vec<Patch> {
             "component": names(vec!["translationX", "translationY", "translationZ", "rotationX", "rotationY", "rotationZ",
                 "scaleX", "scaleY", "zSort"]),
             "space": {"type": "string", "enum": ["local", "world"], "default": "local",
-                "description": "world takes translation (or a translation component) as the position on the canvas that the \
-                    node's origin gets at the current parameter values, without what a deformer does to a Part's vertices; \
-                    rotation, scale and zsort are local only."},
+                "description": "world: translation is where the node's origin comes to lie on the canvas at the current \
+                    parameter values, without what a deformer does to a Part's vertices. For translation only."},
             "relative": {"type": "boolean", "default": false,
                 "description": "Take the values as changes: translation, rotation and zsort are added, scale is multiplied."},
         })),
@@ -160,8 +159,8 @@ pub(crate) fn patches() -> Vec<Patch> {
             "id": described(integer_schema(), "Part, MeshGroup, PathDeformer (control points) or GridDeformer (points row by row).")})),
         patch("mesh_edit", json!({"space": space_schema(&format!("{edits}{CANVAS}")),
             "id": described(integer_schema(), "Part, MeshGroup, or PathDeformer, which takes move edits only.")})),
-        patch("deform_edit", json!({"space": space_schema(&format!("{edits}{CANVAS} translate on a Part does undo it: \
-            delta moves the selected vertices as drawn, without mirror."))})),
+        patch("deform_edit", json!({"space": space_schema(&format!("{edits}{CANVAS} translate on a Part does undo it, \
+            without mirror."))})),
         patch("bounds", json!({"nodes": {"type": "array", "items": integer_schema(), "minItems": 1,
             "description": "Only what is drawn of these nodes and of those below them, without the margin."}})),
         patch("physics_step", json!({"compact": {"type": "boolean", "default": false,

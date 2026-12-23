@@ -5,7 +5,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-/// The MCP versions the hosts speak, oldest first (part A6 answers `initialize` from it, the front refuses others).
+/// The MCP versions the hosts speak, oldest first (`initialize` is answered from it, and the front refuses others).
 pub const PROTOCOLS: [&str; 4] = ["2024-11-05", "2025-03-26", MODERN_PROTOCOL, "2025-11-25"];
 /// First protocol version whose callers get brief replies and annotated tools. Versions are dates, so they order as text.
 const MODERN_PROTOCOL: &str = "2025-06-18";

@@ -465,7 +465,7 @@ fn a_saved_preset_is_listed_meshes_like_its_fields_and_is_deleted() {
     s2.set_config_dir(dir.clone());
     // The preset belongs to the algorithm it was saved for.
     let reply = generate(&mut s2, json!({"algorithm": "optimum", "preset": "Fine"}));
-    assert_eq!(reply["message"], "unknown optimum preset \"Fine\"", "{reply}");
+    assert_eq!(reply["message"], "unknown optimum preset \"Fine\"; expected Normal parts, Detailed mesh, Large parts, Small parts, Thin and minimum parts, Preserve edges", "{reply}");
 
     // Another host session reads it, and it outlives the document.
     assert_eq!(presets(&mut s2), json!({"Fine": fine}));
@@ -484,7 +484,7 @@ fn a_saved_preset_is_listed_meshes_like_its_fields_and_is_deleted() {
     assert_eq!(saved["result"], json!({"name": "Fine", "preset": coarse, "replaced": true}), "{saved}");
     assert_eq!(presets(&mut s2), json!({"Fine": coarse}));
     let reply = generate(&mut s2, json!({"algorithm": "contour", "preset": "Fine"}));
-    assert_eq!(reply["message"], "unknown contour preset \"Fine\"", "{reply}");
+    assert_eq!(reply["message"], "unknown contour preset \"Fine\"; expected Normal parts, Detailed mesh, Large parts, Small parts, Thin and minimum parts, Preserve edges", "{reply}");
     // The optimum default gives 26 vertices and 40 triangles.
     let reply = generate(&mut s2, json!({"algorithm": "optimum", "preset": "Fine"}));
     assert_eq!(reply["result"], json!({"id": 5, "changed": true, "vertices": 32, "triangles": 50}), "{reply}");
@@ -493,7 +493,7 @@ fn a_saved_preset_is_listed_meshes_like_its_fields_and_is_deleted() {
     assert_eq!(deleted["result"], json!({"name": "Fine"}), "{deleted}");
     assert_eq!(presets(&mut s2), json!({}));
     let reply = generate(&mut s2, json!({"algorithm": "optimum", "preset": "Fine"}));
-    assert_eq!(reply["message"], "unknown optimum preset \"Fine\"", "{reply}");
+    assert_eq!(reply["message"], "unknown optimum preset \"Fine\"; expected Normal parts, Detailed mesh, Large parts, Small parts, Thin and minimum parts, Preserve edges", "{reply}");
     let again = preset(&mut s, "delete", json!({"name": "Fine"}));
     assert_eq!(again["message"], "no saved preset is named \"Fine\"", "{again}");
 }
@@ -575,7 +575,7 @@ fn a_session_without_a_settings_directory_has_no_saved_presets() {
         assert_eq!(reply["message"], "this host has no settings directory to keep presets in", "{op}: {reply}");
     }
     let reply = generate(&mut s, json!({"algorithm": "contour", "preset": "A"}));
-    assert_eq!(reply["message"], "unknown contour preset \"A\"", "{reply}");
+    assert_eq!(reply["message"], "unknown contour preset \"A\"; expected Normal parts, Detailed mesh, Large parts, Small parts, Thin and minimum parts, Preserve edges", "{reply}");
 }
 
 #[test]

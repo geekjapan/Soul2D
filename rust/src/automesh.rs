@@ -1442,7 +1442,7 @@ fn algorithm_from_request(request: &Value) -> Result<Algorithm, String> {
         Some(Value::String(preset)) => Some(preset.as_str()),
         Some(_) => return Err("preset must be a string".to_owned()),
     };
-    let unknown_preset = |preset: &str| format!("unknown {name} preset {preset:?}");
+    let unknown_preset = |preset: &str| format!("unknown {name} preset {preset:?}; expected {}", BUILTIN_PRESETS.join(", "));
     let no_presets = || format!("the {name} algorithm has no presets");
     let n = |key: &str, lo: f32, hi: f32| number_field(request, key, lo, hi);
     let segments = |key: &str| n(key, 2.0, 20.0).map(|v| v.map(|v| v as u32));
@@ -1539,6 +1539,10 @@ fn preset_fields(algorithm: &str) -> Option<&'static [&'static str]> {
         _ => None,
     }
 }
+
+/// The presets that contour and optimum both have.
+const BUILTIN_PRESETS: [&str; 6] =
+    ["Normal parts", "Detailed mesh", "Large parts", "Small parts", "Thin and minimum parts", "Preserve edges"];
 
 fn is_builtin_preset(name: &str) -> bool {
     ContourOptions::preset(name).is_some() || OptimumOptions::preset(name).is_some()

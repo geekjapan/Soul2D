@@ -450,7 +450,7 @@ fn invalid_options_fail_and_leave_the_document_unchanged() {
         (json!({"layers": {"layerPath": "/Face"}}), "layers must be an array"),
         (json!({"layers": ["/Face"]}), "layers entries must be objects"),
         (json!({"layers": [{"target": 4}]}), "layers entries need a layerPath"),
-        (json!({"layers": [{"layerPath": "/Face", "colour": 1}]}), "unknown layer option: colour"),
+        (json!({"layers": [{"layerPath": "/Face", "colour": 1}]}), "unknown layer option: colour; a layer takes layerPath, target, enabled, visible, depthEnabled, invert, depthScale, depthOffset"),
         (json!({"layers": [{"layerPath": "/Face", "target": "banana"}]}), "target must be \"auto\", \"ignore\" or a node id"),
         (json!({"layers": [{"layerPath": "/Face", "enabled": "yes"}]}), "enabled must be a boolean"),
         (json!({"layers": [{"layerPath": "/Face", "depthScale": "big"}]}), "depthScale must be finite"),

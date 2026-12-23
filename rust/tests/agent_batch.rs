@@ -1,4 +1,4 @@
-//! `edit_batch`, `values_set`, `parameters_list` and the tools that find other tools.
+//! `edit_batch`, `values_set`, `parameters_list`, `animations_list` and the tools that find other tools.
 
 mod common;
 
@@ -151,27 +151,57 @@ fn a_modern_client_gets_short_nodes_and_a_reference_still_reads_a_long_result() 
 fn a_batch_answers_as_briefly_as_its_caller_asks() {
     let mut session = session();
     let edits = json!([
-        {"tool": "node_transform", "arguments": {"id": 4, "translation": [2.0, 0.0, 0.0]}},
-        {"tool": "node_transform", "arguments": {"id": 5, "translation": [4.0, 0.0, 0.0]}},
-        {"tool": "node_property_set", "arguments": {"id": 4, "property": "opacity", "value": 0.5}},
-        {"tool": "node_transform", "arguments": {"id": 4, "translation": [3.0, 0.0, 0.0]}},
+        {"as": "first", "tool": "node_transform", "arguments": {"id": 4, "translation": [2.0, 0.0, 0.0]}},
+        {"as": "second", "tool": "node_transform", "arguments": {"id": 5, "translation": [4.0, 0.0, 0.0]}},
+        {"tool": "node_property_set", "arguments": {"id": 4, "property": "opacity", "value": 1}},
+        {"tool": "node_transform", "arguments": {"id": 5, "translation": [5.0, 0.0, 0.0]}},
+        {"tool": "parameter_rename", "arguments": {"id": 8, "name": "Gaze"}},
+        {"tool": "node_create", "arguments": {"className": "Node", "parents": [4]}},
+        {"as": "last", "tool": "node_transform", "arguments": {"id": 4, "translation": [3.0, 0.0, 0.0]}},
     ]);
     session.with_caller(Caller::mcp(Some("2025-11-25"), "agent"), |session| {
         let mut rows = |arguments: Value| call(session, "edit_batch", arguments).unwrap()["results"].clone();
         let brief = rows(json!({"edits": edits}));
-        for (index, x) in [(0, 2.0), (1, 4.0), (3, 3.0)] {
-            let node = &brief[index]["result"];
+        let listed: Vec<&Value> = brief.as_array().unwrap().iter().map(|row| &row["index"]).collect();
+        assert_eq!(listed, [0, 1, 5, 6], "an edit that only repeats what was there says nothing: {brief}");
+        assert!(brief[2]["result"]["created"][0]["uuid"].is_u64(), "{brief}");
+        for (row, x) in [(0, 2.0), (1, 4.0), (3, 3.0)] {
+            let node = &brief[row]["result"];
             assert_eq!(node["transform"]["trans"][0], x, "a short node shows what its edit changed: {brief}");
             assert!(node.get("mesh").is_none() && node.get("opacity").is_none(), "and nothing else: {node}");
         }
         let full = rows(json!({"edits": edits, "reply": "full"}));
         assert!(full[0]["result"]["mesh"].is_object(), "{full}");
+        assert_eq!(full.as_array().unwrap().len(), 7, "{full}");
         // Longer than a modern client gets without asking for it.
         let long = json!([{"tool": "parameter_create", "arguments": {"name": "x".repeat(300_000), "dimensions": 1}}]);
         assert_eq!(rows(json!({"edits": long, "reply": "full"}))[0]["result"]["name"].as_str().unwrap().len(), 300_000);
     });
     let old = batch(&mut session, edits).unwrap();
     assert!(old["results"][0]["result"]["mesh"].is_object(), "an old client gets the answers of single calls: {old}");
+}
+
+/// Every value at a path of what the client is shown can be used by a later edit, and so can the rest of the result.
+#[test]
+fn a_reference_reads_the_result_that_the_client_sees() {
+    let mut session = session();
+    session.with_caller(Caller::mcp(Some("2025-11-25"), "agent"), |session| {
+        let made = json!({"as": "made", "tool": "parameter_create", "arguments": {"name": "Smile", "dimensions": 1}});
+        let shown = batch(session, json!([made])).unwrap()["results"][0]["result"].clone();
+        run(session, json!({"op": "undo"}));
+        assert!(shown["id"].is_u64(), "{shown}");
+        for path in ["/id", "/uuid"] {
+            let rename = json!({"tool": "parameter_rename", "arguments": {"id": {"$ref": "made", "path": path}, "name": "Grin"}});
+            let reply = batch(session, json!([made, rename])).unwrap();
+            assert_eq!((&reply["edits"], reply["results"].as_array().unwrap().len()), (&json!(2), 1), "{path}: {reply}");
+            run(session, json!({"op": "undo"}));
+            assert!(reply["results"][0]["result"].get("bindings").is_none_or(|bindings| !bindings.is_array()),
+                "the client still gets the short form: {reply}");
+        }
+        let missing = json!({"tool": "parameter_rename", "arguments": {"id": {"$ref": "made", "path": "/nothing"}, "name": "x"}});
+        let error = batch(session, json!([made, missing])).unwrap_err();
+        assert!(error.contains("; it has ") && error.contains("/id") && error.contains("/name"), "{error}");
+    });
 }
 
 /// Fills every clipboard and a preview, so that a lost one shows.
@@ -494,6 +524,8 @@ fn a_batch_is_checked_before_its_first_edit_runs() {
         (json!({"tool": "history_goto", "arguments": {"index": 0}}), "edit 1 (history_goto): this tool is not a document edit that a batch can run"),
         (json!({"tool": "deform_continue"}), "edit 1 (deform_continue): this tool is not a document edit that a batch can run"),
         (json!({"tool": "edit_batch", "arguments": {"edits": []}}), "edit 1 (edit_batch): this tool is not a document edit that a batch can run"),
+        (json!({"tool": "deformer_accept_recognition"}),
+            "edit 1 (deformer_accept_recognition): this tool is not a document edit that a batch can run"),
         (json!({"tool": "save", "arguments": {"path": "/x"}}), "edit 1 (save): this tool is not a document edit that a batch can run"),
         (json!({"tool": "value_set", "arguments": {"id": 7, "value": [0, 0]}}), "edit 1 (value_set): this tool is not a document edit that a batch can run"),
         (json!({"tool": "editor_flip_pairing_save"}), "edit 1 (editor_flip_pairing_save): this tool is not a document edit that a batch can run"),
@@ -515,7 +547,7 @@ fn a_batch_is_checked_before_its_first_edit_runs() {
     }
     let missing = json!({"tool": "node_rename", "arguments": {"id": {"$ref": "a", "path": "/nothing"}, "name": "x"}});
     assert_eq!(batch(&mut session, json!([rename, missing])).unwrap_err(),
-        "edit 1 (node_rename): the result of a has nothing at the path of this $ref");
+        "edit 1 (node_rename): the result of a has nothing at the path of this $ref; it has /childCount, /enabled, /name, /type, /uuid");
     assert_eq!(batch(&mut session, json!(vec![rename.clone(); 257])).unwrap_err(), "edits must be an array of 1 to 256 edits");
     assert_eq!(batch(&mut session, json!([])).unwrap_err(), "edits must be an array of 1 to 256 edits");
     let long = call(&mut session, "edit_batch", json!({"label": "x".repeat(81), "edits": [rename]}));
@@ -614,8 +646,8 @@ fn values_set_sets_all_values_or_none() {
     assert_eq!((&after["model"], &after["history"]), (&before["model"], &before["history"]));
     for (values, message) in [
         (json!({"Head X": 0.0, "Twin": 1}), "2 parameters are named Twin: use a UUID"),
-        (json!({"Head X": 0.0, "Nose": 1}), "parameter Nose was not found"),
-        (json!({"Head X": 0.0, "Group": 1}), "parameter Group was not found"),
+        (json!({"Head X": 0.0, "Nose": 1}), "parameter Nose was not found; the document has Eyes, Twin, Head X"),
+        (json!({"Head X": 0.0, "Group": 1}), "parameter Group was not found; the document has Eyes, Twin, Head X"),
         (json!({"Head X": [0.0, 0.0]}), "the value of Head X must be a number"),
         (json!({"Eyes": 0.0}), "the value of Eyes must be [x, y]"),
         (json!({"Head X": 0.0, "7": 1.0}), "parameter 7 is given twice"),
@@ -683,8 +715,57 @@ fn parameters_list_finds_a_parameter_without_its_bindings() {
     call(&mut session, "values_set", json!({"values": {"ParamTest": 5}})).unwrap();
     assert_eq!(call(&mut session, "parameters_list", json!({"filter": "paramtest"})).unwrap(), json!({"total": 1, "items": [
         {"id": "ParamTest", "name": "", "dimensions": 1, "min": [-1.0], "max": [1.0], "default": [0.0], "value": [1.0], "bindings": 0}]}));
-    assert_eq!(call(&mut session, "values_set", json!({"values": {"ParamTest": 0, "ParamNo": 1}})).unwrap_err(), "parameter ParamNo was not found");
+    assert_eq!(call(&mut session, "values_set", json!({"values": {"ParamTest": 0, "ParamNo": 1}})).unwrap_err(),
+        "parameter ParamNo was not found; the document has ParamTest");
     assert_eq!(session.snapshot()["values"]["ParamTest"], 1.0);
+}
+
+#[test]
+fn animations_list_is_a_short_answer() {
+    let mut session = busy_session();
+    session.with_caller(Caller::mcp(Some("2025-11-25"), "agent"), |session| {
+        let clips = call(session, "animations_list", json!({})).unwrap();
+        assert_eq!((&clips["items"], &clips["total"]),
+            (&json!([{"name": "Idle", "length": 60, "fps": 60.0, "lanes": 1}]), &json!(1)));
+    });
+    let missing = call(&mut session, "animation_seek", json!({"name": "Idel", "frame": 0})).unwrap_err();
+    assert!(missing.contains("Idel") && missing.ends_with(" was not found"), "{missing}");
+}
+
+#[test]
+fn a_refusal_names_the_closest_names_and_how_many_there_are() {
+    let mut session = Session::new();
+    for index in 0..14 {
+        call(&mut session, "parameter_create", json!({"name": format!("ParamThing{index}"), "dimensions": 1})).unwrap();
+    }
+    call(&mut session, "parameter_create", json!({"name": "ParamEyeLOpen", "dimensions": 1})).unwrap();
+    let error = call(&mut session, "values_set", json!({"values": {"ParamEyeOpen": 1}})).unwrap_err();
+    assert!(error.starts_with("parameter ParamEyeOpen was not found; the document has ParamEyeLOpen, "), "{error}");
+    assert!(error.ends_with(" and 5 more"), "{error}");
+}
+
+/// Questions in the words of somebody who does not know the names, each with the tool that answers it.
+#[test]
+fn tool_search_answers_the_questions_of_a_newcomer_with_its_first_two_items() {
+    let mut session = Session::new();
+    for (query, tool) in [
+        ("make a character", "portrait_generate"),
+        ("character generate", "portrait_generate"),
+        ("export video", "export_video_start"),
+        ("wave hand", "studio_motion"),
+        ("start stream", "studio_broadcast"),
+        ("undo the last change", "undo"),
+        ("convert to Live2D", "live2d_convert_inx"),
+        ("say something", "studio_say"),
+        ("take a picture of the avatar", "studio_picture"),
+        ("list the animations", "animations_list"),
+        ("import a psd", "import_psd"),
+        ("make the eyes blink", "animation_blink_set"),
+        ("smile", "studio_motion"),
+    ] {
+        let found = call(&mut session, "tool_search", json!({"query": query})).unwrap();
+        assert!(names(&found["items"])[..2].contains(&tool), "{query}: {:?}", names(&found["items"]));
+    }
 }
 
 fn names(items: &Value) -> Vec<&str> {
@@ -789,6 +870,7 @@ fn a_modern_client_is_not_shown_old_names_or_a_missing_window() {
     let core = mcp_discovery::list(&Caller { tools: ToolProfile::Core, headless: false, ..modern });
     let own: Vec<&Value> = core.iter().filter(|tool| !tool["name"].as_str().unwrap().starts_with("studio_")).collect();
     assert!(own.len() >= 38, "{} tools", own.len());
+    assert!(["portrait_generate", "animations_list"].iter().all(|name| own.iter().any(|tool| tool["name"] == *name)));
     let bytes = serde_json::to_string(&own).unwrap().len();
-    assert!(bytes < 70_000, "the core profile without the Studio tools takes {bytes} bytes");
+    assert!(bytes < 60_000, "the core profile without the Studio tools takes {bytes} bytes");
 }

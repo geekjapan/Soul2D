@@ -2103,7 +2103,7 @@ fn pose_switches_are_keyed_into_a_motion_as_stepped_part_opacity() {
     }
     let mut unknown = switch("root", json!(0));
     unknown["name"] = json!("other");
-    assert_eq!(request(&mut session, unknown)["message"], "Motion3 \"other\" was not found");
+    assert_eq!(request(&mut session, unknown)["message"], "the document has arms: Motion3 \"other\" was not found");
     assert_eq!(session.snapshot(), before);
     assert_eq!(result(&request(&mut session, switch("alternate", json!(0)))), &json!({"name":"arms",
         "parts":["root","alternate"]}));
