@@ -5,12 +5,12 @@ export const canEncode=!!(globalThis.VideoEncoder && globalThis.VideoFrame &&
 
 const realtime={framerate:30,latencyMode:'realtime',alpha:'discard'}
 const vp9Codec='vp09.00.41.08'
-let supportedVp9
+const supportedVp9=[]
 
-export async function probeVp9(kbps) {
-    const config={...realtime,codec:vp9Codec,width:1920,height:1080,bitrate:kbps*1000}
+export async function probeVp9(kbps,width=1920,height=1080) {
+    const config={...realtime,codec:vp9Codec,width,height,bitrate:kbps*1000}
     try {
-        if ((await VideoEncoder.isConfigSupported(config)).supported) supportedVp9=config
+        if ((await VideoEncoder.isConfigSupported(config)).supported) supportedVp9.push(config)
     } catch {
         // Keep VP8 when the browser cannot check this configuration.
     }
@@ -192,8 +192,8 @@ class StageVideo {
         this.inFlight=[]
         this.lastTimestamp=-1
         const {width,height}=stage
-        this.config=supportedVp9 && width===supportedVp9.width && height===supportedVp9.height &&
-            bitrate===supportedVp9.bitrate?supportedVp9:{...realtime,codec:'vp8',width,height,bitrate}
+        this.config=supportedVp9.find(c=>c.width===width && c.height===height && c.bitrate===bitrate)??
+            {...realtime,codec:'vp8',width,height,bitrate}
         const error=error=>{
             for (const session of this.sessions) session.onerror({error})
         }
