@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -273,6 +274,12 @@ class BroadcastTest(unittest.TestCase):
             self.assertEqual(self.stream.append(failed), dict(state="lost", backlog=True))
         self.assertEqual(connection.pending_bytes, 0)
         self.assertFalse(connection.pending)
+
+    @unittest.skipUnless(os.name == "nt", "Only Windows lets a user raise a priority")
+    def test_the_encoder_goes_before_rendering_on_windows(self):
+        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetPriorityClass(ctypes.c_void_p(-1)))"
+        shown = subprocess.check_output([sys.executable, "-I", "-c", ask], text=True, **broadcast.URGENT)
+        self.assertEqual(int(shown), subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
 
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.subprocess, "Popen")
