@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CALLS = 100
-LIMIT_MS = 20
+LIMIT_MS = 50  # A slow computer takes 24. A window that only looks for calls ten times a second takes 85.
 
 
 def wait(what, check, seconds=20):
