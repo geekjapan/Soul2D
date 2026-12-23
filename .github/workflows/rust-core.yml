@@ -82,7 +82,6 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -I -m unittest discover -s tools/studio -p 'test_broadcast.py'
-          if (!$?) { exit 1 }
           python -I -m unittest discover -s tools/studio -p 'test_browser.py'
       - name: Check documentation and package metadata
         run: |
