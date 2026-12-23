@@ -1,6 +1,7 @@
 """The managed browser: a private Chromium that performs the desk while no person does."""
 from collections import deque
 import contextlib
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -83,7 +84,8 @@ def answers(folder):
     if not address:
         return time.time() - folder.stat().st_mtime < 60  # Another host may be writing it.
     try:
-        socket.create_connection(("127.0.0.1", int(address[1])), 1).close()
+        # Windows takes about 2 s to refuse a connection to a closed port.
+        socket.create_connection(("127.0.0.1", int(address[1])), 6 if os.name == "nt" else 1).close()
     except ConnectionRefusedError:
         return False
     except OSError:
@@ -100,12 +102,37 @@ def sweep():
                 shutil.rmtree(folder, ignore_errors=True)
 
 
+class Limits(ctypes.Structure):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION of Windows."""
+    _fields_ = [("times", ctypes.c_int64*2), ("flags", ctypes.c_uint32), ("working_set", ctypes.c_size_t*2),
+                ("processes", ctypes.c_uint32), ("affinity", ctypes.c_size_t), ("priority", ctypes.c_uint32*2),
+                ("io", ctypes.c_uint64*6), ("memory", ctypes.c_size_t*4)]
+
+
+def tie(process):
+    """A Windows job that ends this process and its later children when the returned handle closes, so also when the
+    host is killed. None if Windows refuses: the page then still closes itself."""
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    limits = Limits(flags=0x2000)  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (job and kernel.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)) and
+            kernel.AssignProcessToJobObject(job, ctypes.c_void_p(int(process._handle)))):
+        return job
+    untie(job)
+
+
+def untie(job):
+    if job:
+        ctypes.WinDLL("kernel32").CloseHandle(job)
+
+
 class Browser:
     """One browser process with a profile of its own. It ends when its stdin closes, so also with a killed host. On
-    Windows, which has no such pipe, the page closes itself when the host is gone."""
+    Windows, which has no such pipe, a job does the same."""
     def __init__(self, url, devices=False, sandbox=True, path=None):
         self.url, self.devices, self.sandbox, self.path = url, devices, sandbox, path
-        self.process = self.profile = None
+        self.process = self.profile = self.job = None
 
     def command(self, exe, page):
         args = [str(exe), f"--user-data-dir={self.profile}", *FLAGS]
@@ -136,6 +163,8 @@ class Browser:
             self.close()
             raise BrowserError("browser_missing", "The browser cannot be started. Check the program and the free space "
                                "in the temporary folder.") from None
+        if os.name == "nt":
+            self.job = tie(self.process)
         self.log = deque(maxlen=40)
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
@@ -172,6 +201,7 @@ class Browser:
                 else:
                     os.killpg(self.process.pid, signal.SIGKILL)
                 self.process.wait()
+        untie(self.job)
         if self.profile:
             for _ in range(10):
                 shutil.rmtree(self.profile, ignore_errors=True)
@@ -179,7 +209,7 @@ class Browser:
                 if not self.profile.exists():
                     break
                 time.sleep(.1)
-        self.process = self.profile = None
+        self.process = self.profile = self.job = None
 
 
 class Supervisor:

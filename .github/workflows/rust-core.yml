@@ -78,9 +78,11 @@ jobs:
         run: |
           node --test tools/studio/test_*.mjs
           python -I -m unittest discover -s tools/studio -p 'test_*.py'
-      - name: Test Studio broadcasts
+      - name: Test Studio broadcasts and the managed browser
         if: runner.os == 'Windows'
-        run: python -I -m unittest discover -s tools/studio -p 'test_broadcast.py'
+        run: |
+          python -I -m unittest discover -s tools/studio -p 'test_broadcast.py'
+          python -I -m unittest discover -s tools/studio -p 'test_browser.py'
       - name: Check documentation and package metadata
         run: |
           python tools/verify-doc-twins.py

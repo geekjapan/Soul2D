@@ -69,6 +69,25 @@ class BrowserTest(unittest.TestCase):
         self.assertLess(time.monotonic()-began, 2)
         self.assertFalse(profile.exists())
 
+    @unittest.skipUnless(os.name == "nt", "Elsewhere a pipe does it")
+    def test_a_killed_host_takes_the_browser_and_its_helpers_with_it_on_windows(self):
+        sleep = "import time; print('up', flush=True); time.sleep(60)"
+        child = f"import subprocess, sys; sys.stdin.read(1); subprocess.run([sys.executable, '-c', {sleep!r}])"
+        host = "\n".join((
+            "import subprocess, sys, time",
+            f"sys.path.insert(0, {str(Path(browser.__file__).parent)!r})",
+            "import browser",
+            f"process = subprocess.Popen([sys.executable, '-c', {child!r}], stdin=subprocess.PIPE)",
+            "job = browser.tie(process)",
+            "process.communicate(b'x')"))
+        with subprocess.Popen([sys.executable, "-c", host], stdout=subprocess.PIPE) as process:
+            self.assertEqual(process.stdout.readline().strip(), b"up")
+            began = time.monotonic()
+            process.kill()
+            # Every one of them holds the other end.
+            self.assertEqual(process.stdout.read(), b"")
+        self.assertLess(time.monotonic()-began, 30)
+
     @unittest.skipUnless(os.name == "posix", "The stand-in is a script")
     def test_a_browser_that_ignores_its_pipe_is_killed_with_its_helpers(self):
         page = self.open('sleep 30 & echo $! > "${0%/*}/helper"; wait')
