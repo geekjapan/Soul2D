@@ -30240,7 +30240,10 @@ mod editor_state_tests {
             match scenario {
                 "deny" => { harness.click(Role::Button, "Deny changes this turn", |ctx| app.update(ctx, &mut frame)); },
                 "cancel" => { app.agent.cancel(); },
-                "early_turn" => { std::fs::write(instance.join("commands/003.json"), json!({"action":"finish"}).to_string()).unwrap(); },
+                "early_turn" => {
+                    std::fs::write(instance.join("commands/003.tmp"), json!({"action":"finish"}).to_string()).unwrap();
+                    std::fs::rename(instance.join("commands/003.tmp"), instance.join("commands/003.json")).unwrap();
+                },
                 "transient_draft" => {
                     app.form_time_draft = Some(3.0);
                     harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
