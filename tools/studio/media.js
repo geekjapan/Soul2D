@@ -3,8 +3,11 @@ import {canEncode,probeVp9,ProgramEncoder} from './webm.js'
 
 export const supportsMedia=canEncode || !!(window.MediaRecorder && stage.captureStream && MediaRecorder.isTypeSupported('video/webm'))
 
-const fullHdKbps=8000
-if (!isView && canEncode) probeVp9(fullHdKbps)
+const smallKbps=3500,fullHdKbps=8000
+if (!isView && canEncode) {
+    probeVp9(fullHdKbps)
+    probeVp9(smallKbps,960,540)
+}
 
 export function programTrack(mixer) {
     return mixer.inputs?mixer.track():null
@@ -12,7 +15,7 @@ export function programTrack(mixer) {
 
 export function encoder(mixer,track=programTrack(mixer),liveBitrate) {
     // FFmpeg sets the destination bitrate. The shared source must also suit a later recording.
-    const quality=stage.height===1080?fullHdKbps:3500
+    const quality=stage.height===1080?fullHdKbps:smallKbps
     if (canEncode) return new ProgramEncoder(stage,track,quality,mixer)
     const bitrate=liveBitrate??quality
     const canvas=document.createElement('canvas')

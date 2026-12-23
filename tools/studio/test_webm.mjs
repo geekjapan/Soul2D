@@ -125,7 +125,7 @@ const chunk=timestamp=>({timestamp,type:'key',byteLength:8,copyTo:dest=>dest.fil
 
 test('VP9 requires a positive support check for the exact stage and bitrate',async()=>{
     installCodecs()
-    const hd={width:1920,height:1080}
+    const hd={width:1920,height:1080},small={width:960,height:540}
     function codec(stage,bitrate) {
         const {recorder}=start(stage,bitrate)
         recorder.close()
@@ -134,14 +134,19 @@ test('VP9 requires a positive support check for the exact stage and bitrate',asy
     for (const check of [undefined,async()=>({supported:false}),async()=>{throw Error('Unavailable')}]) {
         VideoEncoder.isConfigSupported=check
         await probeVp9(8000)
+        await probeVp9(3500,960,540)
         assert.equal(codec(hd,8000),'vp8')
+        assert.equal(codec(small,3500),'vp8')
     }
     VideoEncoder.isConfigSupported=async()=>({supported:true})
     await probeVp9(8000)
-    assert.equal(codec({width:960,height:540},3500),'vp8')
+    assert.equal(codec(small,3500),'vp8')
     assert.equal(codec({...hd,height:540},8000),'vp8')
     assert.equal(codec({...hd,width:1440},8000),'vp8')
     assert.equal(codec(hd,3500),'vp8')
+    assert.equal(codec(hd,8000),'vp09.00.41.08')
+    await probeVp9(3500,960,540)
+    assert.equal(codec(small,3500),'vp09.00.41.08')
     assert.equal(codec(hd,8000),'vp09.00.41.08')
 })
 

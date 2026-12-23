@@ -209,10 +209,10 @@ For synchronized audio, use a recent Chromium browser and choose a solid backgro
 opaque video. Use the OBS browser source for transparency. Other browsers may stop the video
 early if their recorder falls behind. Test a short recording before a live session.
 
-At 1080p, Studio uses VP9 when the browser confirms support before encoding starts. Otherwise
-it uses VP8 with WebCodecs. A recording and a broadcast that overlap keep the same codec until
-both stop. If your video player cannot open a VP9 recording, try a current browser or record at
-540p for VP8.
+Studio uses VP9 when the browser confirms support before encoding starts. Otherwise it uses VP8
+with WebCodecs. A recording and a broadcast that overlap keep the same codec until both stop.
+If your video player cannot open a VP9 recording, try a current browser. Some players show the
+dark parts of a VP8 recording too dark.
 
 For one microphone, use a 48 kHz input when available. Studio can keep the microphone’s
 capture times with WebCodecs. With multiple microphones or other sample rates, Studio uses
