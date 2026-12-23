@@ -50,6 +50,7 @@ class BroadcastTest(unittest.TestCase):
             self.assertEqual(args[-1],"pipe:1")
         self.assertNotIn("0:a:0",broadcast.command("ffmpeg",540,700,False))
 
+    @patch.object(broadcast, "available_cpus", lambda: 8)
     def test_rate_control_preserves_the_limit_and_legacy_average_target(self):
         self.assertEqual(broadcast.settings(CONFIG)["rate_control"], "average")
         for mode in ("capped", "average"):
@@ -63,12 +64,73 @@ class BroadcastTest(unittest.TestCase):
                     self.assertEqual(args[args.index("-b:a")+1], "128k")
                     if mode == "capped":
                         self.assertNotIn("-b:v", args)
-                        self.assertEqual(args[args.index("-crf")+1], "22")
-                        self.assertEqual(args[args.index("-preset")+1], "veryfast")
+                        self.assertEqual(args[args.index("-crf")+1], "24")
+                        self.assertEqual(args[args.index("-preset")+1], "medium")
                     else:
                         self.assertEqual(args, broadcast.command("ffmpeg", 1080, rate, True))
                         self.assertEqual(args[args.index("-b:v")+1], f"{rate}k")
                         self.assertNotIn("-crf", args)
+
+    def test_four_cpu_broadcast_keeps_the_1080p_program_and_rate_limit(self):
+        for cpus, preset in ((1, "veryfast"), (4, "veryfast"), (5, "medium"), (16, "medium")):
+            with self.subTest(cpus=cpus), patch.object(broadcast, "available_cpus", return_value=cpus):
+                args = broadcast.command("ffmpeg", 1080, 3200, True, "capped")
+                self.assertEqual(args[args.index("-preset")+1], preset)
+                self.assertEqual(args[args.index("-crf")+1], "24")
+                self.assertIn("fps=30,scale=1920:1080,format=yuv420p", args)
+                self.assertIn("3200k", args)
+                self.assertIn("6400k", args)
+                self.assertIn("0:a:0", args)
+                legacy = broadcast.command("ffmpeg", 1080, 3200, True)
+                self.assertIn("ultrafast", legacy)
+                self.assertNotIn("-crf", legacy)
+
+    def test_encoder_prefers_process_cpu_availability_and_tolerates_an_unknown_count(self):
+        with patch.object(broadcast.os, "process_cpu_count", lambda: 3, create=True):
+            self.assertEqual(broadcast.available_cpus(), 3)
+        with patch.object(broadcast.os, "process_cpu_count", None, create=True), \
+                patch.object(broadcast.os, "sched_getaffinity", lambda pid: {1, 3}, create=True):
+            self.assertEqual(broadcast.available_cpus(), 2)
+        with patch.object(broadcast.os, "process_cpu_count", None, create=True), \
+                patch.object(broadcast.os, "sched_getaffinity", side_effect=OSError, create=True), \
+                patch.object(broadcast.os, "cpu_count", side_effect=[8, None]):
+            self.assertEqual(broadcast.available_cpus(), 8)
+            self.assertEqual(broadcast.available_cpus(), 1)
+
+    def test_capped_540p_keeps_the_light_encoder(self):
+        args = broadcast.command("ffmpeg", 540, 1600, False, "capped")
+        self.assertEqual(args[args.index("-crf")+1], "22")
+        self.assertEqual(args[args.index("-preset")+1], "veryfast")
+        self.assertEqual(args[args.index("-maxrate")+1], "1600k")
+        self.assertNotIn("0:a:0", args)
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_core_gets_the_original_protocol_and_key_on_the_pipe_even_on_retry(self, launch):
+        launch.return_value.poll.return_value = None
+        core = Path("Studio Build")/"soul2d-core.exe"
+        for scheme in ("rtmp", "RTMP", "rtmps", "RTMPS"):
+            with self.subTest(scheme=scheme):
+                launch.reset_mock()
+                app = broadcast.Broadcast(core)
+                server = scheme + "://studio.invalid/live"
+                try:
+                    handle = app.start(dict(CONFIG, server=server))
+                    app.retry(handle)
+                finally:
+                    app.close()
+                self.assertEqual(launch.call_count, 4)
+                expected = [str(core), "--studio-publish"]
+                self.assertEqual([call.args[0] for call in launch.call_args_list[::2]], [expected, expected])
+                for call in launch.call_args_list:
+                    self.assertNotIn(CONFIG["key"], " ".join(call.args[0]))
+                    self.assertNotIn(server, " ".join(call.args[0]))
+                writes = launch.return_value.stdin.write.call_args_list
+                self.assertEqual(len(writes), 2)
+                for call in writes:
+                    self.assertEqual(json.loads(call.args[0]), dict(server=server, key=CONFIG["key"], height=1080))
 
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.Connection, "feed", lambda self: None)
@@ -141,6 +203,19 @@ class BroadcastTest(unittest.TestCase):
     @patch.object(broadcast.Connection, "feed", lambda self: None)
     @patch.object(broadcast.Connection, "measure", lambda self: None)
     @patch.object(broadcast.subprocess, "Popen")
+    def test_certificate_error_is_actionable_and_private(self, launch):
+        handle = self.stream.start(CONFIG)
+        launch.return_value.poll.return_value = 3
+        with self.assertRaisesRegex(ValueError, "certificate verification failed") as error:
+            self.stream.append(self.packet(handle, broadcast.WEBM))
+        for value in (CONFIG["server"], CONFIG["key"]):
+            self.assertNotIn(value, str(error.exception))
+        self.assertEqual(launch.call_count, 2)
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.Connection, "feed", lambda self: None)
+    @patch.object(broadcast.Connection, "measure", lambda self: None)
+    @patch.object(broadcast.subprocess, "Popen")
     def test_backlog_warns_before_queue_loss_and_resets_on_retry(self, launch):
         launch.return_value.poll.return_value = None
         first = self.stream.start(CONFIG)
@@ -148,8 +223,14 @@ class BroadcastTest(unittest.TestCase):
         live = dict(state="live", bytes=1234, kbps=0)
         for index in range(20):
             status = self.stream.append(self.packet(first, broadcast.WEBM, index))
-            self.assertEqual(status, live if index<2 else dict(live, backlog=True))
-        self.assertEqual(self.stream.append(self.packet(first, broadcast.WEBM, 20)), dict(state="lost", backlog=True))
+            self.assertEqual(status, live if index<2 else dict(live, backlog=True, pending=index))
+        failed = self.packet(first, broadcast.WEBM, 20)
+        self.assertEqual(self.stream.append(failed), dict(state="lost", backlog=True))
+        # Teardown can take longer than the desk's upload timeout.
+        self.assertIsNone(self.stream.connection)
+        self.assertEqual(self.stream.append(failed), dict(state="lost", backlog=True))
+        self.assertEqual(self.stream.append(self.packet(first, b"other", 20)), dict(state="lost"))
+        self.assertEqual(launch.call_count, 2)
 
         second = self.stream.retry(first)
         status = self.stream.append(self.packet(second, broadcast.WEBM))
@@ -158,7 +239,11 @@ class BroadcastTest(unittest.TestCase):
             self.stream.append(self.packet(second, broadcast.WEBM, index))
         # A failed sender takes precedence even when the queue is also full.
         self.stream.connection.failed.set()
-        self.assertEqual(self.stream.append(self.packet(second, broadcast.WEBM, 20)), dict(state="lost"))
+        lost = self.packet(second, broadcast.WEBM, 20)
+        self.assertEqual(self.stream.append(lost), dict(state="lost"))
+        self.assertEqual(self.stream.append(lost), dict(state="lost"))
+        with self.assertRaises(ValueError):
+            self.stream.append(failed)
 
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.Connection, "feed", lambda self: None)
@@ -175,7 +260,9 @@ class BroadcastTest(unittest.TestCase):
                 self.assertEqual(self.stream.append(self.packet(first, packet, index))["state"], "connecting")
             self.assertEqual(list(connection.pending), packets)
             self.assertEqual(connection.pending_bytes, size)
-            self.assertEqual(self.stream.append(self.packet(first,b"7",7)), dict(state="lost",backlog=True))
+            failed = self.packet(first, b"7", 7)
+            self.assertEqual(self.stream.append(failed), dict(state="lost", backlog=True))
+            self.assertEqual(self.stream.append(failed), dict(state="lost", backlog=True))
         self.assertEqual(connection.pending_bytes, 0)
         self.assertFalse(connection.pending)
 

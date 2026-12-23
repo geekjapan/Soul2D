@@ -122,6 +122,9 @@ jobs:
       - name: Verify real video encoding, audio timing and decoding
         if: runner.os == 'Linux'
         run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio real_ffmpeg -- --ignored
+      - name: Verify Studio RTMPS trust and final audio and video packets on loopback
+        if: runner.os == 'Linux'
+        run: python -I tools/studio/verify_rtmps.py --bin out/rust/debug
       - name: Verify editable media, linked scenes and decoded audio and video over MCP
         if: runner.os == 'Linux'
         run: python -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc --check-video

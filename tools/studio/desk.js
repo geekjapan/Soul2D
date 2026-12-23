@@ -1,4 +1,4 @@
-import {isView,paint,readFrame,stage,post,view,cameraOutput} from './stage.js'
+import {isView,paint,createRenderer,stage,post,view,cameraOutput} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -381,6 +381,7 @@ async function run() {
     refresh()
     let frames=0,last=now()
     const pending=new Set()
+    const render=createRenderer()
     let next=now(),failure
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
@@ -415,7 +416,8 @@ async function run() {
         if (sendCamera) sendCamera().catch(e=>notice('Virtual camera · '+e.message))
         frames++
         if (now()-last>=1) {
-            const limit=$('rate').hasAttribute('data-limited')?' · Stream catch-up (30 fps limit)':''
+            const cap=$('rate').dataset.limited
+            const limit=cap?' · Stream catch-up ('+cap+' fps limit)':''
             $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'+limit
             const {face,body}=active().device.stats()
             $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
@@ -478,12 +480,15 @@ async function run() {
             const t=now()
             const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value,
                 seq:++seq,epoch,height:Number($('height').value)}
-            const task=post('render',JSON.stringify(body)).then(readFrame).then(display)
+            const task=render(body).then(display)
                 .catch(error=>{failure=error}).finally(()=>pending.delete(task))
             pending.add(task)
             const target=Number($('fps').value)
             const rate=broadcast.renderRate(target)
-            $('rate').toggleAttribute('data-limited',rate<target)
+            const stats=$('rate').dataset
+            if (rate<target) {
+                if (Number(stats.limited)!==rate) stats.limited=rate
+            } else if (stats.limited) delete stats.limited
             const interval=1/rate
             next=Math.max(start,next)+interval
             if (pending.size>=info.workers) await Promise.race(pending)

@@ -299,8 +299,8 @@ class VirtualCamera:
 
 
 class Studio:
-    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None, sender=None,
-                 remote=None):
+    def __init__(self, actors, receiver=None, camera=None, replicas=(), height=540, recording=None,
+                 remote=None, rtmp_core=None):
         self.actors = actors
         self.assets = [(None, {}) for _ in actors]
         self.pending_assets = [None for _ in actors]
@@ -310,7 +310,7 @@ class Studio:
         self.camera_seq = 0
         self.height = height
         self.recording = recording
-        self.broadcast = Broadcast(sender) if sender else None
+        self.broadcast = Broadcast(rtmp_core) if rtmp_core else None
         self.control = secrets.token_urlsafe(32)
         self.program = secrets.token_urlsafe(32)
         self.pool = queue.Queue(1 + len(replicas))
@@ -724,7 +724,7 @@ class Server(http.server.ThreadingHTTPServer):
         return conn, addr
 
 
-def main(web=None, managed=False, sender=None, initial=b""):
+def main(web=None, managed=False, initial=b""):
     parser = argparse.ArgumentParser(prog="Soul2D Studio", description=__doc__)
     parser.add_argument("models", type=Path, nargs="+")
     parser.add_argument("--core", type=Path, required=True)
@@ -758,9 +758,9 @@ def main(web=None, managed=False, sender=None, initial=b""):
         replicas = [[stack.enter_context(contextlib.closing(Actor(args.core.resolve(), args.models[0])))]
                     for _ in range(args.workers-1)]
         recording = Recording(args.recordings.resolve(), args.models, args.core.resolve())
-        sender = sender or Path(__file__).with_name("publish.py").read_text(encoding="utf-8")
         remote = Remote(len(actors)) if args.mcp else None
-        studio = Studio(actors, receiver, camera, replicas, args.height, recording, sender, remote)
+        studio = Studio(actors, receiver, camera, replicas, args.height, recording, remote=remote,
+                        rtmp_core=args.core.resolve())
         app = stack.enter_context(contextlib.closing(studio))
         server = stack.enter_context(Server(("127.0.0.1", args.port), Handler))
         server.studio = app

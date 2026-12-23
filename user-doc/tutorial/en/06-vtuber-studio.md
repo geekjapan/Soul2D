@@ -131,6 +131,11 @@ after two seconds. The microphone and other detector stay active. If **Tracker s
 capture.** persists, choose **Stop** and then **Start devices**. This interrupts both camera
 and microphone input, so switch to a break scene first if you are live.
 
+If the desk loses one picture from the local renderer, it skips that picture and continues recording
+and broadcasting. If the connection fails again before a newer picture arrives or a render times out,
+Studio stops the devices, recording and broadcast. If you see **Studio disconnected**, reopen Studio
+and restart the devices and outputs you need.
+
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
 Keep the control page running. Choose **Transparent** and check the edges of the hair over a light
@@ -158,9 +163,11 @@ python3 -I tools/studio/host.py --core out/rust/release/soul2d-core --virtual-ca
 
 ## Broadcast directly
 
-Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders, plus
-matching shared libraries for libavformat 59–62 and libavutil. For RTMPS, use a GnuTLS build
-and the system trust store. Studio rejects OpenSSL and external librtmp builds for RTMPS.
+Use a recent desktop Chromium browser. Install FFmpeg with the libx264 and AAC encoders.
+Studio sends RTMP and RTMPS through the bundled core on all platforms.
+RTMPS checks the server name and certificate against trusted roots on your computer.
+If verification fails, check the server address and trusted certificates. Studio keeps
+the connection encrypted on retry. The default ports are 443 for RTMPS and 1935 for RTMP.
 
 1. Select a solid background and check the program resolution. Start the microphones that should
    be heard. A broadcast started with no active microphone stays video-only. **Away** leaves
@@ -169,15 +176,20 @@ and the system trust store. Studio rejects OpenSSL and external librtmp builds f
    the provider's stream key in separate fields. Use RTMPS to protect the key and program in
    transit. Plain RTMP sends both in clear text. Set the video bitrate in kb/s.
    Under **Rate control**, **Variable (limit)** saves bandwidth on scenes with little movement.
+   At 1080p Studio uses a faster encoder preset on systems with up to four available logical CPUs.
+   Check both the preview and the **Face** and **Body** rates while recording and broadcasting.
+   If tracking lags, try 540p for the next broadcast even if the stream is still live.
    Studio uses the video setting as a rate limit over a two-second buffer. Short bursts, audio and
    container data can raise the displayed rate above that value. **Average target** keeps the
    previous, lighter encoder preset and aims for the specified average. Neither mode guarantees
    a constant bitrate. Stop the broadcast to change modes.
 3. Click **Start broadcast**. Check the reported send rate and the preview at the destination.
    The rate measures data leaving the sender. Only the receiver can confirm playback.
-   **Falling behind** means program data is waiting for the sender. With a 60 fps target, the desk
-   shows **Stream catch-up** and temporarily limits rendering to 30 fps. Your settings stay the same.
-   Studio resumes the selected rate seven seconds after the last warning or when you stop broadcasting.
+   **Falling behind** means program data is waiting for the sender. **Stream catch-up** shows a
+   temporary rendering limit of 30 fps, or 15 fps if the queue grows. Motion may look less smooth
+   in both the recording and the stream. Your settings stay the same. Studio lifts the 15 fps limit
+   after three seconds without another large backlog. It resumes your target seven seconds after
+   the last warning or when you stop broadcasting.
    If the warning persists, reduce **Model** to 384 px and check the connection. For the next
    broadcast, try a lower video bitrate or 540p.
 4. Studio retries a lost connection up to five times. **Stop broadcast** cancels retries and

@@ -29,35 +29,45 @@ atspi-common	0.9.0	Apache-2.0 OR MIT	https://github.com/odilia-app/atspi	linux
 atspi-connection	0.9.0	Apache-2.0 OR MIT	https://github.com/odilia-app/atspi/	linux
 atspi-proxies	0.9.0	Apache-2.0 OR MIT	https://github.com/odilia-app/atspi	linux
 autocfg	1.5.1	Apache-2.0 OR MIT	https://github.com/cuviper/autocfg	linux,macos,windows
+aws-lc-rs	1.20.0	ISC AND (Apache-2.0 OR ISC)	https://github.com/aws/aws-lc-rs	linux,macos,windows
+aws-lc-sys	0.48.0	ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)	https://github.com/aws/aws-lc-rs	linux,macos,windows
 base64	0.22.1	MIT OR Apache-2.0	https://github.com/marshallpierce/rust-base64	linux,macos,windows
 bit-set	0.8.0	Apache-2.0 OR MIT	https://github.com/contain-rs/bit-set	linux,macos,windows
 bit-vec	0.8.0	Apache-2.0 OR MIT	https://github.com/contain-rs/bit-vec	linux,macos,windows
 bitflags	1.3.2	MIT/Apache-2.0	https://github.com/bitflags/bitflags	macos
 bitflags	2.13.2	MIT OR Apache-2.0	https://github.com/bitflags/bitflags	linux,macos,windows
+block-buffer	0.9.0	MIT OR Apache-2.0	https://github.com/RustCrypto/utils	linux,macos,windows
 block2	0.5.1	MIT	https://github.com/madsmtm/objc2	macos
 block2	0.6.2	MIT	https://github.com/madsmtm/objc2	macos
 blocking	1.7.0	Apache-2.0 OR MIT	https://github.com/smol-rs/blocking	linux
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT	https://github.com/Lokathor/bytemuck	linux,macos,windows
 bytemuck_derive	1.12.1	Zlib OR Apache-2.0 OR MIT	https://github.com/Lokathor/bytemuck	linux,macos,windows
+byteorder	1.5.1	Unlicense OR MIT	https://github.com/BurntSushi/byteorder	linux,macos,windows
 byteorder-lite	0.1.0	Unlicense OR MIT	https://github.com/image-rs/byteorder-lite	linux,macos,windows
+bytes	1.12.1	MIT	https://github.com/tokio-rs/bytes	linux,macos,windows
 calloop	0.13.0	MIT	https://github.com/Smithay/calloop	linux
 calloop	0.14.5	MIT	https://github.com/Smithay/calloop	linux
 calloop-wayland-source	0.3.0	MIT	https://github.com/smithay/calloop-wayland-source	linux
 calloop-wayland-source	0.4.1	MIT	https://github.com/smithay/calloop-wayland-source	linux
-cc	1.6.0	MIT OR Apache-2.0	https://github.com/rust-lang/cc-rs	linux
+cc	1.6.0	MIT OR Apache-2.0	https://github.com/rust-lang/cc-rs	linux,macos,windows
 cfg-if	1.0.5	MIT OR Apache-2.0	https://github.com/rust-lang/cfg-if	linux,macos,windows
 cfg_aliases	0.2.2	MIT	https://github.com/katharostech/cfg_aliases	linux,macos,windows
 cgl	0.3.2	MIT / Apache-2.0	https://github.com/servo/cgl-rs	macos
 clipboard-win	5.4.1	BSL-1.0	https://github.com/DoumanAsh/clipboard-win	windows
+cmake	0.1.58	MIT OR Apache-2.0	https://github.com/rust-lang/cmake-rs	linux,macos,windows
 codespan-reporting	0.12.0	Apache-2.0	https://github.com/brendanzab/codespan	linux,macos,windows
 concurrent-queue	2.5.0	Apache-2.0 OR MIT	https://github.com/smol-rs/concurrent-queue	linux
+core-foundation	0.10.1	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs	macos
 core-foundation	0.9.4	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs	macos
 core-foundation-sys	0.8.7	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs	macos
 core-graphics	0.23.2	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs	macos
 core-graphics-types	0.1.3	MIT OR Apache-2.0	https://github.com/servo/core-foundation-rs	macos
+cpufeatures	0.2.17	MIT OR Apache-2.0	https://github.com/RustCrypto/utils	linux,macos,windows
 crc32fast	1.5.2	MIT OR Apache-2.0	https://github.com/srijs/rust-crc32fast	linux,macos,windows
 crossbeam-utils	0.8.23	MIT OR Apache-2.0	https://github.com/crossbeam-rs/crossbeam	linux
+crypto-mac	0.10.0	MIT OR Apache-2.0	https://github.com/RustCrypto/traits	linux,macos,windows
 cursor-icon	1.2.0	MIT OR Apache-2.0 OR Zlib	https://github.com/rust-windowing/cursor-icon	linux,macos,windows
+digest	0.9.0	MIT OR Apache-2.0	https://github.com/RustCrypto/traits	linux,macos,windows
 dispatch	0.2.0	MIT	http://github.com/SSheldon/rust-dispatch	macos
 dispatch2	0.3.1	Zlib OR Apache-2.0 OR MIT	https://github.com/madsmtm/objc2	macos
 displaydoc	0.2.7	MIT OR Apache-2.0	https://github.com/yaahc/displaydoc	linux,macos,windows
@@ -65,6 +75,7 @@ dlib	0.5.3	MIT	https://github.com/elinorbgr/dlib	linux
 document-features	0.2.12	MIT OR Apache-2.0	https://github.com/slint-ui/document-features	linux,macos,windows
 downcast-rs	1.2.1	MIT/Apache-2.0	https://github.com/marcianx/downcast-rs	linux
 dpi	0.1.2	Apache-2.0 AND MIT	https://github.com/rust-windowing/winit	linux,macos,windows
+dunce	1.0.5	CC0-1.0 OR MIT-0 OR Apache-2.0	https://gitlab.com/kornelski/dunce	linux,macos,windows
 ecolor	0.33.3	MIT OR Apache-2.0	https://github.com/emilk/egui	linux,macos,windows
 eframe	0.33.3	MIT OR Apache-2.0	https://github.com/emilk/egui/tree/main/crates/eframe	linux,macos,windows
 egui	0.33.3	MIT OR Apache-2.0	https://github.com/emilk/egui	linux,macos,windows
@@ -85,7 +96,7 @@ event-listener-strategy	0.5.4	Apache-2.0 OR MIT	https://github.com/smol-rs/event
 fastrand	2.5.0	Apache-2.0 OR MIT	https://github.com/smol-rs/fastrand	linux
 fax	0.2.7	MIT	https://github.com/pdf-rs/fax	linux,macos,windows
 fdeflate	0.3.7	MIT OR Apache-2.0	https://github.com/image-rs/fdeflate	linux,macos,windows
-find-msvc-tools	0.1.14	MIT OR Apache-2.0	https://github.com/rust-lang/cc-rs	linux
+find-msvc-tools	0.1.14	MIT OR Apache-2.0	https://github.com/rust-lang/cc-rs	linux,macos,windows
 flate2	1.1.10	MIT OR Apache-2.0	https://github.com/rust-lang/flate2-rs	linux,macos,windows
 foldhash	0.1.5	Zlib	https://github.com/orlp/foldhash	linux,macos,windows
 foldhash	0.2.0	Zlib	https://github.com/orlp/foldhash	linux,macos,windows
@@ -99,8 +110,11 @@ futures-lite	2.6.1	Apache-2.0 OR MIT	https://github.com/smol-rs/futures-lite	lin
 futures-macro	0.3.34	MIT OR Apache-2.0	https://github.com/rust-lang/futures-rs	linux
 futures-task	0.3.34	MIT OR Apache-2.0	https://github.com/rust-lang/futures-rs	linux
 futures-util	0.3.34	MIT OR Apache-2.0	https://github.com/rust-lang/futures-rs	linux
+generic-array	0.14.9	MIT	https://github.com/fizyk20/generic-array.git	linux,macos,windows
 gethostname	1.1.0	Apache-2.0	https://codeberg.org/swsnr/gethostname.rs.git	linux
+getrandom	0.2.17	MIT OR Apache-2.0	https://github.com/rust-random/getrandom	linux,macos,windows
 getrandom	0.3.4	MIT OR Apache-2.0	https://github.com/rust-random/getrandom	linux,macos,windows
+getrandom	0.4.3	MIT OR Apache-2.0	https://github.com/rust-random/getrandom	windows
 gl_generator	0.14.0	Apache-2.0	https://github.com/brendanzab/gl-rs/	linux,windows
 glow	0.16.0	MIT OR Apache-2.0 OR Zlib	https://github.com/grovesNL/glow	linux,macos,windows
 glutin	0.32.3	Apache-2.0	https://github.com/rust-windowing/glutin	linux,macos,windows
@@ -114,6 +128,7 @@ hashbrown	0.16.1	MIT OR Apache-2.0	https://github.com/rust-lang/hashbrown	linux,
 hashbrown	0.17.1	MIT OR Apache-2.0	https://github.com/rust-lang/hashbrown	linux,macos,windows
 hex	0.4.3	MIT OR Apache-2.0	https://github.com/KokaKiwi/rust-hex	linux
 hexf-parse	0.2.1	CC0-1.0	https://github.com/lifthrasiir/hexf	linux,macos,windows
+hmac	0.10.1	MIT OR Apache-2.0	https://github.com/RustCrypto/MACs	linux,macos,windows
 icu_collections	2.3.0	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
 icu_locale_core	2.3.0	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
 icu_normalizer	2.3.0	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
@@ -126,7 +141,7 @@ idna_adapter	1.2.2	Apache-2.0 OR MIT	https://github.com/hsivonen/idna_adapter	li
 image	0.25.10	MIT OR Apache-2.0	https://github.com/image-rs/image	linux,macos,windows
 indexmap	2.14.2	Apache-2.0 OR MIT	https://github.com/indexmap-rs/indexmap	linux,macos,windows
 itoa	1.0.18	MIT OR Apache-2.0	https://github.com/dtolnay/itoa	linux,macos,windows
-jobserver	0.1.35	MIT OR Apache-2.0	https://github.com/rust-lang/jobserver-rs	linux
+jobserver	0.1.35	MIT OR Apache-2.0	https://github.com/rust-lang/jobserver-rs	linux,macos,windows
 khronos_api	3.1.0	Apache-2.0	https://github.com/brendanzab/gl-rs/	linux,windows
 libc	0.2.190	MIT OR Apache-2.0	https://github.com/rust-lang/libc	linux,macos
 libloading	0.8.9	ISC	https://github.com/nagisa/rust_libloading/	linux,macos,windows
@@ -162,6 +177,8 @@ objc2-io-surface	0.3.2	Zlib OR Apache-2.0 OR MIT	https://github.com/madsmtm/objc
 objc2-metal	0.2.2	MIT	https://github.com/madsmtm/objc2	macos
 objc2-quartz-core	0.2.2	MIT	https://github.com/madsmtm/objc2	macos
 once_cell	1.21.4	MIT OR Apache-2.0	https://github.com/matklad/once_cell	linux,macos,windows
+opaque-debug	0.3.1	MIT OR Apache-2.0	https://github.com/RustCrypto/utils	linux,macos,windows
+openssl-probe	0.2.2	MIT OR Apache-2.0	https://github.com/rustls/openssl-probe	linux
 ordered-stream	0.2.0	MIT OR Apache-2.0	https://github.com/danieldg/ordered-stream	linux
 owned_ttf_parser	0.25.1	Apache-2.0	https://github.com/alexheretic/owned-ttf-parser	linux,macos,windows
 parking	2.2.1	Apache-2.0 OR MIT	https://github.com/smol-rs/parking	linux
@@ -170,11 +187,12 @@ parking_lot_core	0.9.12	MIT OR Apache-2.0	https://github.com/Amanieu/parking_lot
 percent-encoding	2.3.2	MIT OR Apache-2.0	https://github.com/servo/rust-url/	linux,macos,windows
 pin-project-lite	0.2.17	Apache-2.0 OR MIT	https://github.com/taiki-e/pin-project-lite	linux,macos,windows
 piper	0.2.5	MIT OR Apache-2.0	https://github.com/smol-rs/piper	linux
-pkg-config	0.3.34	MIT OR Apache-2.0	https://github.com/rust-lang/pkg-config-rs	linux
+pkg-config	0.3.34	MIT OR Apache-2.0	https://github.com/rust-lang/pkg-config-rs	linux,macos
 png	0.18.1	MIT OR Apache-2.0	https://github.com/image-rs/image-png	linux,macos,windows
 polling	3.11.0	Apache-2.0 OR MIT	https://github.com/smol-rs/polling	linux
 pollster	0.4.0	Apache-2.0/MIT	https://github.com/zesterer/pollster	linux
 potential_utf	0.1.6	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
+ppv-lite86	0.2.21	MIT OR Apache-2.0	https://github.com/cryptocorrosion/cryptocorrosion	linux,macos,windows
 proc-macro-crate	3.5.0	MIT OR Apache-2.0	https://github.com/bkchr/proc-macro-crate	linux
 proc-macro2	1.0.107	MIT OR Apache-2.0	https://github.com/dtolnay/proc-macro2	linux,macos,windows
 profiling	1.0.18	MIT OR Apache-2.0	https://github.com/aclysma/profiling	linux,macos,windows
@@ -182,22 +200,36 @@ pxfm	0.1.30	BSD-3-Clause OR Apache-2.0	https://github.com/awxkee/pxfm	linux,maco
 quick-error	2.0.1	MIT/Apache-2.0	http://github.com/tailhook/quick-error	linux,macos,windows
 quick-xml	0.41.0	MIT	https://github.com/tafia/quick-xml	linux
 quote	1.0.47	MIT OR Apache-2.0	https://github.com/dtolnay/quote	linux,macos,windows
+rand	0.8.8	MIT OR Apache-2.0	https://github.com/rust-random/rand	linux,macos,windows
+rand_chacha	0.3.1	MIT OR Apache-2.0	https://github.com/rust-random/rand	linux,macos,windows
+rand_core	0.6.4	MIT OR Apache-2.0	https://github.com/rust-random/rand	linux,macos,windows
 raw-window-handle	0.6.2	MIT OR Apache-2.0 OR Zlib	https://github.com/rust-windowing/raw-window-handle	linux,macos,windows
 renderdoc-sys	1.1.0	MIT OR Apache-2.0	https://github.com/ebkalderon/renderdoc-rs	linux,macos,windows
 rfd	0.17.2	MIT	https://github.com/PolyMeilex/rfd	linux,macos,windows
+ring	0.17.14	Apache-2.0 AND ISC	https://github.com/briansmith/ring	linux,macos,windows
+rml_amf0	0.3.0	MIT	https://github.com/KallDrexx/rust-media-libs	linux,macos,windows
+rml_rtmp	0.8.0	MIT	https://github.com/KallDrexx/rust-media-libs	linux,macos,windows
 roxmltree	0.21.1	MIT OR Apache-2.0	https://github.com/RazrFalcon/roxmltree	linux,macos,windows
 rustc-hash	1.1.0	Apache-2.0/MIT	https://github.com/rust-lang-nursery/rustc-hash	linux,macos,windows
 rustc-hash	2.1.3	Apache-2.0 OR MIT	https://github.com/rust-lang/rustc-hash	linux,macos,windows
 rustix	0.38.44	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/rustix	linux
 rustix	1.1.5	Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT	https://github.com/bytecodealliance/rustix	linux
+rustls	0.23.49	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls	linux,macos,windows
+rustls-native-certs	0.8.5	Apache-2.0 OR ISC OR MIT	https://github.com/rustls/rustls-native-certs	linux,macos,windows
+rustls-pki-types	1.16.0	MIT OR Apache-2.0	https://github.com/rustls/pki-types	linux,macos,windows
+rustls-webpki	0.103.17	ISC	https://github.com/rustls/webpki	linux,macos,windows
+schannel	0.1.31	MIT	https://github.com/steffengy/schannel-rs	windows
 scoped-tls	1.0.1	MIT/Apache-2.0	https://github.com/alexcrichton/scoped-tls	linux
 scopeguard	1.2.0	MIT OR Apache-2.0	https://github.com/bluss/scopeguard	linux,macos,windows
+security-framework	3.7.0	MIT OR Apache-2.0	https://github.com/kornelski/rust-security-framework	macos
+security-framework-sys	2.17.0	MIT OR Apache-2.0	https://github.com/kornelski/rust-security-framework	macos
 serde	1.0.228	MIT OR Apache-2.0	https://github.com/serde-rs/serde	linux,macos,windows
 serde_core	1.0.228	MIT OR Apache-2.0	https://github.com/serde-rs/serde	linux,macos,windows
 serde_derive	1.0.228	MIT OR Apache-2.0	https://github.com/serde-rs/serde	linux,macos,windows
 serde_json	1.0.150	MIT OR Apache-2.0	https://github.com/serde-rs/json	linux,macos,windows
 serde_repr	0.1.21	MIT OR Apache-2.0	https://github.com/dtolnay/serde-repr	linux
-shlex	2.0.1	MIT OR Apache-2.0	https://github.com/comex/rust-shlex	linux
+sha2	0.9.9	MIT OR Apache-2.0	https://github.com/RustCrypto/hashes	linux,macos,windows
+shlex	2.0.1	MIT OR Apache-2.0	https://github.com/comex/rust-shlex	linux,macos,windows
 signal-hook-registry	1.4.8	MIT OR Apache-2.0	https://github.com/vorner/signal-hook	linux
 simd-adler32	0.3.10	MIT	https://github.com/mcountryman/simd-adler32	linux,macos,windows
 slab	0.4.12	MIT	https://github.com/tokio-rs/slab	linux
@@ -208,12 +240,13 @@ smithay-clipboard	0.7.3	MIT	https://github.com/smithay/smithay-clipboard	linux
 smol_str	0.2.2	MIT OR Apache-2.0	https://github.com/rust-analyzer/smol_str	linux,macos,windows
 stable_deref_trait	1.2.1	MIT OR Apache-2.0	https://github.com/storyyeller/stable_deref_trait	linux,macos,windows
 static_assertions	1.1.0	MIT OR Apache-2.0	https://github.com/nvzqz/static-assertions-rs	linux,macos,windows
+subtle	2.6.1	BSD-3-Clause	https://github.com/dalek-cryptography/subtle	linux,macos,windows
 syn	2.0.119	MIT OR Apache-2.0	https://github.com/dtolnay/syn	linux,macos,windows
 syn	3.0.6	MIT OR Apache-2.0	https://github.com/dtolnay/syn	linux,macos,windows
 synstructure	0.14.0	MIT	https://github.com/mystor/synstructure	linux,macos,windows
-thiserror	1.0.69	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux
+thiserror	1.0.69	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux,macos,windows
 thiserror	2.0.21	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux,macos,windows
-thiserror-impl	1.0.69	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux
+thiserror-impl	1.0.69	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux,macos,windows
 thiserror-impl	2.0.21	MIT OR Apache-2.0	https://github.com/dtolnay/thiserror	linux,macos,windows
 tiff	0.11.3	MIT	https://github.com/image-rs/image-tiff	linux,macos,windows
 tinystr	0.8.4	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
@@ -225,9 +258,11 @@ tracing-attributes	0.1.31	MIT	https://github.com/tokio-rs/tracing	linux,macos,wi
 tracing-core	0.1.36	MIT	https://github.com/tokio-rs/tracing	linux,macos,windows
 ttf-parser	0.25.1	MIT OR Apache-2.0	https://github.com/harfbuzz/ttf-parser	linux,macos,windows
 type-map	0.5.1	MIT/Apache-2.0	https://github.com/kardeiz/type-map	linux,macos,windows
+typenum	1.20.1	MIT OR Apache-2.0	https://github.com/paholg/typenum	linux,macos,windows
 unicode-ident	1.0.26	(MIT OR Apache-2.0) AND Unicode-3.0	https://github.com/dtolnay/unicode-ident	linux,macos,windows
 unicode-segmentation	1.13.3	MIT OR Apache-2.0	https://github.com/unicode-rs/unicode-segmentation	linux,macos,windows
 unicode-width	0.2.2	MIT OR Apache-2.0	https://github.com/unicode-rs/unicode-width	linux,macos,windows
+untrusted	0.9.0	ISC	https://github.com/briansmith/untrusted	linux,macos,windows
 url	2.5.8	MIT OR Apache-2.0	https://github.com/servo/rust-url	linux,macos,windows
 utf8_iter	1.0.4	Apache-2.0 OR MIT	https://github.com/hsivonen/utf8_iter	linux,macos,windows
 uuid	1.27.0	Apache-2.0 OR MIT	https://github.com/uuid-rs/uuid	linux
@@ -293,6 +328,7 @@ zerocopy	0.8.59	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zero
 zerocopy-derive	0.8.59	BSD-2-Clause OR Apache-2.0 OR MIT	https://github.com/google/zerocopy	linux,macos,windows
 zerofrom	0.1.8	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
 zerofrom-derive	0.1.8	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
+zeroize	1.9.2	Apache-2.0 OR MIT	https://github.com/RustCrypto/utils	linux,macos,windows
 zerotrie	0.2.5	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
 zerovec	0.11.8	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows
 zerovec-derive	0.11.6	Unicode-3.0	https://github.com/unicode-org/icu4x	linux,macos,windows

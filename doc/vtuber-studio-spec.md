@@ -186,6 +186,11 @@ Input samples expire 450 ms after acquisition. Use 540 or 1080 lines of program 
 the square model size. The virtual camera locks the program resolution at launch.
 Device APIs require a trustworthy browser context. Loopback HTTP is used for the local application.
 
+If the connection breaks during a single `/render` request, the desk skips that picture. It never
+replays the pose because the host may already have published it. A newer, complete picture clears
+the interruption. A late failure for a superseded picture is ignored. A second interruption before
+recovery or a render timeout stops the devices, recording and broadcast.
+
 ### Virtual camera output
 
 With `--virtual-camera`, the desk reads the composited program canvas. Keep one upload in flight
@@ -297,7 +302,11 @@ motion on disconnect, Quit and page exit.
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
 400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
-The desk defaults to `rateControl: "capped"`. Use x264 veryfast at CRF 22 for this mode.
+The desk defaults to `rateControl: "capped"`. For 1080p, use x264 CRF 24 with the medium preset to
+reduce the data sent during full-body motion. If the host has at most four available logical CPUs or
+the count is unknown, use veryfast at the same quality setting to leave time for tracking and rendering.
+Check process affinity where supported. Keep veryfast at CRF 22 for 540p. These choices leave the
+operator's resolution, bitrate limit and output cadence unchanged.
 For `"average"` or an older request without this field, retain the ultrafast preset with a
 video bitrate target. Reject other values before launching either process. Both modes use
 the selected maximum video rate, two seconds of VBV buffer and zero-latency tuning. Instantaneous
@@ -306,27 +315,48 @@ and retain it on retry. Leave local recording settings alone.
 An upload carries a random handle, a connection attempt, a monotone index and up to 4 MiB of WebM.
 FFmpeg reads from a pipe and transcodes the program to 30 fps H.264 with optional 48 kHz AAC.
 Use low-delay input decoding. When frames arrive slowly, waiting one extra input frame can hold
-back both FLV tracks. The output cadence can include duplicate frames. The sender uses a separate
-Python process with the [FFmpeg AVIO API](https://ffmpeg.org/doxygen/6.1/avio_8h.html). It receives the destination
-through a private pipe and sets the RTMP play path in memory. The CLI never receives a stream key.
+back both FLV tracks. The output cadence can include duplicate frames. A separate sender receives
+the destination and FLV through a private pipe. Never pass the stream key as a command argument
+or log it. Retry uses the same transport and starts a new FLV stream.
 
-Check [TLS peer verification](https://ffmpeg.org/ffmpeg-protocols.html#tls) and hostname for RTMPS.
-Reject unsupported TLS configurations. Check the public AVIOContext error after each flush. Show
-the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
+Send RTMP and RTMPS through `soul2d-core --studio-publish` on all platforms. Negotiate a 4,096-byte outgoing
+chunk size, independent of the peer's incoming messages. Write each serialized RTMP packet as
+a unit to avoid excessive socket calls. Validate the FLV header and each tag, retain the original
+audio and video timestamps, and report cumulative bytes only after a complete packet is written.
+Process control traffic, including ping requests, while publishing. Drain final replies briefly
+on EOF so closing the socket does not discard packets already written. The sender has a 200 ms
+drain budget after the write half closes. The operator's Stop still discards pending uploads.
+Test compressed H.264 and AAC stream hashes after a local remux, including a burst near EOF.
+
+For RTMPS, use rustls with [native trust roots](https://docs.rs/rustls-native-certs/0.8.5/rustls_native_certs/fn.load_native_certs.html).
+Verify the original DNS name or IP before sending any RTMP data. Use port 443 by default for RTMPS
+and 1935 for RTMP. Never downgrade RTMPS on error or retry. Report a certificate failure without
+revealing the endpoint or key. Flush encrypted records before reporting progress. On clean EOF send
+and flush [close_notify](https://docs.rs/rustls/0.23.49/rustls/client/struct.ClientConnection.html#method.send_close_notify)
+before the TCP half-close. Both legs of a test relay must consume pending replies before closing.
+Run `python3 -I tools/studio/verify_rtmps.py --bin out/rust/debug` with OpenSSL and FFmpeg to check
+an untrusted root, a wrong name, TLS shutdown and both compressed tracks. The temporary test root
+is configured only in the test sender's environment.
+
+Show the measured transfer rate and flag two seconds without progress. Limit the browser to five uploads
 and 12 MiB pending. At capacity the browser can combine up to four consecutive inputs in its
 last waiting slot, up to 4 MiB of media. At the host, queue at most 20 uploads and 20 MiB
 for the transcoder, whichever limit comes first. Keep the active write immutable and release
 the queue lock before writing to FFmpeg. If the browser loses a response, retry the same upload once after
-900 ms or a network error. Acknowledge an exact repeat of the last accepted upload in this attempt
-without queueing it twice or extending the session deadline.
+900 ms or a network error. Repeat the last acknowledgement for an identical upload in this attempt
+without queueing it twice or extending the session deadline. This includes a lost state with a full
+queue if closing the encoder outlasts the first request. Forget the acknowledgement on reconnect.
 
-If two or more writes are waiting when another arrives, include `backlog: true` in the upload response.
-Display a warning alongside the rate until the queue recovers. While catching up, cap rendering at
-the broadcast rate of 30 fps. Do not raise a lower target or change the selected target, model size,
-program resolution or bitrate. Show the temporary limit beside the desk rate. Allow seven seconds
-after the last backlog notification for pending writes to drain. Stop cancels the limit immediately.
-The media test records `rate_control`, `video_kbps` and the number and cumulative duration of
-limited intervals in `render_limit`. Pass `--rate-control average` to repeat a run with the earlier preset.
+If two or more writes are waiting when another arrives, include `backlog: true` and their count
+in `pending` in the acknowledgement. Exclude the active write and the incoming upload. Display
+a warning alongside the rate until the queue recovers. Limit rendering to 30 fps for seven seconds
+after the latest warning. If six or more writes are waiting, limit rendering to 15 fps for three
+seconds after the last such response. The longer 30 fps limit still applies after that.
+Show the active limit beside the desk rate. Do not raise a lower target or change the selected
+target, model size, program resolution or bitrate. Stop cancels both limits immediately.
+The media test records `rate_control`, `video_kbps` and the number, minimum fps limit and cumulative
+duration of limited intervals in `render_limit`. A change between limits belongs to the same interval.
+Pass `--rate-control average` to repeat a run with the earlier preset.
 When no more media fits, report
 loss with the same flag. An exited process or expired progress deadline reports
 ordinary loss even if that queue is full. Use the current attempt's reason in the retry message.
@@ -379,8 +409,11 @@ The [streaming WebM](https://www.matroska.org/technical/streaming.html)
 has an unknown segment size, 1 ms timestamps and bounded interleaved clusters. Request a keyframe
 every two seconds and when an output joins or reconnects. Simultaneous recording and live delivery
 share one video encoder for the stage. Each output owns its microphone clone, audio encoder, start
-time and WebM container. Target 30 fps for video even on a 60 fps desk. Reserve space for
-pending renders. Keep at most one waiting snapshot with its original capture time. During
+time and WebM container. Target 30 fps for video even on a 60 fps desk. When a redraw arrives
+early, schedule one capture of the latest visible stage at the next frame deadline, even if
+the following render is delayed. A newer on-time render supersedes that capture. Cancel the
+timer when the last output stops. Reserve space for pending renders. Keep at most one waiting
+snapshot with its original capture time. During
 normal operation, limit the encoder queue to two and track up to three submitted frames
 until output. When capacity is reserved by renders, recheck after 100 ms. A full encoder
 can delay a new render for up to 250 ms. If the browser silently drops the entire window
@@ -433,6 +466,7 @@ The benchmark resolves both `--bin` and `--baseline-bin` relative to the working
 ./tools/build-rust-core.sh --locked --release --features gui --bins
 python3 -I -m unittest discover -s tools/studio -p 'test_*.py'
 node --test tools/studio/test_*.mjs
+python3 -I tools/verify-studio-redraw.py
 python3 -I tools/studio/fetch.py out/tracking
 mkdir -p out/tracker-inputs
 for name in portrait pose right_hands; do
@@ -452,7 +486,8 @@ python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --ou
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --seconds 12 --output out/recording-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
-    --both --drop-face-reply --drop-live-reply --drop-record-reply --seconds 20 --output out/recovery-check first.inx
+    --both --drop-face-reply --drop-live-reply --drop-record-reply --drop-render-reply \
+    --seconds 20 --output out/recovery-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --inputs out/tracker-inputs \
     --both --height 1080 --fps 30 --seconds 3600 --output out/combined-check first.inx
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
@@ -463,6 +498,8 @@ Use `--both` to check the same performance in a simultaneous recording and a loo
 Use `--drop-record-reply` with recording or `--drop-live-reply` with broadcasting to withhold a real
 chunk acknowledgement until timeout. The retry must receive the same reply for the same bytes.
 Pass both flags with `--both` to exercise the two paths together.
+Add `--drop-render-reply` to withhold one published picture from the desk and require it to display
+a newer picture while capture continues.
 The test decodes both files and saves the marker offsets in `sync.json` and `receiver-sync.json`.
 Only the receiver must contain a fourth flash and tone after the recording stops.
 
@@ -502,6 +539,12 @@ Use the full program dimensions and crop the same region in each instance. Switc
 Demo, trigger a smile, surprise and wink, and switch back. Decode the recording. The two opaque
 face regions should match, while transparent corners show the two backgrounds. Repeat on green
 with a chroma key, then switch OBS scenes during a two-performer show and exercise Away.
+
+`verify-studio-redraw.py` runs Chromium with Playwright, a synthetic 48 kHz tone and a 1080p
+canvas. It draws a flash about 12 ms after the preceding frame and delays the next draw by
+105 ms. FFmpeg decodes both VP8 and VP9 recordings. Require every flash and tone to arrive
+within 80 ms of each other. Use `--studio <unpacked-directory>/tools/studio` to check the
+same JavaScript in an extracted release.
 
 `--benchmark` measures actual stage draws in the separate viewer over five seconds at size 384
 and a 60 fps target before starting the virtual devices. Run once with one worker and once with

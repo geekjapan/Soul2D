@@ -56,6 +56,66 @@ function cameraStage() {
     return {stage,reads}
 }
 
+function reply(seq) {
+    return new Response(JSON.stringify({seq,size:1,effects:['away']})+'\n')
+}
+
+test('an interrupted render skips one picture and uses the next pose without resending the old one',async t=>{
+    cameraStage()
+    const {createRenderer}=await import('./stage.js?render')
+    const sent=[]
+    t.mock.method(globalThis,'fetch',async (path,{body})=>{
+        assert.equal(path,'/render')
+        const {seq}=JSON.parse(body)
+        sent.push(seq)
+        if (seq===2) throw TypeError('Failed to fetch')
+        const res=reply(seq)
+        if (seq===4) res.arrayBuffer=async ()=>{throw TypeError('Response interrupted')}
+        return res
+    })
+    const render=createRenderer()
+    assert.equal((await render({seq:1})).seq,1)
+    assert.equal(await render({seq:2}),null)
+    assert.equal((await render({seq:3})).seq,3)
+    assert.equal(await render({seq:4}),null)
+    assert.equal((await render({seq:5})).seq,5)
+    assert.deepEqual(sent,[1,2,3,4,5])
+})
+
+test('only a newer complete picture clears a render interruption with concurrent workers',async t=>{
+    cameraStage()
+    const {createRenderer}=await import('./stage.js?render')
+    const calls=[]
+    t.mock.method(globalThis,'fetch',()=>new Promise((resolve,reject)=>calls.push({resolve,reject})))
+    const render=createRenderer()
+    const frames=[1,2,3,4,5,6].map(seq=>render({seq}))
+    calls[1].resolve(reply(2))
+    await frames[1]
+    calls[0].reject(TypeError('Stale failure'))
+    assert.equal(await frames[0],null)
+    calls[3].reject(TypeError('First loss'))
+    assert.equal(await frames[3],null)
+    calls[2].resolve(reply(3))
+    await frames[2]
+    calls[4].resolve(new Response(null,{status:204}))
+    assert.equal(await frames[4],null)
+    calls[5].reject(TypeError('Offline'))
+    await assert.rejects(frames[5],/Offline/)
+})
+
+test('render timeouts, rejected requests and broken frame headers still surface immediately',async t=>{
+    cameraStage()
+    const {createRenderer}=await import('./stage.js?render')
+    const render=createRenderer()
+    const responses=[()=>{throw new DOMException('Timeout','TimeoutError')},
+        ()=>new Response(null,{status:403}),()=>new Response('{}\n'),()=>reply(99)]
+    t.mock.method(globalThis,'fetch',async ()=>responses.shift()())
+    await assert.rejects(render({seq:1}),{name:'TimeoutError'})
+    await assert.rejects(render({seq:2}),/denied/)
+    await assert.rejects(render({seq:3}),TypeError)
+    await assert.rejects(render({seq:4}),/Unexpected frame sequence/)
+})
+
 test('camera packets preserve both edges, holes, color and full-width rows at both resolutions',async ()=>{
     cameraStage()
     const {cameraPacket}=await import('./stage.js?pixels')

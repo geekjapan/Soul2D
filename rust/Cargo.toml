@@ -42,6 +42,9 @@ rfd = { version = "=0.17.2", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["png", "tga"] }
 libm = "=0.2.16"
 roxmltree = "=0.21.1"
+rml_rtmp = "=0.8.0"
+rustls = { version = "=0.23.49", default-features = false, features = ["prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "=0.8.5"
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = { version = "=1.0.150", features = ["arbitrary_precision"] }
 

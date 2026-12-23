@@ -184,6 +184,10 @@ class StageVideo {
         const error=error=>{
             for (const session of this.sessions) session.onerror({error})
         }
+        this.redraw=()=>{
+            this.redrawTimer=null
+            try {this.capture(this.earlySeq)} catch (cause) {error(cause)}
+        }
         const ready=()=>{
             try {this.submit()} catch (cause) {error(cause)}
             this.resume?.()
@@ -220,16 +224,32 @@ class StageVideo {
     leave(session) {
         if (!this.sessions.delete(session) || this.sessions.size) return
         videos.delete(this.stage)
+        this.cancelRedraw()
         this.resume?.()
         this.waiting?.frame.close()
         this.waiting=null
         this.encoder.ondequeue=null
         if (this.encoder.state!=='closed') this.encoder.close()
     }
+    cancelRedraw() {
+        if (this.redrawTimer!=null) clearTimeout(this.redrawTimer)
+        this.redrawTimer=null
+    }
     present(seq,last=false) {
         if (seq!=null && seq===this.lastSeq) return
+        this.capture(seq,last)
+        this.resume?.(seq)
+    }
+    capture(seq,last=false) {
         const timestamp=Math.max(nowUs(),this.lastTimestamp+1)
-        if (!last && timestamp<this.nextFrame) return this.resume?.(seq)
+        // The next render may arrive long after the picture is due. Sample the stage
+        // once at the deadline, without retaining a snapshot for every early render.
+        if (!last && timestamp<this.nextFrame) {
+            this.earlySeq=seq
+            this.redrawTimer??=setTimeout(this.redraw,Math.ceil((this.nextFrame-timestamp)/1000))
+            return
+        }
+        this.cancelRedraw()
         // A slot can open before the dequeue notification reaches the desk.
         this.submit()
         const frame=new VideoFrame(this.stage,{timestamp,alpha:'discard'})
@@ -240,7 +260,6 @@ class StageVideo {
         this.lastTimestamp=timestamp
         this.nextFrame=Math.max(timestamp+8000,this.nextFrame+1000000/30)
         this.submit(last)
-        this.resume?.(seq)
     }
     submit(force=false) {
         if (!this.waiting) return
@@ -262,6 +281,7 @@ class StageVideo {
         }
     }
     finish() {
+        if (this.sessions.size===1) this.cancelRedraw()
         this.submit(true)
         // Cover a paused stage through the end of the take without stealing the next live frame.
         if (nowUs()>=this.nextFrame) this.present(undefined,true)

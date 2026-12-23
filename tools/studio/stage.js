@@ -7,9 +7,8 @@ export function clear(ctx=stage.getContext('2d')) {
     layer.clearRect(0,0,scratch.width,scratch.height)
 }
 
-export async function readFrame(res) {
-    if (res.status===204) return null
-    const data=new Uint8Array(await res.arrayBuffer())
+function readFrame(res,buffer) {
+    const data=new Uint8Array(buffer)
     const split=data.subarray(0,1024).indexOf(10)
     if (split<0) throw Error('Missing frame header')
     const header=JSON.parse(new TextDecoder().decode(data.subarray(0,split)))
@@ -24,6 +23,31 @@ export async function readFrame(res) {
     if (pos!==data.length) throw Error('Unexpected frame length')
     const skipped=res.headers.get('X-Studio-Skipped')
     return {...header,layers,skipped:skipped?skipped.split(',').map(s=>s.split('.')):[]}
+}
+
+export function createRenderer() {
+    let received=0,missed=0
+    return async request=>{
+        const body=JSON.stringify(request)
+        let res,buffer
+        try {
+            res=await post('render',body)
+            if (res.status===204) return null
+            buffer=await res.arrayBuffer()
+        } catch (error) {
+            // A local connection can reset after the host published this pose. Never replay it.
+            // A second loss without a newer frame still disconnects the desk and stops devices.
+            if (!(error instanceof TypeError)) throw error
+            if (request.seq<=received) return null
+            if (missed>received) throw error
+            missed=request.seq
+            return null
+        }
+        const frame=readFrame(res,buffer)
+        if (frame.seq!==request.seq) throw Error('Unexpected frame sequence')
+        received=Math.max(received,frame.seq)
+        return frame
+    }
 }
 
 export function paint({layers,background,phase,size,width,height,seq}) {
@@ -147,7 +171,7 @@ export async function view() {
         try {
             const res=await post('view',frame?String(frame.seq):'')
             if (res.status===200) {
-                frame=await readFrame(res)
+                frame=readFrame(res,await res.arrayBuffer())
                 paint(frame)
             }
             if (res.status!==205) continue

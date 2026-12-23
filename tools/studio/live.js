@@ -19,13 +19,15 @@ export class Broadcast {
         if (this.session) return
         const track=programTrack(this.mixer)
         const config={server,key,bitrate,rateControl,height:stage.height,audio:!!track}
-        const session=this.session={cancelled:false,config,track,catchUpUntil:0}
+        const session=this.session={cancelled:false,config,track,catchUpUntil:0,slowUntil:0}
         session.finished=this.run(session)
     }
     renderRate(target) {
         const session=this.session
-        if (!session || session.cancelled || performance.now()>=session.catchUpUntil) return target
-        return Math.min(30,target)
+        if (!session || session.cancelled) return target
+        const now=performance.now()
+        if (now>=session.catchUpUntil) return target
+        return Math.min(now<session.slowUntil?15:30,target)
     }
     async run(session) {
         let failure
@@ -110,11 +112,15 @@ export class Broadcast {
                     if (tail===job) tail=null
                     if (!active()) return
                     const chunk=new Blob([job.header,...job.parts])
-                    const {state,kbps,bytes,backlog}=await sendMedia('live/chunk',chunk,900,active,6500)
+                    const {state,kbps,bytes,backlog,pending:waiting}=await sendMedia('live/chunk',chunk,900,active,6500)
                     if (!active()) return
-                    // The sender can only use 30 fps. Leave it time to drain without toggling
-                    // the render target on every chunk or changing the operator's settings.
-                    if (backlog===true) session.catchUpUntil=performance.now()+7000
+                    // Six waiting chunks are normally about two seconds of video. Give a
+                    // 30 fps desk room to recover too, then restore motion in two steps.
+                    if (backlog===true) {
+                        const now=performance.now()
+                        session.catchUpUntil=now+7000
+                        if (waiting>=6) session.slowUntil=now+3000
+                    }
                     if (state==='lost') return close(backlog===true)
                     reset()
                     const warning=backlog===true?' · Falling behind. '+backlogHelp:''

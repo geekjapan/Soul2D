@@ -2,11 +2,11 @@ from collections import deque
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -50,17 +50,32 @@ def settings(data):
         raise ValueError("Check the RTMP(S) server, stream key and bitrate.") from None
 
 
+def available_cpus():
+    # Python 3.13 accounts for process affinity. On older Linux, ask the scheduler directly.
+    count = getattr(os, "process_cpu_count", None)
+    try:
+        if count is not None:
+            return count() or 1
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def command(ffmpeg, height, bitrate, audio, rate_control="average"):
     rate = str(bitrate)+"k"
-    # Spend less bandwidth on quiet scenes while retaining the same VBV limit during motion.
-    capped = rate_control == "capped"
-    control = ["-crf", "22"] if capped else ["-b:v", rate]
+    if rate_control == "capped":
+        # The encoder shares the CPU with the trackers, renderer and WebM recording.
+        preset = "medium" if height == 1080 and available_cpus() > 4 else "veryfast"
+        quality = "24" if height == 1080 else "22"
+        control = ["-crf", quality]
+    else:
+        preset, control = "ultrafast", ["-b:v", rate]
     # Frame threading delays both FLV tracks by one input frame when the stage renders slowly.
     args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
             "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
             "-flags:v", "+low_delay", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
             "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
-            "-c:v", "libx264", "-threads", "3", "-preset", "veryfast" if capped else "ultrafast",
+            "-c:v", "libx264", "-threads", "3", "-preset", preset,
             "-tune", "zerolatency", "-g", "60", "-sc_threshold", "0", *control, "-maxrate", rate,
             "-bufsize", str(bitrate*2)+"k"]
     if audio:
@@ -80,7 +95,7 @@ def reap(process, timeout):
 
 
 class Connection:
-    def __init__(self, source, config):
+    def __init__(self, sender_args, config):
         exe = shutil.which("ffmpeg")
         if not exe:
             raise ValueError("Install FFmpeg with H.264 and AAC support to broadcast.")
@@ -95,9 +110,9 @@ class Connection:
         self.failed = threading.Event()
         self.threads = []
         try:
-            self.sender = subprocess.Popen([sys.executable, "-I", "-c", source],
+            self.sender = subprocess.Popen(sender_args,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            address = {k:config[k] for k in ("server", "key")}
+            address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
             args = command(exe,config["height"],config["bitrate"],config["audio"],config["rate_control"])
@@ -151,11 +166,10 @@ class Connection:
             self.prefix.extend(data[:len(WEBM)-len(self.prefix)])
             if not WEBM.startswith(self.prefix):
                 raise ValueError("Live input must start with WebM.")
-        if self.sender.poll()==3:
-            raise ValueError("RTMPS requires FFmpeg with verified hostnames. Use a GnuTLS build.")
-        if self.sender.poll()==2:
-            raise ValueError("RTMP support unavailable. Check the FFmpeg shared libraries.")
-        if (self.failed.is_set() or self.sender.poll() is not None or self.encoder.poll() is not None
+        status = self.sender.poll()
+        if status==3:
+            raise ValueError("RTMPS certificate verification failed. Check the server name and trusted certificates.")
+        if (self.failed.is_set() or status is not None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
         # Count small packets and bytes independently. A few small arrivals should
@@ -163,8 +177,8 @@ class Connection:
         with self.available:
             if self.stopped:
                 return dict(state="lost")
-            backlog = len(self.pending) >= 2
-            if len(self.pending) >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
+            pending = len(self.pending)
+            if pending >= MAX_PENDING_CHUNKS or self.pending_bytes + len(data) > MAX_PENDING_BYTES:
                 return dict(state="lost", backlog=True)
             self.pending.append(data)
             self.pending_bytes += len(data)
@@ -173,8 +187,9 @@ class Connection:
         stalled = time.monotonic()-self.progress>2
         state = "stalled" if self.sent and stalled else "live" if self.sent else "connecting"
         status = dict(state=state, bytes=self.sent, kbps=0 if stalled else self.kbps)
-        if backlog:
+        if pending >= 2:
             status["backlog"] = True
+            status["pending"] = pending
         return status
 
     def close(self):
@@ -194,8 +209,8 @@ class Connection:
 
 
 class Broadcast:
-    def __init__(self, source):
-        self.source = source
+    def __init__(self, rtmp_core):
+        self.sender_args = [str(rtmp_core), "--studio-publish"]
         self.lock = threading.Lock()
         self.connection = self.config = self.token = None
         self.closed = False
@@ -205,7 +220,7 @@ class Broadcast:
         with self.lock:
             if self.closed or self.config:
                 raise ValueError("Another broadcast is active.")
-            self.connection = Connection(self.source,config)
+            self.connection = Connection(self.sender_args, config)
             self.config = config
             self.token = secrets.token_urlsafe(24)
             self.last_chunk = None
@@ -234,19 +249,18 @@ class Broadcast:
         fingerprint = hashlib.sha256(body).digest()
         with self.lock:
             self.require(header)
-            if not self.connection:
-                return dict(state="lost")
-            # Return the last acknowledgement if its HTTP response never arrived.
-            # It must not enqueue the media again or renew the progress deadline.
+            # Teardown may outlast the first HTTP attempt. Preserve the cause of a loss
+            # on a duplicate without enqueueing media or extending the progress deadline.
             if self.last_chunk == fingerprint:
                 return self.last_reply
+            if not self.connection:
+                return dict(state="lost")
             self.updated = time.monotonic()
             status = self.connection.send(header["index"],body[split+1:])
             if status["state"]=="lost":
                 self.connection.close()
                 self.connection = None
-            else:
-                self.last_chunk, self.last_reply = fingerprint, status
+            self.last_chunk, self.last_reply = fingerprint, status
             return status
 
     def retry(self, request):
@@ -255,7 +269,7 @@ class Broadcast:
             if self.connection:
                 self.connection.close()
                 self.connection = None
-            self.connection = Connection(self.source, self.config)
+            self.connection = Connection(self.sender_args, self.config)
             self.last_chunk = None
             self.updated = time.monotonic()
             self.attempt += 1

@@ -292,6 +292,104 @@ test('renders that fill the codec during a wait keep the first visible change',a
     recorder.close()
 })
 
+test('a visible redraw survives a long gap after an early frame, once for both outputs',t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage,snapshots}=fixture()
+    const live=start(stage)
+    const draw=seq=>{recorder.present(seq);live.recorder.present(seq)}
+    draw(1)
+    t.mock.timers.tick(12)
+    draw(2)
+    t.mock.timers.tick(9)
+    draw(3)
+    t.mock.timers.tick(12)
+    assert.equal(snapshots.length,1)
+    t.mock.timers.tick(1)
+    assert.deepEqual(recorder.video.frames.map(f=>f.timestamp),[4000000,4034000])
+    assert.equal(recorder.source.lastSeq,3)
+    t.mock.timers.tick(105)
+    draw(3)
+    assert.equal(snapshots.length,2)
+    assert.ok(snapshots.every(f=>f.closed))
+    live.recorder.close()
+    recorder.close()
+})
+
+test('a newer due render supersedes an early redraw without queuing a duplicate',t=>{
+    t.mock.timers.enable({apis:['setTimeout']})
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,snapshots}=fixture()
+    recorder.present(1)
+    now=4010
+    recorder.present(2)
+    now=4035
+    recorder.present(3)
+    now=4100
+    t.mock.timers.tick(100)
+    assert.equal(snapshots.length,2)
+    assert.equal(recorder.source.lastSeq,3)
+    recorder.close()
+})
+
+test('a deferred redraw respects the codec queue and stops with the last session',t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage,snapshots}=fixture()
+    const live=start(stage)
+    recorder.present(1)
+    t.mock.timers.tick(12)
+    live.recorder.present(2)
+    live.recorder.close()
+    recorder.video.encodeQueueSize=2
+    t.mock.timers.tick(22)
+    assert.equal(recorder.video.frames.length,1)
+    assert.equal(snapshots.length,2)
+    assert.equal(snapshots[1].closed,undefined)
+    t.mock.timers.tick(5)
+    recorder.present(3)
+    recorder.close()
+    t.mock.timers.tick(100)
+    assert.equal(snapshots.length,2)
+    assert.ok(snapshots.every(f=>f.closed))
+})
+
+test('a join during an early redraw shares the visible stage as a fresh keyframe',t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage}=fixture()
+    recorder.present(1)
+    t.mock.timers.tick(10)
+    recorder.present(2)
+    t.mock.timers.tick(5)
+    const live=start(stage)
+    t.mock.timers.tick(19)
+    const {video}=recorder
+    assert.deepEqual(video.frames.map(f=>[f.timestamp,f.keyFrame]),[[4000000,true],[4034000,true]])
+    for (const frame of video.frames) video.output(chunk(frame.timestamp))
+    assert.deepEqual(live.recorder.pending.map(p=>p.ms),[19])
+    live.recorder.close()
+    recorder.close()
+})
+
+test('a deferred capture failure reaches both sessions and leaves no retry timer',t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
+    t.mock.method(performance,'now',()=>Date.now())
+    const {recorder,stage,errors}=fixture()
+    const live=start(stage)
+    recorder.present(1)
+    t.mock.timers.tick(10)
+    recorder.present(2)
+    t.mock.method(recorder.video,'encode',()=>{throw Error('capture failed')})
+    t.mock.timers.tick(24)
+    t.mock.timers.tick(500)
+    assert.deepEqual(errors,['capture failed'])
+    assert.deepEqual(live.errors,errors)
+    live.recorder.close()
+    recorder.close()
+})
+
 test('a session joining on a skipped render can encode that picture as its first keyframe',t=>{
     let now=4000
     t.mock.method(performance,'now',()=>now)
