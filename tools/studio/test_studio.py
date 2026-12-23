@@ -235,6 +235,38 @@ class TestStudio(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.assertEqual((server.server_name, server.server_port), server.server_address)
 
+    def test_a_server_without_a_port_leaves_no_thread(self):
+        def threads():
+            return {thread for thread in threading.enumerate() if not isinstance(thread, threading.Timer)}
+
+        before = threads()
+        with self.assertRaises(OverflowError):
+            host.Server(("127.0.0.1", 1 << 16), host.Handler)
+        self.assertEqual(threads(), before)
+
+    def test_replies_do_not_wait_for_new_threads(self):
+        """On Windows with busy processors a new thread took up to three seconds to begin."""
+        post = self.serve(host.Studio([Mock()]))
+        start, late = threading.Thread.start, threading.Event()
+        self.addCleanup(late.set)
+
+        def slow(thread):
+            late.wait(20)
+            start(thread)
+
+        self.assertEqual(post("nothing", b"")[0], 404)
+        with patch.object(threading.Thread, "start", slow):
+            for _ in range(4):
+                self.assertEqual(post("nothing", b"")[0], 404)
+            late.set()
+
+    def test_many_waiting_requests_do_not_keep_others_out(self):
+        post = self.serve(host.Studio([Mock()]))
+        port = int(self.address.rsplit(":", 1)[1])
+        silent = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(40)]
+        self.addCleanup(lambda: [conn.close() for conn in silent])
+        self.assertEqual(post("nothing", b"")[0], 404)
+
     def serve(self, app):
         self.addCleanup(app.close)
         server = host.Server(("127.0.0.1",0),host.Handler)

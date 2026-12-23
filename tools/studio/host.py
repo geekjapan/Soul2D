@@ -1314,14 +1314,51 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raise ValueError("Unknown recording operation")
 
 
-class Server(http.server.ThreadingHTTPServer):
-    # Join in-flight requests before ExitStack closes the renderer and devices.
-    daemon_threads = False
+class Server(http.server.HTTPServer):
+    """Hands each connection to a thread that already runs. On Windows with busy processors a new thread can take
+    seconds to begin, and socketserver.ThreadingMixIn accepts nobody until it has."""
     request_queue_size = 16
+    SPARE = 8  # Threads that wait for a connection.
 
     def __init__(self, *args):
         self.open = weakref.WeakSet()
-        super().__init__(*args)
+        self.jobs, self.staff = queue.SimpleQueue(), threading.Condition()
+        self.idle, self.closed, self.workers = 0, False, set()
+        self.hirer = threading.Thread(target=self.hire)
+        self.hirer.start()
+        super().__init__(*args)  # It calls server_close() when the port is taken.
+
+    def hire(self):
+        while True:
+            with self.staff:
+                self.staff.wait_for(lambda: self.closed or self.idle < self.SPARE)
+                if self.closed:
+                    return
+                self.idle += 1
+                worker = threading.Thread(target=self.work)
+                self.workers.add(worker)
+            worker.start()
+
+    def work(self):
+        while job := self.jobs.get():
+            with self.staff:
+                self.idle -= 1
+                self.staff.notify_all()
+            try:
+                self.finish_request(*job)
+            except Exception:
+                self.handle_error(*job)
+            finally:
+                self.shutdown_request(job[0])
+            job = None  # The connection must not live on in a thread that waits.
+            with self.staff:
+                if self.idle >= 2*self.SPARE and not self.closed:
+                    self.workers.discard(threading.current_thread())
+                    return
+                self.idle += 1
+
+    def process_request(self, request, client_address):
+        self.jobs.put((request, client_address))
 
     def server_bind(self):
         """As in http.server, but without its lookup of the host name. That took 35 s on a Mac."""
@@ -1340,11 +1377,20 @@ class Server(http.server.ThreadingHTTPServer):
                 conn.shutdown(how)
 
     def server_close(self):
-        """Let what is being worked on send its reply. Who sends or reads slowly cannot hold up the end."""
+        """Let what is being worked on send its reply, before ExitStack closes the renderer and devices. Who sends or
+        reads slowly cannot hold up the end."""
         self.cut(socket.SHUT_RD)
         timer = threading.Timer(2, self.cut, [socket.SHUT_RDWR])
         timer.start()
         super().server_close()
+        with self.staff:
+            self.closed = True
+            self.staff.notify_all()
+        self.hirer.join()
+        for _ in self.workers:
+            self.jobs.put(None)
+        for worker in self.workers:
+            worker.join()
         timer.cancel()
 
 
