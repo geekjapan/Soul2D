@@ -3607,6 +3607,20 @@ impl EditorApp {
         observed
     }
 
+    /// Ctrl+C in the terminal ends the editor without a question, as before a crash: the recovery snapshot has the
+    /// unsaved work. A headless Studio that it started saves its recording first. A second Ctrl+C does not wait.
+    pub fn end_on_signal(&self) {
+        let studio = self.controller.studio().clone();
+        soul2d_core::ending::catch_signals();
+        std::thread::spawn(move || {
+            while !soul2d_core::ending::ending() {
+                std::thread::sleep(soul2d_core::ending::POLL);
+            }
+            studio.end();
+            std::process::exit(130);
+        });
+    }
+
     fn observe_remote_quit(&mut self, ctx: &egui::Context) {
         if !self.remote_quit.active() {
             if let Some(target) = self.remote_quit.target() { self.agent.invalidate_quit(target); }
@@ -30226,7 +30240,10 @@ mod editor_state_tests {
             match scenario {
                 "deny" => { harness.click(Role::Button, "Deny changes this turn", |ctx| app.update(ctx, &mut frame)); },
                 "cancel" => { app.agent.cancel(); },
-                "early_turn" => { std::fs::write(instance.join("commands/003.json"), json!({"action":"finish"}).to_string()).unwrap(); },
+                "early_turn" => {
+                    std::fs::write(instance.join("commands/003.tmp"), json!({"action":"finish"}).to_string()).unwrap();
+                    std::fs::rename(instance.join("commands/003.tmp"), instance.join("commands/003.json")).unwrap();
+                },
                 "transient_draft" => {
                     app.form_time_draft = Some(3.0);
                     harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));

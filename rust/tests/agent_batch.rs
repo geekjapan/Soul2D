@@ -762,6 +762,13 @@ fn tool_search_answers_the_questions_of_a_newcomer_with_its_first_two_items() {
         ("import a psd", "import_psd"),
         ("make the eyes blink", "animation_blink_set"),
         ("smile", "studio_motion"),
+        ("move a layer", "node_transform"),
+        ("set a parameter", "values_set"),
+        ("change the colour of a part", "node_property_set"),
+        ("hide a layer", "node_enabled_set"),
+        ("delete a part", "node_delete"),
+        ("add a parameter", "parameter_create"),
+        ("save the project", "save"),
     ] {
         let found = call(&mut session, "tool_search", json!({"query": query})).unwrap();
         assert!(names(&found["items"])[..2].contains(&tool), "{query}: {:?}", names(&found["items"]));

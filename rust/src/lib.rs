@@ -62,6 +62,7 @@ mod dirty;
 mod document;
 pub mod editor_controller;
 mod edit_batch;
+pub mod ending;
 pub mod events;
 pub mod host_guard;
 pub mod host_registry;

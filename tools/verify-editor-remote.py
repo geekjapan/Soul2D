@@ -3,7 +3,7 @@
 changes, autosaves, stdio, and the flags of the command line.
 
 Usage: xvfb-run -a python3 -I tools/verify-editor-remote.py [--editor out/rust/debug/soul2d-editor]
-Needs a display with OpenGL, and xdotool for the keys that open a dialog. Uses the standard library and private config
+Needs a display with OpenGL, Chromium, and xdotool for the keys that open a dialog. Uses the standard library and private config
 directories. The CAN3 deletion dialog needs clicks in a tree and is covered by the unit tests of `editor_ui.rs`.
 """
 
@@ -13,6 +13,7 @@ import ctypes
 import http.client
 import json
 import os
+import signal
 import socket
 import statistics
 import subprocess
@@ -383,6 +384,23 @@ def flags(binary, config, everything):
             child.kill()
 
 
+def interrupted(binary, config):
+    """Ctrl+C in the terminal ends the editor. The headless Studio that it started saves its recording first."""
+    with running(binary, config, SOUL2D_STUDIO_NO_SANDBOX="1") as editor:
+        editor.tool("parameter_create", name="A", dimensions=1)
+        editor.tool("save", path=str(config / "show.inx"))
+        studio = editor.tool("studio_start", models=[str(config / "show.inx")], recordings=str(config / "takes"))
+        wait("Studio", lambda: editor.tool("studio_status")["connected"], 75)
+        take = Path(editor.tool("studio_record", operation="start", wait="settled")["data"]["directory"])
+        wait("recording with data", lambda: editor.tool("studio_status")["record"]["bytes"])
+        editor.child.send_signal(signal.SIGINT)
+        assert editor.child.wait(30) == 130
+        assert (take / "session.json").is_file(), sorted(take.iterdir())
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(studio["pid"], 0)
+            raise AssertionError("the Studio goes on")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--editor", type=Path, default=ROOT / "out/rust/debug/soul2d-editor")
@@ -400,6 +418,7 @@ def main():
         settings_command(binary, config)
         restores(binary, config)
         flags(binary, config, everything)
+        interrupted(binary, config)
     print("editor remote: ok")
 
 

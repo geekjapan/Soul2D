@@ -100,7 +100,7 @@ Everything an agent starts ends by itself. A pose has a lease, a motion has a le
 
 ## 8. When a client goes away
 
-Losing the MCP client does not end the show. The agent's motion eases out and the recording and broadcast go on. `--exit-with-client` ends the Studio with its client. A core or editor that ends in an orderly way also ends the headless Studios it started, since nobody would see them; a Studio with a person at its desk goes on. Every way of ending finishes the recording first. The Studio is gone within 17 s, or 47 s if an export runs when it is asked to quit. A Studio that nobody can reach, with no page of a person, no agent request for ten minutes and no output running, exits by itself.
+Losing the MCP client does not end the show. The agent's motion eases out and the recording and broadcast go on. `--exit-with-client` ends the Studio with its client. A core or editor that ends in an orderly way also ends the headless Studios it started, since nobody would see them, even while a person has the agent paused. Ctrl+C in the terminal of a core or an editor counts as orderly; a Studio with a person at its desk goes on. Every way of ending finishes the recording first. The Studio is gone within 17 s, or 47 s if an export runs when it is asked to quit. A Studio that nobody can reach, with no page of a person, no agent request for ten minutes and no output running, exits by itself.
 
 ## 9. Document edits
 

@@ -705,7 +705,7 @@ fn call_tool(
         }
         let document = session.file_path.clone().filter(|_| name == "studio_start")
             .map(|path| crate::studio_host::DocumentInfo { path, modified: session.is_modified() });
-        return Ok(crate::studio_host::forward(session.studio(), name, &arguments, document));
+        return Ok(crate::studio_host::forward(session.studio(), &session.caller.client, name, &arguments, document));
     }
     if let Err(refusal) = declared_arguments(name, &arguments) {
         return Ok(refusal.tool_result());

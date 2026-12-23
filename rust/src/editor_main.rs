@@ -187,6 +187,7 @@ fn main() -> eframe::Result {
             if asked && app.mcp_error().is_some() {
                 std::process::exit(1);
             }
+            app.end_on_signal();
             Ok(Box::new(app))
         }),
     )

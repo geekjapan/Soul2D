@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use soul2d_core::api_error::ApiError;
 use soul2d_core::autosave::{self, Now, Recovery};
 use soul2d_core::caller::{Caller, CancelToken, ToolProfile};
+use soul2d_core::ending::{catch_signals, ending, POLL};
 use soul2d_core::events::{EventHub, HostState};
 use soul2d_core::host_registry::{self, HostAuth, HostKind, HostRecord};
 use soul2d_core::http_front::{answer_aside, is_aside, refusal, Calls, Front, FrontOptions, OpenCall};
@@ -11,7 +12,6 @@ use soul2d_core::{mcp_discovery, one_shot, Session};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Stdout, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -53,62 +53,9 @@ mcp-<port>.token in the config directory, where njc finds it.
 /// How often a host looks at its background jobs and its autosave timer.
 const TICK: Duration = Duration::from_secs(1);
 const AUTOSAVE_SECS: u64 = 60;
-/// How often a host that has nothing to do looks whether it was told to end.
-const POLL: Duration = Duration::from_millis(200);
 /// Lines from stdin that wait for the session, and calls that wait beside it.
 const QUEUE: usize = 256;
 const MAX_ASIDE: usize = 64;
-
-/// Set by Ctrl+C and by the signals that end a process. A host then ends as if its client had gone.
-static ENDING: AtomicBool = AtomicBool::new(false);
-
-fn ending() -> bool {
-    ENDING.load(Ordering::SeqCst)
-}
-
-/// The second signal ends the process at once.
-#[cfg(unix)]
-fn catch_signals() {
-    extern "C" fn end(_: libc::c_int) {
-        ENDING.store(true, Ordering::SeqCst);
-    }
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only stores to an atomic. A signal that is ignored, as under nohup, stays so.
-        unsafe {
-            let mut action: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(signal, std::ptr::null(), &mut action) == 0 && action.sa_sigaction != libc::SIG_IGN {
-                action.sa_sigaction = end as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                action.sa_flags = libc::SA_RESTART | libc::SA_RESETHAND;
-                libc::sigaction(signal, &action, std::ptr::null_mut());
-            }
-        }
-    }
-}
-
-/// The second Ctrl+C ends the process at once.
-#[cfg(windows)]
-fn catch_signals() {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
-    }
-    extern "system" fn end(event: u32) -> i32 {
-        const CTRL_BREAK_EVENT: u32 = 1;
-        if ENDING.swap(true, Ordering::SeqCst) {
-            return 0;
-        }
-        // Windows ends the process when this returns for a closed window, and by itself after some seconds.
-        while event > CTRL_BREAK_EVENT {
-            thread::sleep(POLL);
-        }
-        1
-    }
-    // SAFETY: the handler runs on a thread of its own and only stores to an atomic.
-    unsafe { SetConsoleCtrlHandler(end, 1) };
-}
-
-#[cfg(not(any(unix, windows)))]
-fn catch_signals() {}
 
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--studio") {
@@ -512,6 +459,8 @@ struct Stdio {
     events: Arc<EventHub>,
     studio: Arc<soul2d_core::studio_host::StudioLink>,
     aside: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    /// The name the client gave with `initialize`.
+    client: Arc<Mutex<String>>,
 }
 
 impl Stdio {
@@ -540,6 +489,10 @@ impl Stdio {
                 self.calls.cancel(&message);
                 continue;
             }
+            if message["method"] == "initialize" {
+                let name = message["params"]["clientInfo"]["name"].as_str().unwrap_or_default();
+                *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Caller::mcp(None, name).client;
+            }
             if let Err(error) = mcp_discovery::canonical_call(&mut message) {
                 if !message["id"].is_null() && lines.send(Line::Refused(refusal(&message, &error))).is_err() { return }
                 continue;
@@ -565,7 +518,8 @@ impl Stdio {
         }
         let shared = self.clone();
         aside.push(thread::spawn(move || {
-            let reply = answer_aside(&message, &shared.events, Some(&shared.studio), &|| cancel.is_cancelled());
+            let client = shared.client.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let reply = answer_aside(&message, &client, &shared.events, Some(&shared.studio), &|| cancel.is_cancelled());
             drop(open);
             let _ = shared.write(reply.filter(|_| !message["id"].is_null()));
         }));
@@ -578,6 +532,7 @@ fn serve_stdio(mut host: Host) {
         calls: Arc::default(),
         events: host.events.clone(),
         studio: host.session.studio().clone(),
+        client: Arc::default(),
         aside: Arc::default(),
     };
     let (sender, lines) = sync_channel(QUEUE);

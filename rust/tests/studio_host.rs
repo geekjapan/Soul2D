@@ -296,7 +296,7 @@ fn a_studio_starts_right_after_another_was_told_to_quit() {
 /// Nobody would end a headless Studio that its host leaves behind. One with a person at its desk goes on.
 #[test]
 fn a_host_that_ends_takes_its_headless_studio_with_it() {
-    for (ending, kind) in [("stdin", "headless"), ("SIGTERM", "headless"), ("stdin", "window")] {
+    for (ending, kind) in [("stdin", "headless"), ("SIGTERM", "headless"), ("stdin", "window"), ("paused", "headless")] {
         let dir = folder();
         let desk = Desk::of_kind(&dir, kind);
         let mut core = Core::start(&mut command(&dir));
@@ -304,7 +304,11 @@ fn a_host_that_ends_takes_its_headless_studio_with_it() {
         assert_eq!(ready["state"], "ready", "{ready}");
         assert_eq!(ready["openDesk"], format!("njc open studio --port {}", ready["port"]));
         let _end = End(ready["pid"].clone());
-        if ending == "stdin" {
+        if ending == "paused" {
+            let (address, token) = opened(&dir);
+            assert_eq!(post(&address, "agent", &token, &json!({"paused": true})).unwrap()["paused"], true);
+        }
+        if ending != "SIGTERM" {
             drop(core.stdin.take());
         } else {
             Command::new("kill").arg(core.child.id().to_string()).status().unwrap();
@@ -350,7 +354,7 @@ fn the_button_ends_the_studio_it_opened_and_one_an_agent_started() {
         assert!(link.running());
         assert_eq!(link.open_desk(&model).unwrap_err().code, "already_active");
         until("the desk connects", || {
-            link.call("studio_status", &json!({})).ok().filter(|status| status["connected"] == true)
+            link.call("", "studio_status", &json!({})).ok().filter(|status| status["connected"] == true)
         });
         link.stop().unwrap();
         ended();
@@ -379,7 +383,7 @@ fn the_button_ends_the_studio_it_opened_and_one_an_agent_started() {
     std::thread::scope(|scope| {
         let waiting = scope.spawn(start);
         opened(&dir);
-        until("the Studio is ended", || link.call("studio_quit", &json!({})).ok());
+        until("the Studio is ended", || link.call("", "studio_quit", &json!({})).ok());
         link.open_desk(&model).unwrap();
         let outcome = waiting.join().unwrap();
         link.stop().unwrap();

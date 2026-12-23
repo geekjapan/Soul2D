@@ -38,7 +38,7 @@ impl Aside {
             let answer = |message: &Value| {
                 let mut message = message.clone();
                 let answer = match canonical_call(&mut message) {
-                    Ok(()) => answer_aside(&message, &aside.events, Some(&aside.studio), &|| false),
+                    Ok(()) => answer_aside(&message, "editor agent", &aside.events, Some(&aside.studio), &|| false),
                     Err(error) => Some(refusal(&message, &error)),
                 };
                 RpcReply::plain(answer)
@@ -64,7 +64,7 @@ const MAX_ASIDE: usize = 64;
 enum Turn {
     Reply(OpenCall, CancelToken, Receiver<RpcReply>),
     /// `studio_start` takes the document that the calls before it leave open.
-    Start(OpenCall, CancelToken, Value),
+    Start(OpenCall, Caller, Value),
 }
 
 /// One JSON-RPC message per line. The UI thread answers in the order of the lines. Reading goes on meanwhile, so
@@ -95,16 +95,16 @@ pub(crate) fn serve_lines(
     let (queue, turns) = channel::<Turn>();
     thread::scope(|scope| {
         let (write, refuse, calls, failed, ended, waiting) = (&write, &refuse, &calls, &failed, &ended, &waiting);
-        let answer_beside = move |open: OpenCall, cancel: CancelToken, request: Value| {
+        let answer_beside = move |open: OpenCall, caller: Caller, request: Value| {
             if waiting.fetch_add(1, Ordering::SeqCst) >= MAX_ASIDE {
                 waiting.fetch_sub(1, Ordering::SeqCst);
                 return refuse(&request, ApiError::new("busy", "Too many calls are waiting"));
             }
             scope.spawn(move || {
                 let _open = open;
-                let dropped = || cancel.is_cancelled() || failed.load(Ordering::SeqCst);
+                let dropped = || caller.cancel.is_cancelled() || failed.load(Ordering::SeqCst);
                 let gone = || dropped() || ended.load(Ordering::SeqCst);
-                let answer = answer_aside(&request, &aside.events, Some(&aside.studio), &gone);
+                let answer = answer_aside(&request, &caller.client, &aside.events, Some(&aside.studio), &gone);
                 waiting.fetch_sub(1, Ordering::SeqCst);
                 if !request["id"].is_null() && !dropped() {
                     write(RpcReply::plain(answer));
@@ -114,7 +114,7 @@ pub(crate) fn serve_lines(
         let answering = scope.spawn(move || {
             for turn in turns {
                 match turn {
-                    Turn::Start(open, cancel, request) => answer_beside(open, cancel, request),
+                    Turn::Start(open, caller, request) => answer_beside(open, caller, request),
                     Turn::Reply(_open, cancel, reply) => match reply.recv() {
                         Ok(reply) => write(reply),
                         // The editor drops a call that was cancelled before its turn, and every call once it exits.
@@ -160,15 +160,15 @@ pub(crate) fn serve_lines(
             }
             let caller = Caller { cancel: CancelToken::default(), ..client.clone() };
             let open = calls.open(&request["id"], &caller.cancel);
-            let cancel = caller.cancel.clone();
             if is_aside(&request) {
                 if request["params"]["name"] != "studio_start" {
-                    answer_beside(open, cancel, request);
-                } else if queue.send(Turn::Start(open, cancel, request)).is_err() {
+                    answer_beside(open, caller, request);
+                } else if queue.send(Turn::Start(open, caller, request)).is_err() {
                     break;
                 }
                 continue;
             }
+            let cancel = caller.cancel.clone();
             let (reply, receiver) = sync_channel(1);
             if queue.send(Turn::Reply(open, cancel, receiver)).is_err()
                 || tx.send(HostMessage::Rpc { request, caller, reply }).is_err() {

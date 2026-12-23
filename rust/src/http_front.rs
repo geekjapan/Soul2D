@@ -155,9 +155,10 @@ pub fn is_aside(message: &Value) -> bool {
 }
 
 /// Answers a message that [`is_aside`] accepts, and blocks. `gone` is asked four times a second during a wait and
-/// ends it. `None`: the message is for the owner, as a Studio call without a `studio` is.
-pub fn answer_aside(message: &Value, events: &EventHub, studio: Option<&StudioLink>, gone: &dyn Fn() -> bool)
-    -> Option<Value> {
+/// ends it. `client` is the name of who sent it. `None`: the message is for the owner, as a Studio call without a
+/// `studio` is.
+pub fn answer_aside(message: &Value, client: &str, events: &EventHub, studio: Option<&StudioLink>,
+    gone: &dyn Fn() -> bool) -> Option<Value> {
     if !is_aside(message) {
         return None;
     }
@@ -169,7 +170,7 @@ pub fn answer_aside(message: &Value, events: &EventHub, studio: Option<&StudioLi
         wait_for_change(events, arguments, gone)
             .map_or_else(|error| error.tool_result(), crate::mcp::tool_reply)
     } else {
-        studio_host::forward(studio?, name, arguments, events.latest().and_then(|state| state.document()))
+        studio_host::forward(studio?, client, name, arguments, events.latest().and_then(|state| state.document()))
     };
     Some(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}))
 }
@@ -674,7 +675,8 @@ impl Shared {
         }
         let cancel = caller.cancel.clone();
         let gone = || cancel.is_cancelled() || is_gone(stream);
-        if let Some(reply) = answer_aside(&message, &self.options.events, self.options.studio.as_deref(), &gone) {
+        let aside = answer_aside(&message, &caller.client, &self.options.events, self.options.studio.as_deref(), &gone);
+        if let Some(reply) = aside {
             return Some(RpcReply::plain(Some(reply)));
         }
         let envelope = json!({"id": message["id"], "method": message["method"]});
