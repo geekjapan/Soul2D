@@ -492,6 +492,31 @@ test('permission granted after Stop is released and denial is reported',async()=
     assert.ok(track.ended)
     assert.equal(status(),'Off')
     navigator.mediaDevices.getUserMedia=async()=>{throw Error('permission denied')}
-    await capture.start(true,false,false)
+    await assert.rejects(capture.start(true,false,false),{code:'operation_failed'})
     assert.match(status(),/permission denied/)
+    for (const [name,code] of [['NotAllowedError','browser_permission'],['NotSupportedError','browser_permission'],
+        ['NotFoundError','not_ready']]) {
+        navigator.mediaDevices.getUserMedia=async()=>{throw Object.assign(Error('x'),{name})}
+        await assert.rejects(capture.start(true,false,false),{code})
+        assert.equal(capture.summary().state,'failed')
+    }
+    capture.stop()
+    assert.equal(capture.summary().state,'off')
+})
+
+test('the summary is starting until the face tracker is loaded, live after it and lost with the camera',async()=>{
+    const {capture,track}=setup()
+    let loaded
+    globalThis.Worker=class extends Worker {
+        reply(data) {loaded=()=>super.reply(data)}
+    }
+    assert.deepEqual(capture.summary(),{state:'off',camera:false,microphone:false,faceHz:null})
+    await capture.start(true,false,false)
+    assert.equal(capture.summary().state,'starting')
+    loaded()
+    const {state,camera,microphone}=capture.summary()
+    assert.deepEqual([state,camera,microphone],['live',true,false])
+    track.onended()
+    assert.equal(capture.summary().state,'lost')
+    assert.match(capture.inputs().text,/disconnected/)
 })

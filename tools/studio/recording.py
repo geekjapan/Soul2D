@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -11,11 +12,12 @@ import tempfile
 import threading
 import time
 
-from takes import MAX_POSE, digest, export_take
+from takes import MAX_POSE, OWN_GROUP, digest, export_take
 
 MAX_CHUNK = 16 * 1024 * 1024
 MAX_PENDING = 240
 WEBM = bytes.fromhex("1a45dfa3")
+STALLED = 20  # Seconds without an upload after which the page that recorded counts as gone.
 
 
 def split_media(folder, minutes):
@@ -27,7 +29,7 @@ def split_media(folder, minutes):
                         "-f", "matroska", "-i", "../program.webm", "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
                         "-f", "segment", "-segment_time", str(60*minutes), "-segment_list", "times.csv",
                         "-reset_timestamps", "1", "clip-%04d.webm"], cwd=clips, timeout=1800, check=True,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **OWN_GROUP)
         count = sum(1 for _ in clips.glob("clip-*.webm"))
         if not count:
             raise ValueError("No clips created")
@@ -55,7 +57,9 @@ class Recording:
         self.recent = OrderedDict()
         self.active = self.exporting = self.oversized = False
         self.key = self.download = None
-        self.saved = None
+        self.saved = self.folder = None
+        self.size = self.updated = 0
+        self.last_ms = -1
         self.failure = ""
 
     def remember(self, seq, actors):
@@ -75,7 +79,7 @@ class Recording:
 
     def start(self, height, audio):
         with self.lock:
-            if self.active and time.monotonic() - self.updated > 20:
+            if self.active and time.monotonic() - self.updated > STALLED:
                 self.abort("Recording interrupted")
             if self.active or self.exporting:
                 raise ValueError("A recording or export is already in progress")
@@ -185,7 +189,51 @@ class Recording:
                 self.recent.clear()
                 self.active = False
             self.download = None
-            return dict(directory=str(self.saved), bytes=self.size, frames=self.info["frames"])
+            return dict(directory=str(self.saved), bytes=self.size, frames=self.info["frames"],
+                        seconds=duration/1000)
+
+    def stop_any(self):
+        """Save what has arrived when the page cannot finish. Return the take, {} if no frame came, or None if idle."""
+        with self.lock:
+            if not self.active:
+                return None
+            try:
+                return self.finish(dict(id=self.key, durationMs=max(self.last_ms, 1), chunks=self.index))
+            except ValueError as error:
+                self.abort(str(error))
+                return {}
+
+    def status(self):
+        # Without the lock: finishing holds it for the disk, and a status must not wait for that.
+        return dict(seconds=max(self.last_ms, 0)/1000, bytes=self.size,
+                    directory=str(self.folder) if self.folder else None)
+
+    def takes(self):
+        """The newest finished takes. A take is only ever named by its folder."""
+        rows = []
+        for folder in sorted(self.root.glob("Studio-*"), key=lambda path: path.name, reverse=True):
+            try:
+                info = json.loads((folder/"session.json").read_text(encoding="utf-8"))
+                row = dict(name=folder.name, seconds=info["durationMs"]/1000, frames=info["frames"])
+                row["exports"] = sorted(p.name for p in folder.iterdir()
+                                        if p.name.startswith(("clips-", "takes-")) and p.is_dir())
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            rows.append(row)
+            if len(rows) == 20:
+                break
+        return rows
+
+    def take(self, name=None):
+        """The folder of a finished take: the named one, or the last one of this host."""
+        if name is not None and not re.fullmatch(r"Studio-[A-Za-z0-9_-]+", name):
+            raise ValueError("No finished take has this name")
+        folder = self.saved if name is None else self.root/name
+        if folder is None:
+            raise ValueError("Finish the recording first")
+        if folder.is_symlink() or not (folder/"session.json").is_file():
+            raise ValueError("No finished take has this name")
+        return folder
 
     def ticket(self):
         with self.lock:
@@ -202,15 +250,16 @@ class Recording:
             self.download = None
             return (self.saved/"program.webm").open("rb")
 
-    def export(self, *, clip_minutes=None):
+    def export(self, take=None, *, clip_minutes=None):
         with self.lock:
-            if self.active or not self.saved or self.exporting:
+            if self.active or self.exporting:
                 raise ValueError("Finish the recording first")
+            folder = self.take(take)
             self.exporting = True
         try:
             if clip_minutes is not None:
-                return split_media(self.saved, clip_minutes)
-            return export_take(self.core, self.models, self.saved)
+                return split_media(folder, clip_minutes)
+            return export_take(self.core, self.models, folder)
         finally:
             with self.lock:
                 self.exporting = False

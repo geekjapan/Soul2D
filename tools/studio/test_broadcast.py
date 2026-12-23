@@ -353,14 +353,49 @@ class BroadcastTest(unittest.TestCase):
 
     @patch.object(broadcast,"Connection",Endpoint)
     def test_no_program_frames_release_both_the_sender_and_the_key(self):
+        told = threading.Event()
+        self.stream.silent = told.set
         handle = self.stream.start(CONFIG)
         with self.stream.lock:
             endpoint = self.stream.connection
             self.stream.updated = time.monotonic()-2*broadcast.DEADLINE
         self.assertTrue(endpoint.closed.wait(3))
+        self.assertTrue(told.wait(3))
         with self.assertRaises(ValueError):
             self.stream.retry(handle)
         self.assertIsNone(self.stream.config)
+
+    @patch.object(broadcast,"Connection",Endpoint)
+    def test_an_armed_destination_starts_by_name_and_is_never_in_a_reply(self):
+        self.assertTrue(self.stream.arm("desk", CONFIG["server"]+"/", CONFIG["key"]))
+        self.assertFalse(self.stream.arm("env", "rtmp://127.0.0.1:1935/live", "other"))
+        with self.assertRaises(ValueError) as error:
+            self.stream.arm("env", "http://host/live", "test-key")
+        self.assertNotIn("test-key", str(error.exception))
+        options = dict(bitrate=3200, rateControl="capped", height=540, audio=False)
+        for name in ("other", None, ["desk"]):
+            with self.assertRaises(ValueError):
+                self.stream.start(dict(options, destination=name))
+        # What the page sends cannot redirect the key.
+        handle = self.stream.start(dict(options, destination="desk", server="rtmp://attacker/live"))
+        config = self.stream.connection.config
+        self.assertEqual((config["server"], config["key"], config["bitrate"]), (CONFIG["server"], CONFIG["key"], 3200))
+        self.assertNotIn("test-key", json.dumps(handle))
+
+    @patch.object(broadcast,"Connection",Endpoint)
+    def test_the_host_reports_and_ends_a_stream_it_did_not_start(self):
+        idle = dict(kbps=0, seconds=0, attempt=0, backlog=0)
+        self.assertEqual(self.stream.status(), idle)
+        self.assertFalse(self.stream.stop_any())
+        self.stream.retry(self.stream.start(CONFIG))
+        connection = self.stream.connection
+        connection.kbps, connection.pending = 900, [b"1", b"2"]
+        self.stream.started -= 60
+        self.assertEqual(self.stream.status(), dict(kbps=900, seconds=60, attempt=1, backlog=2))
+        self.assertTrue(self.stream.stop_any())
+        self.assertTrue(connection.closed.is_set())
+        self.assertEqual(self.stream.status(), idle)
+        self.stream.start(CONFIG)
 
 
 if __name__ == "__main__":

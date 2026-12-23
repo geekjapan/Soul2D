@@ -21,9 +21,13 @@ export const presets = {
     sad: {smile: -1, browL: -.9, browR: -.9, pitch: -.35},
     wink: {eyeL: 0, eyeR: 1, smile: 1, roll: .42, cheek:.8, mouthLeft:.68},
 }
+export const refused = (code, message) => Object.assign(Error(message), {code})
 export const clamp = (x, lo=-1, hi=1) => Math.min(hi, Math.max(lo, x))
 export const absolute = new Set(['eyeL','eyeR','mouth','breath','handL','handR','mouthRound','cheek',
     'vowelA','vowelI','vowelU','vowelE','vowelO',...limbAbsolute])
+export const lips = Object.keys(channels).filter(key=>/^(mouth|vowel)/.test(key))
+const follows = {bodyX:'yaw',bodyZ:'roll'} // The torso follows the head unless something drives it.
+export const signedSpeed = 8 // Largest speed the agent may give a signed channel, in units per second.
 const axes = ['yaw','pitch','roll','gazeX','gazeY','bodyX','bodyY','bodyZ']
 const targets = {yaw:['Face::Turn X','Face::Yaw-Pitch'],pitch:['Face::Yaw-Pitch'],roll:['Face::Roll'],
     bodyX:['Body::Yaw-Pitch'],bodyY:['Body::Yaw-Pitch'],bodyZ:['Body::Roll'],hair1:['Hair::Sway','ParamHairFront']}
@@ -90,6 +94,17 @@ export class Motion {
         this.prev = {}
         this.previous = {}
         this.last = undefined
+        this.settling = 0
+        this.led = new Set()
+        this.blink = 1
+        this.mouth = 0
+    }
+    // Another source takes over: keep the pose and ease to the new one.
+    handover() {
+        this.previous = {}
+        this.last = undefined
+        for (const strand of Object.values(this.strands)) strand.v = 0
+        this.settling = .4
     }
     calibrate(values) {
         this.origin = Object.fromEntries(axes.map(k=>[k,values[k]??0]))
@@ -98,35 +113,66 @@ export class Motion {
     sample(t, raw, settings) {
         const dt = clamp(t-(this.last??t-.016), .001, .1)
         this.last = t
+        this.settling = Math.max(0,this.settling-dt)
+        const {values,weights={},life,blink:lids} = settings.agent??{}
         const target = {...raw}
         const phase = t%4.1
-        const blink = settings.blink ? clamp(Math.abs(phase-2.6)*11,0,1) : 1
-        target.eyeL = Math.min(blink,raw.eyeL??1)
-        target.eyeR = Math.min(blink,raw.eyeR??1)
+        const blink = settings.blink ? lids??clamp(Math.abs(phase-2.6)*11,0,1) : 1
+        // An agent value is in rig units. Neutral and sensitivity belong to the source.
+        const merge = key => {
+            const w = weights[key]
+            if (w) target[key] = (Number.isFinite(target[key])?clamp(target[key]):0)*(1-w)+values[key]*w
+            if (life?.[key]) target[key] += life[key]*(1-(w||0))
+        }
+        target.eyeL = raw.eyeL??1
+        target.eyeR = raw.eyeR??1
         target.breath ??= .5-.5*Math.cos(t*2.35)
         for (const k of axes) target[k] = Number.isFinite(raw[k]) ? (raw[k]-(this.origin[k]||0))*settings.gain : 0
+        for (const key of Object.keys(channels)) if (key!=='bodyX' && key!=='bodyZ') merge(key)
         target.bodyX = Number.isFinite(raw.bodyX) ? target.bodyX : .42*target.yaw
         target.bodyZ = Number.isFinite(raw.bodyZ) ? target.bodyZ : .55*target.roll
+        merge('bodyX')
+        merge('bodyZ')
+        target.eyeL = Math.min(blink,target.eyeL)
+        target.eyeR = Math.min(blink,target.eyeR)
         if (Number.isFinite(settings.audio)) target.mouth = settings.audio
         if (settings.voice) {
-            const {mouth,width,roundness,weights,smile}=settings.voice
-            Object.assign(target,{mouth,mouthWidth:width,mouthRound:roundness,smile:clamp((raw.smile||0)+smile)})
-            for (const [letter,value] of Object.entries(weights)) target['vowel'+letter]=value
+            const {mouth,width,roundness,weights:vowels,smile}=settings.voice
+            Object.assign(target,{mouth,mouthWidth:width,mouthRound:roundness,smile:clamp((target.smile||0)+smile)})
+            for (const [letter,value] of Object.entries(vowels)) target['vowel'+letter]=value
         }
+        this.blink += (blink-this.blink)*(1-Math.exp(-dt/.018))
+        // Expressions leave the lips to speech, and to a pose that no microphone overrides.
+        const owned = settings.mouthOwner==='say' ? 1 : settings.voice || Number.isFinite(settings.audio) ? 0
+            : Math.max(...lips.map(key=>weights[key]||0))
+        this.mouth += clamp(owned-this.mouth,-dt/.1,dt/.1)
         for (const key of Object.keys(channels)) {
+            if (settings.spring && Object.hasOwn(springDefaults,key) && !Number.isFinite(raw[key])) continue
             const now = Number.isFinite(target[key]) ? clamp(target[key]) : 0
+            let w = settings.voice && key==='mouthWidth' ? 0 : weights[key]
+            if (!w && follows[key] && !Number.isFinite(raw[key])) w = weights[follows[key]]
             const tau = key==='eyeL' || key==='eyeR' || key.startsWith('mouth') || key.startsWith('vowel')
-                ? .018 : settings.smoothing
-            const lead = axes.includes(key) ? clamp((now-(this.previous[key]??now))/dt*settings.prediction,-.18,.18) : 0
+                ? .018 : this.settling ? Math.max(.15,settings.smoothing) : settings.smoothing
+            const lead = axes.includes(key) && !w
+                ? clamp((now-(this.previous[key]??now))/dt*settings.prediction,-.18,.18) : 0
             this.previous[key] = now
             const old = this.state[key]??0
-            this.state[key] = clamp(old+(now+lead-old)*(1-Math.exp(-dt/Math.max(.001,tau))))
+            const next = clamp(old+(now+lead-old)*(1-Math.exp(-dt/Math.max(.001,tau))))
+            this.state[key] = this.approach(key,old,next,w,dt)
         }
-        if (settings.spring) this.secondary(dt,raw,settings.strands??springDefaults)
+        if (settings.spring) this.secondary(dt,raw,settings.strands??springDefaults,values,weights)
         else {this.strands={};this.prev={}}
         return {...this.state}
     }
-    secondary(dt,raw,strands) {
+    // Limits a signed channel while the agent moves it and until it has caught up afterwards.
+    approach(key,from,to,w,dt) {
+        if (absolute.has(key) || !w && !this.led.has(key)) return to
+        const next = from+clamp(to-from,-signedSpeed*dt,signedSpeed*dt)
+        if (w || next!==to) this.led.add(key)
+        else this.led.delete(key)
+        return next
+    }
+    secondary(dt,raw,strands,values,weights) {
         const {yaw,pitch,roll,bodyX,bodyZ}=this.state
         const drive={head:roll+.35*yaw,body:bodyZ+.45*bodyX,yaw,pitch,roll}
         const n=Math.ceil(dt*180),step=dt/n
@@ -140,7 +186,10 @@ export class Motion {
                 strand.v+=(w*w*(force*strength-strand.x)-2*damping*w*strand.v)*step
                 strand.x+=strand.v*step
             }
-            if (!Number.isFinite(raw[key])) this.state[key]=clamp(strand.x)
+            if (Number.isFinite(raw[key])) continue
+            const share=weights[key]
+            const next=clamp(share?strand.x*(1-share)+values[key]*share:strand.x)
+            this.state[key]=this.approach(key,this.state[key]??0,next,share,dt)
         }
         this.prev=drive
     }

@@ -1,4 +1,4 @@
-import {isView,paint,createRenderer,stage,post,view,cameraOutput} from './stage.js'
+import {isView,headless,paint,createRenderer,stage,post,view,cameraOutput,snapshot} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -11,6 +11,9 @@ import {Mixer} from './audio.js'
 import {Recorder,supportsMedia} from './media.js'
 import {waitForVideo} from './webm.js'
 import {Broadcast} from './live.js'
+import {AgentLayer} from './agent_motion.js'
+import {Voice} from './voice.js'
+import {createAgent,repeat} from './agent_desk.js'
 
 const $=id=>document.getElementById(id)
 const notice=message=>$('notice').textContent=message
@@ -31,12 +34,165 @@ function gamepad() {
         eyeL:1-(pad.buttons[4]?.value||0),eyeR:1-(pad.buttons[5]?.value||0)}
 }
 
+const kind=headless?'headless':'window'
+const desk=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+const getInfo=async()=>(await post('info')).json()
+const tell=(path,data)=>post(path,JSON.stringify(data)).then(res=>res.json())
+
+const outcomes={queued:'Waiting',applied:'Started',settled:'In place',ended:'Done',replaced:'Replaced',
+    cancelled:'Stopped',refused:'Refused',expired:'Not taken',failed:'Failed'}
+const reasons={grant_required:'Needs your permission',paused_by_operator:'Refused while paused',
+    held_by_operator:'Refused, you hold this',person_only:'Refused, only you may',audio_locked:'Needs a click here'}
+const rights={record:'record',devices:'use the camera and microphone',guest:'connect a guest',broadcast:'go live'}
+const listed=items=>items.length<2?items.join():items.slice(0,-1).join(', ')+' and '+items.at(-1)
+
+// Who is in control, for the page that performs and for one that watches. pausing runs before the host knows.
+function agentPanel(pausing=()=>{}) {
+    let agent={paused:false,grants:[]},drawn={},seen=[],silent=false
+    const boxes=Array.from($('agentGrants').querySelectorAll('input'))
+    // Write only what changed, so that focus stays and a screen reader hears each thing once.
+    function draw(name,value,write) {
+        const text=JSON.stringify(value)
+        if (drawn[name]===text) return
+        drawn[name]=text
+        write(value)
+    }
+    async function change(patch) {
+        try { show(await tell('agent',patch)) }
+        catch (error) {
+            drawn={}
+            notice('The agent setting did not reach Studio. '+error.message)
+        }
+    }
+    const pause=async()=>{
+        pausing(true)
+        await change({paused:true})
+        pausing(false)
+    }
+    const allow=(name,on)=>change({grants:Object.keys(rights).filter(x=>x===name?on:agent.grants.includes(x))})
+    $('agentPause').onclick=()=>agent.paused?change({paused:false}):pause()
+    for (const box of boxes) box.onchange=()=>allow(box.value,box.checked)
+    document.addEventListener('keydown',e=>{
+        if (e.key.toLowerCase()!=='p' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || agent.paused) return
+        if (!e.target.matches('select,textarea,input:not([type=checkbox],[type=range])')) pause()
+    })
+    function describe({state,grants}) {
+        if (state==='paused')
+            return 'You paused the agent. Only you control the desk. The agent can still stop things '+
+                'and take pictures. A clip, recording or broadcast goes on until you stop it.'
+        if (state==='off') return 'No agent is connected. Only you control the desk.'
+        const granted=Object.keys(rights).filter(x=>grants.includes(x)).map(x=>rights[x])
+        return 'You share the desk with an agent. It can '+
+            listed(['move performers','change looks',...granted])+'. Pause stops it at once.'
+    }
+    function show(next,actors=seen,locked=silent) {
+        agent=next
+        seen=actors
+        silent=locked
+        const {state,paused,grants,wanted,destinations,log}=agent
+        draw('state',state,()=>{
+            $('agentBadge').textContent=state[0].toUpperCase()+state.slice(1)
+            $('agentBadge').dataset.state=state
+            $('agentPause').textContent=paused?'Resume agent':'Pause agent'
+        })
+        const held=actors.filter(x=>x.agent && Object.keys(x.agent).length || x.speaking)
+        draw('text',describe(agent),text=>$('agentText').textContent=text)
+        draw('holds',held.map(({actor,agent:channels,speaking})=>'Agent moves performer '+actor+': '+
+            [...Object.keys(channels??{}),...(speaking?['voice']:[])].join(', ')),lines=>{
+            $('agentHolds').hidden=!lines.length
+            $('agentHolds').textContent=lines.join(' · ')
+        })
+        draw('locked',locked,()=>$('agentSound').hidden=!locked)
+        draw('grants',grants,()=>{for (const box of boxes) box.checked=grants.includes(box.value)})
+        draw('wanted',wanted,()=>$('agentWanted').replaceChildren(...wanted.map(name=>{
+            const row=document.createElement('div'),button=document.createElement('button')
+            button.textContent='Allow'
+            button.setAttribute('aria-label','Allow the agent to '+rights[name])
+            button.onclick=()=>allow(name,true)
+            row.append('The agent asks to '+rights[name]+'.',button)
+            return row
+        })))
+        draw('destinations',[destinations,grants.includes('broadcast')],()=>{
+            const names=destinations.map(({name,secure})=>
+                'the server '+(name==='desk'?'you entered':'from the launch')+(secure?'':' (not encrypted)'))
+            $('armStatus').textContent=names.length?'The agent can use '+listed(names)+
+                (grants.includes('broadcast')?'.':', once you allow it to go live under Agent permissions.'):''
+        })
+        draw('log',log,()=>$('agentLog').replaceChildren(...log.toReversed().map(({tool,actor,state,code})=>{
+            const [row,what,end]=['li','span','span'].map(x=>document.createElement(x))
+            what.textContent=tool.replace('studio_','')+(actor?' · performer '+actor:'')
+            end.textContent=reasons[code]??outcomes[state]+(code?': '+code.replaceAll('_',' '):'')
+            if (code) row.dataset.bad=''
+            row.append(what,end)
+            return row
+        })))
+    }
+    return show
+}
+
+// Another page performs. Show its program and wait for a click, or go on by itself if that page is gone.
+async function watch(info) {
+    const show=agentPanel()
+    const owners={headless:'The agent performs in a browser without a window.',
+        window:'Another page performs the show.'}
+    document.body.className='desk console'
+    $('consolePanel').hidden=false
+    $('rate').textContent='Watching'
+    let watching=true,claim=false,wake
+    $('perform').onclick=()=>{
+        claim=true
+        wake?.()
+    }
+    view(info.output,()=>watching)
+    const began=now()
+    while (!claim) {
+        try { await tell('control',{desk,watch:true,kind}) }
+        catch ({code,info:reply}) {
+            if (code==='not_owner') {
+                const {owner,agent,status}=reply
+                // A window that was closed must not come back as a performer. A reload must.
+                if (!owner && (headless || now()-began<4)) break
+                show(agent,status?.actors)
+                $('consoleText').textContent=owner?owners[owner.kind]+' You can still pause the agent here.':
+                    'No page performs the show. Press Perform here to go on with it.'
+            } else $('consoleText').textContent='Studio does not answer.'
+        }
+        if (!claim) await new Promise(resolve=>{
+            wake=resolve
+            setTimeout(resolve,250)
+        })
+    }
+    watching=false
+    $('rate').textContent='Starting'
+    $('consolePanel').hidden=true
+    document.body.className='desk'
+    return claim
+}
+
 async function run() {
     if (isView) return view()
     document.body.className='desk'
     $('desk').hidden=false
     $('screen').append(stage)
-    const info=await (await post('info')).json()
+    const first=await getInfo()
+    const program=location.origin+'/#view='+first.output
+    $('output').onclick=()=>window.open(program,'_blank','noopener')
+    $('copy').onclick=()=>navigator.clipboard.writeText(program).then(()=>{
+        notice('Copied. Set the OBS Browser Source to '+stage.width+' × '+stage.height+'.')
+    }).catch(()=>notice(program))
+    $('quit').onclick=async()=>{await post('quit');location.replace('about:blank')}
+    // A reload of the page that performs goes on at once. It does not wait for its own silence to be noticed.
+    const [{type}]=performance.getEntriesByType('navigation')
+    let claim=type==='reload' && sessionStorage.getItem('performing')!==null
+    sessionStorage.removeItem('performing')
+    if (!claim) {
+        try { await tell('control',{desk,watch:true,kind}) }
+        catch ({info}) { if (info?.owner) claim=await watch(first) }
+    }
+    return perform(await getInfo(),claim)
+}
+
+async function perform(info,claim) {
     let seq=info.seq,epoch=seq,shown=seq
     function invalidate() {
         epoch=seq
@@ -48,21 +204,18 @@ async function run() {
     $('height').disabled=info.camera
     $('size').value=384
     for (const id of ['height','size','background']) $(id).onchange=invalidate
-    const program=location.origin+'/#view='+info.output
-    $('output').onclick=()=>window.open(program,'_blank','noopener')
-    $('copy').onclick=()=>navigator.clipboard.writeText(program).then(()=>{
-        notice('Copied. Set the OBS Browser Source to '+stage.width+' × '+stage.height+'.')
-    }).catch(()=>notice(program))
-    const mixer=new Mixer()
+    const mixer=new Mixer(),voice=new Voice(mixer)
     $('webcam').disabled=$('body').disabled=!info.vision
     $('availability').textContent=(info.vision?'Local tracking available.':'Camera needs local tracking assets.')+
         (info.external?' · Local OSC / JSON enabled.':'')+(info.camera?' · Virtual camera on.':'')
     const slots=info.actors.map((model,i)=>{
         $('actor').add(new Option(info.actors.length>1?(i+1)+' · '+model.name:model.name,i))
-        return {model,index:i,source:i?'idle':'demo',motion:new Motion(),map:bindings(model.params),
-            gesture:new Gesture(),wardrobe:new Wardrobe(),
-            options:{...Object.fromEntries(Object.entries(ranges).map(([k,v])=>[k,v[3]])),blink:true,spring:true},
-            clip:Object.keys(model.clips)[0],start:now(),away:false,external:{},raw:{},performance:new PerformanceMix(model)}
+        return {model,index:i,source:i || headless?'idle':'demo',motion:new Motion(),map:bindings(model.params),
+            gesture:new Gesture(),wardrobe:new Wardrobe(),agent:new AgentLayer(i),turn:0,
+            options:{...Object.fromEntries(Object.entries(ranges).map(([k,v])=>[k,v[3]])),
+                blink:true,spring:true,life:'auto'},
+            clip:Object.keys(model.clips)[0],start:now(),away:false,awayBy:null,external:{},raw:{},
+            performance:new PerformanceMix(model)}
     })
     const active=()=>slots[Number($('actor').value)]
     for (const slot of slots) {
@@ -99,22 +252,38 @@ async function run() {
     }
     $('devices').onclick=listDevices
     navigator.mediaDevices?.addEventListener('devicechange',listDevices)
-    function adjustMix() {
-        const volume=Number($('volume').value)
+    // silencing: a person pressed Mute or chose volume 0. An agent must not undo that.
+    function adjustMix(by,silencing=false) {
+        const volume=Number($('volume').value),muted=$('mute').checked
+        const silent=muted || !volume,before=mixer.mutedBy
         $('volumeValue').textContent=Math.round(volume*100)+'%'
-        mixer.set(volume,$('mute').checked)
+        mixer.set(volume,muted)
+        mixer.mutedBy=!silent?null:silencing?'operator':before??by
+        if (by==='operator' && silent!==Boolean(before)) agent.event('operator',silent?'muted':'unmuted')
     }
-    $('mute').onchange=$('volume').oninput=adjustMix
+    $('mute').onchange=()=>adjustMix('operator',$('mute').checked)
+    $('volume').oninput=()=>adjustMix('operator',!Number($('volume').value))
+    $('monitor').onchange=()=>voice.monitor($('monitor').checked)
+    // Keeps the looks. A full clip shows none of them, so there they end.
     function setSource(slot,source) {
         invalidate()
+        if (source==='clip') {
+            if (slot.source!=='clip') slot.returnTo=slot.source
+            slot.performance.reset()
+        }
         slot.source=source
+        slot.turn++
         slot.start=now()
         slot.paused=null
-        slot.motion.reset()
-        slot.performance.reset()
+        slot.motion.handover()
         slot.gesture=new Gesture()
         slot.raw={}
         if (slot===active()) refresh()
+    }
+    const leaveClip=slot=>{if (slot.source==='clip') setSource(slot,slot.returnTo??'idle')}
+    function pickSource(slot,source) {
+        setSource(slot,source)
+        agent.event('operator','source',source,slot.index+1)
     }
     for (const [key,[title,min,max]] of Object.entries(ranges)) {
         const label=document.createElement('label')
@@ -149,7 +318,7 @@ async function run() {
         $('bindings').append(label)
     }
     function play(slot,name) {
-        if (slot.source==='clip') setSource(slot,'idle')
+        leaveClip(slot)
         if (!slot.performance.play(name,now())) return notice('Select a saved clip. Up to four can play at once.')
         invalidate()
         if (slot===active()) panel.refresh()
@@ -184,6 +353,7 @@ async function run() {
             $(key+'Value').textContent=slot.options[key]
         }
         for (const key of ['blink','spring']) $(key).checked=slot.options[key]
+        $('life').value=slot.options.life
         if (mapped!==slot.map) {
             mapped=slot.map
             $('profileStatus').textContent=$('mappingStatus').textContent=''
@@ -196,12 +366,15 @@ async function run() {
         }
         $('gauges').textContent=Object.values(slot.map).filter(Boolean).length+' / '+Object.keys(channels).length+' channels mapped'
     }
-    function action(slot,key) {
+    function action(slot,key,by='operator') {
         invalidate()
-        if (key==='away') slot.away=!slot.away
-        else if (key==='heart'||key==='confetti') {slot.effect=key;slot.until=now()+2.4}
+        if (key==='away') {
+            slot.away=!slot.away
+            slot.awayBy=slot.away?by:null
+            if (by==='operator') agent.event('operator',slot.away?'away':'return','',slot.index+1)
+        } else if (key==='heart'||key==='confetti') {slot.effect=key;slot.until=now()+2.4}
         else if (slot.performance.names().includes(key)) {
-            if (slot.source==='clip') setSource(slot,'idle')
+            leaveClip(slot)
             slot.performance.select(key,now(),slot.map)
         }
         if (slot===active()) refresh()
@@ -219,39 +392,46 @@ async function run() {
         if (e.repeat||e.ctrlKey||e.metaKey||e.altKey||e.target.matches('select,input,textarea')) return
         const key=shortcuts[Number(e.key)-1]
         if (key) action(active(),key)
-        else if (keys.includes(e.key.toLowerCase())) wardrobe.trigger(active(),cues[keys.indexOf(e.key.toLowerCase())])
+        else if (keys.includes(e.key.toLowerCase())) trigger(active(),cues[keys.indexOf(e.key.toLowerCase())])
+    }
+    function trigger(slot,key) {
+        const destination=slot.wardrobe.links[key]
+        if (!destination) return
+        wardrobe.trigger(slot,key)
+        agent.event('trigger','fired',key+' '+destination,slot.index+1)
     }
     $('actor').onchange=refresh
-    $('source').onchange=()=>setSource(active(),$('source').value)
+    $('source').onchange=()=>pickSource(active(),$('source').value)
     $('clip').onchange=()=>{active().clip=$('clip').value;setSource(active(),'clip')}
-    $('pause').onclick=()=>{
-        const slot=active()
+    $('pause').onclick=()=>hold(active())
+    function hold(slot) {
         if (slot.paused==null) slot.paused=now()-slot.start
         else {slot.start=now()-slot.paused;slot.paused=null}
-        refresh()
+        if (slot===active()) refresh()
     }
     for (const key of ['blink','spring']) $(key).onchange=()=>active().options[key]=$(key).checked
+    $('life').onchange=()=>active().options.life=$('life').value
     $('calibrate').onclick=()=>{
         const current=active().source==='device'?active().device.read():active().raw
         if (!Number.isFinite(current.yaw)) return notice('Wait for a tracked face before setting neutral.')
         active().motion.calibrate(current)
         notice('Neutral pose set.')
     }
-    function resetPose(slot) {
-        slot.effect=''
-        setSource(slot,slot.source==='remote'?'remote':'idle')
-    }
     $('reset').onclick=()=>{
-        active().motion.origin={}
-        resetPose(active())
-        active().away=false
-        refresh()
+        const slot=active()
+        slot.motion.origin={}
+        slot.effect=''
+        slot.agent.release(null,now(),0)
+        slot.performance.reset()
+        setSource(slot,slot.source==='remote'?'remote':'idle')
+        slot.motion.reset()
+        if (slot.away) action(slot,'away')
     }
+    const capture=({device,inputs})=>device.start(inputs.webcam,inputs.mic,inputs.body,inputs).then(listDevices)
     $('start').onclick=()=>{
         if (!$('webcam').checked&&!$('mic').checked) return notice('Select camera or microphone first.')
-        setSource(active(),'device')
-        const {device,inputs}=active()
-        device.start(inputs.webcam,inputs.mic,inputs.body,inputs).then(listDevices)
+        pickSource(active(),'device')
+        capture(active()).catch(()=>{}) // The status line has the reason.
     }
     $('stop').onclick=()=>active().device.stop()
     function profileNotice(message) {
@@ -281,11 +461,11 @@ async function run() {
                 refresh()
                 profileNotice('Profile loaded.')
             }
-        } catch {
-            if (slot===active()) profileNotice('Invalid profile or different model.')
+        } catch(e) {
+            if (slot===active()) profileNotice(e.message)
         } finally { slot.loading=false }
     }
-    let running=true,recordBusy=false,liveBusy=false,recordState='idle'
+    let running=true,recordBusy=false,liveBusy=false,recordState='idle',taken=false
     const programReady=()=>shown>epoch && stage.height===Number($('height').value)
     const sendCamera=info.camera?cameraOutput(()=>running && programReady()):null
     function lockOutput() {
@@ -301,7 +481,7 @@ async function run() {
         $('liveStatus').textContent=message
         $('broadcast').classList.toggle('live',liveBusy)
         $('broadcast').textContent=liveBusy?'Stop broadcast':'Start broadcast'
-        for (const id of ['server','streamKey','bitrate','rateControl']) $(id).disabled=liveBusy
+        for (const id of ['server','streamKey','bitrate','rateControl','arm']) $(id).disabled=liveBusy
         lockOutput()
         if (state==='failed') $('liveStatus').scrollIntoView({block:'nearest'})
     }
@@ -310,21 +490,35 @@ async function run() {
     $('broadcast').onclick=()=>{
         if (liveBusy) return broadcast.stop()
         if (!programReady()) return showBroadcast('failed','Wait for the program frame.')
-        const server=$('server').value.trim(),key=$('streamKey').value
-        if (!server || !key) {
-            $(server?'streamKey':'server').focus()
-            return showBroadcast('failed','Enter your stream server and key.')
-        }
+        const target=destination()
+        if (!target) return showBroadcast('failed','Enter your stream server and key.')
         $('streamKey').value=$('server').value=''
-        broadcast.start(server,key,Number($('bitrate').value),$('rateControl').value)
+        broadcast.start({...target,bitrate:Number($('bitrate').value),rateControl:$('rateControl').value})
+    }
+    function destination() {
+        const server=$('server').value.trim(),key=$('streamKey').value
+        if (server && key) return {server,key}
+        $(server?'streamKey':'server').focus()
+    }
+    $('arm').onclick=async()=>{
+        const target=destination()
+        if (!target) return $('armStatus').textContent='Enter your stream server and key.'
+        $('arm').disabled=true
+        try {
+            await tell('live/destination',target)
+            $('streamKey').value=$('server').value=''
+        } catch (e) { $('armStatus').textContent=e.message }
+        $('arm').disabled=liveBusy
     }
     const recorder=new Recorder(mixer,(state,message)=>{
         recordState=state
         recordBusy=['starting','recording','stopping'].includes(state)
+        if (state==='saved') taken=true
         $('recordStatus').textContent=message
         $('capture').textContent=state==='recording'?'Stop recording':'Record WebM'
         $('capture').classList.toggle('live',state==='recording')
-        $('download').disabled=$('editable').disabled=$('split').disabled=state!=='saved'
+        // The host keeps the last finished take, whatever became of the next one.
+        $('download').disabled=$('editable').disabled=$('split').disabled=!taken || recordBusy || state==='exporting'
         $('quit').disabled=state==='exporting'
         lockOutput()
     })
@@ -337,9 +531,55 @@ async function run() {
     $('download').onclick=()=>recorder.download().catch(e=>notice(e.message))
     $('editable').onclick=()=>recorder.export()
     $('split').onclick=()=>recorder.export(Number($('clipLength').value))
-    const guest=guestPanel(slots,setSource)
-    async function halt() {
+    const guest=guestPanel(slots,setSource,info.ice)
+    let woken=false,poke=()=>{},halted
+    const wake=()=>{
+        woken=true
+        poke()
+    }
+    const settings=()=>({
+        program:{background:$('background').value,height:Number($('height').value),size:Number($('size').value),
+            fps:Number($('fps').value)},
+        audio:{volume:Number($('volume').value),muted:$('mute').checked,monitor:$('monitor').checked},
+    })
+    function set({program,audio}) {
+        for (const [key,value] of Object.entries(program??{})) $(key).value=value
+        if (program) invalidate()
+        if (!audio) return
+        const {volume,muted,monitor}=audio
+        if (volume!==undefined) $('volume').value=volume
+        if (muted!==undefined) $('mute').checked=muted
+        if (monitor!==undefined) {
+            $('monitor').checked=monitor
+            voice.monitor(monitor)
+        }
+        adjustMix('agent')
+    }
+    let closing=false,fps=0
+    const agent=createAgent({id:desk,kind,slots,info,mixer,voice,recorder,broadcast,guest,now,post,notice,wake,
+        supportsMedia,snapshot,setSource,action,play,stop,hold,capture,invalidate,settings,set,programReady,
+        refresh:slot=>{if (slot===active()) refresh()},
+        fire:(slot,destination,key)=>wardrobe.fire(slot,destination,key),
+        locked:()=>info.camera || recordBusy || liveBusy,
+        frame:()=>seq,shown:()=>shown,fps:()=>fps,closing:()=>{closing=true}})
+    for (const [id,code] of [['notice','notice'],['mixStatus','mix'],['propStatus','prop'],['profileStatus','profile']])
+        new MutationObserver(()=>{
+            const text=$(id).textContent
+            if (text) agent.event('notice',code,text,code==='notice'?null:active().index+1)
+        }).observe($(id),{childList:true})
+    // Sound may start only from a click, and any click will do.
+    document.addEventListener('click',()=>{if (voice.state==='locked') voice.open().catch(()=>{})})
+    let pausing=false,pauses=0
+    const show=agentPanel(on=>{
+        pausing=on
+        if (!on) return
+        pauses++
+        agent.pause()
+    })
+    const halt=()=>halted??=end()
+    async function end() {
         running=false
+        poke()
         guest.shutdown()
         $('start').disabled=$('capture').disabled=$('broadcast').disabled=true
         $('streamKey').value=''
@@ -348,7 +588,10 @@ async function run() {
         await saved
         mixer.close()
     }
-    window.addEventListener('pagehide',halt)
+    window.addEventListener('pagehide',()=>{
+        if (!halted) sessionStorage.setItem('performing','')
+        halt()
+    })
     $('quit').onclick=async()=>{await halt();await post('quit');location.replace('about:blank')}
     function command(slot,t) {
         const {device}=slot
@@ -364,16 +607,17 @@ async function run() {
             slot.source==='external'?slot.external:slot.source==='pad'?gamepad():{}
         if (slot.source==='device') {
             const edge=slot.gesture.sample(device.gestureTime(t),slot.raw,slot.wardrobe.links)
-            if (edge) wardrobe.trigger(slot,edge)
+            if (edge) trigger(slot,edge)
         }
         const mix=slot.performance
-        const lip=mix.microphone(slot.source==='device'?device:null,slot.options.micGain)
+        const heard=mix.microphone(slot.source==='device'?device:null,slot.options.micGain)
+        const lip=slot.speech?{...slot.speech,mouthOwner:'say'}:heard
         let values=guest.receive(slot)
-        if (!values) {
-            const pose=slot.motion.sample(t,slot.raw,{...slot.options,...lip,strands:mix.strands})
-            values=mapPose(pose,slot.map,slot.model.params)
+        if (values) mix.apply(values,t)
+        else {
+            const pose=slot.motion.sample(t,slot.raw,{...slot.options,...lip,strands:mix.strands,agent:slot.pose})
+            values=mix.apply(mapPose(pose,slot.map,slot.model.params),t,slot.map,slot.motion)
         }
-        mix.apply(values,t)
         guest.send(slot,values)
         const layers=mix.layers(t)
         return {zoom,offset,effect:effect(),...slot.wardrobe.project(),values,layers:layers.length?layers:undefined}
@@ -381,7 +625,7 @@ async function run() {
     refresh()
     let frames=0,last=now()
     const pending=new Set()
-    const render=createRenderer()
+    const render=createRenderer(newest=>{if (newest>agent.after) wake()})
     let next=now(),failure
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
@@ -391,6 +635,7 @@ async function run() {
         for (const [index,reason] of frame.skipped) {
             const slot=slots[index]
             const warnings=[]
+            agent.rejected(slot,reason)
             if (reason==='wardrobe' || reason==='both') {
                 slot.wardrobe.clear()
                 warnings.push('Outfit and props reset. Reload your profile.')
@@ -398,7 +643,7 @@ async function run() {
             }
             if (reason==='clip' || reason==='both') {
                 slot.performance.playing=[]
-                if (slot.source==='clip') setSource(slot,'idle')
+                leaveClip(slot)
                 warnings.push('Clip playback stopped. Check the animation keys and masks.')
                 if (slot===active()) $('mixStatus').textContent=warnings.at(-1)
             }
@@ -407,65 +652,73 @@ async function run() {
             if (slot===active()) refresh()
         }
         if (first) lockOutput()
+        agent.painted(frame.seq,frame.layers.map(x=>x.effect==='away'))
         recorder.frame(frame.seq)
         broadcast.frame(frame.seq)
         panel.tick()
         guest.tick()
         $('level').value=mixer.level()
-        $('mixState').textContent=$('mute').checked?'Muted':mixer.inputs?mixer.inputs+' mic(s) live':'No live mic'
+        $('mixState').textContent=$('mute').checked?'Muted':
+            mixer.microphones?mixer.microphones+' mic(s) live':'No live mic'
         if (sendCamera) sendCamera().catch(e=>notice('Virtual camera · '+e.message))
         frames++
         if (now()-last>=1) {
             const cap=$('rate').dataset.limited
             const limit=cap?' · Stream catch-up ('+cap+' fps limit)':''
-            $('rate').textContent=(frames/(now()-last)).toFixed(1)+' fps'+limit
+            fps=Number((frames/(now()-last)).toFixed(1))
+            $('rate').textContent=fps.toFixed(1)+' fps'+limit
             const {face,body}=active().device.stats()
             $('cadence').textContent=face.frames?'Face '+face.hz+' Hz'+(body.frames?' · Body '+body.hz+' Hz':''):''
             last=now()
             frames=0
         }
     }
-    async function pollSignals() {
-        while (running) {
-            const packet=await (await post('signals')).json()
-            slots.forEach((slot,i)=>{
-                slot.external=packet[i].values
-                const key=packet[i].action
-                if (cues.includes(key)) wardrobe.trigger(slot,key)
-                else if (key) action(slot,key)
-            })
-            await wait(16)
+    async function readSignals() {
+        const packet=await (await post('signals')).json()
+        slots.forEach((slot,i)=>{
+            slot.external=packet[i].values
+            const key=packet[i].action
+            if (cues.includes(key)) trigger(slot,key)
+            else if (key) action(slot,key)
+        })
+    }
+    let complaint
+    async function exchange() {
+        woken=false
+        const body={...agent.body(),claim},before=pausing?-1:pauses
+        try {
+            const reply=await (await post('control',JSON.stringify(body),5000)).json()
+            claim=false
+            // The host may have written this reply before it knew of the pause.
+            const unsure=before!==pauses
+            agent.take(reply,unsure)
+            show(unsure?{...reply.agent,paused:true,state:'paused'}:reply.agent,
+                body.status.actors,voice.state==='locked')
+        } catch (error) {
+            if (error.status===400 && error.message!==complaint) notice(complaint=error.message)
+            throw error
         }
     }
-    if (info.external) pollSignals().catch(e=>{failure=e})
-    function control({actor,action:key,name}) {
-        const slot=slots[actor-1]
-        if (key==='clip' && slot.source!=='remote' && Object.hasOwn(slot.model.clips,name)) {
-            slot.clip=name
-            setSource(slot,'clip')
-        } else if (cues.includes(key)) wardrobe.trigger(slot,key)
-        else if (key==='mix') play(slot,name)
-        else if (key==='expression') action(slot,name)
-        else if (key==='stop') resetPose(slot)
-        else if (key==='away' || key==='return') {
-            if (slot.away!==(key==='away')) action(slot,'away')
-        } else if (key==='heart' || key==='confetti') action(slot,key)
+    const pause=()=>new Promise(resolve=>{
+        poke=resolve
+        if (woken) resolve()
+        else setTimeout(resolve,125)
+    })
+    // Another page took the show. Give everything back and watch it.
+    async function leave() {
+        if (halted) return
+        notice('Another page performs now.')
+        await halt()
+        location.reload()
     }
-    async function pollControl() {
-        while (running) {
-            const actors=slots.map(({source,away,model,performance:p})=>({
-                source,away,expression:p.current,expressions:p.names(),mixes:p.mixes.map(x=>x.name),
-                clips:source==='remote'?[]:Object.keys(model.clips)
-                    .filter(x=>/^[^\p{C}\p{Z}\/\\]{1,96}$/u.test(x.replaceAll(' ','_'))).slice(0,64),
-                playing:p.playing.map(x=>x.item.name),
-            }))
-            const state={actors,height:stage.height,record:recordBusy,broadcast:liveBusy}
-            const result=await post('control',JSON.stringify(state))
-            for (const command of await result.json()) control(command)
-            await wait(125)
-        }
-    }
-    if (info.mcp) pollControl().catch(e=>{failure=e})
+    try {
+        const saved=await post('checkpoint/get',JSON.stringify({desk}))
+        if (saved.status===200) await agent.restore(await saved.json())
+    } catch (e) { notice('The last look could not be restored. '+e.message) }
+    try { await exchange() }
+    catch (error) { if (error.code==='not_owner') return leave() }
+    repeat(exchange,pause,()=>running,leave)
+    if (info.external) repeat(readSignals,()=>wait(16),()=>running,leave)
     while (running) {
         const busy=waitForVideo(stage,pending.size)
         if (busy) await busy
@@ -478,7 +731,9 @@ async function run() {
                 throw error
             }
             const t=now()
-            const body={actors:slots.map(s=>command(s,t)),size:Number($('size').value),background:$('background').value,
+            agent.tick(t)
+            const body={desk,actors:slots.map(s=>command(s,t)),
+                size:Number($('size').value),background:$('background').value,
                 seq:++seq,epoch,height:Number($('height').value)}
             const task=render(body).then(display)
                 .catch(error=>{failure=error}).finally(()=>pending.delete(task))
@@ -493,9 +748,10 @@ async function run() {
             next=Math.max(start,next)+interval
             if (pending.size>=info.workers) await Promise.race(pending)
         } catch (e) {
+            if (e.code==='not_owner') return leave()
             if (e instanceof TypeError || e.name==='TimeoutError') {
                 halt()
-                notice('Studio disconnected. Devices stopped. Reopen Studio to reconnect.')
+                notice(closing?'Studio closed.':'Studio disconnected. Devices stopped. Reopen Studio to reconnect.')
                 break
             }
             notice(e.message)

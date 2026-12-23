@@ -11,7 +11,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from recording import WEBM
+from recording import OWN_GROUP, WEBM
 
 MAX_MEDIA = 4 * 1024 * 1024
 MAX_PENDING_BYTES = 5 * MAX_MEDIA
@@ -111,13 +111,13 @@ class Connection:
         self.threads = []
         try:
             self.sender = subprocess.Popen(sender_args,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **OWN_GROUP)
             address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
             args = command(exe,config["height"],config["bitrate"],config["audio"],config["rate_control"])
             self.encoder = subprocess.Popen(args,
-                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL)
+                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **OWN_GROUP)
             self.sender.stdin.close()
             for method in (self.feed,self.measure):
                 worker = threading.Thread(target=method,daemon=True)
@@ -214,18 +214,32 @@ class Broadcast:
         self.lock = threading.Lock()
         self.connection = self.config = self.token = None
         self.closed = False
+        self.attempt = 0
+        self.destinations = {}
+        self.silent = lambda: None  # Called after a broadcast ended because its page sent nothing.
+
+    def arm(self, name, server, key):
+        """Keep a destination a person entered, in memory only. A page or an agent then starts it by name."""
+        config = settings(dict(server=server, key=key, bitrate=3200, height=540, audio=True))
+        self.destinations[name] = dict(server=config["server"], key=key)
+        return config["server"].lower().startswith("rtmps:")
 
     def start(self, request):
+        if "destination" in request:
+            armed = self.destinations.get(request["destination"]) if isinstance(request["destination"], str) else None
+            if not armed:
+                raise ValueError("A person must prepare this destination first.")
+            request = dict(request, **armed)
         config = settings(request)
         with self.lock:
             if self.closed or self.config:
                 raise ValueError("Another broadcast is active.")
             self.connection = Connection(self.sender_args, config)
+            self.updated = self.started = time.monotonic()
             self.config = config
             self.token = secrets.token_urlsafe(24)
             self.last_chunk = None
             self.attempt = 0
-            self.updated = time.monotonic()
             self.done = threading.Event()
             threading.Thread(target=self.watch, args=(self.done,), daemon=True).start()
             return dict(id=self.token, attempt=0)
@@ -233,8 +247,11 @@ class Broadcast:
     def watch(self, done):
         while not done.wait(1):
             with self.lock:
-                if self.done is done and time.monotonic()-self.updated>DEADLINE:
+                silent = self.done is done and time.monotonic()-self.updated>DEADLINE
+                if silent:
                     self.end()
+            if silent:
+                self.silent()
 
     def require(self, request):
         if (not self.config or not isinstance(request,dict) or request.get("id")!=self.token
@@ -289,6 +306,22 @@ class Broadcast:
                 raise ValueError("No matching live session.")
             self.end()
             return dict(state="idle")
+
+    def stop_any(self, token=None):
+        """End the stream whoever started it, or only the one with this token. Tell whether it was running."""
+        with self.lock:
+            running = bool(self.config) and token in (None, self.token)
+            if running:
+                self.end()
+            return running
+
+    def status(self):
+        # Without the lock: ending a stream holds it for seconds, and a status must not wait for that.
+        link = self.connection
+        if not self.config:
+            return dict(kbps=0, seconds=0, attempt=0, backlog=0)
+        return dict(kbps=link.kbps if link else 0, seconds=int(time.monotonic()-self.started),
+                    attempt=self.attempt, backlog=len(link.pending) if link else 0)
 
     def close(self):
         with self.lock:

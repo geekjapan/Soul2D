@@ -243,7 +243,7 @@ def exercise(args, host, guest, presenter, visitor):
     print("PASS guest-only pixel changes in program", changes, flush=True)
     assert not status["actors"][1]["clips"]
     for action, fields, expression in (("expression", {"name": "smile"}, "smile"), ("stop", {}, "neutral")):
-        assert presenter("studio_play", actor=2, action=action, **fields)["queued"]
+        assert presenter("studio_play", actor=2, action=action, **fields)["state"] in ("applied", "settled", "ended")
         deadline = time.monotonic()+10
         while time.monotonic() < deadline:
             slot = presenter("studio_status")["actors"][1]

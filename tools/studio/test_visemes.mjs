@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {Visemes, VOWELS, validProfile} from './visemes.js'
+import {Visemes, VOWELS, articulate, validProfile} from './visemes.js'
 
 // A harmonic source through three resonances. Keep these two voices independent
 // of the classifier so a change to its reference spectra can break the tests.
@@ -68,6 +68,14 @@ test('direct formant tones give distinct poses at the same loudness',()=>{
         const wave=frame(t=>Math.sin(2*Math.PI*a*t)+.45*Math.sin(2*Math.PI*b*t))
         checkVowel(actor.sample(wave),label)
     }
+})
+
+test('the lips of an estimate are those of its vowel shares, so cues and sound agree',()=>{
+    const {weights,...pose}=new Visemes().sample(vowel(voices[0].O))
+    const {mouth,width,roundness,smile}=articulate(weights)
+    assert.deepEqual([mouth,width,roundness,smile],[pose.mouth,pose.width,pose.roundness,pose.smile])
+    assert.deepEqual(articulate({A:0,I:.5,U:0,E:0,O:0}),
+        {weights:{A:0,I:.5,U:0,E:0,O:0},mouth:.17,width:.5,roundness:0,smile:.36})
 })
 
 test('sung notes with vibrato retain the vowel through A4',()=>{

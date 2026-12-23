@@ -91,7 +91,7 @@ def check_private_handoff(path):
 @contextmanager
 def operator(args, temp, project, *extra):
     handoff = temp/"desk"
-    command = [args.bin/"soul2d-editor", "--studio", "--mcp", "--no-browser", "--desk-file", handoff,
+    command = [args.bin/"soul2d-editor", "--studio", "--mcp", "--exit-with-client", "--no-browser", "--desk-file", handoff,
                "--height", str(args.height), "--workers", str(args.workers), "--recordings", args.output]
     if args.assets:
         command.extend(["--assets", args.assets])
@@ -100,7 +100,8 @@ def operator(args, temp, project, *extra):
         try:
             remote = Client(app)
             tools = remote.rpc("tools/list", {})["tools"]
-            assert {row["name"] for row in tools} == {"studio_status", "studio_play"}
+            defined = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="utf-8"))["tools"]
+            assert {row["name"] for row in tools} == {tool["name"] for tool in defined if "hosts" not in tool}
             assert not remote("studio_status")["connected"]
             check_private_handoff(handoff)
             yield remote, handoff.read_text(encoding="ascii").strip()
@@ -169,17 +170,17 @@ def perform(page, remote, args):
     page.click("#vowels button:text-is('A')")
     until(page, "document.querySelector('#vowels button.active')!==null")
     status = remote("studio_status")
-    assert status["connected"] and status["actors"][0]["mixes"] == ["Dance"], status
+    assert status["connected"] and status["actors"][0]["names"]["mixes"] == ["Dance"], status
     assert "desk=" not in json.dumps(status) and str(args.output) not in json.dumps(status)
     def play(action, **fields):
-        assert remote("studio_play", actor=1, action=action, **fields)["queued"]
+        assert remote("studio_play", actor=1, action=action, **fields)["state"] in ("applied", "settled", "ended")
     play("expression", name="照れ")
     play("mix", name="Dance")
     until(page, "document.querySelector('#cues button.active')!==null")
     page.click("#capture")
     until(page, "document.querySelector('#capture').textContent.startsWith('Stop')")
     page.wait_for_timeout(700)
-    assert remote("studio_status")["record"]
+    assert remote("studio_status")["record"]["state"] == "recording"
     page.evaluate("window.scrollTo(0,0)")
     page.screenshot(path=str(args.output/"performance.png"))
     history = page.evaluate("""async()=>{

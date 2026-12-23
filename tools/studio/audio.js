@@ -150,11 +150,29 @@ export class Mixer {
     get inputs() {
         return this.sources.size
     }
+    // The voice of an agent has no track. It is a source, not a microphone.
+    get microphones() {
+        return Array.from(this.sources.values()).filter(Boolean).length
+    }
     set(volume,muted) {
         const previous=this.volume
         this.volume=muted||!Number.isFinite(volume)?0:Math.min(2,Math.max(0,volume))
         if (!previous && this.volume) this.audibleSince=Math.round(performance.now()*1000)
-        if (this.gain) this.gain.gain.value=this.volume
+        for (const node of [this.gain,this.speaker]) if (node) node.gain.value=this.volume
+    }
+    // Plays one source on the speakers, for desktop capture. It obeys volume and mute like the program.
+    monitor(source,on) {
+        if (on===Boolean(this.speaker)) return
+        if (on) {
+            this.speaker=this.context.createGain()
+            this.speaker.gain.value=this.volume
+            source.connect(this.speaker)
+            this.speaker.connect(this.context.destination)
+        } else {
+            source.disconnect(this.speaker)
+            this.speaker.disconnect()
+            this.speaker=null
+        }
     }
     acquire() {
         if (this.closed) throw Error('Audio mixer closed')
@@ -223,6 +241,6 @@ export class Mixer {
         this.silentClock?.stop()
         this.output?.stop()
         this.context?.close()
-        this.silentClock=this.output=this.context=this.gain=this.meter=this.samples=null
+        this.silentClock=this.output=this.context=this.gain=this.speaker=this.meter=this.samples=null
     }
 }

@@ -40,9 +40,10 @@
 <output id="status"></output><output id="cadence"></output></div>
 <p id="availability"></p>
 <h2>Program audio</h2>
-<div class="row"><label>Mic mix <input type="range" min="0" max="2" step=".05" value="1" id="volume"></label>
-<output id="volumeValue">100%</output><meter id="level" min="0" max="1" value="0"></meter>
+<div class="row"><label>Mic mix <input type="range" min="0" max="2" step="any" value="1" id="volume"></label>
+<output id="volumeValue">100%</output><meter id="level" aria-label="Mix level" min="0" max="1" value="0"></meter>
 <label><input id="mute" type="checkbox"> Mute mix</label><output id="mixState"></output></div>
+<div class="row"><label><input id="monitor" type="checkbox"> Play the agent's voice on these speakers</label></div>
 <p>Away keeps microphones live. The output URL carries video only.</p>
 <details id="livePanel">
 <summary>Direct broadcast</summary>
@@ -53,8 +54,11 @@
 <option value="capped" selected>Variable (limit)</option><option value="average">Average target</option>
 </select></label>
 <label>Video <input id="bitrate" value="3200" type="number" min="400" max="16000" step="100"> kb/s</label>
-<button id="broadcast">Start broadcast</button></div>
+<button id="broadcast">Start broadcast</button><button id="arm">Allow agent to use</button></div>
 <p>The key stays in memory until stop. Studio retries a lost connection up to five times.</p>
+<p>Allow agent to use hands this destination to the agent for as long as Studio runs. The agent never sees the
+address or the key.</p>
+<output id="armStatus" class="detail" role="status"></output>
 </details>
 <output id="liveStatus" class="detail" role="status" data-state="idle"></output>
 <h2>Recording</h2>
@@ -66,6 +70,33 @@
 <output class="detail" id="recordStatus" role="status"></output>
 </section>
 <aside>
+<section id="agentPanel" aria-labelledby="agentTitle">
+<div class="row"><b id="agentTitle">Agent</b><output id="agentBadge" data-state="off" aria-live="off">Off</output>
+<button id="agentPause" aria-keyshortcuts="P">Pause agent</button></div>
+<p id="agentText" role="status"></p>
+<p id="agentHolds" hidden></p>
+<button id="agentSound" class="accent" hidden>Let the agent speak</button>
+<div id="agentWanted" role="status"></div>
+<details class="tools" id="agentGrants">
+<summary>Agent permissions</summary>
+<fieldset><legend>The agent may</legend>
+<label><input type="checkbox" value="record"> Record and export</label>
+<label><input type="checkbox" value="devices"> Use the camera and microphone</label>
+<label><input type="checkbox" value="guest"> Connect a guest</label>
+<label><input type="checkbox" value="broadcast"> Go live</label></fieldset>
+<p>Clearing a box does not stop what already runs. Use its own Stop button.</p>
+</details>
+<details class="tools" id="agentHistory">
+<summary>Agent log</summary>
+<ol id="agentLog"></ol>
+</details>
+</section>
+<section id="consolePanel" aria-labelledby="consoleTitle" hidden>
+<h2 id="consoleTitle">This page only watches</h2>
+<p id="consoleText"></p>
+<button id="perform" class="accent">Perform here</button>
+<p>The other page then saves a running recording, ends its broadcast and stops. Looks and settings move here.</p>
+</section>
 <div class="row"><b>Performer</b><select id="actor" aria-label="Performer"></select></div>
 <label>Source<select id="source"><option value="idle">Idle</option><option value="demo">Demo</option>
 <option value="device">Local devices</option><option value="external">External tracker</option>
@@ -82,7 +113,7 @@
 network addresses. Only movement is shared. Both desks need their own models.</p>
 <details id="icePanel">
 <summary>Connection settings</summary>
-<p>Leave blank for direct connections. A server you enter here will receive a connection request.</p>
+<p>Leave blank for a direct connection, or for the relay given at launch. A server you enter here will receive a connection request.</p>
 <label>ICE server<input id="iceServer" placeholder="turn:host:3478" maxlength="384" autocomplete="off" spellcheck="false"></label>
 <label>TURN user<input id="iceUser" maxlength="256" autocomplete="off" spellcheck="false"></label>
 <label>Password<input id="icePassword" type="password" maxlength="512" autocomplete="new-password"></label>
@@ -119,6 +150,8 @@ Only mapped controls on performer 1 are sent. Audio, camera images and files sta
 <div id="tuning"></div>
 <div class="row"><label><input type="checkbox" id="blink"> Auto blink</label>
 <label><input type="checkbox" id="spring"> Secondary motion</label></div>
+<label>Idle life<select id="life"><option value="auto">When an agent performs</option>
+<option value="on">Always</option><option value="off">Never</option></select></label>
 <details class="tools" id="speechPanel">
 <summary>Lip sync <output id="vowel"></output></summary>
 <label>Drive mouth<select id="speech">

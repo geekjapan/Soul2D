@@ -1,6 +1,7 @@
 import {limbChannels} from './hands.js'
+import {link,removeItem,removeProp,saveOutfit,saveProp} from './library.js'
 import {validName} from './performance.js'
-import {choices,cues,keys,outfit,picture,placement,triggers,upload} from './wardrobe.js'
+import {choices,cues,keys,placement,triggers} from './wardrobe.js'
 
 const $=id=>document.getElementById(id)
 const triggerLabel=key=>{
@@ -16,18 +17,10 @@ function select(id,options,value) {
     el.replaceChildren(...Array.from(options,([key,name])=>new Option(name,key)))
     if (value!==undefined) el.value=value
 }
-function relink(wardrobe,old,next) {
-    for (const [key,value] of Object.entries(wardrobe.links)) {
-        if (value===old) {
-            if (next) wardrobe.links[key]=next
-            else delete wardrobe.links[key]
-        }
-    }
-}
 
 export function wardrobePanel(active,action,play,stop,invalidate,post) {
     const current=()=>active().wardrobe
-    let last
+    let last,shown,edited
     function fire(slot,destination,trigger) {
         const w=slot.wardrobe
         const label=choices(slot).get(destination)
@@ -61,11 +54,18 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
         $('looks').replaceChildren(...items)
         $('looks').hidden=!items.length
         if (selected()) $('visible').checked=selected().active
+        $('addProp').disabled=w.props.length>=8 || active().loading
+        $('deleteProp').disabled=!!active().loading
+    }
+    function outfits(name) {
+        const list=current().outfits
+        edited=list.find(x=>x.name===name)
+        select('outfit',[['','New outfit'],...list.map(x=>[x.name,x.name])],name)
     }
     function editOutfit(name='') {
         const w=current()
         const item=w.outfits.find(x=>x.name===name)
-        select('outfit',[['','New outfit'],...w.outfits.map(x=>[x.name,x.name])],name)
+        outfits(name)
         $('outfitName').value=name
         $('deleteOutfit').disabled=!item
         $('outfitStatus').textContent=''
@@ -73,30 +73,20 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
             el.lastChild.value=String(item?.visibility[el.lastChild.name]??'')
     }
     function store(remove) {
-        const w=current()
-        const old=$('outfit').value
-        const name=remove?'':$('outfitName').value.trim()
-        const fail=s=>$('outfitStatus').textContent=s
-        const index=w.outfits.findIndex(x=>x.name===old)
-        if (index<0 && w.outfits.length>=16) return fail('Edit one of the 16 outfits first.')
-        if (!remove) {
-            if (!validName(name) || name==='Original' || (old!==name && w.outfits.some(x=>x.name===name)))
-                return fail('Use a unique name without slashes.')
-            const visibility={}
-            for (const el of $('parts').querySelectorAll('select')) if (el.value) visibility[el.name]=el.value==='true'
-            let item
-            try { item=outfit(active().model,name,visibility) }
-            catch { return fail('Set Show or Hide for 1 to 256 parts.') }
-            if (index<0) w.outfits.push(item)
-            else w.outfits[index]=item
-            w.outfit=name
-        } else {
-            if (index<0) return
-            w.outfits.splice(index,1)
-            if (w.outfit===old) w.outfit=''
-        }
-        if (old) relink(w,'outfit/'+old,name && 'outfit/'+name)
-        editOutfit(name)
+        const old=$('outfit').value,name=$('outfitName').value.trim()
+        try {
+            if (remove) removeItem(active(),'outfit',old)
+            else {
+                if (!old && current().outfits.some(x=>x.name===name))
+                    throw Error('This name is in use. Select it under Edit to change it.')
+                const visibility={}
+                for (const el of $('parts').querySelectorAll('select'))
+                    if (el.value) visibility[el.name]=el.value==='true'
+                saveOutfit(active(),old||name,{visibility},old?name:undefined)
+                current().outfit=name
+            }
+        } catch (e) { return $('outfitStatus').textContent=e.message }
+        editOutfit(remove?'':name)
         invalidate()
         looks()
         links()
@@ -111,8 +101,6 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
         select('prop',w.props.map(x=>[x.slot,x.name]),id)
         const item=selected()
         $('propEdit').hidden=$('prop').hidden=!item
-        $('addProp').disabled=w.props.length>=8 || active().loading
-        $('deleteProp').disabled=!!active().loading
         if (!item) return
         $('anchor').value=item.node??''
         for (const key of Object.keys(placement)) {
@@ -125,65 +113,48 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
         $('forward').disabled=w.props.indexOf(item)===w.props.length-1
     }
     $('prop').onchange=()=>editProp($('prop').value)
+    function place(patch) {
+        saveProp(active(),selected().name,patch).catch(e=>$('propStatus').textContent=e.message)
+    }
     $('anchor').onchange=()=>{
-        selected().node=$('anchor').value===''?null:Number($('anchor').value)
+        place({node:$('anchor').value===''?null:Number($('anchor').value)})
         invalidate()
     }
     $('visible').onchange=()=>fire(active(),'prop/'+selected().name)
-    $('behind').onchange=()=>{selected().behind=$('behind').checked;invalidate()}
+    $('behind').onchange=()=>{place({behind:$('behind').checked});invalidate()}
     for (const [key,[title,min,max,step]] of Object.entries(placement)) {
         const label=document.createElement('label')
         const input=Object.assign(document.createElement('input'),{id:'prop-'+key,type:'range',min,max,step})
         const output=Object.assign(document.createElement('output'),{id:input.id+'-value'})
-        input.oninput=()=>{output.textContent=input.value;selected()[key]=input.valueAsNumber}
+        input.oninput=()=>{output.textContent=input.value;place({[key]:input.valueAsNumber})}
         input.onchange=invalidate
         label.append(title,input,output)
         $('placement').append(label)
     }
     for (const [id,delta] of [['backward',-1],['forward',1]]) $(id).onclick=()=>{
-        const item=selected(),props=current().props
-        const i=props.indexOf(item)
-        props.splice(i,1)
-        props.splice(i+delta,0,item)
+        const item=selected()
+        place({position:current().props.indexOf(item)+delta})
         editProp(item.slot)
         invalidate()
     }
     async function changeImage(file) {
         const slot=active(),w=slot.wardrobe
-        if (slot.loading || (file && w.props.length>=8)) return
-        const previous=selected()
-        slot.loading=true
+        let name=selected()?.name,next=selected()?.slot
         $('addProp').disabled=$('deleteProp').disabled=true
         $('propStatus').textContent='Updating props…'
-        let next=previous?.slot
         try {
-            const images=new Map(w.images)
-            let item
             if (file) {
-                let id=0
-                while (images.has(id)) id++
-                const data=await picture(file)
-                images.set(id,data)
                 const base=file.name.replace(/\.png$/i,'').trim().slice(0,42)
-                let name=validName(base)?base:'Prop'
-                const root=name
+                const root=name=validName(base)?base:'Prop'
                 for (let i=2;w.props.some(x=>x.name===name);i++) name=root+' '+i
-                item={name,slot:id,node:null,active:true,x:0,y:0,size:.22,opacity:1,angle:0,behind:false}
-            } else images.delete(previous.slot)
-            w.version=await upload(post,slot.index,images,w.version)
-            w.images=images
-            if (item) w.props.push(item)
-            else {
-                w.props.splice(w.props.indexOf(previous),1)
-                relink(w,'prop/'+previous.name)
-            }
-            next=item?.slot
+                await saveProp(slot,name,{},file,undefined,post)
+            } else await removeProp(slot,name,post)
+            next=w.props.find(x=>x.name===name)?.slot
             invalidate()
-            if (slot===active()) $('propStatus').textContent=item?'PNG added.':'Prop removed.'
+            if (slot===active()) $('propStatus').textContent=file?'PNG added.':'Prop removed.'
         } catch (e) {
             if (slot===active()) $('propStatus').textContent=e.message
         } finally {
-            slot.loading=false
             if (slot===active()) {editProp(next);looks();links()}
         }
     }
@@ -196,10 +167,12 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
     $('deleteProp').onclick=()=>changeImage()
 
     select('trigger',triggers.map(k=>[k,triggerLabel(k)]))
+    const versions=()=>[current().outfits,current().props,current().links,active().performance.expressions,
+        active().performance.mixes]
     function links() {
         const w=current(),key=$('trigger').value
         const options=choices(active())
-        for (const [k,v] of Object.entries(w.links)) if (!options.has(v)) delete w.links[k]
+        shown=versions()
         select('destination',[['','Unassigned'],...options],w.links[key]||'')
         $('tryTrigger').disabled=!w.links[key]
         $('linked').replaceChildren(...Object.entries(w.links).map(([k,v])=>
@@ -207,17 +180,11 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
     }
     $('trigger').onchange=links
     $('destination').onchange=()=>{
-        const key=$('trigger').value,value=$('destination').value
-        if (value) current().links[key]=value
-        else delete current().links[key]
+        link(active(),$('trigger').value,$('destination').value||null)
         $('triggerStatus').textContent=''
         links()
     }
     $('tryTrigger').onclick=()=>trigger(active(),$('trigger').value)
-    function libraryChanged(kind,old,name) {
-        if (old) relink(current(),kind+'/'+old,name && kind+'/'+name)
-        links()
-    }
     function refresh() {
         const w=current()
         if (w!==last) {
@@ -235,10 +202,17 @@ export function wardrobePanel(active,action,play,stop,invalidate,post) {
             editOutfit(w.outfit)
             editProp()
             links()
+        } else if (versions().some((x,i)=>x!==shown[i])) {
+            // Keep what is being typed unless the outfit under edit is the one that changed.
+            const name=$('outfit').value,item=w.outfits.find(x=>x.name===name)
+            if (item===edited) outfits(name)
+            else editOutfit(item?.name)
+            editProp(selected()?.slot)
+            links()
         }
         const absent=Object.keys(limbChannels).filter(key=>!active().map[key])
         $('limbs').textContent=absent.length?'Unmapped body controls · '+absent.join(', '):'All body controls mapped.'
         looks()
     }
-    return {refresh,trigger,libraryChanged}
+    return {refresh,fire,trigger,libraryChanged:links}
 }

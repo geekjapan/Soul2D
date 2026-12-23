@@ -166,7 +166,7 @@ def exercise(page, url, remote, port, args):
         tx.sendto(b'{"actor":0,"action":"cue2"}',("127.0.0.1",port))
         wait(lambda a,b:"visibility" not in a)
     for action in ("cue1","cue3"):
-        assert remote("studio_play",actor=1,action=action)["queued"]
+        assert remote("studio_play",actor=1,action=action)["state"] in ("applied","settled","ended")
     marker(wait(lambda a,b:"props" in a and "visibility" in a and "props" not in b),True)
     if args.headed:
         assert "Soul2D Test Output" in subprocess.check_output(active,text=True)

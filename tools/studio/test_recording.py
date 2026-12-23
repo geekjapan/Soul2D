@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import json
 from pathlib import Path
 import sys
@@ -186,6 +187,52 @@ class TestRecording(unittest.TestCase):
         self.assertEqual((folder/"program.part.webm").read_bytes(), FIRST)
         self.writer.abort()
         self.assertTrue(self.writer.journal.closed and self.writer.video.closed)
+
+    def test_a_recording_without_its_page_ends_at_the_last_part_that_arrived(self):
+        self.pose(1)
+        self.pose(2)
+        self.chunk(0, [[0,1], [80,2]])
+        self.assertEqual(self.writer.status(), dict(seconds=.08, bytes=len(FIRST), directory=str(self.writer.folder)))
+        saved = self.writer.stop_any()
+        self.assertEqual(saved, dict(directory=str(self.writer.folder), bytes=len(FIRST), frames=2, seconds=.08))
+        self.assertEqual(json.loads((self.writer.folder/"session.json").read_text())["durationMs"], 80)
+        self.assertIsNone(self.writer.stop_any())
+        # Nothing to save: the partial files stay.
+        self.writer.start(540, False)
+        self.assertEqual(self.writer.stop_any(), {})
+        self.assertFalse(self.writer.active)
+        self.assertTrue((self.writer.folder/"program.part.webm").exists())
+
+    def test_takes_lists_finished_folders_and_only_those_can_be_named(self):
+        self.pose(1)
+        self.chunk(0, [[40,1]])
+        first = self.writer.stop_any()["directory"]
+        self.writer.start(540, False)
+        self.assertEqual([take["name"] for take in self.writer.takes()], [Path(first).name])
+        self.writer.abort()
+        (Path(first)/"clips-1").mkdir()
+        for i in range(21):
+            older = self.writer.root/f"Studio-2000{i:02}"
+            older.mkdir()
+            (older/"session.json").write_text('{"durationMs":1500,"frames":3}')
+        takes = self.writer.takes()
+        self.assertEqual(takes[0], dict(name=Path(first).name, seconds=.04, frames=1, exports=["clips-1"]))
+        self.assertEqual(takes[1], dict(name="Studio-200020", seconds=1.5, frames=3, exports=[]))
+        self.assertEqual(len(takes), 20)
+        self.assertEqual(self.writer.take(), Path(first))
+        self.assertEqual(self.writer.take("Studio-200000"), self.writer.root/"Studio-200000")
+        (self.root/"Studio-outside").mkdir()
+        (self.root/"Studio-outside"/"session.json").write_text("{}")
+        with contextlib.suppress(OSError):  # Windows needs a privilege for links.
+            (self.writer.root/"Studio-link").symlink_to(self.root/"Studio-outside", target_is_directory=True)
+        for name in ("../Studio-outside", "Studio-link", "Studio-missing", "", "Studio-2000 1"):
+            with self.assertRaises(ValueError):
+                self.writer.take(name)
+        with patch("recording.export_take", return_value=dict(files=[])) as export:
+            self.writer.export("Studio-200000")
+            self.writer.export()
+        self.assertEqual([call.args[2] for call in export.call_args_list],
+                         [self.writer.root/"Studio-200000", Path(first)])
 
 
 if __name__ == "__main__":
