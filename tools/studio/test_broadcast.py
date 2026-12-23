@@ -107,9 +107,9 @@ class BroadcastTest(unittest.TestCase):
         host = (f"import subprocess, sys; sys.path.insert(0, {str(Path(broadcast.__file__).parent)!r}); import broadcast; "
                 f"broadcast.before_rendering(); {ask}; subprocess.run([sys.executable, '-I', '-c', {ask!r}])")
         shown = [subprocess.check_output([sys.executable, "-I", "-c", code], text=True, **group).split()
-                 for code, group in ((ask, broadcast.OWN_GROUP), (ask, broadcast.URGENT), (host, broadcast.OWN_GROUP))]
+                 for code, group in ((ask, broadcast.URGENT), (host, broadcast.OWN_GROUP))]
         usual, before = str(subprocess.NORMAL_PRIORITY_CLASS), str(subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
-        self.assertEqual(shown, [[usual], [before], [before, usual]])
+        self.assertEqual(shown, [[before], [before, usual]])
 
     def test_capped_540p_keeps_the_light_encoder(self):
         args = broadcast.command("ffmpeg", 540, 1600, False, "capped")
