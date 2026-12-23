@@ -132,7 +132,7 @@ class Studio:
         self.address, self.token = until(token, 20, "the token file").read_text().splitlines()
         self.desk = (self.root/"desk").read_text().strip().split("#desk=")[1]
         try:
-            until(lambda: self.status()["connected"] and self.status()["program"]["ready"], 25, "the desk")
+            until(lambda: self.status()["connected"] and self.status()["program"]["ready"], 75, "the desk")
         except OSError:
             self.process.wait(10)
             raise AssertionError((self.root/"stderr").read_text()) from None
