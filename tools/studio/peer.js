@@ -72,6 +72,8 @@ function allow(times,now,limit) {
     return true
 }
 
+const coded=(code,message)=>Object.assign(Error(message),{code})
+
 export class Peer {
     #session=null
     state='idle'
@@ -95,9 +97,9 @@ export class Peer {
         this.code=code
         this.changed()
     }
-    #error(message) {
+    #error(message,code='invalid_argument') {
         this.#status(this.state,message,this.code)
-        return Error(message)
+        return coded(code,message)
     }
     #finish(state,message) {
         const session=this.#session
@@ -226,12 +228,12 @@ export class Peer {
             if (!this.#active(session)) return
             const message='Could not prepare the connection. Check WebRTC and network settings.'
             this.#finish('failed',message)
-            throw Error(message)
+            throw coded('operation_failed',message)
         }
     }
     async accept(text) {
         const session=this.#session
-        if (this.state!=='inviting' || !this.#active(session)) throw this.#error('Create an invitation first.')
+        if (this.state!=='inviting' || !this.#active(session)) throw this.#error('Create an invitation first.','not_ready')
         const {code:reply}=parseCode(text,'answer')
         if (!reply || reply.id!==session.id || reply.expires!==session.expires)
             throw this.#error('Invalid or expired reply. Use the reply to this invitation.')
@@ -243,7 +245,7 @@ export class Peer {
             if (!this.#active(session)) return
             const message='Could not use this reply. Check it with the guest.'
             this.#status('inviting',message,code)
-            throw Error(message)
+            throw coded('operation_failed',message)
         }
     }
     share(on) {

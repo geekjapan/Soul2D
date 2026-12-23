@@ -7,6 +7,7 @@
 //! elsewhere, or `SOUL2D_CRASHDUMP_DIR` when set.
 
 use std::backtrace::Backtrace;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -83,6 +84,15 @@ pub fn write_report(dir: &Path, name: &str, report: &str) -> std::io::Result<Pat
     Ok(path)
 }
 
+/// The standard stream that `print!` or `eprint!` found closed by its reader, as after `| head`.
+fn closed_output(payload: &dyn std::any::Any) -> Option<&'static str> {
+    // EPIPE; ERROR_BROKEN_PIPE and ERROR_NO_DATA
+    let codes: &[&str] = if cfg!(windows) { &["(os error 109)", "(os error 232)"] } else { &["(os error 32)"] };
+    let message = payload.downcast_ref::<String>()?;
+    ["stdout", "stderr"].into_iter().find(|name| message.starts_with(&format!("failed printing to {name}: "))
+        && codes.iter().any(|code| message.ends_with(code)))
+}
+
 /// Installs a panic hook that writes a report to `dir` (default: [`dump_dir`]) and tells the user where it
 /// is, then runs the hook that was installed before.
 pub fn install_in(dir: Option<PathBuf>, name: &'static str) {
@@ -91,23 +101,32 @@ pub fn install_in(dir: Option<PathBuf>, name: &'static str) {
     static REPORTS: AtomicUsize = AtomicUsize::new(0);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        match closed_output(info.payload()) {
+            // What read the output has all it wants, so the program has nothing left to do.
+            Some("stdout") => std::process::exit(0),
+            // Nobody can be told.
+            Some(_) => return,
+            None => {}
+        }
         if REPORTS.fetch_add(1, Ordering::Relaxed) >= MAX_REPORTS {
             return previous(info);
         }
         let location = info.location().map(|at| format!(" at {at}")).unwrap_or_default();
         let exception = format!("panic{location}: {info}\n\n{}", Backtrace::force_capture());
         let args: Vec<String> = std::env::args().collect();
-        match dir.clone().or_else(dump_dir) {
+        let message = match dir.clone().or_else(dump_dir) {
             Some(dir) => match write_report(&dir, name, &format_report(&args, &exception)) {
-                Ok(path) => eprintln!(
+                Ok(path) => format!(
                     "Soul2D has crashed. A crash report was written to {}\nPlease attach it when filing an issue: \
                      https://github.com/geekjapan/Soul2D/issues",
                     path.display()
                 ),
-                Err(error) => eprintln!("Soul2D has crashed; the crash report could not be written: {error}"),
+                Err(error) => format!("Soul2D has crashed; the crash report could not be written: {error}"),
             },
-            None => eprintln!("Soul2D has crashed; no directory is available for a crash report."),
-        }
+            None => "Soul2D has crashed; no directory is available for a crash report.".into(),
+        };
+        // `eprintln!` would panic in the hook when nobody reads stderr, and that aborts the process.
+        let _ = writeln!(std::io::stderr(), "{message}");
         previous(info);
     }));
 }

@@ -20,10 +20,10 @@ One shape serves every tool. There is no per-command result type.
    operation's own JSON in `result`. A panic inside an operation becomes an `error("internal panic while handling
    request")`.
 2. `mcp::call_tool` (`rust/src/mcp.rs`) wraps a `tools/call` around that response:
-   - An unknown tool, a missing required argument, or an undeclared argument on a closed schema
-     (`check_declared_arguments`), a failed `tool_request`, or a refusal by the host `guard` returns
-     `tool_error(message)`: `{"isError": true, "content": [{"type": "text", "text": message}]}`.
-   - `succeeded: false` returns `tool_error` with the response `message`, or `tool failed` when it has none.
+   - An unknown tool, a missing required argument, an undeclared argument (every schema is closed), a failed
+     `tool_request`, or a refusal by the host `guard` returns `isError: true`, the message in `content[0].text` and
+     `structuredContent.error` with `code`, `message` and `details`. The codes are in [http-api.md](http-api.md#errors).
+   - `succeeded: false` returns the same with the `message` and `error` of the response.
    - Success returns `tool_reply(result)`: `isError: false`, the result as JSON text in `content[0].text`, and the same
      value as `structuredContent` when it is a JSON object. A result with a `png` field becomes an `image/png` content
      item plus a text item with the remaining fields.

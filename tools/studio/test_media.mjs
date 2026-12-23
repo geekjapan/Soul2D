@@ -65,7 +65,7 @@ test('starting a recording on air uses one high quality encode and keeps the liv
     t.mock.method(performance,'now',()=>now)
     const {recorder,requests}=fixture()
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',800)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:800})
     await tick()
     live.frame(3)
     now+=40
@@ -113,7 +113,7 @@ test('a late VP9 check preserves the recording clock and codec across live joins
     support.resolve({supported:true})
     const live=new Broadcast(mixer,()=>{})
     now+=40
-    live.start('rtmps://studio.invalid/live','test',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:3200})
     await tick()
     const old=live.encoder
     recorder.frame(4)
@@ -173,7 +173,7 @@ test('a recording microphone failure releases its own clone while live audio and
     }})}
     const {recorder,states}=fixture(mixer)
     const live=new Broadcast(mixer,()=>{})
-    live.start('rtmps://studio.invalid/live','test',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:3200})
     await tick()
     live.frame(3)
     now+=80
@@ -209,7 +209,7 @@ test('failed mic setup does not displace the next live frame or request a key',a
     const mixer={inputs:1,track:()=>({clone:()=>({getSettings:()=>({}),stop(){}})})}
     const {recorder,states}=fixture(mixer)
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:3200})
     await tick()
     live.frame(3)
     now+=10
@@ -230,7 +230,7 @@ test('saving retains queued capture times and covers a long pause without displa
     const {recorder}=fixture()
     await recorder.start()
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:3200})
     await tick()
     recorder.frame(3)
     live.frame(3)
@@ -433,7 +433,7 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
     const states=[]
     const mixer={inputs:0,track:()=>({clone(){throw Error('Microphone not enabled')}})}
     const live=new Broadcast(mixer,state=>states.push(state))
-    live.start('rtmps://studio.invalid/live','test',2000)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:2000})
     mixer.inputs=1
     await tick()
     assert.equal(requests[0][1].audio,false)
@@ -450,7 +450,7 @@ test('a silent standby mixer cannot add a microphone after broadcast starts',asy
 test('cancelling a new live connection still closes its server session',async()=>{
     const {requests}=fixture()
     const live=new Broadcast({inputs:0},()=>{})
-    live.start('rtmps://studio.invalid/live','test',2000,'average')
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:2000,rateControl:'average'})
     await live.stop()
     assert.equal(live.session,null)
     assert.equal(requests[0][1].rateControl,'average')
@@ -465,7 +465,7 @@ async function broadcast(t) {
     const mixer={inputs:0},updates=[]
     const {requests}=fixture(mixer,path=>path==='/live/chunk'?reply:{})
     const live=new Broadcast(mixer,(state,message)=>updates.push({state,message}))
-    live.start('rtmps://studio.invalid/live','private-test-key',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'private-test-key',bitrate:3200})
     t.after(()=>live.stop())
     await tick()
     async function chunk(result) {
@@ -514,7 +514,7 @@ test('a sender backlog limits excess renders until a quiet interval, stop or a n
     const stopped=live.stop()
     assert.equal(live.renderRate(60),60)
     await stopped
-    live.start('rtmps://studio.invalid/live','test',3200)
+    live.start({server:'rtmps://studio.invalid/live',key:'test',bitrate:3200})
     await tick()
     assert.equal(live.renderRate(60),60)
 })
@@ -639,4 +639,18 @@ test('stopping a delayed broadcast drops queued uploads immediately',async t=>{
     await queued
     assert.equal(updates.at(-1).state,'idle')
     assert.deepEqual(requests.map(([path])=>path),['/live/start','/live/chunk','/live/stop'])
+})
+
+test('a recording without sound opens no track, and abandoning it finishes no take',async()=>{
+    const {recorder,requests}=fixture({inputs:1,acquire:()=>assert.fail('Sound was requested'),release(){}})
+    support.resolve({supported:true})
+    await recorder.start({audio:false})
+    recorder.frame(3)
+    assert.equal(recorder.audio,false)
+    assert.deepEqual(recorder.summary(),{state:'recording',error:null})
+    await recorder.abort()
+    assert.ok(!requests.some(([path])=>path==='/record/finish'))
+    assert.equal(recorder.summary().state,'failed')
+    assert.equal(recorder.result,null)
+    assert.equal(recorder.state,'idle')
 })

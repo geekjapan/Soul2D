@@ -9,6 +9,19 @@ const shapes={
 }
 export const VOWELS=Object.freeze(Object.keys(shapes))
 
+// The lip controls of a blend of vowels, given the share of each.
+export function articulate(weights) {
+    const lips={weights,mouth:0,width:0,roundness:0,smile:0}
+    for (const letter of VOWELS) {
+        const weight=weights[letter],shape=shapes[letter]
+        lips.mouth+=weight*shape.mouth
+        lips.width+=weight*shape.width
+        lips.roundness+=weight*shape.roundness
+    }
+    lips.smile=.72*lips.width
+    return lips
+}
+
 // Measure the spectral envelope in overlapping bands. Frequency weighting
 // counters vocal tilt. Compression keeps a weak second resonance visible.
 const bins=129, bandCount=19
@@ -165,7 +178,7 @@ export class Visemes {
         const {rms}=reading,{gate,voice,vowels}=this.#profile
         const level=Math.min(1,Math.max(0,(rms-gate)/(voice-gate)*(Number.isFinite(gain)?gain:12)/12))
         const weights={A:0,I:0,U:0,E:0,O:0}
-        const result={state:'silence',rms,level,vowel:null,weights,mouth:0,width:0,roundness:0,smile:0}
+        const result={state:'silence',rms,level,vowel:null,...articulate(weights)}
         if (!level) return result
         const bands=spectrum(wave,reading)
         if (!bands) return {...result,state:'unvoiced',mouth:.08*level}
@@ -183,17 +196,7 @@ export class Visemes {
             weights[letter]=Math.exp(50*(weights[letter]-best))
             total+=weights[letter]
         }
-        for (const letter of VOWELS) {
-            const weight=level*weights[letter]/total
-            weights[letter]=weight
-            const shape=shapes[letter]
-            result.mouth+=weight*shape.mouth
-            result.width+=weight*shape.width
-            result.roundness+=weight*shape.roundness
-        }
-        result.state='voiced'
-        result.vowel=vowel
-        result.smile=.72*result.width
-        return result
+        for (const letter of VOWELS) weights[letter]=level*weights[letter]/total
+        return {...result,state:'voiced',vowel,...articulate(weights)}
     }
 }

@@ -24,6 +24,9 @@ export function signals(data) {
 }
 
 const maxAge=450
+const refusals={NotAllowedError:'browser_permission',SecurityError:'browser_permission',
+    NotSupportedError:'browser_permission',NotFoundError:'not_ready',NotReadableError:'not_ready',
+    OverconstrainedError:'not_ready'}
 const stallMs=2000
 
 function pictureNumber(video) {
@@ -148,7 +151,7 @@ class Detector {
 
 export class Capture {
     constructor(changed,mixer,devicesChanged) {
-        this.changed=changed
+        this.changed=message=>{this.text=message;changed(message)}
         this.mixer=mixer
         this.devicesChanged=devicesChanged
         this.version=0
@@ -172,6 +175,7 @@ export class Capture {
         this.stream?.getTracks().forEach(t=>{t.onended=null;t.stop()})
         if (this.video) this.video.srcObject=null
         this.stream=this.video=null
+        this.phase='off'
         this.stopAudio()
         this.changed('Off')
     }
@@ -190,12 +194,14 @@ export class Capture {
     async start(video,audio,body,{cameraId,microphoneId}={}) {
         this.stop()
         const id=this.version
-        const fail=e=>{
+        const fail=(e,phase='failed')=>{
             if (id===this.version) {
                 this.stop()
+                this.phase=phase
                 this.changed(String(e))
             }
         }
+        this.phase='starting'
         this.changed('Waiting for permission')
         try {
             const stream=await navigator.mediaDevices.getUserMedia({
@@ -213,7 +219,7 @@ export class Capture {
             for (const track of stream.getTracks()) track.onended=()=>{
                 if (id!==this.version) return
                 this.devicesChanged?.()
-                if (track.kind!=='audio' || !video) return fail('Device disconnected')
+                if (track.kind!=='audio' || !video) return fail('Device disconnected','lost')
                 track.onended=null
                 track.stop()
                 lostMic=true
@@ -237,7 +243,7 @@ export class Capture {
                 if (id!==this.version) return
                 if (!lostMic) this.mixer?.attach(this.analyser,mic)
             }
-            if (!video) { this.changed('Mic live'); return }
+            if (!video) { this.phase='open'; this.changed('Mic live'); return }
             this.video=document.createElement('video')
             this.video.muted=true
             this.video.playsInline=true
@@ -264,6 +270,7 @@ export class Capture {
                 if (message!==status) this.changed(status=message)
             }
             report()
+            this.phase='open'
             this.face.start(report,fail)
             if (id!==this.version) return
             if (body) this.body.start(report,report)
@@ -322,7 +329,22 @@ export class Capture {
                 if (id===this.version) this.callbackWatch=setTimeout(watch,remaining>0?Math.ceil(remaining):stallMs)
             }
             this.callbackWatch=setTimeout(watch,stallMs)
-        } catch(e) { fail(e) }
+        } catch(e) {
+            if (id!==this.version) return
+            fail(e)
+            throw Object.assign(Error(e.message||String(e)),{code:refusals[e.name]??'operation_failed'})
+        }
+    }
+    summary() {
+        const {video,phase}=this
+        const state=phase!=='open'?phase:video && !this.face.ready?'starting':'live'
+        return {state,camera:!!video,microphone:!!this.analyser,faceHz:video?this.stats().face.hz:null}
+    }
+    inputs() {
+        const {state,camera,microphone,faceHz}=this.summary()
+        const label=kind=>this.stream?.getTracks().find(t=>t.kind===kind)?.label||null
+        return {state,camera:{on:camera,label:camera?label('video'):null,faceHz,bodyHz:camera?this.stats().body.hz:null},
+            microphone:{on:microphone,label:microphone?label('audio'):null},text:this.text}
     }
     read() {
         const now=performance.now()

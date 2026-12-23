@@ -287,10 +287,9 @@ fn mcp_animation_key_add_reports_schema_and_shares_state() {
         tool["inputSchema"]["required"],
         json!(["name", "parameter", "frame"])
     );
-    assert_eq!(
-        tool["inputSchema"]["properties"]["frame"],
-        json!({"type":"integer","minimum":0,"maximum":2147483647})
-    );
+    let mut frame = tool["inputSchema"]["properties"]["frame"].clone();
+    assert!(frame.as_object_mut().unwrap().remove("description").is_some());
+    assert_eq!(frame, json!({"type":"integer","minimum":0,"maximum":2147483647}));
     let called = session
         .handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
             "name":"animation_key_add",

@@ -117,52 +117,72 @@ impl Guide {
     }
 
     fn check(&self, [w, h]: [u32; 2]) -> Result<(), String> {
-        if self.version != 1 || self.size != [w, h] {
-            return Err(format!("Use a version 1 guide for this {w} by {h} image"));
+        if self.version != 1 {
+            return Err("version must be 1".into());
+        }
+        if self.size != [w, h] {
+            return Err(format!("size must be [{w}, {h}], the size of the picture"));
         }
         if w.min(h) < 256 || !(512..=4096).contains(&w.max(h)) {
             return Err("Use a portrait with sides of 256–4096 px and a long side of at least 512 px".into());
         }
         let inside = |&[x, y]: &Point| (0.0..=w as f64).contains(&x) && (0.0..=h as f64).contains(&y);
-        let curve = |points: Curve| {
-            points.iter().all(inside) && points[1][0] - points[0][0] >= 2.0 && points[2][0] - points[1][0] >= 2.0
+        let curve = |name: &str, points: Curve| {
+            if !points.iter().all(inside) {
+                return Err(format!("{name}: every point must be inside the picture"));
+            }
+            if points[1][0] - points[0][0] < 2.0 || points[2][0] - points[1][0] < 2.0 {
+                return Err(format!("{name}: x must grow by at least 2 px from point to point"));
+            }
+            Ok(())
         };
-        if !curve(self.mouth)
-            || self.mouth[2][0] - self.mouth[0][0] < 10.0
-            || !inside(&self.chin)
-            || self.chin[1] <= self.mouth[1][1]
-        {
-            return Err("Mark three mouth points from left to right and the chin below them".into());
+        curve("mouth (left corner, middle, right corner)", self.mouth)?;
+        if self.mouth[2][0] - self.mouth[0][0] < 10.0 {
+            return Err("mouth: the corners must be at least 10 px apart".into());
         }
-        if self.spacing() < (w as f64 * 0.045).max(24.0) {
-            return Err("Mark the eye on the viewer's left first and space the pupils apart".into());
+        if !inside(&self.chin) || self.chin[1] <= self.mouth[1][1] {
+            return Err("chin must be inside the picture and below the middle of the mouth".into());
         }
-        for eye in &self.eyes {
+        let apart = (w as f64 * 0.045).max(24.0);
+        if self.spacing() < apart {
+            return Err(format!(
+                "eyes: the eye on the left of the picture comes first, and the iris centres must be at least {apart} px \
+                 apart in x"
+            ));
+        }
+        for (index, eye) in self.eyes.iter().enumerate() {
             let [l, t, r, b] = eye.rim;
             let [x, y, rx, ry] = eye.iris;
-            if !curve([l, t, r])
-                || !curve([l, b, r])
-                || r[0] - l[0] < 10.0
-                || b[1] - t[1] < 4.0
-                || !inside(&[x, y])
-                || !(l[0]..=r[0]).contains(&x)
-                || !(t[1]..=b[1]).contains(&y)
-                || !(1.0..=r[0] - l[0]).contains(&rx)
-                || !(1.0..=2.0 * (b[1] - t[1])).contains(&ry)
-                || b[1] >= self.mouth[1][1]
-                || eye.brow.is_some_and(|p| !curve(p))
-            {
-                return Err("Check the eyelid, iris, eyebrow and mouth positions".into());
+            curve(&format!("eyes[{index}].rim (its left, top and right points)"), [l, t, r])?;
+            curve(&format!("eyes[{index}].rim (its left, bottom and right points)"), [l, b, r])?;
+            if r[0] - l[0] < 10.0 || b[1] - t[1] < 4.0 {
+                return Err(format!("eyes[{index}].rim: the eye must be at least 10 px wide and 4 px high"));
+            }
+            if !(l[0]..=r[0]).contains(&x) || !(t[1]..=b[1]).contains(&y) {
+                return Err(format!("eyes[{index}].iris: the centre must be between the points of rim"));
+            }
+            let limits = [r[0] - l[0], 2.0 * (b[1] - t[1])];
+            if !(1.0..=limits[0]).contains(&rx) || !(1.0..=limits[1]).contains(&ry) {
+                return Err(format!(
+                    "eyes[{index}].iris is [centre x, centre y, radius x, radius y]: the radii must be 1 to {} and 1 to {}",
+                    limits[0], limits[1]
+                ));
+            }
+            if b[1] >= self.mouth[1][1] {
+                return Err(format!("eyes[{index}].rim: the bottom must be above the middle of the mouth"));
+            }
+            if let Some(brow) = eye.brow {
+                curve(&format!("eyes[{index}].brow (left, middle, right)"), brow)?;
             }
         }
         if !self.angles.iter().all(|v| (0.0..=1.5).contains(v)) {
-            return Err("Angle correction multipliers must be between 0 and 1.5".into());
+            return Err("angles are three multipliers of 0 to 1.5".into());
         }
         if self.overlays.len() > 24 || self.paints.len() > 64 {
             return Err("A portrait supports up to 24 overlays and 64 repainted layers".into());
         }
         let mut names = BTreeSet::new();
-        for overlay in &self.overlays {
+        for (index, overlay) in self.overlays.iter().enumerate() {
             if !overlay.name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
                 || overlay.name.len() > 48
                 || !overlay
@@ -171,7 +191,9 @@ impl Guide {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
                 || !names.insert(overlay.name.to_ascii_lowercase())
             {
-                return Err("Give overlays unique ASCII names starting with a letter, up to 48 characters".into());
+                return Err(format!(
+                    "overlays[{index}].name must be its own: up to 48 ASCII letters, digits or . _ -, the first a letter"
+                ));
             }
             if overlay.mask_path.is_some() && overlay.outline.is_empty() && overlay.holes.is_empty() {
                 continue;
@@ -181,7 +203,10 @@ impl Guide {
                     .chain(&overlay.holes)
                     .any(|p| !(3..=512).contains(&p.len()) || !p.iter().all(inside))
             {
-                return Err("Each overlay needs a mask or a polygon of 3–512 points inside the image".into());
+                return Err(format!(
+                    "overlays[{index}] needs a maskPath, or an outline and at most 16 holes of 3 to 512 points each, all \
+                     inside the picture"
+                ));
             }
         }
         Ok(())
@@ -306,6 +331,8 @@ fn publish(
     }
     let mut controls = String::from("parameter,uuid,min,default,max,layer,property\n");
     let params = project.model["param"].as_array().ok_or("No portrait controls")?;
+    let names: Vec<&Value> = params.iter().map(|param| &param["name"]).collect();
+    let animations = session.handle_request(&json!({"op":"animations.list"}))["result"]["items"].take();
     for param in params {
         for bind in param["bindings"].as_array().ok_or("Missing bindings")? {
             let layer = project
@@ -374,7 +401,8 @@ fn publish(
     }
     Ok(
         json!({"path":inx, "psd":output_path(folder,"layers.psd")?, "layers":layers.len(),
-              "parameters":params.len(), "size":guide.size}),
+              "layerNames":layers.iter().map(|layer| &layer.name).collect::<Vec<_>>(), "parameters":params.len(),
+              "parameterNames":names, "animations":animations, "size":guide.size}),
     )
 }
 
@@ -395,14 +423,15 @@ pub fn generate_with_plates(source: &Path, guide: &Path, output: &Path, names: &
         MAX_GUIDE_BYTES,
         "portrait guide",
     )?;
-    let mut guide: Guide = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid portrait guide. {e}"))?;
     let (_, source) = model_import::read_rgba(source)?;
-    guide.check([source.width(), source.height()])?;
+    let invalid = |e: String| format!("Invalid portrait guide. {}. Its format is in {}", e.trim_end_matches('.'), crate::mcp_guides::PORTRAIT_GUIDE_URI);
+    let mut guide: Guide = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
+    guide.check([source.width(), source.height()]).map_err(invalid)?;
     if names.len() > 8 || names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return Err("Request up to eight distinct portrait layers for painting".into());
     }
-    let edits = load_edits(folder, &mut guide)?;
-    let layers = paint::separate(&source, &guide, &edits)?;
+    let edits = load_edits(folder, &mut guide).map_err(invalid)?;
+    let layers = paint::separate(&source, &guide, &edits).map_err(invalid)?;
     drop(source);
     let plates = names
         .iter()
@@ -410,7 +439,10 @@ pub fn generate_with_plates(source: &Path, guide: &Path, output: &Path, names: &
             layers
                 .iter()
                 .find(|p| p.name == *name)
-                .ok_or_else(|| format!("Unknown layer {name} in plateLayers"))
+                .ok_or_else(|| {
+                    let known = crate::mcp::known_names(name, layers.iter().map(|p| p.name.as_str()));
+                    format!("Unknown layer {} in plateLayers; this portrait has {known}", crate::mcp::echoed([name.as_str()]))
+                })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let project = rig::build(&guide, &layers)?;

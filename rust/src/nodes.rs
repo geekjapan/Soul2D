@@ -1041,6 +1041,134 @@ pub fn apply_transform_component(
     transform_node(model, id, &request)
 }
 
+/// `request` with its values, which are changes of the stored transform, as absolute values: translation, rotation
+/// and zsort are added, scale is multiplied.
+pub(crate) fn absolute_transform(model: &Value, id: u32, request: &Value) -> Result<Value, String> {
+    let mut absolute = request.clone();
+    let sum = |a: [f64; 3], b: [f64; 3]| json!([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+    let zsort = || find_node(model, id).and_then(|node| node["zsort"].as_f64()).unwrap_or(0.0);
+    if let Some(component) = request.get("component").and_then(Value::as_str) {
+        let value = finite_number(request.get("value").ok_or("value is required with component")?, "value")?;
+        absolute["value"] = json!(match component {
+            "translationX" => current_translation(model, id)?[0] + value,
+            "translationY" => current_translation(model, id)?[1] + value,
+            "translationZ" => current_translation(model, id)?[2] + value,
+            "rotationX" => current_rotation(model, id)?[0] + value,
+            "rotationY" => current_rotation(model, id)?[1] + value,
+            "rotationZ" => current_rotation(model, id)?[2] + value,
+            "scaleX" => current_scale(model, id)?[0] * value,
+            "scaleY" => current_scale(model, id)?[1] * value,
+            "zSort" => zsort() + value,
+            other => return Err(format!("unsupported transform component: {other}")),
+        });
+        return Ok(absolute);
+    }
+    if let Some(value) = request.get("translation") {
+        absolute["translation"] = sum(current_translation(model, id)?, parse_vec3(value, "translation")?);
+    }
+    if let Some(value) = request.get("rotation") {
+        absolute["rotation"] = sum(current_rotation(model, id)?, parse_vec3(value, "rotation")?);
+    }
+    if let Some(value) = request.get("scale") {
+        let (now, by) = (current_scale(model, id)?, parse_vec2(value, "scale")?);
+        absolute["scale"] = json!([now[0] * by[0], now[1] * by[1]]);
+    }
+    if let Some(value) = request.get("zsort") {
+        absolute["zsort"] = json!(zsort() + finite_number(value, "zsort")?);
+    }
+    Ok(absolute)
+}
+
+/// The world matrix of every node of `model` at the current parameter values.
+fn world_matrices(
+    session: &crate::Session,
+    model: &Value,
+) -> Result<std::collections::BTreeMap<u32, crate::bone_deform::Mat4>, String> {
+    let values = session.effective_values();
+    let evaluated = crate::evaluation::evaluate(model, values)?;
+    let deformations = crate::evaluation::raster_deformations(model, values)?;
+    let nodes = model.get("nodes").ok_or("model.nodes is missing")?;
+    crate::scene_deform::evaluate_with_path_update(&evaluated, nodes, &deformations, &mut |_, _, _, _, _| Ok(None))
+        .map(|scene| scene.world_matrices)
+}
+
+/// The local translation that puts the node's origin where a `space: "world"` request asks, at the current parameter
+/// values. A deformer or pin above can bend the way there, so each step is checked on the evaluated scene.
+pub(crate) fn world_translation(session: &crate::Session, id: u32, request: &Value, relative: bool) -> Result<[f64; 3], String> {
+    const TOLERANCE: f64 = 1e-6;
+    let object = request.as_object().ok_or("request must be an object")?;
+    let axis = match request.get("component").map(|component| component.as_str()) {
+        None => None,
+        Some(Some("translationX")) => Some(0),
+        Some(Some("translationY")) => Some(1),
+        Some(Some("translationZ")) => Some(2),
+        Some(_) => return Err("space world moves only: component must be translationX, translationY or translationZ".into()),
+    };
+    if ["rotation", "scale", "zsort"].iter().any(|key| object.contains_key(*key)) {
+        return Err("space world moves only: give rotation, scale and zsort in space local".into());
+    }
+    let position = |worlds: &std::collections::BTreeMap<u32, crate::bone_deform::Mat4>| {
+        worlds.get(&id).map(|m| [m[0][3], m[1][3], m[2][3]]).ok_or_else(|| format!("node {id} was not found"))
+    };
+    let mut candidate = session.document.model.clone();
+    let now = world_matrices(session, &candidate)?;
+    let start = position(&now)?;
+    let mut target = start;
+    match axis {
+        Some(axis) => {
+            let value = finite_number(request.get("value").ok_or("value is required with component")?, "value")?;
+            target[axis] = value + if relative { start[axis] } else { 0.0 };
+        }
+        None => {
+            let value = parse_vec3(request.get("translation").ok_or("space world needs a translation")?, "translation")?;
+            for axis in 0..3 {
+                target[axis] = value[axis] + if relative { start[axis] } else { 0.0 };
+            }
+        }
+    }
+    let locked = find_node(&candidate, id).is_some_and(|node| node["lockToRoot"] == true);
+    let parent = if locked {
+        candidate["nodes"]["uuid"].as_u64().and_then(valid_id)
+    } else {
+        find_parent_id(&candidate, id)?
+    };
+    // What a step in the parent's coordinates does on the canvas, inverted: exact unless a deformer bends the way, and
+    // then corrected by what each step did (Broyden).
+    let mut inverse = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    if let Some(parent) = parent.and_then(|parent| now.get(&parent)) {
+        let world = crate::bone_deform::invert(*parent)
+            .map_err(|_| format!("the parent of node {id} is flattened to scale 0, so a world position has no local one"))?;
+        inverse = [0, 1, 2].map(|row| [0, 1, 2].map(|column| world[row][column]));
+    }
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let scale = target.iter().fold(1.0f64, |scale, value| scale.max(value.abs()));
+    let mut translation = current_translation(&candidate, id)?;
+    let mut at = start;
+    for _ in 0..16 {
+        let miss = [0, 1, 2].map(|axis| target[axis] - at[axis]);
+        if miss.iter().all(|value| value.abs() <= TOLERANCE * scale) {
+            return Ok(translation);
+        }
+        let step = inverse.map(|row| dot(row, miss));
+        translation = [0, 1, 2].map(|axis| ((translation[axis] + step[axis]) * 1e9).round() / 1e9);
+        candidate = transform_node(&candidate, id, &json!({"translation": translation}))?;
+        let reached = position(&world_matrices(session, &candidate)?)?;
+        let moved = [0, 1, 2].map(|axis| reached[axis] - at[axis]);
+        at = reached;
+        let expected = inverse.map(|row| dot(row, moved));
+        let along = [0, 1, 2].map(|column| (0..3).map(|row| step[row] * inverse[row][column]).sum::<f64>());
+        let size = dot(along, moved);
+        if size.abs() > 1e-12 {
+            for row in 0..3 {
+                for column in 0..3 {
+                    inverse[row][column] += (step[row] - expected[row]) * along[column] / size;
+                }
+            }
+        }
+    }
+    Err(format!("node {id} could not be moved to that world position through the deformers above it; nothing was changed"))
+}
+
 fn default_node_name(model: &Value, class_name: &str) -> String {
     let base = format!("Unnamed {class_name}");
     if !node_name_taken(model, &base, None) {
@@ -1484,7 +1612,7 @@ fn remove_node_recursive(node: &mut Value, id: u32) -> Result<Option<Value>, Str
     Ok(None)
 }
 
-fn collect_node_ids(node: &Value, output: &mut HashSet<u32>) {
+pub(crate) fn collect_node_ids(node: &Value, output: &mut HashSet<u32>) {
     if let Some(id) = node.get("uuid").and_then(Value::as_u64).and_then(valid_id) {
         output.insert(id);
     }
@@ -1930,6 +2058,17 @@ const fn spec(
     pose: bool,
 ) -> PropertySpec {
     PropertySpec { name, kind, types, path, pose }
+}
+
+/// Every name `node.property.set` takes, once.
+pub(crate) fn property_names() -> Vec<&'static str> {
+    let mut names: Vec<&str> = Vec::new();
+    for spec in PROPERTIES {
+        if !names.contains(&spec.name) {
+            names.push(spec.name);
+        }
+    }
+    names
 }
 
 /// Every property `node.property.set` can write. Keys follow the `serializeSelfImpl` of the engine node

@@ -58,12 +58,18 @@ export class Recorder {
         this.mixer=mixer
         this.changed=changed
         this.state='idle'
+        this.last={state:'idle',error:null}
     }
-    status(state,message) {
+    status(state,message,error=null) {
         this.state=state
+        this.last={state,error}
         this.changed(state,message)
     }
-    async start() {
+    // The machine is idle again right after saved or failed. This keeps the outcome.
+    summary() {
+        return {...this.last}
+    }
+    async start({audio:sound=true}={}) {
         if (this.state!=='idle') return
         this.status('starting','Opening recording folder…')
         this.finished=new Promise(resolve=>{this.resolve=resolve})
@@ -71,12 +77,13 @@ export class Recorder {
         this.bytes=this.queued=this.queuedFrames=this.index=this.pending=0
         this.tail=null
         this.frames=[]
-        this.failure=this.session=null
+        this.failure=this.session=this.result=null
         this.queue=Promise.resolve()
         try {
-            const recorder=this.recorder=encoder(this.mixer)
+            const recorder=this.recorder=encoder(this.mixer,sound?programTrack(this.mixer):null)
             const audio=recorder.stream.getAudioTracks().length>0
             this.session=await control('start',{height:stage.height,audio})
+            this.audio=audio
             this.source=audio?'Mic mix':'Video only'
             recorder.onerror=e=>{
                 if (this.recorder===recorder) this.fail(e.error||Error('Media encoder failed'))
@@ -183,6 +190,11 @@ export class Recorder {
         }
         return this.finished
     }
+    // End without a finished file. The host keeps what it wrote so far.
+    abort() {
+        if (this.state==='starting' || this.state==='recording') this.failure??=Error('Recording abandoned')
+        return this.stop()
+    }
     async finalize() {
         release(this.recorder?.stream)
         this.recorder=null
@@ -196,11 +208,12 @@ export class Recorder {
             if (this.failure) throw this.failure
             // The host syncs both the video and the pose journal to disk before replying.
             const saved=await control('finish',{id:this.session.id,durationMs:this.duration,chunks:this.index},60000)
+            this.result={directory:saved.directory,frames:saved.frames,bytes:saved.bytes,seconds:this.duration/1000}
             this.status('saved',saved.frames+' frames · '+saved.directory)
         } catch (error) {
             if (this.session) await control('abort',{id:this.session.id}).catch(()=>{})
             const where=this.session?' · Check partial files in '+this.session.directory:''
-            this.status('failed',error.message+where)
+            this.status('failed',error.message+where,error.message)
         } finally {
             this.state='idle'
             this.resolve()
@@ -211,10 +224,11 @@ export class Recorder {
         this.status('exporting',minutes?'Saving WebM clips…':'Writing new INX projects and audio…')
         try {
             const result=await control(minutes?'clips':'export',{minutes},3600000)
+            this.result=result
             const output=minutes?result.count+' WebM clip(s)':result.files.length+' INX project(s)'
             this.status('saved',output+' · '+result.directory)
         } catch (error) {
-            this.status('saved','Could not export. '+error.message)
+            this.status('saved','Could not export. '+error.message,error.message)
         } finally {
             this.state='idle'
         }

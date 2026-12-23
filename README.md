@@ -76,6 +76,7 @@ Use copies of your models for experiments.
 - [Split an illustration, review part roles and add face and hair controls offline](user-doc/tutorial/en/05-illustration.md).
 - [Build an editable portrait from one PNG](user-doc/tutorial/en/portrait.md) with separate eyes, lips and foreground layers.
 - [VTuber Studio](user-doc/tutorial/en/06-vtuber-studio.md) performs a saved model with local tracking and an OBS output.
+- [Work with an agent and the command line](user-doc/tutorial/en/07-agents-and-command-line.md).
 - [Command Browser](user-doc/command-browser.md): run actions and tools inside the editor.
 - [CMO3 and CAN3 capacity](doc/authoring-capacity.md) lists tested editing workflows and file limits.
   If a render exceeds the 640 MiB working-memory limit, try smaller output dimensions.
@@ -112,6 +113,17 @@ For the experimental Rust GUI:
 ```
 
 A graphical desktop and OpenGL are required for the GUI.
+
+## Use it from an agent, a terminal or HTTP
+
+An AI agent or a script can use every tool of Soul2D and perform a live avatar. An open editor can be driven too:
+`./out/rust/debug/soul2d-editor --mcp-port 0` serves MCP and HTTP on a free port, and `--mcp` serves MCP on stdin and
+stdout. While no editor is open, `soul2d-editor --settings` with `list`, `get KEY` or `set KEY VALUE` reads and writes its
+settings.
+
+- [Work with an agent and the command line](user-doc/tutorial/en/07-agents-and-command-line.md) is the start.
+- [Perform with an agent](user-doc/tutorial/en/06-vtuber-studio.md#perform-with-an-agent) in VTuber Studio.
+- Reference: [commands](doc/commands.md), [HTTP API](doc/http-api.md), [Studio tools](doc/studio-api.md).
 
 ## Continuous integration
 

@@ -31,8 +31,8 @@ pub(crate) fn apply(model: &Value, request: &Value) -> Result<Value, String> {
     match kind {
         "PathDeformer" => mirror_path(model, node_id, axis, origin, &selected),
         "GridDeformer" => mirror_grid(model, node_id, axis, origin, &selected),
-        "Part" => mirror_part(model, node_id, axis, origin, &selected),
-        _ => Err("mesh.mirror target is not a Path, Grid, or Part".into()),
+        "Part" | "MeshGroup" => mirror_part(model, node_id, axis, origin, &selected),
+        _ => Err("mesh.mirror target is not a Path, Grid, MeshGroup or Part".into()),
     }
 }
 
@@ -122,6 +122,10 @@ fn mirror_part(
         let node = nodes::find_node_mut(&mut candidate, node_id)
             .ok_or_else(|| format!("node {node_id} was not found"))?;
         write_part_points(node, &stored)?;
+        // The lines of a MeshGroup made from a grid no longer hold when only some of its vertices moved.
+        if let Some(mesh) = node.get_mut("mesh").and_then(Value::as_object_mut) {
+            mesh.remove("grid_axes");
+        }
     }
     update_deform(
         candidate.as_object_mut().ok_or("model must be an object")?,

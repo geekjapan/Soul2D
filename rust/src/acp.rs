@@ -1561,12 +1561,20 @@ impl<W: Write> Client<W> {
     }
 }
 
+/// Secrets of the person that this process and its Studio get from the environment. The agent is not told them.
+const PRIVATE_ENVIRONMENT: [&str; 4] =
+    [crate::mcp_listener::ENV_BEARER, "SOUL2D_STREAM_SERVER", "SOUL2D_STREAM_KEY", "SOUL2D_STUDIO_ICE"];
+
 impl Client<ChildStdin> {
     /// Launch the agent (program and arguments, no shell) with piped stdio.
     pub fn spawn(spec: &LaunchSpec) -> Result<Self, String> {
         let (program, args) = spec.command.split_first().ok_or_else(|| "Command is empty".to_string())?;
         let cwd = normalize_cwd(spec.workdir.as_deref());
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        for secret in PRIVATE_ENVIRONMENT {
+            command.env_remove(secret);
+        }
+        let mut child = command
             .args(args)
             .current_dir(&cwd)
             .stdin(Stdio::piped())

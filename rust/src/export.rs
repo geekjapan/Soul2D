@@ -994,6 +994,9 @@ fn render_video_frames_planned(
     let static_scene = (!animated_images).then(|| clip_scene(&session.document.model, &plan.animation, true).0);
     let run: Result<(), String> = (|| {
         for (index, pose) in plan.plan.poses.iter().enumerate() {
+            if session.caller.cancel.is_cancelled() {
+                return Err(crate::api_error::CANCELLED.into());
+            }
             let frame = match pose {
                 Some(frame) => {
                     let frame = if options.snap_to_framerate { frame.floor() } else { *frame };
@@ -1440,6 +1443,46 @@ impl VideoPreset {
             (Self::Mov, false) => ("prores_ks", "-profile:v 3 -pix_fmt yuv422p10le -vf pad=ceil(iw/2)*2:ceil(ih/2)*2"),
         }
     }
+}
+
+pub const BITRATE_KBPS: std::ops::RangeInclusive<u64> = 100..=200_000;
+/// What `pixelFormat` takes. The formats with an `a` after `yuv` keep transparency.
+pub const PIXEL_FORMATS: [&str; 8] = [
+    "yuv420p", "yuv422p", "yuv444p", "yuv420p10le", "yuv422p10le", "yuv444p10le", "yuva420p", "yuva444p10le",
+];
+
+/// The preset's options with `bitrateKbps` and `pixelFormat` of the request. A bit rate takes the place of the
+/// constant quality, which x264 and VP9 would otherwise put first.
+pub(crate) fn with_encoder_options(
+    request: &Value, preset: Option<VideoPreset>, codec: &str, transparency: bool, options: &str,
+) -> Result<String, String> {
+    let given = |key: &str| request.get(key).filter(|value| !value.is_null());
+    let (bitrate, format) = (given("bitrateKbps"), given("pixelFormat"));
+    if (bitrate.is_some() || format.is_some()) && (preset == Some(VideoPreset::Mov) || is_image_codec(codec)) {
+        return Err("bitrateKbps and pixelFormat do not apply to the mov preset or to image codecs".into());
+    }
+    let mut options = options.to_owned();
+    if let Some(bitrate) = bitrate {
+        let bitrate = bitrate.as_u64().filter(|rate| BITRATE_KBPS.contains(rate))
+            .ok_or_else(|| format!("bitrateKbps must be an integer from {} to {}", BITRATE_KBPS.start(), BITRATE_KBPS.end()))?;
+        let words: Vec<&str> = options.split_whitespace().collect();
+        let kept = words.chunks(2).filter(|option| !matches!(option[0], "-crf" | "-b:v")).flatten();
+        options = kept.copied().chain(["-b:v", &format!("{bitrate}k")]).collect::<Vec<_>>().join(" ");
+    }
+    if let Some(format) = format {
+        let format = format.as_str().filter(|format| PIXEL_FORMATS.contains(format))
+            .ok_or_else(|| format!("pixelFormat must be one of {}", PIXEL_FORMATS.join(", ")))?;
+        let alpha = format.starts_with("yuva");
+        if alpha != transparency {
+            return Err(format!("pixelFormat {format} has {} alpha channel, but transparency is {transparency}",
+                if alpha { "an" } else { "no" }));
+        }
+        if preset == Some(VideoPreset::Webm) && format == "yuva444p10le" {
+            return Err("the webm preset keeps transparency as yuva420p only".into());
+        }
+        options += &format!(" -pix_fmt {format}");
+    }
+    Ok(options)
 }
 
 /// Port of `incBuildFFmpegCommand`: raw RGBA frames arrive on stdin. Never executed here.

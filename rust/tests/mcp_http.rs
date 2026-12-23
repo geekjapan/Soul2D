@@ -500,6 +500,10 @@ fn host_and_origin_must_be_loopback() {
     let null_origin = raw(port, &post_with("Origin: null\r\n", ping));
     assert_eq!(split(&null_origin).0, "HTTP/1.1 403 Forbidden");
     let local = raw(port, &post_with("Origin: http://localhost:3000\r\n", ping));
+    assert_eq!(split(&local), ("HTTP/1.1 403 Forbidden", r#"{"error":"forbidden_origin"}"#), "without a bearer");
+    server.join().unwrap();
+    let (port, server) = start(Some("secret"), 1);
+    let local = raw(port, &post_with("Origin: http://localhost:3000\r\nAuthorization: Bearer secret\r\n", ping));
     assert_eq!(split(&local), ("HTTP/1.1 200 OK", r#"{"id":1,"jsonrpc":"2.0","result":{}}"#));
     server.join().unwrap();
 }

@@ -34,6 +34,15 @@ use std::time::{Duration, Instant};
 /// only G, H and X its "extended shapes"; the set is not the CRI A/I/U/E/O mouth set.
 pub const SHAPES: [&str; 9] = ["A", "B", "C", "D", "E", "F", "G", "H", "X"];
 
+/// How wide each of [`SHAPES`] opens the mouth, from 0 (closed) to 1.
+const OPENNESS: [f64; 9] = [0.0, 0.25, 0.6, 1.0, 0.6, 0.25, 0.2, 0.6, 0.0];
+
+/// The `openness` preset: a value for each of [`SHAPES`] on an axis from `min` (closed) to `max` (wide open).
+pub fn openness(min: f64, max: f64) -> [f64; 9] {
+    // Rounding may not carry a value out of the range.
+    OPENNESS.map(|open| (min + (max - min) * open).min(max).max(min))
+}
+
 const MAX_WAV_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_STDOUT: u64 = 8 * 1024 * 1024;
 const MAX_STDERR: u64 = 64 * 1024;
@@ -470,8 +479,8 @@ impl Session {
         for job in self.motion_sync.jobs.values_mut() {
             job.settle();
         }
-        if self.motion_sync.jobs.values().any(Job::running) {
-            return Err("a speech analysis is already running; cancel it or wait for it".into());
+        if let Some((id, _)) = self.motion_sync.jobs.iter().find(|(_, job)| job.running()) {
+            return Err(format!("a speech analysis is already running: cancel job {id} or wait for it"));
         }
         while self.motion_sync.jobs.values().filter(|job| !job.running()).count() >= MAX_SETTLED_JOBS {
             let oldest = self
@@ -507,8 +516,18 @@ impl Session {
         }))
     }
 
-    /// `animation.motionsync.status {job}`: never blocks; settled jobs keep their terminal state.
+    /// `animation.motionsync.status {job?}`: never blocks; settled jobs keep their terminal state. Without `job` it
+    /// lists every job, without the cues.
     pub(crate) fn op_motionsync_status(&mut self, request: &Value) -> Result<Value, String> {
+        if request.get("job").is_none_or(Value::is_null) {
+            let jobs = self.motion_sync.jobs.iter_mut().map(|(id, job)| {
+                job.settle();
+                let mut status = job_status(*id, job);
+                status.as_object_mut().expect("a status is an object").remove("cues");
+                status
+            });
+            return Ok(json!({"jobs": jobs.collect::<Vec<_>>()}));
+        }
         let id = job_id(request)?;
         let job = self
             .motion_sync
@@ -723,6 +742,15 @@ impl Session {
                 .and_then(|list| list.get(axis))
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("parameter {id}.max axis {axis} is missing"))?;
+            match entry.get("preset") {
+                None | Some(Value::Null) => {}
+                Some(_) if entry.get("shapes").is_some() => return Err(format!("{where_}: give shapes or preset, not both")),
+                Some(preset) if preset == "openness" => {
+                    mappings.push(Mapping { id, axis, values: openness(min, max) });
+                    continue;
+                }
+                Some(_) => return Err(format!("{where_}.preset must be openness")),
+            }
             let shapes = entry
                 .get("shapes")
                 .and_then(Value::as_object)

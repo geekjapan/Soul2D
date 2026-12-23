@@ -483,7 +483,8 @@ def build(args, call):
             raise ValueError("The split layers do not reproduce the input")
         layered_psd(out / "layers.psd", composite, layers)
         del layers
-        rev = call("new")["revision"]
+        # The parts of the PSD are in layers.psd. The runtime parts start from an empty document.
+        rev = call("new", discardUnsaved=True, expectedRevision=call("snapshot")["revision"])["revision"]
     parts = call("split_apply", expectedRevision=rev, plan=runtime_plan(plan),
                  automesh=dict(algorithm="grid"))["created"]
     eye_plates(call, parts, source, args.eye, args.brow)

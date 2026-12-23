@@ -2,6 +2,7 @@ mod editor_agent;
 mod editor_binding_values;
 mod editor_depth;
 mod editor_depth_draw;
+mod editor_host;
 mod editor_inspector;
 mod editor_input_epoch;
 mod editor_live2d_forms;
@@ -21,10 +22,12 @@ mod scratch;
 mod editor_test_support;
 mod editor_shell;
 mod editor_stdio;
-mod editor_studio;
 mod editor_ui;
 mod editor_viewport;
 mod editor_windows;
+
+use soul2d_core::caller::ToolProfile;
+use soul2d_core::mcp_listener::{McpSettings, DEFAULT_HOST};
 
 fn portrait_cli(command: &str, paths: &[std::path::PathBuf]) -> Result<(), String> {
     match (command, paths) {
@@ -45,7 +48,98 @@ fn portrait_cli(command: &str, paths: &[std::path::PathBuf]) -> Result<(), Strin
     Ok(())
 }
 
+/// Exit status: 2 for wrong arguments, 1 for a refusal.
+fn settings_cli(arguments: &[String]) -> i32 {
+    match soul2d_core::settings::app_config_dir().and_then(|dir| editor_windows::settings_cli(&dir, arguments)) {
+        Ok(answer) => { println!("{answer:#}"); 0 }
+        Err(message) => {
+            eprintln!("{message}");
+            if message == editor_windows::SETTINGS_USAGE { 2 } else { 1 }
+        }
+    }
+}
+
+const USAGE: &str = "usage: soul2d-editor [--mcp] [--mcp-port <port> [--mcp-host <host>] [--no-auth]] [--tools core|all]
+                     [--illustration-provider local-v1] [--agent-command <command>] [--agent-workdir <directory>]
+                     [--open <path> | <path>]
+       soul2d-editor --settings list | get KEY | set KEY VALUE | set KEY @FILE
+       soul2d-editor --studio [--help | studio options]
+       soul2d-editor --portrait-guide FILE.html
+       soul2d-editor --portrait IMAGE.png GUIDE.json NEW_DIRECTORY [LAYER ...]
+       soul2d-editor --version | --help
+
+  --settings          read or write the stored settings without a window, while no editor is open
+  --studio            run a VTuber Studio in the foreground; --studio --help lists its options
+  --portrait-guide, --portrait
+                      write the page that marks a portrait; build an avatar from the picture and that guide
+  --mcp               serve MCP on stdin and stdout
+  --mcp-port <port>   listen for MCP and HTTP clients during this run, whatever the settings say; 0 picks a free port
+  --mcp-host <host>   bind address, default 127.0.0.1; a non-loopback host requires SOUL2D_MCP_BEARER
+  --no-auth           serve a loopback host without a bearer token
+  --tools core        list only the most used tools; every tool stays callable by name
+  --illustration-provider local-v1
+                      allow the built-in offline illustration provider during this run
+  --agent-command, --agent-workdir
+                      the coding agent of this run, in place of the stored settings
+SOUL2D_MCP_BEARER, when set, is the bearer token of every HTTP request. Without it a random token is written to
+mcp-<port>.token in the config directory, where njc finds it.";
+
+fn information(option: &str) -> Option<&'static str> {
+    match option {
+        "--help" | "-h" => Some(USAGE),
+        "--version" => Some(concat!("soul2d-editor ", env!("CARGO_PKG_VERSION"))),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Default)]
+struct Options {
+    mcp: bool,
+    open: Option<String>,
+    launch: editor_host::Launch,
+}
+
+impl Options {
+    fn parse(args: impl Iterator<Item = String>) -> Result<Self, String> {
+        let mut options = Self { launch: editor_host::Launch { announce: true, ..Default::default() }, ..Default::default() };
+        let (mut port, mut host, mut auth) = (None, None, true);
+        let mut args = args;
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or_else(|| format!("missing value for {arg}"));
+            match arg.as_str() {
+                "--mcp" => options.mcp = true,
+                "--mcp-port" => port = Some(value()?.parse::<u16>().map_err(|_| "--mcp-port must be 0..65535")?),
+                "--mcp-host" => host = Some(value()?),
+                "--no-auth" => auth = false,
+                "--tools" => options.launch.tools = match value()?.as_str() {
+                    "core" => ToolProfile::Core,
+                    "all" => ToolProfile::All,
+                    _ => return Err("--tools must be core or all".into()),
+                },
+                "--illustration-provider" => match value()?.as_str() {
+                    "local-v1" => options.launch.local_illustration = true,
+                    _ => return Err("expected provider local-v1".into()),
+                },
+                "--agent-command" => options.launch.agent_command = Some(value()?),
+                "--agent-workdir" => options.launch.agent_workdir = Some(value()?),
+                "--open" => options.open = Some(value()?),
+                // A bare path is what file associations pass (`soul2d.exe "%1"`).
+                path if !path.starts_with('-') => options.open = Some(path.to_owned()),
+                _ => return Err(format!("unknown option: {arg}")),
+            }
+        }
+        match port {
+            Some(port) => options.launch.listen = Some(McpSettings {
+                enabled: true, host: host.unwrap_or_else(|| DEFAULT_HOST.into()), port, auth }),
+            None if host.is_some() || !auth => return Err("--mcp-host and --no-auth need --mcp-port".into()),
+            None => {}
+        }
+        Ok(options)
+    }
+}
+
 fn main() -> eframe::Result {
+    soul2d_core::crashdump::install("soul2d-crashdump");
     if let Some(command) = std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         if matches!(command, "--portrait-guide" | "--portrait") {
             let paths: Vec<_> = std::env::args_os().skip(2).map(std::path::PathBuf::from).collect();
@@ -56,35 +150,22 @@ fn main() -> eframe::Result {
             return Ok(());
         }
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--settings")) {
+        let arguments: Vec<String> = std::env::args_os().skip(2).map(|text| text.to_string_lossy().into_owned()).collect();
+        std::process::exit(settings_cli(&arguments));
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--studio")) {
-        let code = editor_studio::run(std::env::args_os().skip(2).collect()).unwrap_or_else(|error| {
-            eprintln!("VTuber Studio requires Python 3 and the sibling soul2d-core binary. {error}");
-            1
-        });
-        std::process::exit(code);
+        std::process::exit(soul2d_core::studio_host::run_cli(std::env::args_os().skip(2).collect()));
     }
-    soul2d_core::crashdump::install("soul2d-crashdump");
-    let mut mcp = false;
-    let mut open: Option<String> = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--mcp" => mcp = true,
-            "--open" => {
-                let Some(path) = args.next() else {
-                    eprintln!("usage: soul2d-editor [--mcp] [--open <path>]");
-                    std::process::exit(2);
-                };
-                open = Some(path);
-            }
-            // A bare path is what file associations pass (`soul2d.exe "%1"`).
-            path if !path.starts_with('-') => open = Some(path.to_owned()),
-            _ => {
-                eprintln!("usage: soul2d-editor [--mcp] [--open <path> | <path>]");
-                std::process::exit(2);
-            }
-        }
+    if let Some(text) = std::env::args_os().nth(1).as_deref().and_then(|arg| information(arg.to_str()?)) {
+        println!("{text}");
+        return Ok(());
     }
+    let options = Options::parse(std::env::args().skip(1)).unwrap_or_else(|error| {
+        eprintln!("soul2d-editor: {error}\n{USAGE}");
+        std::process::exit(2);
+    });
+    let Options { mcp, open, launch } = options;
     // The last window size comes from the settings file (D `WinW`, `WinH`, `WinMax`); reading it here must not
     // move a corrupt file aside, which is the editor's job at startup.
     let geometry = editor_ui::stored_window_geometry();
@@ -100,7 +181,48 @@ fn main() -> eframe::Result {
         soul2d_core::window_shell::APP_NAME,
         options,
         Box::new(move |cc| {
-            Ok(Box::new(editor_ui::EditorApp::new(cc, open, mcp)))
+            let asked = launch.listen.is_some();
+            let app = editor_ui::EditorApp::new(cc, open, mcp, launch);
+            // The app has already said why on stderr.
+            if asked && app.mcp_error().is_some() {
+                std::process::exit(1);
+            }
+            Ok(Box::new(app))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        Options::parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn help_names_every_command_and_option() {
+        let help = information("--help").unwrap();
+        assert_eq!(information("-h"), Some(help));
+        assert!(information("--version").unwrap().ends_with(env!("CARGO_PKG_VERSION")));
+        for name in ["--settings", "--studio", "--portrait-guide", "--portrait IMAGE", "--version", "--help", "--mcp-port",
+            "--mcp-host", "--no-auth", "--tools", "--illustration-provider", "--agent-command", "--agent-workdir", "--open"] {
+            assert!(help.contains(name), "{name}");
+        }
+        assert_eq!(information("face.inx"), None);
+    }
+
+    #[test]
+    fn the_command_line_sets_up_the_hosts_of_this_run() {
+        let options = parse(&["--mcp", "--mcp-port", "0", "--no-auth", "--tools", "core", "--agent-command", "agent acp", "face.inx"]).unwrap();
+        assert!(options.mcp && options.open.as_deref() == Some("face.inx"));
+        assert_eq!(options.launch.listen, Some(McpSettings { enabled: true, host: DEFAULT_HOST.into(), port: 0, auth: false }));
+        assert_eq!(options.launch.tools, ToolProfile::Core);
+        assert_eq!(options.launch.agent_command.as_deref(), Some("agent acp"));
+        assert!(parse(&["--mcp-port", "8090"]).unwrap().launch.listen.unwrap().auth, "a token by default");
+        assert!(parse(&["--open", "a.inx"]).unwrap().launch.listen.is_none(), "the settings decide");
+        for wrong in [&["--mcp-port"][..], &["--mcp-port", "70000"], &["--no-auth"], &["--tools", "few"], &["--port", "1"]] {
+            parse(wrong).unwrap_err();
+        }
+    }
 }

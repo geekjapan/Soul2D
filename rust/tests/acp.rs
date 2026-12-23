@@ -1104,6 +1104,27 @@ done
         assert_eq!(client.shutdown(), Ok(None));
     }
 
+    /// Runs in a process of its own, so that no other test sees the variables.
+    #[test]
+    fn the_agent_is_not_told_the_secrets_of_the_editor() {
+        const SECRETS: [&str; 4] = ["SOUL2D_STREAM_SERVER", "SOUL2D_STREAM_KEY", "SOUL2D_STUDIO_ICE", "SOUL2D_MCP_BEARER"];
+        const NAME: &str = "the_agent_is_not_told_the_secrets_of_the_editor";
+        if std::env::var_os(SECRETS[0]).is_none() {
+            let mut own = std::process::Command::new(std::env::current_exe().unwrap());
+            let own = own.arg(NAME).envs(SECRETS.map(|name| (name, "secret"))).env("SOUL2D_NOT_SECRET", "seen").output().unwrap();
+            let output = String::from_utf8(own.stdout).unwrap();
+            assert!(own.status.success() && output.contains("1 passed"), "{output}");
+            return;
+        }
+        let client = Client::spawn(&sh(&["/bin/sh", "-c", "env >&2; echo listed >&2; exec sleep 300"], None)).unwrap();
+        wait_for_stderr(&client, "listed");
+        let environment = client.stderr_text();
+        assert!(environment.contains("SOUL2D_NOT_SECRET=seen"), "{environment}");
+        for secret in SECRETS {
+            assert!(!environment.contains(secret), "{secret}");
+        }
+    }
+
     #[test]
     fn shutdown_kills_an_agent_that_ignores_stdin_closing() {
         let mut client = Client::spawn(&sh(&["/bin/sh", "-c", "exec sleep 300"], None)).unwrap();

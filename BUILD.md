@@ -74,6 +74,7 @@ python3 tools/verify-rust-core.py
 ./tools/verify-command-manifest.sh
 git diff --exit-code -- doc/commands.manifest.json
 python3 tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core --mcp
+python3 -I tools/verify-http-api.py
 python3 tools/verify-doc-twins.py
 python3 tools/verify-version.py
 python3 tools/check-project-artifacts.py
@@ -82,6 +83,8 @@ python3 tools/check-project-artifacts.py
 `tools/verify-rust-core.py` loads `out/rust/debug/libsoul2d_core.*` through
 ctypes, so build first. `./tools/verify-command-manifest.sh` rewrites
 `doc/commands.manifest.json` and fails if a second export differs.
+`tools/verify-http-api.py` drives the HTTP API of a private core host. On Linux, CI also drives a real editor window with
+`xvfb-run -a python3 -I tools/verify-editor-remote.py`, which needs `xdotool`.
 The other `tools/verify-*.py` scripts drive the Rust binaries and fixtures.
 On Linux, CI also runs `./tools/verify-linux-launch.sh` with Xvfb, Weston and Mesa
 installed. It retains launch logs and screenshots for three days, including on failure.

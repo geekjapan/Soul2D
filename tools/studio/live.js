@@ -13,21 +13,31 @@ async function send(path,data) {
 export class Broadcast {
     constructor(mixer,changed) {
         this.mixer=mixer
-        this.changed=changed
+        this.last={state:'idle',error:null}
+        this.changed=(state,message)=>{
+            this.last={state,error:state==='failed'?message:null}
+            this.message=message
+            changed(state,message)
+        }
     }
-    start(server,key,bitrate,rateControl='capped') {
+    // An armed destination has only a name. Its address and key stay in the host.
+    start({destination,server,key,bitrate,rateControl='capped',audio=true}) {
         if (this.session) return
-        const track=programTrack(this.mixer)
-        const config={server,key,bitrate,rateControl,height:stage.height,audio:!!track}
+        const track=audio?programTrack(this.mixer):null
+        const config={...(destination?{destination}:{server,key}),bitrate,rateControl,height:stage.height,audio:!!track}
         const session=this.session={cancelled:false,config,track,catchUpUntil:0,slowUntil:0}
         session.finished=this.run(session)
     }
+    get limit() {
+        const session=this.session,now=performance.now()
+        if (!session || session.cancelled || now>=session.catchUpUntil) return null
+        return now<session.slowUntil?15:30
+    }
     renderRate(target) {
-        const session=this.session
-        if (!session || session.cancelled) return target
-        const now=performance.now()
-        if (now>=session.catchUpUntil) return target
-        return Math.min(now<session.slowUntil?15:30,target)
+        return Math.min(this.limit??target,target)
+    }
+    summary() {
+        return {...this.last,destination:this.session?.config.destination??null,renderLimit:this.limit}
     }
     async run(session) {
         let failure
@@ -37,7 +47,7 @@ export class Broadcast {
             try {
                 session.handle=await send('start',config)
             } finally {
-                config.key=config.server=''
+                if (config.key) config.key=config.server=''
             }
             let failures=0
             while (!session.cancelled) {

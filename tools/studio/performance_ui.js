@@ -1,5 +1,6 @@
 import {VOWELS,Visemes} from './visemes.js'
-import {axes,expression,mix,validName,reserved} from './performance.js'
+import {axes} from './performance.js'
+import {removeItem,saveExpression,saveMix} from './library.js'
 import {springDefaults,springSources} from './motion.js'
 
 const $=id=>document.getElementById(id)
@@ -27,28 +28,36 @@ function setNumber(id,apply) {
         apply(x)
     }
 }
-const decimal=(id,x)=>{ $(id).defaultValue=$(id).value=x }
+function decimal(id,x) {
+    const el=$(id)
+    // An agent command can refresh the panel while a person is still typing here.
+    if (el!==document.activeElement || el.value===el.defaultValue) el.defaultValue=el.value=x
+}
 const labels={hair1:'Front hair',hair2:'Back hair',hairLeft:'Left hair',hairRight:'Right hair',cloth:'Clothing',
     head:'Head rotation',body:'Torso rotation',yaw:'Yaw',pitch:'Pitch',roll:'Roll'}
 
+export const calibrate=({performance,device},kind)=>performance.voice.calibrate(kind,device.waveform())
+
 export function performancePanel(active,action,play,stop,now,libraryChanged) {
     const current=()=>active().performance
-    let last
+    let last,heard
+    const shown={}
     function learned() {
         const data=current().voice.profile()
+        heard=JSON.stringify(data)
         for (const b of $('vowels').children) b.classList.toggle('active',Object.hasOwn(data.vowels,b.textContent))
         $('voiceStatus').textContent='Gate '+data.gate.toFixed(3)+' · Voice '+data.voice.toFixed(3)+' RMS'
     }
-    function calibrate(kind) {
-        const ok=current().voice.calibrate(kind,active().device.waveform())
+    function measure(kind) {
+        const ok=calibrate(active(),kind)
         learned()
         $('voiceStatus').textContent=ok?'Saved · '+$('voiceStatus').textContent:
             kind==='silence'?'Start the microphone and wait for a quiet moment.':'Start the microphone and hold a clear vowel.'
     }
-    $('silence').onclick=()=>calibrate('silence')
-    $('voice').onclick=()=>calibrate('voice')
+    $('silence').onclick=()=>measure('silence')
+    $('voice').onclick=()=>measure('voice')
     $('voiceReset').onclick=()=>{current().voice=new Visemes();learned()}
-    for (const k of VOWELS) $('vowels').append(button(k,()=>calibrate(k)))
+    for (const k of VOWELS) $('vowels').append(button(k,()=>measure(k)))
     $('speech').onchange=()=>{
         current().speech=$('speech').value
         current().reading=undefined
@@ -112,10 +121,15 @@ export function performancePanel(active,action,play,stop,now,libraryChanged) {
         for (const input of $('mixMask').querySelectorAll('input'))
             input.checked=key==='All' || key==='Body' && input.dataset.body==='1'
     }
-    function edit(kind,name='') {
-        const items=kind==='mix'?current().mixes:current().expressions
-        const item=items.find(x=>x.name===name)
-        select(kind,[['','Create new'],...items.map(x=>[x.name,x.name])],item?.name||'')
+    const list=kind=>kind==='mix'?current().mixes:current().expressions
+    const entry=(kind,name)=>list(kind).find(x=>x.name===name)
+    function options(kind,name='') {
+        shown[kind]=[list(kind),entry(kind,name)]
+        select(kind,[['','Create new'],...list(kind).map(x=>[x.name,x.name])],name)
+    }
+    function edit(kind,name) {
+        const item=entry(kind,name)
+        options(kind,item?.name)
         $(kind+'Status').textContent=''
         $(kind+'Name').value=item?.name||''
         $(kind+'Mode').value=item?.mode||'replace'
@@ -133,43 +147,31 @@ export function performancePanel(active,action,play,stop,now,libraryChanged) {
         }
     }
     function store(kind,remove) {
-        const isMix=kind==='mix',items=isMix?current().mixes:current().expressions
-        const index=items.findIndex(x=>x.name===$(kind).value)
-        const fail=message=>$(kind+'Status').textContent=message
-        const name=$(kind+'Name').value.trim()
-        let item
-        if (!remove) {
-            if (!validName(name) || reserved.includes(name) || items.some((x,i)=>i!==index && x.name===name))
-                return fail('Use a unique name of up to 48 characters without slashes.')
-            if (index<0 && items.length>=16) return fail('Remove an entry first. Each list holds 16.')
-            const base={name,fade:$(kind+'Fade').valueAsNumber,mode:$(kind+'Mode').value}
-            try {
+        const isMix=kind==='mix',old=$(kind).value,name=$(kind+'Name').value.trim()
+        try {
+            if (remove) removeItem(active(),kind,old)
+            else {
+                if (!old && entry(kind,name)) throw Error('This name is in use. Select it under Edit to change it.')
+                const base={fade:$(kind+'Fade').valueAsNumber,mode:$(kind+'Mode').value}
+                const rename=old?name:undefined
                 if (isMix) {
                     const checked=key=>Array.from($('mixMask').querySelectorAll('input:checked'))
                         .filter(el=>el.name===key).map(el=>el.value)
-                    item=mix(active().model,{...base,clip:$('mixClip').value,weight:$('mixWeight').valueAsNumber,
-                        loop:$('mixLoop').checked,targets:checked('targets'),nodes:checked('nodes').map(Number)})
+                    saveMix(active(),old||name,{...base,clip:$('mixClip').value,weight:$('mixWeight').valueAsNumber,
+                        loop:$('mixLoop').checked,targets:checked('targets'),nodes:checked('nodes').map(Number)},rename)
                 } else {
                     const values=Object.fromEntries(Array.from($('expressionValues').querySelectorAll('[data-axis]'),
                         el=>[el.dataset.axis,el.valueAsNumber]))
-                    item=expression(active().model,{...base,values})
+                    saveExpression(active(),old||name,{...base,values},rename)
                 }
-            } catch { return fail('Select at least one control and check the numbers. Fade ranges from 0 to 3 seconds.') }
-        }
-        const old=items[index]?.name
-        if (index>=0) {
-            if (isMix) current().playing=current().playing.filter(x=>x.item.name!==old)
-            else if (!item && old===current().current) action(active(),'neutral')
-            items.splice(index,1)
-        }
-        if (item) items.splice(index<0?items.length:index,0,item)
-        libraryChanged(kind,old,item?.name)
-        edit(kind,item?.name)
+            }
+        } catch (e) { return $(kind+'Status').textContent=e.message }
+        libraryChanged()
+        edit(kind,remove?'':name)
         buttons()
-        if (item) {
-            if (isMix) play(active(),name)
-            else action(active(),name)
-        }
+        if (remove) refresh()
+        else if (isMix) play(active(),name)
+        else action(active(),name)
     }
     for (const [kind,suffix] of [['expression','Expression'],['mix','Mix']]) {
         $(kind).onchange=()=>edit(kind,$(kind).value)
@@ -211,10 +213,7 @@ export function performancePanel(active,action,play,stop,now,libraryChanged) {
     function refresh() {
         if (last!==current()) {
             last=current()
-            $('speech').value=last.speech
-            $('learn').hidden=last.speech!=='vowels'
             learned()
-            decimal('fade',last.fade)
             select('expressionAxis',axes(active().model.params))
             const clips=Object.entries(active().model.clips).filter(([,x])=>x.targets.length||Object.keys(x.nodes).length)
             select('mixClip',clips.map(([name])=>[name,name]))
@@ -223,7 +222,20 @@ export function performancePanel(active,action,play,stop,now,libraryChanged) {
             edit('expression')
             edit('mix')
             buttons()
+        } else for (const kind of ['expression','mix']) {
+            const [items,item]=shown[kind]
+            if (items===list(kind)) continue
+            // Keep what is being typed unless the entry under edit is the one that changed.
+            const name=$(kind).value
+            if (entry(kind,name)===item) options(kind,name)
+            else edit(kind,name)
+            buttons()
         }
+        $('speech').value=last.speech
+        $('learn').hidden=last.speech!=='vowels'
+        // Leave the answer to the last measurement on screen until the voice profile changes.
+        if (heard!==JSON.stringify(last.voice.profile())) learned()
+        decimal('fade',last.fade)
         strand()
         for (const el of document.querySelectorAll('[data-action]'))
             el.classList.toggle('active',current().current===el.dataset.action)

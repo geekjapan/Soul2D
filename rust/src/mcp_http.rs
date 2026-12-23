@@ -1,11 +1,9 @@
-//! Plain-HTTP transport for the MCP engine (`POST /mcp`), served from one thread.
+//! HTTP parsing, checks and replies, the token files, and a one-request-per-connection server for `POST /mcp`.
 //!
-//! One [`Session`] is shared by every connection; connections are handled one at a time because the
-//! session is not designed for concurrent access. Wire contract (ported from the D headless host):
-//! only `POST /mcp`; a body with no `id` (or a null `id`) is a notification and is answered with
-//! `204`; malformed JSON is answered with a `200` JSON-RPC `-32700` error; a configured bearer
+//! `http_front` serves many clients at once with the parser and the checks of this file. The `handle_connection*`
+//! functions answer one request and close: a body with no `id` (or a null `id`) is a notification and is answered
+//! with `204`; malformed JSON is answered with a `200` JSON-RPC `-32700` error; a configured bearer
 //! token is required in `Authorization: Bearer <token>` or the answer is `401`.
-//! Stricter than D: size caps, `Host`/`Origin` loopback checks, constant-time token comparison.
 
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
@@ -43,7 +41,16 @@ impl RpcReply {
         self.message
     }
 
-    fn finish(self, outcome: io::Result<()>) -> io::Result<()> {
+    /// Leaves the receipt, which [`RpcReply::finish`] completes.
+    pub(crate) fn take_message(&mut self) -> Option<Value> {
+        self.message.take()
+    }
+
+    pub(crate) fn is_tracked(&self) -> bool {
+        self.delivery.is_some()
+    }
+
+    pub(crate) fn finish(self, outcome: io::Result<()>) -> io::Result<()> {
         if let Some((valid, delivery)) = self.delivery {
             let result = match &outcome {
                 Err(error) => Err(error.to_string()),
@@ -90,18 +97,31 @@ pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const REQUEST_BUDGET: Duration = Duration::from_secs(30);
 /// Time spent discarding unread client bytes after a reply, so the reply is not lost to a reset.
 const DRAIN_BUDGET: Duration = Duration::from_secs(1);
-const DRAIN_MAX_BYTES: usize = 64 * 1024;
+const DRAIN_MAX_BYTES: usize = 2 * MAX_BODY_BYTES;
+const WRITE_CHUNK: usize = 64 * 1024;
+const MAX_HEADERS: usize = 100;
 
-struct Request {
-    method: String,
+pub(crate) struct Request {
+    pub method: String,
     target: String,
+    /// HTTP/1.1 without `Connection: close`.
+    pub keep_alive: bool,
     /// Header names are lower-cased.
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn path(&self) -> &str {
+        self.target.split('?').next().unwrap_or_default()
+    }
+
+    pub fn query(&self, name: &str) -> Option<&str> {
+        let (_, query) = self.target.split_once('?')?;
+        query.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(key, _)| key == name)
@@ -110,28 +130,36 @@ impl Request {
 }
 
 /// A refused request: the status code and a short machine-readable error code.
-struct Reject {
-    status: u16,
-    error: &'static str,
-    headers: &'static [(&'static str, &'static str)],
+pub(crate) struct Reject {
+    pub status: u16,
+    pub error: &'static str,
+    pub headers: &'static [(&'static str, &'static str)],
 }
 
-fn reject(status: u16, error: &'static str) -> Reject {
+pub(crate) fn reject(status: u16, error: &'static str) -> Reject {
     Reject { status, error, headers: &[] }
 }
 
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        202 => "Accepted",
         204 => "No Content",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Payload Too Large",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        501 => "Not Implemented",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
         _ => "Internal Server Error",
     }
 }
@@ -168,17 +196,24 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-/// Read once into `buf`; `None` on timeout, end of stream or I/O error (the connection is dropped).
-fn fill(stream: &mut TcpStream, deadline: Instant, buf: &mut Vec<u8>) -> Option<()> {
-    let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
-    stream.set_read_timeout(Some(left)).ok()?;
-    let mut chunk = [0u8; 4096];
-    match stream.read(&mut chunk) {
-        Ok(0) | Err(_) => None,
-        Ok(count) => {
-            buf.extend_from_slice(&chunk[..count]);
-            Some(())
-        }
+/// Read once into `buf`. Past `deadline` the error is `TimedOut`, at the end of the stream `UnexpectedEof`.
+pub(crate) fn fill(stream: &mut TcpStream, deadline: Instant, buf: &mut Vec<u8>) -> io::Result<()> {
+    let mut chunk = [0u8; 16 * 1024];
+    let count = read_before(stream, deadline, &mut chunk)?;
+    buf.extend_from_slice(&chunk[..count]);
+    Ok(())
+}
+
+fn read_before(stream: &mut TcpStream, deadline: Instant, chunk: &mut [u8]) -> io::Result<usize> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    stream.set_read_timeout(Some(left))?;
+    match stream.read(chunk) {
+        Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::ErrorKind::TimedOut.into()),
+        outcome => outcome,
     }
 }
 
@@ -205,27 +240,34 @@ fn parse_head(head: &[u8]) -> Result<Request, Reject> {
         if name.is_empty() || name.contains([' ', '\t']) {
             return Err(bad());
         }
+        if headers.len() == MAX_HEADERS {
+            return Err(reject(431, "header_too_large"));
+        }
         headers.push((name.to_ascii_lowercase(), value.trim().to_string()));
     }
-    Ok(Request { method: method.into(), target: target.into(), headers, body: Vec::new() })
+    let closes = |(name, value): &(String, String)| {
+        name == "connection" && value.split(',').any(|option| option.trim().eq_ignore_ascii_case("close"))
+    };
+    let keep_alive = version != "HTTP/1.0" && !headers.iter().any(closes);
+    Ok(Request { method: method.into(), target: target.into(), keep_alive, headers, body: Vec::new() })
 }
 
-/// Read one complete request. `gate` sees the framed head before any body byte is read, so an
-/// unauthenticated peer cannot make the host buffer a body. `Err(None)` means the peer vanished or stalled:
-/// drop without a reply.
-fn read_request(
+/// Read one complete request; what the peer sent after it stays in `buf`, for the next call. `gate` sees the framed
+/// head before any body byte is read, so an unauthenticated peer cannot make the host buffer a body. `Err(None)`
+/// means the peer vanished or stalled: drop without a reply.
+pub(crate) fn read_request(
+    buf: &mut Vec<u8>,
     mut read_more: impl FnMut(&mut Vec<u8>) -> Option<()>,
     gate: &dyn Fn(&Request) -> Result<(), Reject>,
 ) -> Result<Request, Option<Reject>> {
-    let mut buf = Vec::new();
     let end = loop {
-        if let Some(end) = find(&buf, b"\r\n\r\n") {
+        if let Some(end) = find(buf, b"\r\n\r\n") {
             break end;
         }
         if buf.len() > MAX_HEAD_BYTES {
             return Err(Some(reject(431, "header_too_large")));
         }
-        read_more(&mut buf).ok_or(None)?;
+        read_more(buf).ok_or(None)?;
     };
     if end + 4 > MAX_HEAD_BYTES {
         return Err(Some(reject(431, "header_too_large")));
@@ -237,7 +279,10 @@ fn read_request(
     }
     let mut lengths = request.headers.iter().filter(|(key, _)| key == "content-length").map(|(_, v)| v);
     let length = match lengths.next() {
-        None if request.method == "POST" => return Err(Some(reject(411, "length_required"))),
+        // `curl -X POST` without data sends no length, and a tool call may have no arguments.
+        None if request.method == "POST" && !request.path().starts_with("/api/") => {
+            return Err(Some(reject(411, "length_required")));
+        }
         None => 0,
         Some(first) => {
             let valid = !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_digit());
@@ -254,31 +299,42 @@ fn read_request(
     gate(&request).map_err(Some)?;
     buf.drain(..end + 4);
     while buf.len() < length {
-        read_more(&mut buf).ok_or(None)?;
+        read_more(buf).ok_or(None)?;
     }
-    buf.truncate(length);
-    request.body = buf;
+    let rest = buf.split_off(length);
+    request.body = std::mem::replace(buf, rest);
     Ok(request)
 }
 
 /// Gate before the body is read: route, Host/Origin, bearer token.
 fn check(request: &Request, local_loopback: bool, bearer: Option<&str>) -> Result<(), Reject> {
-    if request.target.split('?').next() != Some("/mcp") {
+    if request.path() != "/mcp" {
         return Err(reject(404, "not_found"));
     }
     if request.method != "POST" {
         return Err(Reject { status: 405, error: "method_not_allowed", headers: &[("Allow", "POST")] });
     }
+    check_names(request, local_loopback, bearer)?;
+    check_bearer(request, bearer)
+}
+
+/// `Host` and `Origin`.
+pub(crate) fn check_names(request: &Request, local_loopback: bool, bearer: Option<&str>) -> Result<(), Reject> {
     // DNS-rebinding and cross-site defence: a loopback listener only answers loopback Host names,
-    // and a browser-supplied Origin must itself be loopback.
+    // and a browser-supplied Origin must itself be loopback. Without a bearer nothing tells a page of another
+    // program on this computer from the person's own, so no page may call.
     if local_loopback && !request.header("host").and_then(authority_host).is_some_and(is_loopback_host) {
         return Err(reject(403, "forbidden_host"));
     }
     if let Some(origin) = request.header("origin") {
-        if !authority_host(origin).is_some_and(is_loopback_host) {
+        if bearer.is_none() || !authority_host(origin).is_some_and(is_loopback_host) {
             return Err(reject(403, "forbidden_origin"));
         }
     }
+    Ok(())
+}
+
+pub(crate) fn check_bearer(request: &Request, bearer: Option<&str>) -> Result<(), Reject> {
     if let Some(expected) = bearer {
         // The scheme name is case-insensitive (RFC 9110).
         let given = request.header("authorization").and_then(|value| value.split_once(' '))
@@ -294,15 +350,15 @@ fn check(request: &Request, local_loopback: bool, bearer: Option<&str>) -> Resul
     Ok(())
 }
 
+/// The JSON-RPC reply to text that is not JSON.
+pub fn parse_error(message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": message}})
+}
+
 /// Reply to a gated request: `(status, body)`; an empty body is sent as `204`.
 fn dispatch(handler: &mut dyn FnMut(&Value) -> Option<Value>, body: &[u8]) -> (u16, String) {
     let Ok(message) = serde_json::from_slice::<Value>(body) else {
-        let error = json!({
-            "jsonrpc": "2.0",
-            "id": null,
-            "error": { "code": -32700, "message": "Parse error" },
-        });
-        return (200, error.to_string());
+        return (200, parse_error("Parse error").to_string());
     };
     dispatch_message(handler, &message)
 }
@@ -316,7 +372,7 @@ fn dispatch_message(handler: &mut dyn FnMut(&Value) -> Option<Value>, message: &
     }
 }
 
-fn write_all_before(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
+pub(crate) fn write_all_before(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant) -> io::Result<()> {
     let timed_out = || io::Error::new(io::ErrorKind::TimedOut, "MCP response write timed out");
     let outcome = (|| {
         // Blocking timeouts can restart on macOS; zero-buffer nonblocking sends can stall on Windows.
@@ -327,7 +383,8 @@ fn write_all_before(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant)
             if bytes.is_empty() { break; }
             #[cfg(windows)]
             stream.set_write_timeout(Some(left))?;
-            match stream.write(bytes) {
+            // Windows takes a buffer of any size at once and keeps it for a peer that never reads.
+            match stream.write(&bytes[..bytes.len().min(WRITE_CHUNK)]) {
                 Ok(0) => return Err(io::Error::new(io::ErrorKind::WriteZero, "MCP response write stopped")),
                 Ok(written) => bytes = &bytes[written..],
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -350,27 +407,50 @@ fn write_all_before(stream: &mut TcpStream, mut bytes: &[u8], deadline: Instant)
 }
 
 fn write_response(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)], body: &str, budget: Duration) -> io::Result<()> {
-    let mut out = format!("HTTP/1.1 {status} {}\r\nConnection: close\r\n", reason(status));
+    respond(stream, status, "application/json", headers, body.as_bytes(), true, budget)
+}
+
+/// Writes a whole reply. With `close` it ends the connection.
+pub(crate) fn respond(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    close: bool,
+    budget: Duration,
+) -> io::Result<()> {
+    let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status));
+    if close {
+        out.push_str("Connection: close\r\n");
+    }
     if status != 204 {
-        out.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+        out.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len()));
     }
     for (name, value) in headers {
         out.push_str(&format!("{name}: {value}\r\n"));
     }
     out.push_str("\r\n");
-    out.push_str(body);
+    let mut out = out.into_bytes();
+    out.extend_from_slice(body);
     let write_deadline = Instant::now() + budget;
-    write_all_before(stream, out.as_bytes(), write_deadline)?;
-    // Half-close, then swallow whatever the client still sends so closing does not reset the reply.
-    stream.shutdown(Shutdown::Write)?;
-    let deadline = (Instant::now() + DRAIN_BUDGET.min(budget)).min(write_deadline);
-    drain_input(stream, deadline);
+    write_all_before(stream, &out, write_deadline)?;
+    if close {
+        // Half-close, then swallow whatever the client still sends so closing does not reset the reply.
+        stream.shutdown(Shutdown::Write)?;
+        let deadline = (Instant::now() + DRAIN_BUDGET.min(budget)).min(write_deadline);
+        drain_input(stream, deadline);
+    }
     Ok(())
 }
 
 fn drain_input(stream: &mut TcpStream, deadline: Instant) {
-    let mut sink = Vec::new();
-    while sink.len() < DRAIN_MAX_BYTES && fill(stream, deadline, &mut sink).is_some() {}
+    let mut sink = [0u8; 16 * 1024];
+    let mut left = DRAIN_MAX_BYTES;
+    while left > 0 {
+        let Ok(count) = read_before(stream, deadline, &mut sink) else { break };
+        left = left.saturating_sub(count);
+    }
 }
 
 /// Serve exactly one request on an accepted connection and close it.
@@ -426,7 +506,7 @@ pub fn handle_connection_deferred(
     let deadline = Instant::now() + budget;
     let local_loopback = stream.local_addr().map_or(true, |addr| addr.ip().is_loopback());
     let gate = |request: &Request| check(request, local_loopback, bearer);
-    match read_request(|buf| fill(&mut stream, deadline, buf), &gate) {
+    match read_request(&mut Vec::new(), |buf| fill(&mut stream, deadline, buf).ok(), &gate) {
         Ok(request) => {
             let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
                 let (status, body) = dispatch(&mut |_| None, &request.body);
@@ -450,21 +530,10 @@ pub fn handle_connection_deferred(
     Ok(None)
 }
 
-/// Accept one connection and serve it; the unit tests and [`serve`] build on this.
+/// Accept one connection and serve it.
 pub fn serve_one(listener: &TcpListener, session: &mut Session, bearer: Option<&str>) -> std::io::Result<()> {
     let (stream, _) = listener.accept()?;
     handle_connection(stream, session, bearer)
-}
-
-/// Serve connections forever, one at a time.
-pub fn serve(listener: &TcpListener, session: &mut Session, bearer: Option<&str>) -> ! {
-    loop {
-        if let Err(error) = serve_one(listener, session, bearer) {
-            eprintln!("mcp-http: accept failed: {error}");
-            // Avoid a hot loop on a persistent accept failure such as fd exhaustion.
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
 }
 
 /// Where `soul2d-core --mcp-port` leaves the token it generated for `port` and where `njc` looks for it:
@@ -532,7 +601,7 @@ fn malformed_framing_is_rejected_before_dispatch() {
     ] {
         let mut chunks = input.as_bytes().chunks(8);
         let read = |buf: &mut Vec<u8>| Some(buf.extend_from_slice(chunks.next()?));
-        let Err(Some(rejection)) = read_request(read, &|_| panic!("unexpected gate for {input:?}")) else {
+        let Err(Some(rejection)) = read_request(&mut Vec::new(), read, &|_| panic!("unexpected gate for {input:?}")) else {
             panic!("expected rejection for {input:?}");
         };
         assert_eq!((rejection.status, rejection.error), (status, error), "{input:?}");

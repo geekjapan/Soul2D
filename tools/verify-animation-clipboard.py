@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -194,7 +195,7 @@ def verify_mcp(peer, label, run):
                             'clientInfo': {'name': 'clipboard-verifier', 'version': '1'}})
     result = verify(peer, label, run)
     tools = {tool['name']: tool for tool in peer.rpc('tools/list', {})['tools']}
-    frame = {'type': 'integer', 'minimum': 0, 'maximum': 2147483647}
+    frame = {'type': 'integer', 'minimum': 0, 'maximum': 2147483647, 'description': ANY}
     for name in ['animation_key_set', 'animation_key_delete',
                  'animation_key_copy', 'animation_key_paste']:
         assert tools[name]['inputSchema']['properties']['frame'] == frame, name

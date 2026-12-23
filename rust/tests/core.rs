@@ -1020,7 +1020,7 @@ fn native_artpath_order_mcp_history_and_unsaved_edits_compose() {
     session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"live2d_form_set","arguments":{"sourceGuid":"path-guid","formGuid":"path-form",
-            "coordinateType":"Canvas","drawOrder":951,"screenColor":null,"unknown":17,
+            "coordinateType":"Canvas","drawOrder":951,"screenColor":null,
             "expectedRevision":opened["revision"]}}})).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let changed = session.snapshot();
@@ -1105,7 +1105,7 @@ fn native_artpath_inversion_mcp_is_atomic_and_composes_with_unsaved_edits() {
     session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"live2d_source_set","arguments":{"guid":"path-guid","invertClippingMask":false,
-            "unknown":17,"expectedRevision":opened["revision"]}}})).unwrap();
+            "expectedRevision":opened["revision"]}}})).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let changed = session.snapshot();
     let mut expected = opened["model"].clone();
@@ -1183,7 +1183,7 @@ fn native_artpath_opacity_mcp_history_and_unsaved_edits_compose() {
     session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})).unwrap();
     let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"live2d_form_set_opacity","arguments":{"sourceGuid":"path-guid","formGuid":"path-form",
-            "coordinateType":"Canvas","opacity":0.5,"unknown":17,"expectedRevision":opened["revision"]}}})).unwrap();
+            "coordinateType":"Canvas","opacity":0.5,"expectedRevision":opened["revision"]}}})).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let changed = session.snapshot();
     let mut expected = opened["model"].clone();
@@ -1358,12 +1358,13 @@ fn native_artpath_settings_are_atomic_and_compose_before_save() {
     let listed = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
     let tool = listed["result"]["tools"].as_array().unwrap().iter()
         .find(|tool| tool["name"] == "live2d_source_set").unwrap();
-    assert_eq!(tool["inputSchema"]["properties"]["divisionCount"],
-        json!({"type":"integer","minimum":0,"maximum":4294967295_u64}));
+    let mut divisions = tool["inputSchema"]["properties"]["divisionCount"].clone();
+    assert!(divisions.as_object_mut().unwrap().remove("description").is_some());
+    assert_eq!(divisions, json!({"type":"integer","minimum":0,"maximum":4294967295_u64}));
     assert_eq!(tool["inputSchema"]["properties"]["brushGuid"]["type"], "string");
     let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
         "params":{"name":"live2d_source_set","arguments":{"guid":"path-guid","divisionCount":0,
-            "brushGuid":"brush-b","closed":true,"unknown":17,"expectedRevision":opened["revision"]}}})).unwrap();
+            "brushGuid":"brush-b","closed":true,"expectedRevision":opened["revision"]}}})).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let changed = session.snapshot();
     let mut expected = opened["model"].clone();
@@ -1479,11 +1480,11 @@ fn native_artpath_closed_is_atomic_and_observable_through_mcp() {
     let listed = session.handle_mcp(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).unwrap();
     let tool = listed["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "live2d_source_set").unwrap();
     assert_eq!(tool["inputSchema"]["properties"]["closed"]["type"], "boolean");
-    assert_ne!(tool["inputSchema"]["additionalProperties"], false);
+    assert_eq!(tool["inputSchema"]["additionalProperties"], false);
     assert!(tool["description"].as_str().unwrap().contains("closed"));
     let reply = session.handle_mcp(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
         "params":{"name":"live2d_source_set","arguments":{"guid":"path-guid","closed":true,
-        "expectedRevision":opened["revision"],"unrelated":17}}})).unwrap();
+        "expectedRevision":opened["revision"]}}})).unwrap();
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     let changed = session.snapshot();
     let mut expected = opened["model"].clone();
@@ -2102,7 +2103,7 @@ fn pose_switches_are_keyed_into_a_motion_as_stepped_part_opacity() {
     }
     let mut unknown = switch("root", json!(0));
     unknown["name"] = json!("other");
-    assert_eq!(request(&mut session, unknown)["message"], "Motion3 \"other\" was not found");
+    assert_eq!(request(&mut session, unknown)["message"], "the document has arms: Motion3 \"other\" was not found");
     assert_eq!(session.snapshot(), before);
     assert_eq!(result(&request(&mut session, switch("alternate", json!(0)))), &json!({"name":"arms",
         "parts":["root","alternate"]}));
@@ -7454,7 +7455,7 @@ fn can3_scenes_are_retimed_renamed_and_added_with_undo_and_a_minimal_save() {
         (json!({"name":"a\nb"}), "name must be a string without control characters"),
         (json!({"name":5}), "name must be a string"),
         (json!({"sceneGuid":"missing", "name":"x"}), "animation sceneGuid was not found"),
-        (json!({"expectedRevision":99, "name":"x"}), "CAN3 scene edit revision conflict"),
+        (json!({"expectedRevision":99, "name":"x"}), "model edit revision conflict"),
     ] {
         let reply = request(&mut session, set(&revision, fields.clone()));
         assert!(reply["message"].as_str().unwrap_or("").contains(message), "{fields}: {reply}");
@@ -7645,7 +7646,7 @@ fn can3_handles_and_curve_types_are_edited_with_undo_and_saved_with_keys() {
         ("live2d.animation.curve_type.set", 10, json!({"type":"BEZIER"}),
             "the BEZIER segment from frame 10 would have its handles out of frame order"),
         ("live2d.animation.curve_type.set", 10, json!({"type":"CUBIC"}), "type must be SMOOTH, BEZIER, LINEAR or STEP"),
-        ("live2d.animation.curve_type.set", 10, json!({"type":"STEP", "expectedRevision":99}), "CAN3 key edit revision conflict"),
+        ("live2d.animation.curve_type.set", 10, json!({"type":"STEP", "expectedRevision":99}), "model edit revision conflict"),
     ] {
         let edit = call(&session, op, frame, fields.clone());
         let reply = request(&mut session, edit);
@@ -16812,7 +16813,8 @@ fn can3_sound_fixed_volume_mcp_schema_and_dispatch_share_the_transaction() {
         .find(|tool| tool["name"] == "live2d_animation_sound_volume_set").unwrap();
     let schema = &tool["inputSchema"];
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["properties"].as_object().unwrap().len(), 4);
+    assert_eq!(schema["properties"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["expectedRevision", "reply", "sceneGuid", "trackGuid", "value"]);
     assert_eq!(schema["properties"]["value"]["minimum"], -48);
     assert_eq!(schema["properties"]["value"]["maximum"], 6);
     assert_eq!(schema["required"], json!(["sceneGuid","trackGuid","value","expectedRevision"]));

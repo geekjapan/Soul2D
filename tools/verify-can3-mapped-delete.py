@@ -130,7 +130,7 @@ def main():
         tools = {row['name']: row for row in host.tools()}
         manifest = {row['id']: row for row in json.loads((ROOT / 'doc/commands.manifest.json').read_text())['commands']}
         name = 'live2d_animation_curve_delete'
-        assert tools[name]['inputSchema'] == manifest[name]['inputSchema'] == CURVES.EXPECTED_SCHEMAS[name]
+        assert tools[name]['inputSchema'] == manifest[name]['inputSchema'] == CURVES.described(CURVES.EXPECTED_SCHEMAS[name])
         cmo3 = run / 'parts.cmo3'
         cmo3.write_bytes(KEY.caff_pack(PARTS.cmo3_xml().encode()))
         result['generatedInputHashes'][str(cmo3)] = PARENT.digest(cmo3)

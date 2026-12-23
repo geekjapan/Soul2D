@@ -1,6 +1,6 @@
 # Physics
 
-Status: run live against the headless host (`node_create SimplePhysics`, `physics_set`, `physics_step`, `physics_reset`, resource read). Of the `Inspector_Apply_SimplePhysics*` aliases, `Gravity` and `ModelType` were run with `{value, context:{nodes:[uuid]}}` (a bare `nodes` fails with "missing required argument(s) for <tool>: context"); the other eight share the branch and are inferred.
+Status: run live against the headless host (`node_create SimplePhysics`, `physics_set`, `physics_step`, `physics_reset`, resource read). Of the `Inspector_Apply_SimplePhysics*` aliases, `Gravity` and `ModelType` were run with `{value, context:{nodes:[uuid]}}` (a bare `nodes` fails with "unknown argument(s) for <tool>: nodes"); the other eight share the branch and are inferred.
 
 SimplePhysics nodes drive a parameter from a pendulum or spring pendulum. This is the INP/INX runtime; native Live2D Physics3 is in live2d-physics.md.
 
@@ -19,10 +19,10 @@ ACP preset save/delete calls need host approval for the exact store file and ent
 | Tool | Purpose and minimum arguments |
 | --- | --- |
 | `physics_set` | `{node \| nodes, param?, length?, gravity?, frequency?, angle_damping?, length_damping?, model_type: Pendulum\|SpringPendulum, map_mode: AngleLength\|XY\|LengthAngle\|YX, output_scale?, output_scale_x?, output_scale_y?, local_only?, preset?}`; `preset` alone is enough besides the node. The schema has `additionalProperties: false`: an undeclared field is an error that names it. |
-| `physics_preset_save` | `{name, node?, settings?, overwrite?}`, a node or a setting or both. Keeps the settings (not `param`) under `name` for the user of this machine; with `node` the settings that node holds, with the settings of the call above them. `nodes`, one axis of the output scale and `preset` are refused. A saved name needs `overwrite:true`. No undo step. |
+| `physics_preset_save` | `{name, node?, overwrite?}` and any settings of `physics_set`, a node or a setting or both. Keeps the settings (not `param`) under `name` for the user of this machine; with `node` the settings that node holds, with the settings of the call above them. `nodes`, one axis of the output scale and `preset` are refused. A saved name needs `overwrite:true`. No undo step. |
 | `physics_preset_delete` | `{name}`. A name that is not saved is refused. |
 | `physics_preset_list` | `{}`. Read only. `{presets: {name: {settings}}}`, the same as `resource://soul2d/physics/presets`. |
-| `physics_step` | `{dt}` seconds; answers a snapshot. |
+| `physics_step` | `{dt, compact?}` seconds; answers a snapshot, with `compact: true` only `revision`, `documentFormat`, `values`, `physics` and the active preview. |
 | `physics_reset` / `ViewportCommand_ResetPhysics` | Reset runtime physics to the authored pose. |
 | `Inspector_Apply_SimplePhysicsAngleDamping` / `Inspector_Apply_SimplePhysicsFrequency` / `Inspector_Apply_SimplePhysicsGravity` / `Inspector_Apply_SimplePhysicsLength` / `Inspector_Apply_SimplePhysicsLengthDamping` / `Inspector_Apply_SimplePhysicsLocalOnly` / `Inspector_Apply_SimplePhysicsMapMode` / `Inspector_Apply_SimplePhysicsModelType` / `Inspector_Apply_SimplePhysicsOutputScaleX` / `Inspector_Apply_SimplePhysicsOutputScaleY` | One property each: `{value, context:{nodes:[uuid]}}`. |
 | `puppet_meta_set` | `{property, value}`. Physics globals `pixelsPerMeter` and `gravity` are set here; see session.md. |

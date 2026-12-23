@@ -18,6 +18,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use serde_json::{json, Value};
+use soul2d_core::scene_pick::{covers, hit_test, parse_geometry, parts_under, union_bounds, PartGeom};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const ZOOM_MIN: f64 = 0.05;
@@ -356,56 +357,6 @@ pub fn render_size(size: V2) -> (u32, u32) {
 
 // --------------------------------------------------------------------------------------- scene data
 
-/// One drawn Part in world space: evaluated vertices and triangles from `scene.geometry`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PartGeom {
-    pub id: u32,
-    pub verts: Vec<V2>,
-    pub tris: Vec<[usize; 3]>,
-    /// The node or one above it is locked: a click in the viewport does not pick this Part.
-    pub locked: bool,
-}
-
-impl PartGeom {
-    pub fn bounds(&self) -> Option<[f64; 4]> {
-        union_bounds(self.verts.iter().map(|v| [v[0], v[1], v[0], v[1]]))
-    }
-
-    fn area(&self) -> f64 {
-        self.bounds().map_or(0.0, |b| (b[2] - b[0]) * (b[3] - b[1]))
-    }
-}
-
-fn union_bounds(boxes: impl Iterator<Item = [f64; 4]>) -> Option<[f64; 4]> {
-    boxes.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
-}
-
-/// Parts of a `scene.geometry` result in painter order (first drawn first). The session already lists a
-/// composite's Parts at the composite's place, so there is nothing to walk.
-pub fn parse_geometry(result: &Value) -> Result<Vec<PartGeom>, String> {
-    result["parts"].as_array().ok_or("scene.geometry has no parts")?.iter().map(parse_part).collect()
-}
-
-fn parse_part(part: &Value) -> Result<PartGeom, String> {
-    let id = part["id"].as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("part id must be a u32")?;
-    let verts = part["vertices"]
-        .as_array()
-        .ok_or("part vertices must be an array")?
-        .iter()
-        .map(|v| Some([v[0].as_f64()?, v[1].as_f64()?]))
-        .collect::<Option<Vec<V2>>>()
-        .ok_or("part vertex must be two numbers")?;
-    let indices = part["indices"]
-        .as_array()
-        .ok_or("part indices must be an array")?
-        .iter()
-        .map(|i| i.as_u64().map(|i| i as usize).filter(|i| *i < verts.len()))
-        .collect::<Option<Vec<usize>>>()
-        .ok_or("part index is out of range")?;
-    let tris = indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-    Ok(PartGeom { id, verts, tris, locked: part["locked"] == true })
-}
-
 /// Per-node deformation offsets of a `scene.evaluate` result. Nodes that no deformation touched are absent.
 pub fn parse_local_offsets(result: &Value) -> Result<BTreeMap<u32, Vec<V2>>, String> {
     let Some(object) = result["localOffsets"].as_object() else { return Ok(BTreeMap::new()) };
@@ -441,12 +392,6 @@ pub fn parse_world_matrices(result: &Value) -> Result<BTreeMap<u32, Mat4>, Strin
 
 // ---------------------------------------------------------------------------------------- picking
 
-/// Topmost Part that is not locked and whose evaluated mesh covers `point`: a click goes through a locked Part
-/// to the one below it.
-pub fn hit_test(parts: &[PartGeom], point: V2) -> Option<u32> {
-    parts.iter().rev().find(|part| !part.locked && covers(part, point)).map(|part| part.id)
-}
-
 /// In the Solo view the Parts under the inactive colour cannot be picked, as locked ones cannot.
 fn lock_inactive(parts: &mut [PartGeom], solo: &Option<BTreeSet<u64>>, show: bool) {
     if let Some(drawn) = solo.as_ref().filter(|_| show) {
@@ -473,30 +418,6 @@ fn mark_locked(parts: &mut [PartGeom], nodes: &Value) {
     for part in parts {
         part.locked = locked.contains(&u64::from(part.id));
     }
-}
-
-fn covers(part: &PartGeom, point: V2) -> bool {
-    part.tris.iter().any(|t| {
-        soul2d_core::geometry::point_in_triangle(point, [part.verts[t[0]], part.verts[t[1]], part.verts[t[2]]])
-            .unwrap_or(false)
-    })
-}
-
-/// The right-click list of `ModelViewport.menuOpening`: every unselected, unlocked Part whose bounds contain the
-/// point, front to back (ascending z-sort) or smallest first.
-pub fn parts_under(parts: &[PartGeom], point: V2, selected: Option<u32>, by_size: bool) -> Vec<u32> {
-    let mut found: Vec<&PartGeom> = parts
-        .iter()
-        .rev()
-        .filter(|part| Some(part.id) != selected && !part.locked)
-        .filter(|part| {
-            part.bounds().is_some_and(|b| point[0] >= b[0] && point[0] <= b[2] && point[1] >= b[1] && point[1] <= b[3])
-        })
-        .collect();
-    if by_size {
-        found.sort_by(|a, b| a.area().total_cmp(&b.area()));
-    }
-    found.into_iter().map(|part| part.id).collect()
 }
 
 // ----------------------------------------------------------------------------------- node snapshot

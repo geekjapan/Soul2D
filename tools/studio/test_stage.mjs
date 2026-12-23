@@ -40,6 +40,31 @@ test('the viewer removes only Away layers until a fresh frame or a full reset',a
     ])
 })
 
+test('a performer who goes away is gone in the same picture, while the card and a return ease in',async t=>{
+    let drawn=[],clock=1000
+    const ctx={globalAlpha:1,clearRect() {drawn=[]},save() {},scale() {},restore() {},
+        drawImage() {drawn.push(['performer',this.globalAlpha])},fillRect() {},
+        fillText() {drawn.push(['card',this.globalAlpha])}}
+    globalThis.document={getElementById:()=>({dataset:{},getContext:()=>ctx}),
+        createElement:()=>({getContext:()=>({putImageData() {},clearRect() {}})})}
+    globalThis.ImageData=class {}
+    globalThis.location={hash:'#desk=test'}
+    t.mock.method(performance,'now',()=>clock)
+    const {paint}=await import('./stage.js?away')
+    const draw=(away,ms)=>{
+        clock+=ms
+        paint({layers:[away?{effect:'away'}:{effect:'',pixels:[]}],background:'alpha',size:1,width:960,height:540,seq:1})
+        const [[what,alpha],...rest]=drawn
+        assert.equal(rest.length,0)
+        assert.equal(ctx.globalAlpha,1)
+        return [what,Math.round(alpha*100)/100]
+    }
+    assert.deepEqual(draw(false,0),['performer',1])
+    assert.deepEqual([0,150,150,9000].map(ms=>draw(true,ms)),[['card',0],['card',.5],['card',1],['card',1]])
+    assert.deepEqual([33,150,150,33].map(ms=>draw(false,ms)),
+        [['performer',0],['performer',.5],['performer',1],['performer',1]])
+})
+
 function cameraStage() {
     const reads=[]
     const stage={width:1,height:1,dataset:{},getContext(type,options) {
@@ -190,4 +215,33 @@ test('camera uploads read only the latest pending paint and retire stale or stop
     globalThis.fetch=async ()=>new Response(null,{status:204})
     await paint(8)
     assert.deepEqual(reads,[1,3,5,7,8])
+})
+
+test('every render reply announces the newest agent command, also without a frame',async()=>{
+    const {createRenderer}=await import('./stage.js'),seen=[]
+    globalThis.fetch=async()=>new Response(null,{status:204,headers:{'X-Studio-Commands':'41'}})
+    assert.equal(await createRenderer(newest=>seen.push(newest))({seq:1}),null)
+    assert.deepEqual(seen,[41])
+})
+
+test('a refused request keeps its status, code and body, so that a page can tell why it lost the show',async()=>{
+    const {post}=await import('./stage.js')
+    const body={error:'Another page performs the show.',code:'not_owner',owner:null}
+    globalThis.fetch=async()=>Response.json(body,{status:409})
+    await assert.rejects(post('control','{}'),error=>{
+        assert.deepEqual([error.message,error.status,error.code,error.info],[body.error,409,'not_owner',body])
+        return true
+    })
+})
+
+test('a page that starts to perform paints no more frames of the page before it',async()=>{
+    const {view}=await import('./stage.js')
+    let active=true,asked=0
+    globalThis.fetch=async()=>{
+        asked++
+        active=false
+        return new Response('not a frame',{status:200})
+    }
+    await view('output',()=>active)
+    assert.equal(asked,1)
 })

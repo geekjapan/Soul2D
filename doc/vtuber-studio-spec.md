@@ -7,10 +7,12 @@
 Studio is a performance mode for one or two saved INX or INP projects. Launching it does not save the
 editor or discard drafts. Each performer uses its own Rust Session. Input modifies transient values only.
 The browser cannot issue arbitrary core requests or choose local paths or executables.
-Only the operator can ask the host to create a recording or convert it into new project files.
+The operator, or an agent with the `record` grant, can ask the host to create a recording or convert it into
+new project files. The host itself reads and writes the files an agent names; the browser never sees a path.
 Use local loopback with per-run capabilities for the operator and read-only program output. Never place
 device images, microphone samples or a control token in the program feed. Stop clears capture tracks.
-Do not request media permission on page load. No cloud inference, analytics or automatic asset downloads.
+Do not request media permission on page load. An agent may start a camera or microphone only with the
+`devices` grant. No cloud inference, analytics or automatic asset downloads.
 
 ## Reviewed artwork
 
@@ -173,7 +175,8 @@ file ID. A profile saved against an older export can still travel with its origi
 
 The editor's `--studio` entry embeds the Python host, JavaScript and CSS. The operator and OBS viewer
 receive separate random capabilities in URL fragments. POST requests use the corresponding Bearer value.
-Only the operator can retrieve the model control schema, send poses or end the session. The viewer can
+Only the operator can retrieve the model control schema, send poses or end the session. An agent uses a
+third token, which works on `/mcp`, `/api` and `/openapi.json` only. The viewer can
 only poll the most recent rendered RGBA layers and display instructions. It clears the canvas when frames
 are over three seconds old. No URL accepts a model path. Keep the operator tab open during capture.
 
@@ -243,23 +246,51 @@ Stop the helper with Ctrl+C and stop transmission on the phone.
 python3 -I tools/studio/phone.py 192.168.1.7 --osc-port 39540 --actor 0
 ```
 
-## Studio MCP
+## Agent control
 
-`soul2d-editor --studio --mcp first.inx [second.inx]` starts an optional local JSONL endpoint
-on stdio for this desk. The regular editor and core have independent command sets. The desk URL
-never goes to the protocol stream. For a headless launcher add `--no-browser --desk-file NEW_PATH`.
-Use a private directory. This file holds the operator URL for the lifetime of the session. Use a
-new path for each launch. Closing stdin shuts down the host.
+An agent performs through sixteen `studio_*` tools, defined in [`tools.json`](../tools/studio/tools.json) and listed in
+[studio-api.md](studio-api.md). `soul2d-core` and the editor forward them to a Studio that `studio_start` started or
+joined. [agent-control.md](agent-control.md) is the contract for ids, states, grants and what happens when a client leaves.
 
-`studio_status` returns connection age, program height, capture and broadcast activity, sources,
-away flags and available performance names. The client sees at most 64 clip names, each at most
-96 printable characters without path separators. `studio_play` takes a 1-based `actor`, an `action`
-and, for `expression`, `mix` or `clip`, an exact `name` from status. Other actions are `stop`, `away`,
-`return`, `heart`, `confetti` and `cue1`–`cue16`. Unassigned shortcut numbers do nothing.
-On the guest slot, `stop` clears the host's expression and clips while keeping remote movement active.
-The response acknowledges queueing. Read status to confirm the reported performance state.
-Accept at most 16 pending actions, discard them after a two-second desk outage and recheck names
-at dispatch. The MCP remote cannot start devices, open files, export takes, record or broadcast.
+The agent has its own token. It never gets the desk URL, the operator token, a stream address or a stream key.
+The desk stays the only performance engine. The host keeps the commands, events, grants and secrets.
+
+Start the endpoints with one of these. `soul2d-core --studio` and `soul2d-editor --studio` take the same options.
+
+| Option | Meaning |
+| --- | --- |
+| `--mcp` | MCP on stdin and stdout, and the HTTP routes of `--mcp-http` |
+| `--mcp-http` | `/mcp`, `/api` and `/openapi.json` on the Studio's port, for the agent token |
+| `--headless` | Perform in a private Chromium without a window. Add `--mcp` or `--mcp-http` |
+| `--browser PROGRAM` | The Chromium or Chrome for `--headless`; also `SOUL2D_STUDIO_BROWSER` |
+| `--browser-no-sandbox` | Start that browser without its sandbox; also `SOUL2D_STUDIO_NO_SANDBOX=1` |
+| `--agent-allow LIST` | Grants besides `record`: `devices`, `guest`, `broadcast`. `none` takes away what came before it. It overrides `SOUL2D_STUDIO_ALLOW` |
+| `--agent-files DIR` | Let the agent name files in this folder only. Repeat it for more folders |
+| `--exit-with-client` | End, with the recording saved, when the program that started the Studio closes stdin |
+| `--announce` | Print one line of JSON with port and process. Not with `--mcp` |
+| `--config-dir DIR` | Folder for `mcp-<port>.token` and `mcp-<port>.json` |
+| `--no-browser` | Open no browser. With an agent, `--desk-file NEW_PATH` then receives the desk URL |
+
+The file of `--desk-file` is private and new for each launch. It holds the operator URL for the lifetime of the session.
+
+| Variable | Meaning |
+| --- | --- |
+| `SOUL2D_STREAM_SERVER`, `SOUL2D_STREAM_KEY` | A broadcast destination named `env`. The agent sees only the name |
+| `SOUL2D_STUDIO_ICE` | STUN or TURN server for guests, as JSON with `url`, `user`, `password` and `relay` |
+| `SOUL2D_STUDIO_ALLOW` | Grants, as in `--agent-allow` |
+
+The host removes the stream and ICE variables from its environment before it starts another program.
+
+Closing stdin does not end the show. Add `--exit-with-client` to end the Studio with its client; the recording is saved
+first. A headless Studio ends after ten minutes without an agent request, unless a person has the desk open or a
+recording or broadcast runs. This holds also while the program that started it is still connected.
+
+A command that no desk takes within two seconds expires. At most 64 commands wait and 120 a second are accepted. A clip,
+expression or other name is checked on the desk when the command runs. On the guest slot an agent cannot move the
+performer while remote movement drives it: the command is refused with `guest_controls_pose`.
+
+The person at the desk can pause the agent, take grants away and take over at any time. A pause ends the agent's
+movement and speech and cancels its waiting commands. A clip, recording or broadcast goes on until the person stops it.
 
 ## Remote guest
 
@@ -301,7 +332,8 @@ motion on disconnect, Quit and page exit.
 ## Direct broadcast
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a
-400–16,000 kb/s video setting. Preserve the program resolution and microphone choice until stop.
+400–16,000 kb/s video setting. With the `broadcast` grant an agent can start it at a destination that the operator
+prepared with **Allow agent to use**, or that the environment of the host names. Preserve the program resolution and microphone choice until stop.
 The desk defaults to `rateControl: "capped"`. For 1080p, use x264 CRF 24 with the medium preset to
 reduce the data sent during full-body motion. If the host has at most four available logical CPUs or
 the count is unknown, use veryfast at the same quality setting to leave time for tracking and rendering.
@@ -363,7 +395,8 @@ ordinary loss even if that queue is full. Use the current attempt's reason in th
 When delivery fails, discard the old upload queue and request a new container and connection.
 Retry after 1, 2, 4, 8 and 8 seconds. Stop revokes all attempts for the session without waiting
 for queued pictures to air. Twelve seconds without uploads releases both processes
-and discards the key even if the browser disappeared. The viewer has no broadcast capability.
+and discards the key even if the browser disappeared. A destination prepared for the agent keeps its key in
+the memory of the host until the Studio ends. It is never written to disk. The viewer has no broadcast capability.
 
 ## Recording and editable performances
 
@@ -480,6 +513,7 @@ python3 -I tools/studio/verify_wardrobe.py --bin out/rust/release --assets out/t
     --inputs out/tracker-inputs --output out/wardrobe-check with-gloves/portrait.inx
 python3 -I tools/studio/verify_guest.py --bin out/rust/release --output out/guest-check \
     first.inx with-gloves/portrait.inx reviewed/portrait.inx
+SOUL2D_STUDIO_NO_SANDBOX=1 python3 -I tools/studio/verify_agent.py --bin out/rust/release
 python3 -I tools/studio/verify_live.py --embedded --height 1080 --assets out/tracking \
     --inputs out/tracker-inputs --output out/live-check first.inx
 python3 -I tools/studio/verify_media.py --embedded --broadcast --seconds 15 --output out/rtmp-check first.inx
@@ -493,6 +527,9 @@ python3 -I tools/studio/verify_media.py --embedded --assets out/tracking --input
 python3 -I tools/studio/verify_take.py --core out/rust/release/soul2d-core \
     --recording out/recording-check/Studio-* first.inx
 ```
+
+`verify_agent.py` performs through all sixteen tools and measures the latency in about 40 seconds. It builds its own
+performer and needs FFmpeg and Chromium, on Linux or macOS. Leave the variable out where Chromium's sandbox starts.
 
 Use `--both` to check the same performance in a simultaneous recording and a loopback RTMP stream.
 Use `--drop-record-reply` with recording or `--drop-live-reply` with broadcasting to withhold a real

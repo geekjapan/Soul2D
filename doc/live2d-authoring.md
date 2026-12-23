@@ -1657,7 +1657,7 @@ window Close, as well as Quit and stdin EOF. An older unsaved-changes dialog
 cannot bypass this check after new object input appears. The Restore Autosave
 prompt also rechecks before Restore or Discard; refusal keeps
 the prompt and backup, and Cancel remains available. The editor resource's
-`drafts.panels` reports the pending work without exposing its contents. Local
+`drafts` lists the pending work by panel without exposing its contents. Local
 Reload/discard has no MCP counterpart and remains GUI-only resolution tracked
 under Issue #2. Existing Session setters do not clear a person's pending input.
 CPU egui and HTTP checks do not establish physical native input or vendor parity.

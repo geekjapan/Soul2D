@@ -964,6 +964,12 @@ class Core:
             return result["structuredContent"]
         return parse(text)
 
+    def replace(self, tool, args):
+        """Calls open, new or an import over a document that has unsaved changes, and gives them up."""
+        before = snapshot(self)
+        assert before["modified"] is True, f"{tool}: nothing to discard"
+        return self.call(tool, {**args, "discardUnsaved": True, "expectedRevision": before["revision"]})
+
     def read(self, uri):
         """A resource: its text parsed as JSON (or the text), or {blob, mimeType} for a binary resource."""
         content = self.rpc("resources", "read", uri)["contents"][0]

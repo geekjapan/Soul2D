@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {guestPanel} from './guest.js'
 import {Peer} from './peer.js'
 import {channelCount} from './remote_motion.js'
 
@@ -593,4 +594,106 @@ test('only six-byte host ticks are accepted, with limits even before sharing',as
         assert.equal((input==='reverse'?host:guest).state,'failed')
         assert.equal(sender.channel.sent.length,0)
     }
+})
+
+function panel(t,performers,preset) {
+    const elements=new Map()
+    globalThis.document={getElementById(id) {
+        if (!elements.has(id)) elements.set(id,{value:'',textContent:'',dataset:{},classList:{toggle() {}}})
+        return elements.get(id)
+    }}
+    t.after(()=>{delete globalThis.document})
+    const slots=Array.from({length:performers},()=>({source:'idle',capture:'off',
+        device:{summary:()=>({state:slots[0].capture}),stop() {}}}))
+    const guest=guestPanel(slots,(slot,source)=>{slot.source=source},preset)
+    return {guest,slots,element:id=>elements.get(id)}
+}
+
+test('an agent lends its own avatar only, while a person may share a camera by hand',async t=>{
+    const connections=browser(t),host=new Peer(()=>{}),{guest,slots:[slot],element}=panel(t,1)
+    assert.throws(()=>guest.share(),{code:'not_ready'})
+    await assert.rejects(guest.invite(),{code:'not_ready'})
+    await host.invite()
+    await host.accept(await guest.join(host.code))
+    await assert.rejects(guest.join(host.code),{code:'already_active'})
+    for (const pc of connections) pc.open()
+    guest.share()
+    guest.send(slot,null)
+    assert.ok(guest.summary().sharing)
+    slot.capture='starting'
+    guest.send(slot,null)
+    assert.ok(!guest.summary().sharing)
+    slot.capture='off'
+    for (const source of ['external','pad','device']) {
+        slot.source='idle'
+        guest.share()
+        slot.source=source
+        guest.send(slot,null)
+        assert.ok(!guest.summary().sharing,'The '+source+' of a person is shared')
+    }
+    element('share').onclick()
+    guest.send(slot,null)
+    assert.ok(guest.summary().sharing)
+})
+
+test('a Studio with one performer has nobody to accept, and does not join instead',async t=>{
+    browser(t)
+    const host=new Peer(()=>{}),{guest}=panel(t,1)
+    await host.invite()
+    await assert.rejects(guest.accept(host.code),{code:'not_ready',message:/two performers/})
+    assert.deepEqual([guest.summary().state,guest.summary().role],['idle',null])
+})
+
+test('a link an agent began is given up until it is connected, and never one that a person began',async t=>{
+    const connections=browser(t),{guest,element}=panel(t,2),other=new Peer(()=>{})
+    await guest.invite()
+    guest.abandon()
+    assert.equal(guest.summary().role,null)
+    const opening=guest.invite()
+    guest.abandon()
+    await assert.rejects(opening,{code:'cancelled'})
+    element('invite').onclick()
+    for (let i=0;i<20;i++) await Promise.resolve()
+    guest.abandon()
+    assert.equal(guest.summary().state,'inviting')
+    guest.close()
+    connections.length=0
+    await other.join(await guest.invite())
+    const accepted=guest.accept(other.code)
+    for (let i=0;i<20;i++) await Promise.resolve()
+    connections[0].open()
+    await accepted
+    guest.abandon()
+    assert.equal(guest.summary().state,'connected')
+})
+
+test('accepting a reply waits for the connection, and fails if a person closes it first',async t=>{
+    const connections=browser(t),{guest,slots}=panel(t,2)
+    for (const close of [false,true]) {
+        connections.length=0
+        const other=new Peer(()=>{})
+        await other.join(await guest.invite())
+        let state='waiting'
+        const accepted=guest.accept(other.code).then(()=>state='done',error=>state=error.code)
+        for (let i=0;i<20;i++) await Promise.resolve()
+        assert.equal(state,'waiting')
+        if (close) guest.close()
+        else connections[0].open()
+        await accepted
+        assert.deepEqual([state,slots[1].source],close?['cancelled','idle']:['done','remote'])
+        guest.close()
+    }
+})
+
+test('the relay from the launch is used until a person enters another one',async t=>{
+    const preset={url:'turn:relay.invalid:3478',user:'u',password:'p',relay:true}
+    const connections=browser(t),{guest,element}=panel(t,2,preset)
+    await guest.invite()
+    assert.deepEqual(connections[0].config,{iceServers:[{urls:preset.url,username:'u',credential:'p'}],
+        iceTransportPolicy:'relay'})
+    guest.close()
+    element('iceServer').value='stun:mine.invalid:3478'
+    await guest.invite()
+    assert.deepEqual(connections[1].config,{iceServers:[{urls:'stun:mine.invalid:3478'}],
+        iceTransportPolicy:'all'})
 })

@@ -293,7 +293,7 @@ fn wave(params: &Value) -> Result<Value, String> {
     };
     let raise = [(0, 0.), (12, 1.), (74, 1.), (89, 0.)];
     let lanes = [
-        lane("ParamHandLVisible", &[(0, 0.), (5, 1.), (84, 1.), (89, 0.)])?,
+        lane("ParamHandLVisible", &[(0, 0.), (2, 1.), (87, 1.), (89, 0.)])?,
         lane("ParamArmL", &raise)?,
         lane("ParamElbowL", &raise)?,
         lane("ParamHandLOpen", &raise)?,

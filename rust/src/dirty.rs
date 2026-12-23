@@ -741,7 +741,7 @@ fn ancestor_rig(model: &Value, node: u32) -> Option<u32> {
     None
 }
 
-fn rig_ids(model: &Value) -> Vec<u32> {
+pub(crate) fn rig_ids(model: &Value) -> Vec<u32> {
     let mut ids = Vec::new();
     if let Some(root) = model.get("nodes") {
         collect_rigs(root, &mut ids);

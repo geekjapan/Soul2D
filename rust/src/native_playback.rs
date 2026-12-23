@@ -38,6 +38,7 @@ struct ExpressionValue {
     blend: Blend,
 }
 
+#[derive(Clone)]
 struct Expression {
     values: Vec<ExpressionValue>,
     /// `FadeInTime`; unset (absent or negative) is no fade, as for motions.
@@ -63,6 +64,18 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// A copy for edits that may be thrown away. The attached model, which edits only read, moves into it.
+    pub(crate) fn fork(&mut self) -> Self {
+        Self {
+            animation: self.animation.clone(),
+            model: self.model.take(),
+            active: self.active.clone(),
+            expressions: self.expressions.clone(),
+            expression_name: self.expression_name.clone(),
+            expression_elapsed: self.expression_elapsed,
+        }
+    }
+
     pub(crate) fn reset_animation(&mut self) {
         self.active = None;
     }

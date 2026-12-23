@@ -346,6 +346,57 @@ fn list_in(dir: &Path, project: &Path) -> Result<Vec<Backup>, String> {
     Ok(backups)
 }
 
+/// One backup of a named project, as a client sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// `<directory>/<file>` below the autosave directory. Clients name a backup by it, never by a path.
+    pub id: String,
+    pub path: PathBuf,
+    /// The project it belongs to.
+    pub project: String,
+    pub stamp: u64,
+    pub bytes: u64,
+}
+
+/// The backups of every project, newest first.
+pub fn list_all(config_dir: &Path) -> Result<Vec<Listed>, String> {
+    let root = config_dir.join("autosaves");
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&root).map_err(|e| format!("could not read the autosave directory: {e}"))? {
+        let dir = entry.map_err(|e| e.to_string())?.path();
+        let (Ok(project), Some(name)) = (fs::read_to_string(dir.join(OWNER_FILE)), dir.file_name().and_then(|n| n.to_str())) else {
+            continue;
+        };
+        for Backup { path, stamp } in list_in(&dir, Path::new(&project))? {
+            let Some(file) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            let bytes = fs::metadata(&path).map_or(0, |meta| meta.len());
+            items.push(Listed { id: format!("{name}/{file}"), project: project.clone(), stamp, bytes, path });
+        }
+    }
+    items.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| b.id.cmp(&a.id)));
+    Ok(items)
+}
+
+/// The backups of `project` that are newer than the file itself, newest first.
+pub fn newer_than_project(config_dir: &Path, project: &Path) -> Vec<Listed> {
+    adopt_moved(config_dir, project);
+    let saved = fs::metadata(project).and_then(|meta| meta.modified()).ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |age| age.as_secs());
+    let owner = resolved_project(project);
+    let mut items = list_all(config_dir).unwrap_or_default();
+    items.retain(|item| item.stamp > saved && Path::new(&item.project) == owner);
+    items
+}
+
+/// RFC 3339, UTC.
+pub fn saved_at(stamp: u64) -> String {
+    let t = crate::settings::iso_timestamp(std::time::Duration::from_secs(stamp));
+    format!("{}-{}-{}T{}:{}:{}Z", &t[..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13], &t[13..15])
+}
+
 // ------------------------------------------------------------------------------------------ recent autosaves
 
 use crate::settings::Settings as Store;
@@ -449,7 +500,25 @@ pub fn list_recovery(config_dir: &Path) -> Result<Vec<PathBuf>, String> {
 /// listing, so no caller text becomes a path.
 pub fn recovery_named<'a>(listing: &'a [PathBuf], id: &str) -> Result<&'a Path, String> {
     let named = |path: &&PathBuf| path.file_name().and_then(|name| name.to_str()) == Some(id);
-    listing.iter().find(named).map(PathBuf::as_path).ok_or_else(|| format!("there is no recovery snapshot {id:?}"))
+    listing.iter().find(named).map(PathBuf::as_path).ok_or_else(|| {
+        let id: String = id.chars().take(48).collect();
+        format!("there is no recovery snapshot {id:?}")
+    })
+}
+
+/// Changes whenever the snapshot is written again, so a delete names exactly the file that was listed.
+pub fn recovery_identity(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(format!("{}-{}", meta.len(), written.as_nanos()))
+}
+
+/// The process that writes this snapshot still runs, so another editor needs the file.
+pub fn recovery_in_use(path: &Path) -> bool {
+    let writer = path.file_stem().and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_prefix(RECOVERY_PREFIX)?.split('-').nth(1)?.parse().ok());
+    // A process that this user may not ask about is not our editor.
+    writer.is_some_and(|pid| crate::host_registry::process_alive(pid) == Some(true))
 }
 
 /// Deletes one snapshot; refuses anything that is not a recovery file inside the recovery directory.

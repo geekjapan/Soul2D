@@ -579,7 +579,8 @@ pub(super) fn separate(source: &RgbaImage, guide: &Guide, edits: &Edits) -> Resu
     let mut total = 0;
     for name in guide.paints.keys() {
         if !layers.iter().any(|layer| layer.name == *name) {
-            return Err(format!("No layer named {name} to repaint"));
+            let known = crate::mcp::known_names(name, layers.iter().map(|layer| layer.name.as_str()));
+            return Err(format!("paints: there is no layer {}; this portrait has {known}", crate::mcp::echoed([name.as_str()])));
         }
     }
     for layer in &mut layers {

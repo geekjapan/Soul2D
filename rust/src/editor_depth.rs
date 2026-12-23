@@ -321,7 +321,7 @@ impl DepthTools {
         self.notice.clear();
     }
 
-    #[cfg(test)]
+    /// The node "Edit Depth" can start for, as of the last `sync`.
     pub fn candidate(&self) -> Option<u32> {
         self.candidate
     }
@@ -482,6 +482,15 @@ impl DepthTools {
             self.undo.push(current);
             self.restore(next);
         }
+    }
+
+    /// The grid and its unapplied depths, for the identity of the draft.
+    pub fn content(&self) -> String {
+        format!("{:?}", (self.entered_for, self.undo.len(), self.redo.len(), &self.ops, &self.working))
+    }
+
+    pub fn edits(&self) -> usize {
+        self.undo.len()
     }
 
     /// D `recompute`: working depths are the base with the operation list applied.

@@ -415,7 +415,7 @@ impl Session {
     fn adopt_unsaved(&mut self, document: Document) -> Value {
         let revision = self.revision.saturating_add(1);
         self.replace_document(document, revision, None, None);
-        self.snapshot()
+        self.reply_snapshot()
     }
 
     pub(crate) fn commit_merged(&mut self, merged: &Merged) -> Result<(), String> {
@@ -814,7 +814,7 @@ impl Session {
         self.runtime_values = crate::default_values(&self.document.model);
         self.physics_output = None;
         self.animation_preview = None;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 }
 

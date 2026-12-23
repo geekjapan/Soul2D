@@ -1,3 +1,4 @@
+pub mod api_error;
 mod animation;
 mod audio_volume;
 pub use audio_volume::sample_audio_levels;
@@ -26,6 +27,7 @@ mod authoring_parameter;
 mod authoring_scene;
 mod authoring_values;
 pub mod caff;
+pub mod caller;
 pub mod crashdump;
 pub mod cv;
 pub mod depth_draw;
@@ -52,18 +54,33 @@ mod bone_deform;
 mod bone_edit;
 mod deformers;
 mod depth_ops;
+mod depth_render;
 mod depth_resample;
 mod depth_session;
 mod depths;
 mod dirty;
 mod document;
 pub mod editor_controller;
+mod edit_batch;
+pub mod events;
+pub mod host_guard;
+pub mod host_registry;
+pub mod http_front;
+pub mod jsonl;
+pub mod one_shot;
+pub mod openapi;
+pub mod scene_pick;
+pub mod studio_host;
 mod binding_grid;
 mod evaluation;
 mod fit_z;
 mod gpu_deform;
 mod mcp;
+pub mod mcp_discovery;
+mod mcp_edit_tools;
+mod mcp_editor_tools;
 pub mod mcp_guides;
+mod mcp_host_tools;
 mod mcp_aliases;
 mod mesh_mirror;
 mod motion3;
@@ -107,6 +124,7 @@ mod psd_depth;
 mod random_pose;
 mod recognition;
 mod render;
+mod reply;
 mod gltf_export;
 mod gltf_mesh;
 mod gltf_rig;
@@ -183,6 +201,7 @@ impl LayerFile {
     }
 }
 
+#[derive(Clone)]
 struct AnimationPreview {
     timeline: PreviewTimeline,
     values: BTreeMap<u32, [f64; 2]>,
@@ -193,6 +212,7 @@ struct AnimationPreview {
 }
 
 /// A live recording of parameter values into an animation (issue #177), kept out of the document until it stops.
+#[derive(Clone)]
 struct Recording {
     name: String,
     started: std::time::Instant,
@@ -210,6 +230,7 @@ impl Recording {
     }
 }
 
+#[derive(Clone)]
 struct NativeMotionPreview {
     name: String,
     time: f64,
@@ -230,10 +251,13 @@ struct HistoryState {
     payloads: Option<Arc<document::NativePayloads>>,
     /// Operation that produced this state; empty for the oldest retained one.
     label: String,
+    /// `Caller::client` of that operation; empty for a person or an unnamed client.
+    client: String,
     /// In-memory split applications whose created Parts are live in this model state.
     split_applications: part_split::Applications,
 }
 
+#[derive(Clone)]
 enum PreviewTimeline {
     Animation { name: String, frame: f64 },
     Motion3 {
@@ -307,6 +331,9 @@ pub struct Session {
     /// Rest-mesh copy between Parts. Separate from the node clipboard. Consumed by a successful paste.
     mesh_clipboard: Option<mesh_edit::MeshClipboard>,
     revision: u64,
+    /// Rises with every change of the preview as well as of the document. `handle_prepared_request` alone counts, after
+    /// the operation, so a new document does not start it again.
+    pose_revision: u64,
     preview_deformation: BTreeMap<u32, Vec<[f64; 2]>>,
     deform_cursor: Option<Vec<dirty::Cell>>,
     /// Vertex offsets for the head cursor cell that are not in the document.
@@ -317,6 +344,12 @@ pub struct Session {
     part_split: part_split::State,
     /// The host alone can enable local illustration proposals for this Session.
     local_illustration: bool,
+    /// Who sent the running request; set by `with_caller`.
+    caller: caller::Caller,
+    /// The code and details an operation gave its refusal with `fail`.
+    failure: Option<api_error::ApiError>,
+    /// The Studio of this host; survives new/open.
+    studio: Arc<studio_host::StudioLink>,
     #[cfg(test)]
     pub(crate) fail_save_after_staging: bool,
 }
@@ -358,6 +391,8 @@ impl Session {
         let motion_sync = std::mem::take(&mut self.motion_sync);
         let config_dir = self.config_dir.take();
         let local_illustration = self.local_illustration;
+        let caller = std::mem::take(&mut self.caller);
+        let studio = self.studio.clone();
         *self = Self::from_document(document, revision, file_path, file_baseline);
         self.gpu_probe = gpu_probe;
         self.scene_ambient = scene_ambient;
@@ -366,6 +401,26 @@ impl Session {
         self.motion_sync = motion_sync;
         self.config_dir = config_dir;
         self.local_illustration = local_illustration;
+        self.caller = caller;
+        self.studio = studio;
+    }
+
+    /// The Studio link that a host's connection threads share with this session.
+    pub fn studio(&self) -> &Arc<studio_host::StudioLink> {
+        &self.studio
+    }
+
+    /// Gives a refusal its code and details. Returns `message`, which the operation returns as its error.
+    pub(crate) fn fail(&mut self, code: &'static str, message: impl Into<String>, details: Value) -> String {
+        let error = api_error::ApiError::with_details(code, message, details);
+        let message = error.message.clone();
+        self.failure = Some(error);
+        message
+    }
+
+    /// The whole error behind the `message` that a request was refused with.
+    pub(crate) fn failure(&mut self, message: String) -> api_error::ApiError {
+        self.failure.take().filter(|error| error.message == message).unwrap_or_else(|| api_error::classify(message))
     }
 
     pub fn handle_request(&mut self, request: &Value) -> Value {
@@ -373,11 +428,22 @@ impl Session {
     }
 
     pub(crate) fn handle_prepared_request(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>) -> Value {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_inner(request, prepared)))
-        {
-            Ok(result) => result,
-            Err(_) => error("internal panic while handling request"),
+        self.failure = None;
+        let mode = match reply::mode(&self.caller, request) {
+            Ok(mode) => mode,
+            Err(refusal) => return error(&self.fail(refusal.code, refusal.message, refusal.details)),
+        };
+        let caller_mode = std::mem::replace(&mut self.caller.reply, mode);
+        let (revision, pose_revision) = (self.revision, self.pose_revision);
+        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_inner(request, prepared)))
+            .unwrap_or_else(|_| error(api_error::PANICKED));
+        self.caller.reply = caller_mode;
+        let effect = request["op"].as_str().and_then(operation_effect);
+        let edited = self.revision != revision;
+        if edited || effect == Some("session-state") && response["succeeded"] == true {
+            self.pose_revision = pose_revision.saturating_add(1);
         }
+        self.shape_reply(request, mode, effect, edited, response)
     }
 
     /// Handle one MCP JSON-RPC request against this session. The protocol
@@ -401,6 +467,14 @@ impl Session {
         mcp::handle_mcp(self, request, |_, call| { guard(call)?; Ok(None) }, |_, _| {})
     }
 
+    /// The snapshot an operation answers with. The brief one never copies the model.
+    fn reply_snapshot(&self) -> Value {
+        match self.caller.reply {
+            caller::ReplyMode::Full => self.snapshot(),
+            caller::ReplyMode::Brief => self.brief_snapshot(),
+        }
+    }
+
     fn write_preview_position(&self, state: &mut Value) {
         let Some(preview) = &self.animation_preview else { return };
         match &preview.timeline {
@@ -421,7 +495,7 @@ impl Session {
 
     // Scrubbing a large baked project should not require transferring its entire mesh and key grids per frame.
     fn preview_response(&self, compact: bool) -> Value {
-        if !compact { return self.snapshot(); }
+        if !compact { return self.reply_snapshot(); }
         let mut result = json!({"revision":self.revision, "documentFormat":self.document.format()});
         if self.document.is_native() || self.document.is_animation() {
             result["values"] = json!(self.effective_native_playback_values().unwrap_or_else(|_| self.native_runtime_values.clone()));
@@ -433,6 +507,7 @@ impl Session {
         result
     }
 
+    /// The whole state, whoever the caller is; an operation answers with `reply_snapshot`.
     pub fn snapshot(&self) -> Value {
         let mut snapshot = self.snapshot_state();
         snapshot["model"] = self.document.model.clone();
@@ -441,20 +516,40 @@ impl Session {
 
     // The editor can refresh playback and history without serializing all the model's key grids.
     fn snapshot_state(&self) -> Value {
+        let mut snapshot = self.small_state();
+        if self.document.is_native() || self.document.is_animation() {
+            snapshot["values"] = json!(self.effective_native_playback_values()
+                .unwrap_or_else(|_| self.native_runtime_values.clone()));
+            snapshot["nativePlayback"]["parameters"] = self.native_model_source()
+                .map(|source| &source["parameters"]).filter(|parameters| parameters.is_array())
+                .cloned().unwrap_or_else(|| json!([]));
+        } else {
+            snapshot["values"] = values_json(self.effective_values());
+        }
+        if self.document.is_native() {
+            snapshot["motion3Library"] = json!(self.native_motions);
+        }
+        snapshot["physics"] = self.physics_snapshot();
+        snapshot["previewDeformation"] = preview_json(self.effective_deformations());
+        snapshot["history"] = self.history_summary();
+        snapshot["depthDraw"] = self.depth_draw.summary();
+        snapshot["partSplit"] = self.part_split.summary(self.split_applied());
+        snapshot["clipboard"] = nodes::clipboard_summaries(&self.clipboard);
+        snapshot["animationClipboard"] = animation::clipboard_summaries(&self.animation_clipboard);
+        snapshot["parameterClipboard"] = json!(self.parameter_clipboard.as_ref()
+            .map(|parameter| json!({"uuid": parameter["uuid"], "name": parameter["name"]})));
+        snapshot["bindingClipboard"] =
+            json!(self.binding_clipboard.as_ref().map(parameter_flip::BindingClipboard::summary));
+        snapshot
+    }
+
+    /// The part of `snapshot_state` that a brief reply has too.
+    fn small_state(&self) -> Value {
         let native_context = self.document.is_native() || self.document.is_animation();
         let native_source = self.native_model_source();
-        let native_parameters = native_source
-            .and_then(|source| source["parameters"].as_array())
-            .cloned()
-            .unwrap_or_default();
-        let effective_native = self
-            .effective_native_playback_values()
-            .unwrap_or_else(|_| self.native_runtime_values.clone());
         let mut snapshot = json!({
             "documentFormat": self.document.format(),
-            "values": if native_context { json!(effective_native) }
-                else { values_json(self.effective_values()) },
-            "physics": self.physics_snapshot(),
+            "physics": {"active": self.physics_output.is_some()},
             "nativePose": self.native_pose.as_ref().map(native_pose::Runtime::snapshot),
             "nativePhysics": self.native_physics.as_ref().map(native_physics::Runtime::snapshot),
             "animation": null,
@@ -471,25 +566,13 @@ impl Session {
             }) },
             "canUndo": self.history_position > 0,
             "canRedo": self.history_position + 1 < self.history.len(),
-            "history": self.history_summary(),
             "modified": self.is_modified(),
             "revision": self.revision,
             "defaultFormLocked": self.default_form_locked,
             "views": self.views_json(),
             "deformPending": self.deform_cursor.is_some(),
             "scene": {"ambientLight": self.scene_ambient},
-            "depthDraw": self.depth_draw.summary(),
-            "partSplit": self.part_split.summary(self.split_applied()),
-            "clipboard": nodes::clipboard_summaries(&self.clipboard),
-            "animationClipboard": animation::clipboard_summaries(&self.animation_clipboard),
-            "parameterClipboard": self.parameter_clipboard.as_ref()
-                .map(|parameter| json!({"uuid": parameter["uuid"], "name": parameter["name"]})),
-            "bindingClipboard": self.binding_clipboard.as_ref().map(parameter_flip::BindingClipboard::summary),
-            "previewDeformation": preview_json(self.effective_deformations()),
         });
-        if self.document.is_native() {
-            snapshot["motion3Library"] = json!(self.native_motions);
-        }
         if native_context {
             let animation = self.active_animation_source();
             let scenes = animation
@@ -561,7 +644,7 @@ impl Session {
                 "modelPath": model_path, "animationPath": animation_path, "active": active,
                 "expressions": expressions["expressions"], "expressionName": self.native_playback.expression_name,
                 "expressionWeight": expressions["weight"],
-                "parameters": native_parameters, "warnings": warnings
+                "warnings": warnings
             });
             if let Some(model) = &self.native_playback.model {
                 playback["attachmentId"] = json!(self.native_attachment_id);
@@ -677,7 +760,7 @@ impl Session {
                     .into_iter()
                     .flatten()
                     .find(|parameter| parameter["id"].as_str() == Some(id.as_str()))
-                    .ok_or_else(|| format!("unknown native parameter ID {id:?}"))?;
+                    .ok_or_else(|| unknown_live2d_parameter(source, id))?;
                 let min = parameter["minimum"]
                     .as_f64()
                     .ok_or("native parameter minimum is missing")?;
@@ -832,6 +915,7 @@ impl Session {
                 sections: initial_sections,
                 payloads: initial_payloads.clone(),
                 label: String::new(),
+                client: String::new(),
                 split_applications: part_split::Applications::default(),
             }]),
             history_op: String::new(),
@@ -854,12 +938,16 @@ impl Session {
             recording: None,
             mesh_clipboard: None,
             revision,
+            pose_revision: 0,
             preview_deformation: BTreeMap::new(),
             deform_cursor: None,
             deform_partial: Vec::new(),
             depth_draw,
             part_split: part_split::State::default(),
             local_illustration: false,
+            caller: caller::Caller::default(),
+            failure: None,
+            studio: Arc::default(),
             #[cfg(test)]
             fail_save_after_staging: false,
         }
@@ -873,24 +961,34 @@ impl Session {
         let Some(op) = object.get("op").and_then(Value::as_str) else {
             return error("request requires a string op");
         };
-        let checked;
-        let request = if let Some(revision) = object.get("expectedRevision").filter(|_| guarded_model_edit(op)) {
-            let Some(revision) = revision.as_u64() else {
-                return error("expectedRevision must be an unsigned integer");
+        let guarded = guarded_model_edit(op);
+        if let Some(expected) = object.get("expectedRevision").filter(|_| guarded) {
+            let Some(expected) = expected.as_u64() else {
+                return error(api_error::BAD_REVISION);
             };
-            if revision != self.revision {
-                return error("model edit revision conflict");
+            if expected != self.revision {
+                let stale = host_guard::stale_revision(expected, self.revision);
+                return error(&self.fail(stale.code, stale.message, stale.details));
             }
-            let mut arguments = object.clone();
-            arguments.remove("expectedRevision");
-            checked = Value::Object(arguments);
-            &checked
+        }
+        // What is settled here does not reach an operation, many of which refuse a key they do not know.
+        let settled = |key: &str| match key {
+            "reply" => true,
+            "expectedRevision" => guarded && !requires_revision(op),
+            "discardUnsaved" => host_guard::replaces(request) && op != "live2d.animation.create",
+            _ => false,
+        };
+        let rest;
+        let request = if object.keys().any(|key| settled(key)) {
+            rest = Value::Object(object.iter().filter(|(key, _)| !settled(key))
+                .map(|(key, value)| (key.clone(), value.clone())).collect());
+            &rest
         } else {
             request
         };
         self.history_op = op.to_owned();
         if self.deform_cursor.is_some() && !allows_pending_deform(op) {
-            return error("a deform refresh is still pending");
+            return error(api_error::DEFORM_PENDING);
         }
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
@@ -941,8 +1039,8 @@ impl Session {
                     | "texture.get"
                     | "bounds"
                     | "scene.ambient.set"
-            ) {
-            return error("operation is not supported for the active CAN3 animation document");
+            ) && mcp::module_tool(|tool| tool.op == op && tool.animation).is_none() {
+            return error(api_error::NOT_FOR_CAN3);
         }
         if self.document.is_native() && !matches!(op,
             "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
@@ -992,8 +1090,13 @@ impl Session {
                     | "texture.get"
                     | "bounds"
                     | "scene.ambient.set"
-            ) {
-            return error("operation is not supported for the active Live2D document");
+            ) && mcp::module_tool(|tool| tool.op == op && tool.native).is_none() {
+            return error(api_error::NOT_FOR_LIVE2D);
+        }
+        for dispatch in [mcp_edit_tools::dispatch, mcp_host_tools::dispatch, edit_batch::dispatch, mcp_discovery::dispatch] {
+            if let Some(result) = dispatch(self, op, request) {
+                return respond(result);
+            }
         }
         let result = match op {
             "new" => self.op_new(request),
@@ -1044,7 +1147,7 @@ impl Session {
             "scene.overlap" => self.op_scene_overlap(request),
             "model.statistics" => self.op_model_statistics(),
             "atlas.build" => self.op_atlas_build(request),
-            "snapshot" => Ok(self.snapshot()),
+            "snapshot" => Ok(self.reply_snapshot()),
             "live2d.authoring.inspect" | "live2d.authoring.read" | "live2d.animation.read" | "live2d.authoring.linear_weights" | "live2d.authoring.primary_forms" | "live2d.authoring.morph_forms" => self.op_authoring(request),
             "live2d.form.set_vertex" => self.op_authoring_set_vertex(request),
             "live2d.form.path_deform" => self.op_authoring_edit(request, authoring_edit::path_deform),
@@ -1380,7 +1483,15 @@ impl Session {
             "binding.set_interpolation" => self.op_binding_set_interpolation(request),
             "undo" => self.op_history(false),
             "redo" => self.op_history(true),
-            "history.summary" => Ok(self.history_summary()),
+            "history.summary" => {
+                let mut summary = self.history_summary();
+                if self.caller.modern {
+                    for (state, kept) in summary["states"].as_array_mut().into_iter().flatten().zip(&self.history) {
+                        state["client"] = json!(kept.client);
+                    }
+                }
+                Ok(summary)
+            }
             "history.goto" => self.op_history_goto(request),
             "history.clear" => Ok(self.op_history_clear()),
             "history.limit.set" => self.op_history_limit_set(request),
@@ -1388,7 +1499,7 @@ impl Session {
             "default_form.lock.set" => match request["locked"].as_bool() {
                 Some(locked) => {
                     self.default_form_locked = locked;
-                    Ok(self.snapshot())
+                    Ok(self.reply_snapshot())
                 }
                 None => Err("locked must be a boolean".into()),
             },
@@ -1426,14 +1537,7 @@ impl Session {
             "part.clear_weld" => self.op_clear_weld(request),
             _ => Err(format!("unknown operation: {op}")),
         };
-        match result {
-            Ok(result) => {
-                let mut response = json!({ "succeeded": true, "status": "ok" });
-                response["result"] = result;
-                response
-            }
-            Err(message) => error(&message),
-        }
+        respond(result)
     }
 
     fn op_new(&mut self, request: &Value) -> Result<Value, String> {
@@ -1445,7 +1549,7 @@ impl Session {
         stroke::validate(&model, 0)?;
         let revision = self.revision.saturating_add(1);
         self.replace_document(Document::new(model), revision, None, None);
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_open(&mut self, request: &Value) -> Result<Value, String> {
@@ -1513,18 +1617,18 @@ impl Session {
         if let Some(saved) = saved {
             (self.saved_model, self.saved_tail, self.saved_payloads) = saved.unwrap_or((Value::Null, Vec::new(), None));
         }
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn motion3_document(&self, request: &Value) -> Result<&Value, String> {
         let name = motion3_name(request)?;
         if self.document.is_native() {
             return self.native_motions.get(name)
-                .ok_or_else(|| format!("Motion3 {name:?} was not found"));
+                .ok_or_else(|| not_among("Motion3", name, self.native_motions.keys()));
         }
-        let document = motion3_registry(&self.document.model)?
-            .and_then(|motions| motions.get(name))
-            .ok_or_else(|| format!("Motion3 {name:?} was not found"))?;
+        let motions = motion3_registry(&self.document.model)?;
+        let document = motions.and_then(|motions| motions.get(name))
+            .ok_or_else(|| not_among("Motion3", name, motions.into_iter().flat_map(Map::keys)))?;
         motion3::validate(document)?;
         Ok(document)
     }
@@ -1616,7 +1720,7 @@ impl Session {
         });
         if had_preview { return Ok(self.op_native_animation_reset()); }
         self.native_playback.reset_animation();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_model_attach(&mut self, request: &Value) -> Result<Value, String> {
@@ -1664,7 +1768,7 @@ impl Session {
         self.native_runtime_values = defaults;
         self.native_pose = None;
         self.native_physics = None;
-        let mut snapshot = self.snapshot();
+        let mut snapshot = self.reply_snapshot();
         if !runtime_warnings.is_empty() {
             snapshot["warnings"] = json!(runtime_warnings);
         }
@@ -1799,7 +1903,7 @@ impl Session {
         self.native_motion_preview = None;
         self.native_physics = physics;
         self.native_pose = pose;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_animation_reset(&mut self) -> Value {
@@ -1807,7 +1911,7 @@ impl Session {
         if let Some(physics) = &mut self.native_physics { physics.rewind(); }
         if let Some(pose) = &mut self.native_pose { pose.reset(); }
         self.reset_native_pose_parameters();
-        self.snapshot()
+        self.reply_snapshot()
     }
 
     fn op_native_expression_import(&mut self, request: &Value) -> Result<Value, String> {
@@ -1830,12 +1934,12 @@ impl Session {
         let fades = request.get("fades").map(|value| value.as_bool().ok_or("fades must be a boolean"))
             .transpose()?.unwrap_or(false);
         self.native_playback.apply_expression(name, fades)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_expression_reset(&mut self) -> Value {
         self.native_playback.reset_expression();
-        self.snapshot()
+        self.reply_snapshot()
     }
 
     fn op_native_pose_attach(&mut self, request: &Value) -> Result<Value, String> {
@@ -1856,7 +1960,7 @@ impl Session {
             self.op_native_animation_seek(&seek)
         } else {
             self.reset_native_pose_parameters();
-            Ok(self.snapshot())
+            Ok(self.reply_snapshot())
         };
         if initialized.is_err() { self.native_pose = previous; }
         initialized
@@ -1877,7 +1981,7 @@ impl Session {
             let seek = json!({"sceneGuid":preview.scene_guid,"frame":preview.clock_frame});
             self.op_native_animation_seek(&seek)
         } else {
-            Ok(self.snapshot())
+            Ok(self.reply_snapshot())
         };
         if initialized.is_err() { self.native_physics = previous; }
         initialized
@@ -1885,12 +1989,12 @@ impl Session {
 
     fn op_native_physics_reset(&mut self) -> Result<Value, String> {
         self.native_physics.as_mut().ok_or("no native physics is attached")?.reset();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_physics_options_set(&mut self, request: &Value) -> Result<Value, String> {
         self.native_physics.as_mut().ok_or("no native physics is attached")?.set_options(request)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_physics_stabilize(&mut self) -> Result<Value, String> {
@@ -1904,7 +2008,7 @@ impl Session {
         if let Some(runtime) = &mut pose { runtime.step(&signals, 0.0)?; }
         self.native_physics = Some(physics);
         self.native_pose = pose;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     /// Runs `step` with an expression's fade advanced by `dt`, so the step sees the weight after it; a failed step
@@ -1936,7 +2040,7 @@ impl Session {
     fn op_native_physics_step(&mut self, request: &Value) -> Result<Value, String> {
         let dt = request["dt"].as_f64().ok_or("physics dt must be a number")?;
         if self.native_physics.is_none() { return Err("no native physics is attached".into()); }
-        if dt == 0.0 { return Ok(self.snapshot()); }
+        if dt == 0.0 { return Ok(self.reply_snapshot()); }
         let signals = self.native_motion_preview.as_ref().map(|p| p.pose_signals.clone())
             .or_else(|| self.native_playback.active.as_ref().map(|p| p.pose_signals.clone())).unwrap_or_default();
         let (physics, pose) = self.ticking_expression(dt, |session| {
@@ -1944,7 +2048,7 @@ impl Session {
         })?;
         self.native_physics = physics;
         self.native_pose = pose;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn reset_native_pose_parameters(&mut self) {
@@ -1963,7 +2067,7 @@ impl Session {
     fn op_native_pose_reset(&mut self) -> Result<Value, String> {
         self.native_pose.as_mut().ok_or("no native pose is attached")?.reset();
         self.reset_native_pose_parameters();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_native_pose_step(&mut self, request: &Value) -> Result<Value, String> {
@@ -1974,14 +2078,17 @@ impl Session {
         if let Some(preview) = &self.native_motion_preview { signals.extend(preview.pose_signals.clone()); }
         if let Some(values) = request.get("signals") {
             for (id, value) in values.as_object().ok_or("pose signals must be an object")? {
-                if !candidate.signals.contains_key(id) { return Err(format!("unknown pose signal {id:?}")); }
+                if !candidate.signals.contains_key(id) {
+                    let known = mcp::known_names(id, candidate.signals.keys().map(String::as_str));
+                    return Err(format!("unknown pose signal {}; the pose has {known}", mcp::echoed([id.as_str()])));
+                }
                 signals.insert(id.clone(), value.as_f64().filter(|v| v.is_finite())
                     .ok_or("pose signal must be finite")?);
             }
         }
         candidate.step(&signals, dt)?;
         self.native_pose = Some(candidate);
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn native_resource_guid(&self) -> Option<String> {
@@ -2011,7 +2118,7 @@ impl Session {
             .ok_or("parameter value must be a finite number")?;
         let parameter = source["parameters"].as_array().ok_or("native parameters are missing")?
             .iter()
-            .find(|parameter| parameter["id"] == id).ok_or("unknown Live2D parameter ID")?;
+            .find(|parameter| parameter["id"] == id).ok_or_else(|| unknown_live2d_parameter(&source, id))?;
         let minimum = parameter["minimum"].as_f64().unwrap();
         let maximum = parameter["maximum"].as_f64().unwrap();
         let repeat = parameter["repeat"] == true;
@@ -2022,7 +2129,7 @@ impl Session {
         self.native_motion_preview = None;
         self.native_playback.reset_animation();
         if let Some(physics) = &mut self.native_physics { physics.rewind(); }
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_set_key(
@@ -2044,7 +2151,7 @@ impl Session {
             self.document.validate_sound_volume_target(request)?;
         }
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_curve(&mut self, request: &Value, delete: bool) -> Result<Value, String> {
@@ -2094,7 +2201,7 @@ impl Session {
                 request, source)?
         };
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_scene(&mut self, op: &str, request: &Value) -> Result<Value, String> {
@@ -2110,17 +2217,17 @@ impl Session {
         if op == "live2d.animation.scene.delete" {
             let candidate = animation_source::delete_scene(&self.document.model, request)?;
             self.commit_model(candidate)?;
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         if op == "live2d.animation.scene.set" {
             let candidate = animation_source::set_scene(&self.document.model, request)?;
             self.commit_model(candidate)?;
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         let guid = animation_source::new_guid()?;
         let candidate = animation_source::add_scene(&self.document.model, request, &guid)?;
         self.commit_model(candidate)?;
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["sceneGuid"] = json!(guid);
         Ok(reply)
     }
@@ -2137,7 +2244,7 @@ impl Session {
         }
         if request["op"] == "live2d.animation.track.delete" {
             self.commit_model(animation_source::delete_track(&self.document.model, request)?)?;
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         let guid = animation_source::new_guid()?;
         let (candidate, addition) = if request["op"] == "live2d.animation.track.duplicate" {
@@ -2157,7 +2264,7 @@ impl Session {
         } else {
             self.commit_model(candidate)?;
         }
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["trackGuid"] = json!(guid);
         Ok(reply)
     }
@@ -2175,13 +2282,15 @@ impl Session {
         if request["expectedRevision"].as_u64() != Some(self.revision) {
             return Err("CAN3 project creation revision conflict".into());
         }
-        if self.is_modified() {
+        let mut request = request.clone();
+        let discard = request.as_object_mut().and_then(|request| request.remove("discardUnsaved")) == Some(json!(true));
+        if self.is_modified() && !discard {
             return Err("save current changes before creating an animation project".into());
         }
         let guid = animation_source::new_guid()?;
-        let document = Document::parse(&animation_source::project(request, &guid)?)?;
+        let document = Document::parse(&animation_source::project(&request, &guid)?)?;
         self.replace_document(document, self.revision.saturating_add(1), None, None);
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["sceneGuid"] = json!(guid);
         Ok(reply)
     }
@@ -2233,7 +2342,7 @@ impl Session {
         let guid = animation_source::new_guid()?;
         let candidate = animation_source::add_resource(&self.document.model, kind, absolute, &guid)?;
         self.commit_model(candidate)?;
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["resourceGuid"] = json!(guid);
         Ok(reply)
     }
@@ -2249,7 +2358,7 @@ impl Session {
         let path = path.to_str().ok_or("imagePath is not valid UTF-8")?;
         let candidate = animation_source::relink_image_resource(&self.document.model, guid, path)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_bindings(&mut self, request: &Value) -> Result<Value, String> {
@@ -2301,7 +2410,7 @@ impl Session {
         }
         let candidate = authoring_edit::set_vertex(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_authoring_rename(&mut self, request: &Value) -> Result<Value, String> {
@@ -2315,7 +2424,7 @@ impl Session {
         }
         let candidate = authoring_edit::rename(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_authoring_duplicate(&mut self, request: &Value) -> Result<Value, String> {
@@ -2350,7 +2459,7 @@ impl Session {
             self.document.discard_last_addition();
             return Err(error);
         }
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["guid"] = json!(guid);
         Ok(reply)
     }
@@ -2379,7 +2488,7 @@ impl Session {
         }
         let candidate = authoring_edit::set_user_data(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_authoring_edit(&mut self, request: &Value, edit: impl FnOnce(&Value, &Value) -> Result<Value, String>)
@@ -2395,7 +2504,7 @@ impl Session {
         if request["op"] == "live2d.parameter.delete" { self.check_parameter_physics_refs(request)?; }
         let candidate = edit(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_brush_replace_image(&mut self, request: &Value) -> Result<Value, String> {
@@ -2443,7 +2552,7 @@ impl Session {
                 return Err(error);
             }
         }
-        let mut reply = self.snapshot();
+        let mut reply = self.reply_snapshot();
         reply["imageEntry"] = json!(entry);
         reply["affectedBrushes"] = json!(affected_brushes);
         reply["affectedTextures"] = json!(affected_textures);
@@ -2463,7 +2572,7 @@ impl Session {
         }
         let candidate = authoring_edit::set_opacity(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     /// `live2d.physics3.read` and `resource://soul2d/document/physics-source`: the typed full-precision view of
@@ -2502,7 +2611,7 @@ impl Session {
             None => authoring_physics::edit(&container, &self.document.model, request)?,
         };
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_motion3_import(&mut self, request: &Value) -> Result<Value, String> {
@@ -2798,12 +2907,12 @@ impl Session {
             self.native_pose = pose;
             self.native_physics = physics;
             self.native_playback.reset_animation();
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         let next = self.motion3_frame(name, time, fade)?;
         self.animation_preview = Some(next);
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_motion3_advance(&mut self, request: &Value) -> Result<Value, String> {
@@ -2827,7 +2936,7 @@ impl Session {
             self.native_playback.reset_animation();
             self.native_physics = physics;
             self.native_pose = pose;
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         let preview = self.animation_preview.as_ref().ok_or("seek a motion before advancing it")?;
         let PreviewTimeline::Motion3 { name, time, clip_end, fade, .. } = &preview.timeline else {
@@ -2840,7 +2949,7 @@ impl Session {
         let next = self.motion3_frame(name, time, fade)?;
         self.animation_preview = Some(next);
         self.physics_output = None;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_motion3_reset(&mut self) -> Result<Value, String> {
@@ -2850,7 +2959,7 @@ impl Session {
             if let Some(physics) = &mut self.native_physics { physics.rewind(); }
             if let Some(pose) = &mut self.native_pose { pose.reset(); }
             self.reset_native_pose_parameters();
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         if self.animation_preview.as_ref().is_some_and(|preview| matches!(preview.timeline,
             PreviewTimeline::Animation { .. } | PreviewTimeline::RandomPose(_) | PreviewTimeline::Playlist { .. })) {
@@ -2858,7 +2967,7 @@ impl Session {
         }
         self.animation_preview = None;
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_node_get(&self, request: &Value) -> Result<Value, String> {
@@ -2970,7 +3079,7 @@ impl Session {
         }
         let candidate = animation::apply(&self.document.model, request, op)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_take_import(&mut self, request: &Value) -> Result<Value, String> {
@@ -3024,8 +3133,7 @@ impl Session {
     fn op_animation_image_read(&self, request: &Value) -> Result<Value, String> {
         let name = required_string(request, "name")?;
         let frame = finite_number(request.get("frame").ok_or("frame not provided")?, "frame")?;
-        let animation = self.document.model["animations"].get(name)
-            .ok_or_else(|| format!("animation {name:?} was not found"))?;
+        let animation = clip_named(&self.document.model, name)?;
         let length = animation::validate_animation_header(animation)?;
         frame_step::validate(&self.document.model, animation, length)?;
         let images = animation.get("images").and_then(Value::as_array).into_iter().flatten()
@@ -3048,7 +3156,7 @@ impl Session {
     fn op_animation_frame_step(&mut self, request: &Value) -> Result<Value, String> {
         let candidate = frame_step::set(&self.document.model, request)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_key_copy(&mut self, request: &Value) -> Result<Value, String> {
@@ -3084,20 +3192,20 @@ impl Session {
             .ok_or_else(|| format!("parameter {parameter_id} has no runtime value"))?;
         let candidate = animation::add_keys(&self.document.model, request, values)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_key_add_all(&mut self, request: &Value) -> Result<Value, String> {
         let candidate = animation::add_all_keys(&self.document.model, request, &self.key_values()?)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_key_paste(&mut self, request: &Value) -> Result<Value, String> {
         let candidate =
             animation::paste_keys(&self.document.model, request, &self.animation_clipboard)?;
         self.commit_model(candidate)?;
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_animation_sample(&self, request: &Value) -> Result<Value, String> {
@@ -3200,7 +3308,7 @@ impl Session {
         let time = finite_number(request.get("time").ok_or("time not provided")?, "time")?;
         self.animation_preview = Some(self.playlist_frame(name, time)?);
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn playlist_frame(&self, name: &str, time: f64) -> Result<AnimationPreview, String> {
@@ -3221,7 +3329,7 @@ impl Session {
     fn op_random_pose_seek(&mut self, request: &Value) -> Result<Value, String> {
         self.animation_preview = Some(self.random_pose_frame(random_pose::RandomPose::parse(request)?)?);
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     /// The preview for a random pose: the session values (never changed here) with the moved parameters replaced.
@@ -3237,7 +3345,7 @@ impl Session {
         }
         self.animation_preview = None;
         self.reset_physics();
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn physics_snapshot(&self) -> Value {
@@ -3256,7 +3364,7 @@ impl Session {
 
     fn op_physics_reset(&mut self) -> Value {
         self.reset_physics();
-        self.snapshot()
+        self.reply_snapshot()
     }
 
     fn op_physics_step(&mut self, request: &Value) -> Result<Value, String> {
@@ -3269,7 +3377,7 @@ impl Session {
             .unwrap_or(&self.preview_deformation);
         let output = self.physics_runtime.step(&self.document.model, values, deformations, dt)?;
         self.physics_output = Some(output);
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_physics_set(&mut self, request: &Value) -> Result<Value, String> {
@@ -3958,7 +4066,7 @@ impl Session {
         let nodes = count_nodes(&document.model["nodes"]).saturating_sub(1);
         let revision = self.revision.saturating_add(1);
         self.replace_document(document, revision, None, None);
-        let mut snapshot = self.snapshot();
+        let mut snapshot = self.reply_snapshot();
         snapshot["imported"] = json!({"nodes": nodes, "textures": imported.textures.len()});
         for (key, value) in imported.report {
             snapshot["imported"][key] = value;
@@ -5589,7 +5697,7 @@ impl Session {
                     .ok_or("index must be a nonnegative integer")?;
                 nodes::MaskEdit::Move { source, index }
             }
-            other => return Err(format!("unknown mask action {other}")),
+            other => return Err(format!("unknown mask action {other}; expected add, remove, mode or move")),
         };
         let (candidate, masks) = nodes::edit_masks(&self.document.model, id, &edit)?;
         self.commit_model(candidate)?;
@@ -6302,7 +6410,7 @@ impl Session {
             return Err("history.goto index is outside the retained states".to_owned());
         }
         if index == self.history_position {
-            return Ok(self.snapshot());
+            return Ok(self.reply_snapshot());
         }
         self.restore_history_index(index)
     }
@@ -6324,7 +6432,7 @@ impl Session {
             // Retained indexes changed, so pending history.goto requests must not match.
             self.revision = self.revision.saturating_add(1);
         }
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     /// Forget every retained state except the current one; the document is untouched.
@@ -6333,11 +6441,12 @@ impl Session {
             self.history.drain(..self.history_position);
             self.history.truncate(1);
             self.history[0].label.clear();
+            self.history[0].client.clear();
             self.history_position = 0;
             // Retained indexes changed, so pending history.goto requests must not match.
             self.revision = self.revision.saturating_add(1);
         }
-        self.snapshot()
+        self.reply_snapshot()
     }
 
     fn restore_history_index(&mut self, next: usize) -> Result<Value, String> {
@@ -6372,7 +6481,7 @@ impl Session {
                 let _ = self.seek_motion3(&name, time, fade);
             }
         }
-        Ok(self.snapshot())
+        Ok(self.reply_snapshot())
     }
 
     fn op_deform_continue(&mut self) -> Result<Value, String> {
@@ -6767,8 +6876,7 @@ impl Session {
             return Err(format!("already recording into animation {:?}", recording.name));
         }
         let name = required_string(request, "name")?;
-        let animation = self.document.model["animations"].get(name)
-            .ok_or_else(|| format!("animation {name:?} was not found"))?;
+        let animation = clip_named(&self.document.model, name)?;
         let length = animation::validate_animation_header(animation)?;
         let timestep =
             animation["timestep"].as_f64().filter(|step| *step > 0.0).ok_or("animation.timestep must be positive")?;
@@ -7148,6 +7256,7 @@ impl Session {
                 sections: self.document.inx_sections(),
                 payloads: self.document.native_payloads(),
                 label: String::new(),
+                client: String::new(),
                 split_applications: part_split::Applications::default(),
             });
             self.history_position = 0;
@@ -7208,6 +7317,12 @@ impl Session {
             return Err(refusal);
         }
         self.document.validate_candidate(&candidate)?;
+        self.install_model(candidate);
+        Ok(())
+    }
+
+    /// Makes a checked `candidate` the document's model, as one undo step and one revision.
+    fn install_model(&mut self, candidate: Value) {
         let payload_changed = self.history[self.history_position].payloads != self.document.native_payloads();
         let native_motion_state = self
             .native_motion_preview
@@ -7227,6 +7342,7 @@ impl Session {
             sections: self.document.inx_sections(),
             payloads: self.document.native_payloads(),
             label: self.history_op.clone(),
+            client: self.caller.client.clone(),
             split_applications: self.history[self.history_position]
                 .split_applications
                 .carried_into(&candidate),
@@ -7248,7 +7364,6 @@ impl Session {
                 let _ = self.seek_motion3(&name, time, fade);
             }
         }
-        Ok(())
     }
 
     fn sync_native_playback_values(&mut self) {
@@ -7751,6 +7866,17 @@ fn empty_model() -> Value {
     })
 }
 
+fn respond(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(result) => {
+            let mut response = json!({ "succeeded": true, "status": "ok" });
+            response["result"] = result;
+            response
+        }
+        Err(message) => error(&message),
+    }
+}
+
 fn error(message: &str) -> Value {
     json!({ "succeeded": false, "status": "error", "message": message, "result": null })
 }
@@ -7761,6 +7887,22 @@ fn motion3_name(request: &Value) -> Result<&str, String> {
         return Err("Motion3 name must be nonempty and at most 1024 bytes".into());
     }
     Ok(name)
+}
+
+/// Why `name` was refused, with the names that are there. The end tells `api_error::classify` its code.
+fn not_among<'a>(kind: &str, name: &str, known: impl IntoIterator<Item = &'a String>) -> String {
+    let known = mcp::known_names(name, known.into_iter().map(String::as_str));
+    format!("the document has {known}: {kind} {:?} was not found", mcp::echoed([name]))
+}
+
+fn clip_named<'a>(model: &'a Value, name: &str) -> Result<&'a Value, String> {
+    let clips = &model["animations"];
+    clips.get(name).ok_or_else(|| not_among("animation", name, clips.as_object().into_iter().flat_map(Map::keys)))
+}
+
+fn unknown_live2d_parameter(source: &Value, id: &str) -> String {
+    let known = source["parameters"].as_array().into_iter().flatten().filter_map(|parameter| parameter["id"].as_str());
+    format!("unknown Live2D parameter ID {}; the model has {}", mcp::echoed([id]), mcp::known_names(id, known))
 }
 
 fn motion3_registry(model: &Value) -> Result<Option<&Map<String, Value>>, String> {
@@ -7978,22 +8120,29 @@ fn atlas_inputs(
     Ok(inputs)
 }
 
+/// The manifest effect of the tool that runs `op`, `None` for an unknown operation.
+fn operation_effect(op: &str) -> Option<&'static str> {
+    if let Some(tool) = mcp::module_tool(|tool| tool.op == op) {
+        return Some(tool.effect);
+    }
+    let tool = op.replace('.', "_");
+    manifest::effect_of(&tool)
+        .or_else(|| manifest_edit_ops::DOCUMENT_EDIT.contains(&tool.as_str()).then_some("document-edit"))
+        .or_else(|| manifest_edit_ops::SESSION_STATE.contains(&tool.as_str()).then_some("session-state"))
+}
+
+/// Whether `expectedRevision` of `op` is checked before it runs. In all of them it names the document revision: the
+/// split draft and the depth-draw workspace count their own changes, but `split.apply` takes that one as
+/// `draftRevision` and `depth.draw.apply` takes none.
 fn guarded_model_edit(op: &str) -> bool {
-    matches!(op,
-        "merge.images" | "node.create" | "node.insert" | "node.move" | "node.delete" | "node.convert"
-        | "node.cut" | "node.paste" | "automesh.generate" | "mesh.edit" | "mesh.mirror" | "mesh.paste"
-        | "node.rename" | "node.transform" | "node.property.set" | "node.mask.edit" | "node.visibility.set"
-        | "node.lock.set" | "node.enabled.set" | "node.enabled.toggle" | "part.set_weld" | "part.clear_weld"
-        | "deformer.create_rotation" | "deformer.define_grid" | "deformer.define_vertices" | "deformer.define_mesh"
-        | "deformer.set" | "deformer.generate_humanoid" | "deformer.generate_face_turn" | "deformer.generate_sway"
-        | "parameter.create" | "parameter.rename" | "parameter.delete" | "parameter.move" | "parameter.set_axes"
-        | "parameter.set_defaults" | "parameter.create_standard" | "parameter.group.create" | "parameter.group.delete"
-        | "binding.keypoint" | "binding.set_trs" | "binding.set_deform" | "binding.remove" | "binding.set_interpolation"
-        | "animation.create" | "animation.rename" | "animation.delete" | "animation.set" | "animation.take.import"
-        | "animation.key.set" | "animation.key.delete" | "animation.key.delete_all" | "animation.key.add"
-        | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
-        | "animation.form.key" | "animation.form.delete" | "animation.form.time"
-    )
+    matches!(op, "undo" | "redo" | "history.goto" | "history.clear" | "history.limit.set" | "save" | "values.set" | "value.set")
+        || matches!(operation_effect(op), Some("document-edit" | "import" | "project-reset"))
+}
+
+/// The guarded operations that refuse to run without `expectedRevision`, so they still have to see it.
+fn requires_revision(op: &str) -> bool {
+    op.starts_with("live2d.")
+        || matches!(op, "history.goto" | "stroke.create" | "stroke.edit" | "deformer.accept_recognition" | "split.apply")
 }
 
 fn flip_flag(request: &Value) -> Result<bool, String> {
@@ -8445,7 +8594,7 @@ fn allows_pending_deform(op: &str) -> bool {
             | "history.limit.set"
             | "save"
             | "deform.continue"
-    )
+    ) || mcp::module_tool(|tool| tool.op == op && tool.pending_deform).is_some()
 }
 
 fn depth_targets(request: &Value) -> Vec<u32> {

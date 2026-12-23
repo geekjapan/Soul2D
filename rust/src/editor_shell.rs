@@ -45,11 +45,7 @@ pub fn unsaved_dialog(ctx: &egui::Context, dialog: &mut UnsavedDialog, has_path:
                 if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                     choice = Some(Choice::Save);
                 }
-                if ui.button(tr("Browse...")).clicked() {
-                    if let Some(path) = crate::editor_windows::browse(crate::editor_windows::PromptKind::SaveAs, &dialog.path) {
-                        dialog.path = path;
-                    }
-                }
+                crate::editor_windows::browse_button(ui, tr("Browse..."), crate::editor_windows::PromptKind::SaveAs, &mut dialog.path);
             });
             if !dialog.message.is_empty() {
                 ui.colored_label(egui::Color32::LIGHT_RED, dialog.message.as_str());

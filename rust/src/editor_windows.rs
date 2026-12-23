@@ -9,6 +9,7 @@
 
 use eframe::egui;
 use serde_json::{json, Value};
+use soul2d_core::api_error::ApiError;
 use soul2d_core::autosave;
 use soul2d_core::editor_controller::{FlipEdit, FlipOperation, FlipSlot, FlipTextField, NodeClipboardAction, PreparedKeyValues, PreparedNodeClipboard};
 use soul2d_core::i18n::LocaleEntry;
@@ -396,6 +397,11 @@ pub fn recent_projects(store: &Settings) -> Vec<String> {
     store.get::<Vec<String>>(RECENT_KEY).unwrap_or_default()
 }
 
+/// The recent projects for the editor state.
+pub fn recent_state(store: &Settings) -> Vec<Value> {
+    recent_projects(store).iter().take(20).map(|path| json!({"path": path, "exists": Path::new(path).exists()})).collect()
+}
+
 fn remember(store: &mut Settings, store_path: Option<&Path>, path: &str) {
     // One spelling per file (`/tmp/x` and `/private/tmp/x` on macOS), when the file exists.
     let resolved = std::fs::canonicalize(path).ok().and_then(|p| p.to_str().map(str::to_owned));
@@ -507,7 +513,7 @@ fn choice(store: &Settings, key: &str, default: &str, allowed: &[&str]) -> Strin
 }
 
 /// The autosave keys as the form shows them, with D's clamps.
-fn autosave_form(store: &Settings) -> autosave::Settings {
+pub(crate) fn autosave_form(store: &Settings) -> autosave::Settings {
     let enabled = store.get_or("AutosaveEnabled", true).unwrap_or(true);
     let interval = store.get_or::<i64>("AutosaveInterval", 5).unwrap_or(5);
     let limit = store.get_or::<i64>("AutosaveFileLimit", 3).unwrap_or(3);
@@ -551,9 +557,8 @@ struct SettingRow {
     label: &'static str,
     kind: Kind,
     read: fn(&mut Settings) -> Value,
-    /// Stores a value that passed `kind`. The request is what the editor must do afterwards. `None` for a
-    /// setting an MCP caller may read but only the Settings window changes.
-    write: Option<fn(&mut Settings, &Value) -> Result<Option<Request>, String>>,
+    /// Stores a value that passed `kind`. The request is what the editor must do afterwards.
+    write: fn(&mut Settings, &Value) -> Result<Option<Request>, String>,
 }
 
 fn text(value: &Value) -> &str {
@@ -561,93 +566,89 @@ fn text(value: &Value) -> &str {
 }
 
 /// Editor preferences an MCP caller may read: Settings controls in window order, then View toggles.
-/// `lang`, which is not a plain stored value, follows the colour theme. A caller changes rows with a writer.
-/// The autosave settings and `SaveProjectOnClose` have none: they guard the user's unsaved work and the
-/// backups on disk, and the caller may be a remote agent.
+/// `lang`, which is not a plain stored value, follows the colour theme. The built-in coding agent needs approval.
 const SETTINGS: &[SettingRow] = &[
     SettingRow {
         key: "DarkMode",
         label: "Color Theme",
         kind: Kind::Bool,
         read: |store| dark_mode(store).map_or(Value::Null, Value::from),
-        write: Some(|store, value| store.set("DarkMode", value.as_bool() == Some(true)).map(|()| None)),
+        write: |store, value| store.set("DarkMode", value.as_bool() == Some(true)).map(|()| None),
     },
     SettingRow {
         key: "UIScale",
         label: "UI Scale",
         kind: Kind::Int(100, 200),
         read: |store| json!(ui_scale_percent(store)),
-        write: Some(|store, value| set_ui_scale_percent(store, value.as_i64().unwrap_or(100)).map(|()| None)),
+        write: |store, value| set_ui_scale_percent(store, value.as_i64().unwrap_or(100)).map(|()| None),
     },
     SettingRow {
         key: KEY_OPEN_DYSLEXIC,
         label: "Use OpenDyslexic Font",
         kind: Kind::Bool,
         read: |store| json!(use_open_dyslexic(store)),
-        write: Some(|store, value| store.set(KEY_OPEN_DYSLEXIC, value.as_bool() == Some(true)).map(|()| None)),
+        write: |store, value| store.set(KEY_OPEN_DYSLEXIC, value.as_bool() == Some(true)).map(|()| None),
     },
     SettingRow {
         key: "MaxUndoHistory",
         label: "Max Undo History",
         kind: Kind::Int(MAX_UNDO_HISTORY_RANGE.0 as i64, MAX_UNDO_HISTORY_RANGE.1 as i64),
         read: |store| json!(max_undo_history(store)),
-        write: Some(|store, value| set_max_undo_history(store, value.as_i64().unwrap_or(0)).map(Some)),
+        write: |store, value| set_max_undo_history(store, value.as_i64().unwrap_or(0)).map(Some),
     },
     SettingRow {
         key: "AutosaveEnabled",
         label: "Enable Autosaves",
         kind: Kind::Bool,
         read: |store| json!(autosave_form(store).enabled),
-        write: None,
+        write: |store, value| store.set("AutosaveEnabled", value.as_bool() == Some(true)).map(|()| None),
     },
     SettingRow {
         key: "AutosaveInterval",
         label: "Save Interval (Minutes)",
         kind: Kind::Int(1, 1440),
         read: |store| json!(autosave_form(store).interval_minutes),
-        write: None,
+        write: |store, value| store.set("AutosaveInterval", value.as_i64().unwrap_or(5)).map(|()| None),
     },
     SettingRow {
         key: "AutosaveFileLimit",
         label: "Maximum Autosaves",
         kind: Kind::Int(1, 1000),
         read: |store| json!(autosave_form(store).max_backups),
-        write: None,
+        write: |store, value| store.set("AutosaveFileLimit", value.as_i64().unwrap_or(3)).map(|()| None),
     },
     SettingRow {
         key: "SaveProjectOnClose",
         label: "Save project on close",
         kind: Kind::Choice(&["Ask", "dontSave"]),
         read: |store| json!(window_shell::close_setting(store).key()),
-        write: None,
+        write: |store, value| store.set("SaveProjectOnClose", text(value).to_owned()).map(|()| None),
     },
     SettingRow {
         key: "KeepLayerFolder",
         label: "Preserve structure",
         kind: Kind::Choice(&["Ask", "Preserve", "NotPreserve"]),
         read: |store| json!(choice(store, "KeepLayerFolder", "Ask", &["Ask", "Preserve", "NotPreserve"])),
-        write: Some(|store, value| set_import_default(store, "KeepLayerFolder", text(value)).map(Some)),
+        write: |store, value| set_import_default(store, "KeepLayerFolder", text(value)).map(Some),
     },
     SettingRow {
         key: "LayerGroupReplacement",
         label: "Replace LayerGroup with",
         kind: Kind::Choice(&LAYER_GROUP_REPLACEMENT),
         read: |store| json!(choice(store, "LayerGroupReplacement", "Node", &LAYER_GROUP_REPLACEMENT)),
-        write: Some(|store, value| set_import_default(store, "LayerGroupReplacement", text(value)).map(Some)),
+        write: |store, value| set_import_default(store, "LayerGroupReplacement", text(value)).map(Some),
     },
     SettingRow {
         key: KEY_NERD_STATS,
         label: "Stats for Nerds",
         kind: Kind::Bool,
         read: |store| json!(nerd_stats(store)),
-        write: Some(|store, value| store.set(KEY_NERD_STATS, value.as_bool() == Some(true)).map(|()| None)),
+        write: |store, value| store.set(KEY_NERD_STATS, value.as_bool() == Some(true)).map(|()| None),
     },
 ];
 
 /// The Integration pane's MCP endpoint settings: (key, label, type). Listed with their values, never written:
-/// they choose the address the editor serves. The pane's other settings are not listed at all, because they
-/// can hold a secret: `ACP.Command` (an argument line), `ACP.Workdir` (an absolute directory) and
-/// `MCP.Headers`.
+/// they choose the address the editor serves. See [`PRIVATE_SETTINGS`] for the pane's other settings.
 const READ_ONLY_SETTINGS: &[(&str, &str, &str)] = &[
     ("MCP.Name", "Server name", "string"),
     ("MCP.Enabled", "Enable MCP server", "boolean"),
@@ -655,6 +656,21 @@ const READ_ONLY_SETTINGS: &[(&str, &str, &str)] = &[
     ("MCP.Port", "MCP port", "integer"),
     ("MCP.authEnabled", "Require a bearer token (MCP.authEnabled)", "boolean"),
 ];
+
+/// Settings that can hold a secret or choose the program that runs as the coding agent, and the names under which
+/// `editor_settings_get` says whether they are set.
+const PRIVATE_SETTINGS: &[(&str, &str)] =
+    &[("ACP.Command", "agentCommand"), ("ACP.Workdir", "agentWorkdir"), ("MCP.Headers", "mcpHeaders")];
+
+fn private_value(store: &Settings, key: &str) -> &'static str {
+    let text = store.get_or::<String>(key, String::new()).unwrap_or_default();
+    if text.trim().is_empty() || (key == "MCP.Headers" && text.trim() == "[]") { "unset" } else { "set" }
+}
+
+/// `privateSettings` of `editor_settings_get`.
+pub fn private_settings(store: &Settings) -> Value {
+    PRIVATE_SETTINGS.iter().map(|(key, name)| ((*name).to_owned(), json!(private_value(store, key)))).collect::<serde_json::Map<_, _>>().into()
+}
 
 fn read_only_value(store: &Settings, key: &str) -> Value {
     let mcp = McpSettings::load(store);
@@ -669,7 +685,7 @@ fn read_only_value(store: &Settings, key: &str) -> Value {
 
 /// A setting as `editor_settings_get` reports it.
 fn setting_entry(row: &SettingRow, store: &mut Settings) -> Value {
-    let mut entry = json!({"key": row.key, "label": row.label, "value": (row.read)(store), "writable": row.write.is_some()});
+    let mut entry = json!({"key": row.key, "label": row.label, "value": (row.read)(store), "writable": true});
     match row.kind {
         Kind::Bool => entry["type"] = json!("boolean"),
         Kind::Int(min, max) => {
@@ -741,7 +757,7 @@ pub fn shortcut_listed(store: &Settings, shortcuts: &ShortcutRegistry, command: 
 /// Check before an ACP approval is staged; validation changes nothing. `None` means unbind.
 pub(crate) fn validate_shortcut(command: &str, shortcut: &Value) -> Result<Option<Chord>, String> {
     if !COMMANDS.iter().any(|row| row.0 == command) {
-        return Err(format!("{command:?} is not a command; editor_settings_get lists them under shortcuts"));
+        return Err(format!("{:?} is not a command; editor_settings_get lists them under shortcuts", short(command)));
     }
     match shortcut {
         Value::Null => Ok(None),
@@ -767,19 +783,49 @@ pub fn set_shortcut(shortcuts: &mut ShortcutRegistry, command: &str, chord: Opti
 }
 
 /// Check before an ACP approval is staged; validation never changes editor or stored state.
+/// A name in a message: at most 48 characters.
+pub(crate) fn short(name: &str) -> String {
+    if name.chars().count() > 48 { name.chars().take(47).chain(['\u{2026}']).collect() } else { name.to_owned() }
+}
+
+/// Why `editor_settings_set` or `editor_shortcut_set` did not take its arguments.
+pub(crate) fn settings_refusal(message: String) -> ApiError {
+    ApiError::new(if message.ends_with(WINDOW_ONLY) { "person_only" } else { "invalid_argument" }, message)
+}
+
+const WINDOW_ONLY: &str = " can only be changed in the Settings window";
+
 pub(crate) fn validate_setting(locales: &[LocaleEntry], key: &str, value: &Value) -> Result<(), String> {
     if key == "lang" {
         let code = value.as_str().filter(|code| *code == "en" || locales.iter().any(|entry| entry.code == *code));
         code.ok_or_else(|| format!("lang must be one of: {}", language_codes(locales).join(", ")))?;
         return Ok(());
     }
-    let window_only = || format!("{key} can only be changed in the Settings window");
     if READ_ONLY_SETTINGS.iter().any(|(read_only, ..)| *read_only == key) {
-        return Err(window_only());
+        return Err(format!("{key}{WINDOW_ONLY}"));
     }
     let row = SETTINGS.iter().find(|row| row.key == key && shown(row));
-    let row = row.ok_or_else(|| format!("{key:?} is not a setting; editor_settings_get lists them"))?;
-    row.write.ok_or_else(window_only)?;
+    let row = row.ok_or_else(|| format!("{:?} is not a setting; editor_settings_get lists them", short(key)))?;
+    check_kind(row, value)
+}
+
+/// [`validate_setting`] for a client, which may protect unsaved work better than `current` does but not less.
+pub(crate) fn validate_client_setting(locales: &[LocaleEntry], current: &autosave::Settings, key: &str, value: &Value)
+    -> Result<(), String> {
+    validate_setting(locales, key, value)?;
+    let number = value.as_i64();
+    let weaker = match key {
+        "AutosaveEnabled" => value == false,
+        "AutosaveInterval" => number > Some(current.interval_minutes.into()),
+        "AutosaveFileLimit" => number < Some(current.max_backups.into()),
+        "SaveProjectOnClose" => value == "dontSave",
+        _ => false,
+    };
+    if weaker { Err(format!("{key} = {value} protects unsaved work less than now, which{WINDOW_ONLY}")) } else { Ok(()) }
+}
+
+fn check_kind(row: &SettingRow, value: &Value) -> Result<(), String> {
+    let key = row.key;
     match row.kind {
         Kind::Bool if value.is_boolean() => {}
         Kind::Bool => return Err(format!("{key} must be true or false")),
@@ -804,12 +850,74 @@ pub fn set_setting(
         return Ok(Some(Request::SetLanguage(text(value).to_owned())));
     }
     let row = SETTINGS.iter().find(|row| row.key == key).unwrap();
-    (row.write.unwrap())(store, value)
+    (row.write)(store, value)
 }
 
 /// The `editor_settings_get` entry of one setting, after a change.
 pub fn setting_listed(store: &mut Settings, lang: &str, locales: &[LocaleEntry], key: &str) -> Value {
     settings_list(store, lang, locales).into_iter().find(|entry| entry["key"] == key).unwrap_or(Value::Null)
+}
+
+/// `soul2d-editor --settings`: `list`, `get KEY` or `set KEY VALUE`, for the settings file in `config_dir`. The person at
+/// the terminal may also set what a client may not. A private value is only answered as set or unset.
+pub fn settings_cli(config_dir: &Path, arguments: &[String]) -> Result<Value, String> {
+    let _free = soul2d_core::settings::lock_for_command(config_dir)?;
+    let path = soul2d_core::settings::settings_path(config_dir);
+    // `Settings::load` moves an unreadable file aside. A command leaves it where it is.
+    let mut store = match std::fs::read(&path) {
+        Ok(bytes) => Settings::parse(&bytes).map_err(|error| format!("The settings file is unreadable: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Settings::new_user_defaults(),
+        Err(error) => return Err(format!("The settings file cannot be read: {error}")),
+    };
+    let locales = crate::editor_ui::settings_locales(config_dir);
+    let listed = |store: &mut Settings| {
+        let lang = store.get_or::<String>("lang", "en".to_owned()).unwrap_or_else(|_| "en".to_owned());
+        let mut list = settings_list(store, &lang, &locales);
+        list.extend(PRIVATE_SETTINGS.iter().map(|(key, _)| json!({"key": key, "type": "string", "value": private_value(store, key)})));
+        for entry in &mut list { entry["writable"] = json!(true); }
+        list
+    };
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let key = match arguments[..] {
+        ["list"] => return Ok(json!({"settings": listed(&mut store)})),
+        ["get", key] => key,
+        ["set", key, value] => {
+            let value = match value.strip_prefix('@') {
+                Some(file) => std::fs::read_to_string(file).map_err(|error| format!("{file} cannot be read: {error}"))?
+                    .trim_end_matches(['\r', '\n']).to_owned(),
+                None => value.to_owned(),
+            };
+            set_from_command(&mut store, &locales, key, &value)?;
+            store.save(&path)?;
+            key
+        }
+        _ => return Err(SETTINGS_USAGE.into()),
+    };
+    listed(&mut store).into_iter().find(|entry| entry["key"] == key)
+        .ok_or_else(|| format!("{key:?} is not a setting; --settings list has them"))
+}
+
+pub const SETTINGS_USAGE: &str = "usage: soul2d-editor --settings list | get KEY | set KEY VALUE | set KEY @FILE";
+
+fn set_from_command(store: &mut Settings, locales: &[LocaleEntry], key: &str, value: &str) -> Result<(), String> {
+    let parsed = || serde_json::from_str(value).unwrap_or(json!(value));
+    let flag = || parsed().as_bool().ok_or_else(|| format!("{key} must be true or false"));
+    match key {
+        "MCP.Enabled" | "MCP.authEnabled" => store.set(key, flag()?),
+        "MCP.Port" => {
+            let port = value.parse::<u16>().ok().filter(|port| *port > 0).ok_or("MCP.Port must be an integer from 1 to 65535")?;
+            store.set(key, i64::from(port))
+        }
+        "MCP.Host" | "MCP.Name" if value.trim().is_empty() => Err(format!("{key} must not be empty")),
+        "MCP.Headers" => validate_headers(value).and_then(|()| store.set(key, value.to_owned())),
+        "MCP.Host" | "MCP.Name" | "ACP.Command" | "ACP.Workdir" => store.set(key, value.to_owned()),
+        "lang" => validate_setting(locales, key, &json!(value)).and_then(|()| store.set(key, value.to_owned())),
+        _ => {
+            let words = SETTINGS.iter().any(|row| row.key == key && matches!(row.kind, Kind::Choice(_)));
+            let value = if words { json!(value) } else { parsed() };
+            set_setting(store, locales, key, &value).map(|_| ())
+        }
+    }
 }
 
 /// `MCP.Headers` must be a JSON array of `{name, value}` strings; anything else is ignored by the agent.
@@ -1561,6 +1669,14 @@ enum Pane {
     Integration,
 }
 
+impl Pane {
+    const ALL: [Self; 4] = [Self::Look, Self::Files, Self::Shortcuts, Self::Integration];
+
+    fn id(self) -> &'static str {
+        match self { Self::Look => "look", Self::Files => "files", Self::Shortcuts => "shortcuts", Self::Integration => "integration" }
+    }
+}
+
 struct Capture {
     command: String,
     repeat: bool,
@@ -2130,6 +2246,32 @@ pub(crate) enum PromptKind {
     TextureReplace,
 }
 
+impl PromptKind {
+    /// What the text is for, and the window's title, in the words of the editor state.
+    pub(crate) fn describe(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Open => ("open", "Open"),
+            Self::SaveAs => ("saveAs", "Save As"),
+            Self::ImportPsd => ("import", "Import PSD"),
+            Self::ImportKra => ("import", "Import KRA"),
+            Self::ImportModel3 => ("import", "Import Live2D model"),
+            Self::ImportInp => ("import", "Import soul2d_live puppet"),
+            Self::ImportFolder => ("import", "Import Image Folder"),
+            Self::ImportSession => ("import", "Import Inochi Session Data"),
+            Self::MergeInp => ("import", "Merge soul2d project"),
+            Self::MergeImages => ("import", "Merge Image Files; several paths are separated by |"),
+            Self::TextureReplace => ("import", "Replace textures; the path is a directory"),
+            Self::Export(ExportKind::Image) => ("export", "Export Image"),
+            Self::Export(ExportKind::Frames) => ("export", "Export Frames"),
+            Self::Export(ExportKind::Inp) => ("export", "Export soul2d_live puppet"),
+            Self::Export(ExportKind::Video) => ("export", "Export Video"),
+            Self::Screenshot => ("export", "Save Screenshot"),
+            Self::TextureExport => ("export", "Export textures; the path is a directory"),
+            Self::Workspace => ("workspace", "Save Workspace; the path is the name of the workspace"),
+        }
+    }
+}
+
 struct PathPrompt {
     kind: PromptKind,
     text: String,
@@ -2147,6 +2289,46 @@ fn import_request(store: &Settings, op: &str, path: &str) -> Value {
 impl PathPrompt {
     fn new(kind: PromptKind, text: String) -> Self {
         Self { kind, text, focused: false, model_subdivisions: 2 }
+    }
+
+    /// What accepting the typed text asks the editor to do.
+    fn request(&self, store: &Settings, selected: Option<u64>) -> Request {
+        let path = self.text.trim().to_owned();
+        match self.kind {
+            PromptKind::Open => Request::Open(path),
+            PromptKind::SaveAs => Request::SaveAs(path),
+            PromptKind::ImportPsd => Request::Core(import_request(store, "import.psd", &path)),
+            PromptKind::ImportKra => Request::Core(import_request(store, "import.kra", &path)),
+            PromptKind::ImportModel3 => {
+                let mut request = json!({"op":"import.model3", "path":path});
+                match self.model_subdivisions {
+                    0 => request["combineAxes"] = json!(false),
+                    2 => {}
+                    count => request["gridSubdivisions"] = json!(count),
+                }
+                Request::Core(request)
+            }
+            PromptKind::Export(kind) => Request::Export(kind, path),
+            PromptKind::ImportInp => Request::Core(json!({"op": "import.inp", "path": path})),
+            PromptKind::ImportFolder => Request::Core(json!({"op": "import.folder", "path": path})),
+            PromptKind::MergeInp => Request::Core(json!({"op": "merge.inp", "path": path})),
+            PromptKind::MergeImages => {
+                // Several files are separated by `|`; the Parts go under the selected node.
+                let mut request = json!({"op": "merge.images", "paths": path});
+                if let Some(node) = selected {
+                    request["parent"] = json!(node);
+                }
+                Request::Core(request)
+            }
+            PromptKind::ImportSession => Request::Core(json!({"op": "tool.import_session_data", "path": path})),
+            PromptKind::Screenshot => Request::Core(json!({"op": "view.screenshot", "path": path})),
+            PromptKind::TextureExport => Request::Core(json!({"op": "texture.export", "directory": path})),
+            PromptKind::TextureReplace => Request::Core(json!({"op": "texture.replace", "directory": path})),
+            PromptKind::Workspace => Request::Mcp(
+                McpTarget::Layout,
+                call_request("editor_workspace_save", json!({"name": path})),
+            ),
+        }
     }
 
     /// Returns (still open, the request to send).
@@ -2206,47 +2388,11 @@ impl PathPrompt {
                 let path = self.text.trim().to_owned();
                 let enter = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
-                    if self.kind != PromptKind::Workspace && ui.button(env.t("Browse...")).clicked() {
-                        if let Some(chosen) = browse(self.kind, &self.text) {
-                            self.text = chosen;
-                        }
+                    if self.kind != PromptKind::Workspace {
+                        browse_button(ui, env.t("Browse..."), self.kind, &mut self.text);
                     }
                     if (ui.add_enabled(!path.is_empty(), egui::Button::new(verb)).clicked() || enter) && !path.is_empty() {
-                        request = Some(match self.kind {
-                            PromptKind::Open => Request::Open(path.clone()),
-                            PromptKind::SaveAs => Request::SaveAs(path.clone()),
-                            PromptKind::ImportPsd => Request::Core(import_request(env.store, "import.psd", &path)),
-                            PromptKind::ImportKra => Request::Core(import_request(env.store, "import.kra", &path)),
-                            PromptKind::ImportModel3 => {
-                                let mut request = json!({"op":"import.model3", "path":path});
-                                match self.model_subdivisions {
-                                    0 => request["combineAxes"] = json!(false),
-                                    2 => {}
-                                    count => request["gridSubdivisions"] = json!(count),
-                                }
-                                Request::Core(request)
-                            }
-                            PromptKind::Export(kind) => Request::Export(kind, path.clone()),
-                            PromptKind::ImportInp => Request::Core(json!({"op": "import.inp", "path": path})),
-                            PromptKind::ImportFolder => Request::Core(json!({"op": "import.folder", "path": path})),
-                            PromptKind::MergeInp => Request::Core(json!({"op": "merge.inp", "path": path})),
-                            PromptKind::MergeImages => {
-                                // Several files are separated by `|`; the Parts go under the selected node.
-                                let mut request = json!({"op": "merge.images", "paths": path});
-                                if let Some(node) = env.selected {
-                                    request["parent"] = json!(node);
-                                }
-                                Request::Core(request)
-                            }
-                            PromptKind::ImportSession => Request::Core(json!({"op": "tool.import_session_data", "path": path})),
-                            PromptKind::Screenshot => Request::Core(json!({"op": "view.screenshot", "path": path})),
-                            PromptKind::TextureExport => Request::Core(json!({"op": "texture.export", "directory": path})),
-                            PromptKind::TextureReplace => Request::Core(json!({"op": "texture.replace", "directory": path})),
-                            PromptKind::Workspace => Request::Mcp(
-                                McpTarget::Layout,
-                                call_request("editor_workspace_save", json!({"name": path})),
-                            ),
-                        });
+                        request = Some(self.request(env.store, env.selected));
                     }
                     if ui.button(env.t("Cancel")).clicked() {
                         cancelled = true;
@@ -2257,9 +2403,62 @@ impl PathPrompt {
     }
 }
 
-/// The operating system's file dialog for a path prompt (#87). It fills the prompt instead of submitting it, starting
-/// in the typed directory when there is one; `None` when it is cancelled.
-pub(crate) fn browse(kind: PromptKind, typed: &str) -> Option<String> {
+/// The file chooser of the operating system that is open, on a thread of its own: the window goes on drawing and
+/// answering its clients meanwhile.
+#[derive(Clone)]
+struct Chooser {
+    /// The button and the prompt that get the path.
+    owner: (egui::Id, PromptKind),
+    /// Dropped by the thread when the chooser has closed.
+    running: std::sync::Weak<()>,
+    chosen: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+}
+
+fn chooser(ctx: &egui::Context) -> Option<Chooser> {
+    ctx.data(|data| data.get_temp(egui::Id::new("system_file_chooser")))
+}
+
+/// A person has a file chooser of the operating system open.
+pub(crate) fn chooser_open(ctx: &egui::Context) -> bool {
+    chooser(ctx).is_some_and(|chooser| chooser.running.strong_count() > 0)
+}
+
+/// Opens the chooser that `ask` shows. Its path goes to `owner`.
+pub(crate) fn open_chooser(ctx: &egui::Context, owner: (egui::Id, PromptKind), ask: impl FnOnce() -> Option<String> + Send + 'static) {
+    let running = std::sync::Arc::new(());
+    let chosen = std::sync::Arc::default();
+    let chooser = Chooser { owner, running: std::sync::Arc::downgrade(&running), chosen: std::sync::Arc::clone(&chosen) };
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("system_file_chooser"), chooser));
+    let ctx = ctx.clone();
+    let run = move || {
+        let path = ask();
+        *chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+        drop(running);
+        ctx.request_repaint();
+    };
+    // macOS shows its chooser from the main thread only.
+    if cfg!(target_os = "macos") { run() } else { std::thread::spawn(run); }
+}
+
+/// A "Browse..." button that fills `path` once the person has chosen (#87).
+pub(crate) fn browse_button(ui: &mut egui::Ui, label: String, kind: PromptKind, path: &mut String) {
+    let button = ui.button(label);
+    let owner = (button.id, kind);
+    if button.clicked() && !chooser_open(ui.ctx()) {
+        let typed = path.clone();
+        open_chooser(ui.ctx(), owner, move || browse(kind, &typed));
+    }
+    if let Some(chooser) = chooser(ui.ctx()).filter(|chooser| chooser.owner == owner && chooser.running.strong_count() == 0) {
+        if let Some(chosen) = chooser.chosen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            *path = chosen;
+        }
+    }
+}
+
+/// The operating system's file dialog for a path prompt. It starts in the typed directory when there is one; `None`
+/// when it is cancelled.
+fn browse(kind: PromptKind, typed: &str) -> Option<String> {
+    assert!(!cfg!(test), "nobody closes a real file chooser in a test");
     let mut dialog = rfd::FileDialog::new();
     let typed = std::path::Path::new(typed.trim());
     if let Some(directory) = std::iter::once(typed).chain(typed.parent()).find(|path| path.is_dir()) {
@@ -2530,7 +2729,8 @@ impl Palette {
             EntryKind::Action => env.command_enabled(&entry.id),
             EntryKind::Tool(schema) => matches!(gesture, PaletteActivation::Run)
                 || (required_fields(schema).is_empty()
-                    && schema["properties"].as_object().is_none_or(|properties| properties.is_empty())),
+                    && schema["properties"].as_object().is_none_or(|properties|
+                        properties.keys().all(|key| matches!(key.as_str(), "reply" | "expectedRevision" | "discardUnsaved")))),
         }
     }
 
@@ -3403,7 +3603,7 @@ impl Windows {
         self.flip = Some(FlipWindow::new(pairs, nodes, message, input));
     }
 
-    fn cancel_flip_owner(&mut self) {
+    pub(crate) fn cancel_flip_owner(&mut self) {
         self.flip = None;
         self.flip_lifecycle = Some(self.flip_epochs.next());
     }
@@ -3412,14 +3612,35 @@ impl Windows {
         self.flip.as_ref().is_some_and(|flip| normalize(flip.fields.pairs.clone()) != flip.original)
     }
 
-    pub fn quit_pending(&self, store: &Settings) -> bool {
-        self.other_quit_pending(store) || self.has_document_draft()
+    /// The path prompt that is open.
+    pub(crate) fn path_prompt(&self) -> Option<PromptKind> {
+        self.prompt.as_ref().map(|prompt| prompt.kind)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_mcp_port_for_test(&mut self, store: &Settings, port: u16) {
+        self.settings.as_mut().unwrap().mcp_draft = Some(McpSettings { port, ..McpSettings::load(store) });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prompt_for_test(&mut self, kind: PromptKind) {
+        self.prompt = Some(PathPrompt::new(kind, String::new()));
+    }
+
+    /// Closes the path prompt as its buttons do: `path` accepts it, `None` cancels it.
+    pub(crate) fn answer_path_prompt(&mut self, path: Option<&str>, store: &Settings, selected: Option<u64>) -> Option<Request> {
+        let mut prompt = self.prompt.take()?;
+        prompt.text = path?.to_owned();
+        Some(prompt.request(store, selected))
     }
 
     pub(crate) fn other_quit_pending(&self, store: &Settings) -> bool {
-        self.prompt.is_some()
-            || self.settings.as_ref().is_some_and(|settings| settings.capture.is_some()
-                || settings.mcp_draft.as_ref().is_some_and(|draft| *draft != McpSettings::load(store)))
+        self.prompt.is_some() || self.settings_pending(store)
+    }
+
+    fn settings_pending(&self, store: &Settings) -> bool {
+        self.settings.as_ref().is_some_and(|settings| settings.capture.is_some()
+            || settings.mcp_draft.as_ref().is_some_and(|draft| *draft != McpSettings::load(store)))
     }
 
     pub fn forget_document(&mut self) {
@@ -3765,6 +3986,30 @@ impl Windows {
             let done = store.get_or(KEY_QUICK_SETUP, false).unwrap_or(false);
             self.welcome = Some(Welcome { step: u8::from(done) });
         }
+    }
+
+    /// The window's own close button after its first page.
+    pub fn finish_welcome(&mut self, store: &mut Settings) -> Result<(), String> {
+        self.welcome = None;
+        store.set(KEY_QUICK_SETUP, true)
+    }
+
+    pub fn settings_state(&self) -> Value {
+        json!({"open": self.settings.is_some(), "page": self.settings.as_ref().map(|settings| settings.pane.id())})
+    }
+
+    /// `false` when it stays open over typed MCP fields that are not applied, or a shortcut being recorded.
+    pub fn set_settings_open(&mut self, open: bool, page: Option<&str>, store: &Settings) -> bool {
+        if !open {
+            if self.settings_pending(store) { return false; }
+            self.settings = None;
+            return true;
+        }
+        let settings = self.settings.get_or_insert_with(SettingsWindow::default);
+        if let Some(pane) = page.and_then(|page| Pane::ALL.into_iter().find(|pane| pane.id() == page)) {
+            settings.pane = pane;
+        }
+        true
     }
 
     pub fn address_dialog_state(&self) -> Value {
@@ -4447,21 +4692,22 @@ mod logic_tests {
         use super::*;
         let store = Settings::empty();
         let mut windows = Windows::default();
+        let pending = |windows: &Windows| windows.other_quit_pending(&store) || windows.has_document_draft();
         windows.install_flip(vec![FlipPair { parts: [Some(1), Some(2)] }], Vec::new(), String::new());
-        assert!(!windows.quit_pending(&store));
+        assert!(!pending(&windows));
         windows.flip.as_mut().unwrap().fields.pairs[0].parts[1] = Some(3);
-        assert!(windows.quit_pending(&store));
+        assert!(pending(&windows));
         windows.flip.as_mut().unwrap().fields.pairs[0].parts[1] = Some(2);
-        assert!(!windows.quit_pending(&store));
+        assert!(!pending(&windows));
         windows.prompt = Some(PathPrompt::new(PromptKind::SaveAs, "pending.inx".into()));
-        assert!(windows.quit_pending(&store));
+        assert!(pending(&windows));
         windows.prompt = None;
         let mut draft = McpSettings::load(&store);
         draft.enabled = !draft.enabled;
         windows.settings = Some(SettingsWindow { mcp_draft: Some(draft), ..Default::default() });
-        assert!(windows.quit_pending(&store));
+        assert!(pending(&windows));
         windows.settings.as_mut().unwrap().mcp_draft = Some(McpSettings::load(&store));
-        assert!(!windows.quit_pending(&store));
+        assert!(!pending(&windows));
         windows.forget_document();
         assert!(windows.flip.is_none() && windows.flip_read.is_none());
     }
@@ -4571,6 +4817,42 @@ mod logic_tests {
     }
 
     #[test]
+    fn settings_are_read_and_written_from_the_command_line_while_no_editor_is_open() {
+        let dir = crate::editor_test_support::temp_dir("settings-cli");
+        let run = |arguments: &[&str]| settings_cli(&dir, &arguments.iter().map(|text| text.to_string()).collect::<Vec<_>>());
+        let stored = || Settings::load(&soul2d_core::settings::settings_path(&dir)).unwrap().settings;
+        for (key, value, shown) in [("AutosaveInterval", "9", json!(9)), ("SaveProjectOnClose", "dontSave", json!("dontSave")),
+            ("MCP.Enabled", "true", json!(true)), ("MCP.Port", "18099", json!(18099)), ("MCP.Host", "127.0.0.2", json!("127.0.0.2")),
+            ("ACP.Command", "agent --key PLACEHOLDER", json!("set")), ("lang", "en", json!("en"))] {
+            assert_eq!(run(&["set", key, value]).unwrap()["value"], shown, "{key}");
+        }
+        assert_eq!(stored().get::<String>("ACP.Command"), Ok("agent --key PLACEHOLDER".into()));
+        assert_eq!(stored().get::<i64>("AutosaveInterval"), Ok(9));
+        let headers = dir.join("headers.json");
+        std::fs::write(&headers, "[{\"name\":\"X-A\",\"value\":\"PLACEHOLDER\"}]\n").unwrap();
+        assert_eq!(run(&["set", "MCP.Headers", &format!("@{}", headers.display())]).unwrap()["value"], "set");
+        assert_eq!(run(&["get", "ACP.Workdir"]).unwrap()["value"], "unset");
+        let list = run(&["list"]).unwrap().to_string();
+        assert!(list.contains("MCP.Headers") && !list.contains("PLACEHOLDER"), "{list}");
+        let before = stored();
+        for (arguments, start) in [(vec!["set", "MCP.Port", "0"], "MCP.Port must"), (vec!["set", "MCP.Enabled", "on"], "MCP.Enabled must"),
+            (vec!["set", "MCP.Headers", "{}"], "Headers must"), (vec!["set", "AutosaveInterval", "0"], "AutosaveInterval must"),
+            (vec!["set", "Bogus", "1"], "\"Bogus\" is not a setting"), (vec!["get", "Bogus"], "\"Bogus\" is not a setting"),
+            (vec!["get"], "usage"), (vec!["set", "lang", "xx"], "lang must")] {
+            assert!(run(&arguments).unwrap_err().starts_with(start), "{arguments:?}");
+        }
+        assert_eq!(stored(), before);
+
+        let editors = [soul2d_core::settings::lock_for_editor(&dir).unwrap(), soul2d_core::settings::lock_for_editor(&dir).unwrap()];
+        assert!(run(&["set", "MCP.Port", "18098"]).unwrap_err().contains("open editor"));
+        drop(editors);
+        run(&["set", "MCP.Port", "18098"]).unwrap();
+        std::fs::write(soul2d_core::settings::settings_path(&dir), "broken").unwrap();
+        assert!(run(&["list"]).unwrap_err().contains("unreadable"));
+        assert_eq!(std::fs::read(soul2d_core::settings::settings_path(&dir)).unwrap(), b"broken", "it stays where it is");
+    }
+
+    #[test]
     fn headers_must_be_an_array_of_name_value_strings() {
         assert_eq!(validate_headers("[]"), Ok(()));
         assert_eq!(validate_headers(r#"[{"name":"X-A","value":"1"}]"#), Ok(()));
@@ -4652,7 +4934,7 @@ mod logic_tests {
         let tools = live_tools();
         let open = tools.iter().find(|tool| tool.id == "open").expect("the open tool");
         assert_eq!(open.category, "open");
-        assert!(open.description.starts_with("Open an INP/INX"), "{}", open.description);
+        assert!(open.description.starts_with("Open an INP"), "{}", open.description);
         let EntryKind::Tool(schema) = &open.kind else { panic!("not a tool") };
         assert_eq!(required_fields(schema), ["path"]);
         assert_eq!(args_template(schema), "{\n  \"path\": \"\"\n}");

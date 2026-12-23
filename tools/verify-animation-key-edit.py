@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -201,7 +202,7 @@ def verify_mcp(peer, label, run):
     schema = tools['animation_key_add']['inputSchema']
     assert schema['required'] == ['name', 'parameter', 'frame']
     assert schema['properties']['frame'] == {'type': 'integer', 'minimum': 0,
-                                             'maximum': 2147483647}
+                                             'maximum': 2147483647, 'description': ANY}
     read = peer.rpc('resources/read', {'uri': 'resource://vsoul/snapshot'})
     observed = json.loads(read['contents'][0]['text'])
     assert observed == peer.request('snapshot')

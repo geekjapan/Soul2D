@@ -495,7 +495,9 @@ fn mcp_tools_drive_copy_paste_and_report_shared_state() {
             .iter()
             .find(|tool| tool["name"] == name)
             .unwrap_or_else(|| panic!("tool {name} is not listed"));
-        assert_eq!(tool["inputSchema"]["properties"]["frame"], frame_schema);
+        let mut frame = tool["inputSchema"]["properties"]["frame"].clone();
+        assert!(frame.as_object_mut().unwrap().remove("description").is_some());
+        assert_eq!(frame, frame_schema);
     }
     for name in ["animation_key_copy", "animation_key_paste"] {
         let tool = tools

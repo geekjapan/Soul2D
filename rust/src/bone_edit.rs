@@ -25,8 +25,28 @@ pub(crate) fn set_rest(
     Ok(candidate)
 }
 
+/// The fields `set_constraint` writes, as the tool declares them.
+pub(crate) fn constraint_schema() -> Value {
+    let boolean = |description: &str| json!({"type": "boolean", "description": description});
+    json!({"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {
+        "lockRotation": boolean("Leave the bone's keyed rotation out of the pose."),
+        "lockTranslation": boolean("Leave the bone's keyed translation out of the pose."),
+        "allowParentToTargets": boolean("Follow the parent bone. Default true."),
+        "constraintType": {"type": "string", "description": "A name such as hinge. Stored only."},
+        "hingeAxis": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3,
+            "description": "Axis [x, y, z] that inverse kinematics turns the bone about. Default [0, 0, 1]."},
+        "rotationLimits": {"type": "array", "items": {"type": "number"}, "maxItems": 2,
+            "description": "[min, max] in radians for inverse kinematics; [] for none."},
+        "maxStepRadians": {"type": "number", "description": "Largest turn of one inverse kinematics step in radians."},
+    }})
+}
+
 pub(crate) fn set_constraint(model: &Value, bone_id: u32, patch: &Value) -> Result<Value, String> {
     let patch = constraint_object(patch)?;
+    let schema = constraint_schema();
+    if let Some(key) = patch.as_object().and_then(|patch| patch.keys().find(|key| schema["properties"].get(key).is_none())) {
+        return Err(format!("constraint has unknown field {:?}", crate::mcp::echoed([key.as_str()])));
+    }
     let mut candidate = model.clone();
     let node = bone_mut(&mut candidate, bone_id)?;
     if let Some(value) = patch.get("constraintType") {

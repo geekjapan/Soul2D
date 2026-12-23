@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest.mock import ANY
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -62,7 +63,7 @@ def main():
                 saved = settings.read_bytes()
                 if phase == 'headless':
                     schema = next(t for t in peer.rpc('tools/list', {})['tools'] if t['name']=='editor_native_parameters_set')['inputSchema']
-                    assert schema == {'type':'object', 'properties':{'filter':{'type':'string'}}, 'required':['filter'], 'additionalProperties':False}
+                    assert schema == {'type':'object', 'properties':{'filter':{'type':'string', 'description':ANY}}, 'required':['filter'], 'additionalProperties':False}
                     response = peer.rpc('tools/call', {'name':'editor_native_parameters_set', 'arguments':{'filter':'test'}})
                     assert response['isError'] is True
                     assert response['content'][0]['text'] == 'editor_native_parameters_set needs the editor: this host has no window'

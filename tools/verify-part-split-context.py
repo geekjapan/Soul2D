@@ -115,13 +115,19 @@ def main():
             return response if response is not None else json.loads(completed.stdout)
 
         def tool(label, name, arguments=None, refused=False):
-            response = rpc(label, ["tools", "call", name, "--json", json.dumps(arguments or {})])
+            response = rpc(label, ["--ignore-tool-error", "tools", "call", name, "--json", json.dumps(arguments or {})])
             assert "error" not in response, (label, response)
             value = response["result"]
             assert bool(value.get("isError", False)) == refused, (label, value)
             if refused:
                 return value
             return json.loads(next(item["text"] for item in value["content"] if item["type"] == "text"))
+
+        def replace(label, name, arguments=None):
+            # Calls open or new over a document that has unsaved changes, and gives them up.
+            before = tool(label + "-unsaved", "snapshot")
+            assert before["modified"] is True, label
+            return tool(label, name, dict(arguments or {}, discardUnsaved=True, expectedRevision=before["revision"]))
 
         def context(label, message=None):
             response = rpc(label, ["read", URI], expect_rpc_error=message is not None)
@@ -349,7 +355,7 @@ def main():
 
         source_uri = "resource://soul2d/part-split/source"
         mask_prefix = "resource://soul2d/part-split/masks/"
-        tool("images-new", "new")
+        replace("images-new", "new")
         pixels = bytes([9, 8, 7, 0]) + bytes([9, 8, 7, 255]) * 63
         image_path = run / "loaded-source.png"
         image_path.write_bytes(PNG.png(8, 8, pixels))
@@ -409,7 +415,7 @@ def main():
         components_closed = tool("components-closed-state", "snapshot")
         tool("components-closed", "split_components", refused=True)
         assert tool("components-still-closed", "snapshot") == components_closed
-        tool("components-new", "new")
+        replace("components-new", "new")
         islands = {(0, 0): 1, (1, 0): 128, (0, 1): 255, (1, 1): 255,
                    (7, 0): 255, (3, 3): 128, (4, 4): 129, (6, 7): 255, (7, 7): 255}
         island_path = run / "islands.png"
@@ -462,7 +468,7 @@ def main():
             }
             assert tool("components-page-state-" + str(offset), "snapshot") == checker_state
 
-        tool("raster-new", "new")
+        replace("raster-new", "new")
         raster_source = run / "raster-source.png"
         raster_source.write_bytes(PNG.png(8, 8, bytes([200, 100, 50, 255]) * 64))
         tool("raster-open", "split_open", {"path": str(raster_source)})
@@ -541,7 +547,7 @@ def main():
 
         native = ROOT / "rust" / "tests" / "fixtures" / "physics3-editor.cmo3"
         native_hash = digest(native)
-        tool("native", "open", {"path": str(native)})
+        replace("native", "open", {"path": str(native)})
         native_state = tool("native-before", "snapshot")
         assert native_state["documentFormat"] == "live2d.cmo3"
         assert native_state["partSplit"]["applied"] is False

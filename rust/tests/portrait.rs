@@ -335,6 +335,103 @@ fn correction_images_travel_with_the_guide() {
     assert_eq!(pixels, image::open(rig.join("neutral.png")).unwrap().to_rgba8());
 }
 
+/// The example of the served guide, with a picture that has what the example marks.
+#[test]
+fn the_example_in_the_served_guide_makes_a_model() {
+    let mut session = Session::new();
+    let mut rpc = |method: &str, params: Value| {
+        session.handle_mcp(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})).unwrap()["result"].clone()
+    };
+    let tools = rpc("tools/list", json!({}));
+    let tool = tools["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "portrait_generate").unwrap();
+    let uri = "resource://soul2d/guides/portrait";
+    assert!(tool["description"].as_str().unwrap().contains(uri));
+    assert!(rpc("resources/list", json!({}))["resources"].as_array().unwrap().iter().any(|entry| entry["uri"] == uri));
+    let page = rpc("resources/read", json!({"uri":uri}))["contents"][0]["text"].as_str().unwrap().to_owned();
+    let example = page.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    let guide: Value = serde_json::from_str(example).unwrap();
+    for section in [&guide, &guide["eyes"][0], &guide["overlays"][0], &guide["gloves"]] {
+        for field in section.as_object().unwrap().keys() {
+            assert!(page.contains(&format!("`{field}`")) || page.contains(&format!("[].{field}`")), "{field} is not explained");
+        }
+    }
+
+    let folder = std::env::temp_dir().join(format!("soul2d-portrait-example-{}", std::process::id()));
+    fs::create_dir(&folder).unwrap();
+    let folder = common::scratch(folder);
+    let size = |i: usize| guide["size"][i].as_u64().unwrap() as u32;
+    let near = |p: &Value, x: u32, y: u32, rx: f64, ry: f64| {
+        let at = |i: usize| p[i].as_f64().unwrap();
+        ((x as f64 - at(0)) / rx).powi(2) + ((y as f64 - at(1)) / ry).powi(2) <= 1.0
+    };
+    RgbaImage::from_fn(size(0), size(1), |x, y| {
+        if guide["eyes"].as_array().unwrap().iter().any(|eye| near(&eye["iris"], x, y, 34.0, 26.0)) {
+            Rgba([38, 28, 55, 255])
+        } else if near(&guide["mouth"][1], x, y, 56.0, 3.0) {
+            Rgba([150, 60, 60, 255])
+        } else if y as f64 > guide["chin"][1].as_f64().unwrap() {
+            Rgba([58, 136, 221, 255])
+        } else {
+            Rgba([233, 195, 151, 255])
+        }
+    })
+    .save(folder.join("art.png"))
+    .unwrap();
+    let made = rpc("tools/call", json!({"name":"portrait_generate","arguments":{"path":folder.join("art.png"),
+        "guidePath":store(&folder, &guide),"output":folder.join("rig")}}));
+    assert_eq!(made["isError"], false, "{made}");
+    let made = &made["structuredContent"];
+    assert_eq!(made["animations"], json!([{"name":"Wave","length":90,"fps":30.0,"lanes":7}]));
+    for (list, count, name) in
+        [("layerNames", "layers", "Front.Hair.Left"), ("parameterNames", "parameters", "ParamEyeLOpen")]
+    {
+        let names = made[list].as_array().unwrap();
+        assert_eq!(names.len() as u64, made[count].as_u64().unwrap());
+        assert!(names.iter().any(|entry| entry == name), "{names:?}");
+        assert!(page.contains(name) || list == "layerNames");
+    }
+}
+
+#[test]
+fn a_refused_guide_says_what_to_change_and_where_the_format_is() {
+    let (folder, guide) = fixture("messages");
+    let source = folder.join("art.png");
+    let rig = folder.join("rig");
+    for (path, value, texts) in [
+        ("/size", json!([176, 256]), &["size must be [352, 512]"][..]),
+        ("/eyes/0/rim/1/0", json!(80), &["eyes[0].rim (its left, top and right points)", "2 px"]),
+        ("/eyes/1/iris/2", json!(90), &["eyes[1].iris", "radii must be 1 to 55"]),
+        ("/chin/1", json!(200), &["chin", "below the middle of the mouth"]),
+        ("/overlays/0/name", json!("1st"), &["overlays[0].name"]),
+        ("/overlays/0/motion", json!("swing"), &["unknown variant `swing`", "`cloth`"]),
+        ("/nose", json!([1, 2]), &["unknown field `nose`", "`chin`"]),
+        ("/paints", json!({"Hed":"art.png"}), &["there is no layer Hed; this portrait has Head, "]),
+        ("/gloves", json!({"left":[292,346],"right":[40,346],"width":60}),
+            &["gloves.right: at width 60 the wrist must have x from 51 to 286", "y from 141 to 453"]),
+        ("/gloves", json!({"left":[330,346],"right":[60,346],"width":50}),
+            &["gloves.left: at width 50 the wrist must have x from 55 to 309", "a width of at most 25"]),
+        ("/gloves", json!({"left":[292,346],"right":[60,346],"width":200}), &["at most 153 fits"]),
+    ] {
+        let mut bad = guide.clone();
+        let (parent, key) = path.rsplit_once('/').unwrap();
+        match (bad.pointer_mut(parent).unwrap(), key.parse::<usize>()) {
+            (list, Ok(i)) => list[i] = value,
+            (object, Err(_)) => object[key] = value,
+        }
+        let error = generate(&source, &store(&folder, &bad), &rig).unwrap_err();
+        for text in texts.iter().chain(&["Invalid portrait guide. ", "resource://soul2d/guides/portrait"]) {
+            assert!(error.contains(text), "{path}: {error}");
+        }
+        assert!(!rig.exists());
+    }
+    let mut session = Session::new();
+    let plates = session.handle_request(&json!({"op":"portrait.generate","path":source,"guidePath":store(&folder,&guide),
+        "output":rig,"plateLayers":["Hair.Side"]}));
+    let error = plates["message"].as_str().unwrap();
+    assert!(error.starts_with("Unknown layer Hair.Side in plateLayers; this portrait has Front.Side, "), "{error}");
+    assert!(error.ends_with(" and 11 more"), "{error}");
+}
+
 #[test]
 fn refuses_invalid_guides_before_publishing() {
     let (folder, guide) = fixture("errors");

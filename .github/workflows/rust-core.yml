@@ -72,7 +72,7 @@ jobs:
             fi
           done
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev xvfb xauth weston sway imagemagick ffmpeg lsof libgl1-mesa-dri libegl1 libwayland-egl1 libxkbcommon-x11-0 libgl1 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxtst6
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev xvfb xauth xdotool weston sway imagemagick ffmpeg lsof libgl1-mesa-dri libegl1 libwayland-egl1 libxkbcommon-x11-0 libgl1 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxtst6
       - name: Check Studio input and presentation
         if: runner.os == 'Linux'
         run: |
@@ -121,10 +121,15 @@ jobs:
           retention-days: 3
       - name: Verify real video encoding, audio timing and decoding
         if: runner.os == 'Linux'
-        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio real_ffmpeg -- --ignored
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --test export --test animation_audio --test one_shot --test agent_gaps real_ffmpeg -- --ignored
       - name: Verify Studio RTMPS trust and final audio and video packets on loopback
         if: runner.os == 'Linux'
         run: python -I tools/studio/verify_rtmps.py --bin out/rust/debug
+      - name: Perform the avatar as an agent over MCP and HTTP, without a person
+        if: runner.os == 'Linux'
+        env:
+          SOUL2D_STUDIO_NO_SANDBOX: 1
+        run: python -I tools/studio/verify_agent.py --bin out/rust/debug
       - name: Verify editable media, linked scenes and decoded audio and video over MCP
         if: runner.os == 'Linux'
         run: python -I tools/verify-animation-media.py --core out/rust/debug/soul2d-core --njc out/rust/debug/njc --check-video
@@ -148,6 +153,13 @@ jobs:
         run: python -I tools/verify-strokes.py --core out/rust/debug/soul2d-core${{ matrix.exe }} --njc out/rust/debug/njc${{ matrix.exe }}
       - name: Verify MCP stdio initialization
         run: python tools/verify-mcp-initialize.py ./out/rust/debug/soul2d-core${{ matrix.exe }} --mcp
+      - name: Verify the HTTP API
+        run: python -I tools/verify-http-api.py --core ./out/rust/debug/soul2d-core${{ matrix.exe }}
+      - name: Verify the editor as an MCP, CLI and HTTP host
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' \
+            python -I tools/verify-editor-remote.py --editor ./out/rust/debug/soul2d-editor
       - name: Verify scripted HTTP MCP editing and persistence
         env:
           INOCHI_CONFIG_PATH: ${{ runner.temp }}/scripted-mcp-config

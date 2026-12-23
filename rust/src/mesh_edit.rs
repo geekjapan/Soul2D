@@ -1969,6 +1969,304 @@ fn parse_deform_tool(request: &Value, positions: &[Vec2]) -> Result<DeformTool, 
     })
 }
 
+// ----------------------------------------------------------- canvas coordinates
+
+/// Where a node's own coordinates lie on the canvas: its world matrix at the current parameter values, which is how
+/// the editor maps the pointer. What a deformer above the node does to its vertices is not part of it.
+pub(crate) struct CanvasMap {
+    m: [Vec2; 2],
+    inverse: [Vec2; 2],
+    t: Vec2,
+}
+
+impl CanvasMap {
+    /// A Part is drawn as `world * (vertex - origin)`. `None` when the node is flattened to a line or a point.
+    pub(crate) fn new(world: &crate::bone_deform::Mat4, node: &Value) -> Result<Option<Self>, String> {
+        let m = [[world[0][0], world[0][1]], [world[1][0], world[1][1]]];
+        let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        if !det.is_finite() || det.abs() < 1e-12 {
+            return Ok(None);
+        }
+        let inverse = [[m[1][1] / det, -m[0][1] / det], [-m[1][0] / det, m[0][0] / det]];
+        let origin = match node["type"].as_str() {
+            Some("Part") => deformers::mesh_origin(node.get("mesh"))?,
+            _ => [0.0, 0.0],
+        };
+        let t = sub([world[0][3], world[1][3]], times(&m, origin));
+        Ok(Some(Self { m, inverse, t }))
+    }
+
+    fn to_canvas(&self, p: Vec2) -> Vec2 {
+        add(times(&self.m, p), self.t)
+    }
+
+    pub(crate) fn to_local(&self, p: Vec2) -> Vec2 {
+        times(&self.inverse, sub(p, self.t))
+    }
+
+    /// Rewrites the canvas coordinates of a `mesh.edit` or `deform.edit` request in the node's own ones. A value of
+    /// the wrong shape stays as it is, for the parser to refuse.
+    fn localize(&self, value: &mut Value) -> Result<(), String> {
+        let point = |value: &mut Value| {
+            if let Ok(p) = pair(value, "") {
+                *value = json!(self.to_local(p));
+            }
+        };
+        let aligned = |key: &str| {
+            let straight = self.m[0][1].abs().max(self.m[1][0].abs()) < 1e-9 * self.m[0][0].abs().max(self.m[1][1].abs());
+            straight.then_some(()).ok_or_else(|| format!("{key} with space canvas needs a node that is not rotated"))
+        };
+        for (key, value) in value.as_object_mut().into_iter().flatten() {
+            match key.as_str() {
+                "pos" | "at" | "from" | "to" | "origin" | "center" => point(value),
+                "delta" => {
+                    if let Ok(delta) = pair(value, "") {
+                        *value = json!(times(&self.inverse, delta));
+                    }
+                }
+                "path" | "target" | "stroke" | "corners" | "points" => value.as_array_mut().into_iter().flatten().for_each(point),
+                "bounds" => {
+                    aligned("bounds")?;
+                    if let Ok(&[x0, y0, x1, y1]) = numbers(value, "").as_deref() {
+                        let (a, b) = (self.to_local([x0, y0]), self.to_local([x1, y1]));
+                        *value = json!([a[0], a[1], b[0], b[1]]);
+                    }
+                }
+                "xs" | "ys" => {
+                    aligned(key)?;
+                    if let Ok(axis) = numbers(value, "") {
+                        let side = usize::from(key == "ys");
+                        *value = json!(axis.iter().map(|&v| self.to_local([v, v])[side]).collect::<Vec<_>>());
+                    }
+                }
+                "mirror" | "grid" => self.localize(value)?,
+                "edits" | "samples" => {
+                    for item in value.as_array_mut().into_iter().flatten() {
+                        self.localize(item)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn times(m: &[Vec2; 2], p: Vec2) -> Vec2 {
+    [m[0][0] * p[0] + m[0][1] * p[1], m[1][0] * p[0] + m[1][1] * p[1]]
+}
+
+/// A `mesh.edit` request with canvas coordinates, in the node's own ones.
+pub(crate) fn localize_mesh_edit(request: &Value, map: &CanvasMap) -> Result<Value, String> {
+    let mut local = request.clone();
+    map.localize(&mut local)?;
+    Ok(local)
+}
+
+/// The same for `deform.edit`. `rect` and `lasso` become `selected`: a canvas rectangle need not be one of the node.
+pub(crate) fn localize_deform_edit(model: &Value, request: &Value, map: &CanvasMap) -> Result<Value, String> {
+    let mut local = select_on_canvas(model, request, map)?;
+    map.localize(&mut local)?;
+    Ok(local)
+}
+
+/// `request` with its canvas `rect` or `lasso` replaced by the vertices of the keypoint inside it.
+pub(crate) fn select_on_canvas(model: &Value, request: &Value, map: &CanvasMap) -> Result<Value, String> {
+    let mut selected = request.clone();
+    if ["rect", "lasso"].iter().any(|key| request.get(key).is_some_and(|value| !value.is_null())) {
+        let (_, positions) = key_positions(model, request_id(request)?, parameter_of(request)?, key_of(request)?)?;
+        let positions: Vec<Vec2> = positions.iter().map(|p| map.to_canvas(*p)).collect();
+        selected["selected"] = json!(parse_selection(request, &positions)?);
+        let object = selected.as_object_mut().ok_or("request must be an object")?;
+        object.remove("rect");
+        object.remove("lasso");
+    }
+    Ok(selected)
+}
+
+// ------------------------------------------------------- path control points
+
+/// A control point more on a curve that keeps its shape.
+pub(crate) struct Inserted {
+    pub points: Vec<Vec2>,
+    pub index: usize,
+    /// Largest distance between the old and the new curve.
+    pub deviation: f64,
+}
+
+/// The control points a point of the curve depends on and their weights: a Catmull-Rom spline through the points, or
+/// one Bezier curve, as `scene_deform` samples them.
+fn curve_weights(bezier: bool, count: usize, t: f64) -> Vec<(usize, f64)> {
+    let last = count - 1;
+    if bezier {
+        let mut binomial = 1.0;
+        return (0..count)
+            .map(|i| {
+                let weight = binomial * (1.0 - t).powi((last - i) as i32) * t.powi(i as i32);
+                binomial = binomial * (last - i) as f64 / (i + 1) as f64;
+                (i, weight)
+            })
+            .collect();
+    }
+    if count == 2 {
+        return vec![(0, 1.0 - t), (1, t)];
+    }
+    let along = t * last as f64;
+    let i = (along as usize).min(last - 1);
+    let u = along - i as f64;
+    let (u2, u3) = (u * u, u * u * u);
+    vec![
+        (i.saturating_sub(1), 0.5 * (-u + 2.0 * u2 - u3)),
+        (i, 0.5 * (2.0 - 5.0 * u2 + 3.0 * u3)),
+        (i + 1, 0.5 * (u + 4.0 * u2 - 3.0 * u3)),
+        ((i + 2).min(last), 0.5 * (u3 - u2)),
+    ]
+}
+
+fn curve_at(bezier: bool, points: &[Vec2], t: f64) -> Vec2 {
+    curve_weights(bezier, points.len(), t).iter().fold([0.0, 0.0], |sum, &(i, weight)| add(sum, scale(points[i], weight)))
+}
+
+/// From the nearest place of `line` to `p`, and the direction of the line there.
+fn from_line(p: Vec2, line: &[Vec2]) -> (Vec2, Vec2) {
+    let mut best = ([f64::INFINITY; 2], [1.0, 0.0]);
+    for ends in line.windows(2) {
+        let along = sub(ends[1], ends[0]);
+        let length2 = along[0] * along[0] + along[1] * along[1];
+        if length2 == 0.0 {
+            continue;
+        }
+        let rel = sub(p, ends[0]);
+        let u = ((rel[0] * along[0] + rel[1] * along[1]) / length2).clamp(0.0, 1.0);
+        let gap = sub(rel, scale(along, u));
+        if gap[0].hypot(gap[1]) < best.0[0].hypot(best.0[1]) {
+            best = (gap, scale(along, 1.0 / length2.sqrt()));
+        }
+    }
+    best
+}
+
+/// Adds a control point where the curve passes nearest to `at`. A Bezier curve is raised by one degree, which keeps
+/// it exactly. A spline cannot be split exactly: up to two points on each side of the new one are fitted to the old
+/// curve; the ends stay.
+pub(crate) fn insert_on_curve(points: &[Vec2], bezier: bool, at: Vec2) -> Result<Inserted, String> {
+    const STEPS: usize = 32;
+    let count = points.len();
+    if count < 2 {
+        return Err("the path has no curve: it needs at least 2 control points".into());
+    }
+    let away = |t: f64| {
+        let gap = sub(curve_at(bezier, points, t), at);
+        gap[0].hypot(gap[1])
+    };
+    let samples = 2 * STEPS * (count - 1);
+    let step = 1.0 / samples as f64;
+    let nearest = (0..=samples).map(|i| i as f64 * step).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(0.0);
+    let (mut low, mut high) = ((nearest - step).max(0.0), (nearest + step).min(1.0));
+    for _ in 0..40 {
+        let third = (high - low) / 3.0;
+        if away(low + third) <= away(high - third) { high -= third } else { low += third }
+    }
+    let t = (low + high) / 2.0;
+    if bezier {
+        let raised: Vec<Vec2> = (0..=count)
+            .map(|i| {
+                let share = i as f64 / count as f64;
+                add(scale(points[i.saturating_sub(1)], share), scale(points[i.min(count - 1)], 1.0 - share))
+            })
+            .collect();
+        let index = ((t * count as f64).round() as usize).clamp(1, count - 1);
+        return Ok(Inserted { points: raised, index, deviation: 0.0 });
+    }
+    let along = t * (count - 1) as f64;
+    let segment = (along as usize).min(count - 2);
+    if !(0.01..=0.99).contains(&(along - segment as f64)) {
+        return Err(format!("control point {} already is there: give a point between two control points", along.round()));
+    }
+    let index = segment + 1;
+    let mut fitted = points.to_vec();
+    fitted.insert(index, curve_at(false, points, t));
+
+    // Only the segments near the new point change. `line` holds the old ones among them, one segment wider.
+    let polyline = |points: &[Vec2], from: usize, to: usize| -> Vec<Vec2> {
+        let segments = points.len() - 1;
+        (from * STEPS..=to.min(segments) * STEPS)
+            .map(|i| curve_at(false, points, i as f64 / (segments * STEPS) as f64))
+            .collect()
+    };
+    let (from, to) = (index.saturating_sub(4), (index + 4).min(count));
+    let line = polyline(points, from.saturating_sub(1), to);
+    let free: Vec<usize> =
+        (index.saturating_sub(2).max(1)..=(index + 2).min(count - 1)).filter(|point| *point != index).collect();
+    let gaps = |points: &[Vec2]| polyline(points, from, to).iter().map(|p| from_line(*p, &line)).collect::<Vec<_>>();
+    let cost = |gaps: &[(Vec2, Vec2)]| gaps.iter().map(|(gap, _)| gap[0] * gap[0] + gap[1] * gap[1]).sum::<f64>();
+    let mut current = gaps(&fitted);
+    let mut damping = 1e-3;
+    for _ in 0..60 {
+        // Gauss-Newton on the distance across the old curve.
+        let size = 2 * free.len();
+        let mut system = vec![vec![0.0; size + 1]; size];
+        for (i, (gap, along)) in current.iter().enumerate() {
+            let normal = [-along[1], along[0]];
+            let distance = gap[0] * normal[0] + gap[1] * normal[1];
+            let weights = curve_weights(false, count + 1, (from * STEPS + i) as f64 / (count * STEPS) as f64);
+            let mut row = vec![0.0; size];
+            for (point, weight) in weights {
+                if let Some(place) = free.iter().position(|free| *free == point) {
+                    row[2 * place] += weight * normal[0];
+                    row[2 * place + 1] += weight * normal[1];
+                }
+            }
+            for a in 0..size {
+                for b in 0..size {
+                    system[a][b] += row[a] * row[b];
+                }
+                system[a][size] -= row[a] * distance;
+            }
+        }
+        for (a, row) in system.iter_mut().enumerate() {
+            row[a] += damping;
+        }
+        let moves = eliminate(system);
+        let mut next = fitted.clone();
+        for (place, &point) in free.iter().enumerate() {
+            next[point] = add(next[point], [moves[2 * place], moves[2 * place + 1]]);
+        }
+        let changed = gaps(&next);
+        if cost(&changed) < cost(&current) {
+            (fitted, current) = (next, changed);
+            damping *= 0.3;
+        } else {
+            damping *= 6.0;
+        }
+        if damping > 1e6 {
+            break;
+        }
+    }
+    let new_line = polyline(&fitted, from, to);
+    let deviation = polyline(points, from, to.min(count - 1)).iter().map(|p| from_line(*p, &new_line))
+        .chain(current)
+        .map(|(gap, _)| gap[0].hypot(gap[1]))
+        .fold(0.0, f64::max);
+    Ok(Inserted { points: fitted, index, deviation })
+}
+
+/// Solves a system with a positive definite matrix; the right side is the last column.
+fn eliminate(mut system: Vec<Vec<f64>>) -> Vec<f64> {
+    let size = system.len();
+    for pivot in 0..size {
+        for row in 0..size {
+            if row != pivot {
+                let factor = system[row][pivot] / system[pivot][pivot];
+                for column in pivot..=size {
+                    system[row][column] -= factor * system[pivot][column];
+                }
+            }
+        }
+    }
+    (0..size).map(|i| system[i][size] / system[i][i]).collect()
+}
+
 // ---------------------------------------------------------- Part document I/O
 
 /// Welds that name this Part (its own links, or links from any other node to it).
@@ -2080,15 +2378,29 @@ fn request_id(request: &Value) -> Result<u32, String> {
         .ok_or_else(|| "id must be a nonzero u32 node UUID".to_owned())
 }
 
-fn part_mesh_of(model: &Value, id: u32) -> Result<(PartMesh, Vec<u32>), String> {
+/// The mesh of a Part, or of a MeshGroup, which has no texture coordinates.
+fn mesh_of(model: &Value, id: u32) -> Result<(PartMesh, Vec<u32>), String> {
     let node = find_node(model, id).ok_or_else(|| format!("node {id} was not found"))?;
-    if node.get("type").and_then(Value::as_str) != Some("Part") {
-        return Err(format!(
-            "node {id} is not a Part; Path, Grid and MeshGroup vertices use deformer.define_vertices and \
-             deformer.define_grid"
-        ));
-    }
-    let mesh = deformers::parse_part_mesh(node)?;
+    let mesh = match node["type"].as_str() {
+        Some("Part") => deformers::parse_part_mesh(node)?,
+        Some("MeshGroup") => {
+            let vertices = deformers::node_geometry_points(node);
+            PartMesh {
+                uvs: vertices.clone(),
+                vertices,
+                indices: match node["mesh"].get("indices") {
+                    None => Vec::new(),
+                    Some(list) => indices(list, "mesh.indices")?.into_iter().map(|index| index as u64).collect(),
+                },
+                origin: deformers::mesh_origin(node.get("mesh"))?,
+            }
+        }
+        _ => {
+            return Err(format!(
+                "node {id} is not a Part, a MeshGroup or a PathDeformer; Grid lines use deformer.define_grid"
+            ))
+        }
+    };
     let indices = mesh
         .indices
         .iter()
@@ -2097,7 +2409,56 @@ fn part_mesh_of(model: &Value, id: u32) -> Result<(PartMesh, Vec<u32>), String> 
     Ok((mesh, indices))
 }
 
-/// `mesh.edit`: applies the request's edits to the Part and returns `(candidate model, summary)`.
+/// The mesh of a Part, for the tools that read its texture.
+fn part_mesh_of(model: &Value, id: u32) -> Result<(PartMesh, Vec<u32>), String> {
+    if find_node(model, id).is_some_and(|node| node["type"] != "Part") {
+        return Err(format!("node {id} is not a Part"));
+    }
+    mesh_of(model, id)
+}
+
+/// `mesh.edit` of a PathDeformer: its control points have no edges, so they only move.
+fn move_control_points(model: &Value, id: u32, edits: &[Edit]) -> Result<(Value, Value), String> {
+    let mut points = find_node(model, id).map(deformers::node_geometry_points).unwrap_or_default();
+    for edit in edits {
+        let Edit::Move { indices, delta } = edit else {
+            return Err(format!("node {id} is a PathDeformer: mesh.edit only moves its control points; \
+                deformer.path_insert adds one"));
+        };
+        need_indices(points.len(), indices)?;
+        for index in indices.iter().collect::<HashSet<_>>() {
+            points[*index] = add(points[*index], *delta);
+        }
+    }
+    let (candidate, _) = deformers::define_vertices(model, &[id], &flat(&points))?;
+    let summary = json!({
+        "id": id, "changed": candidate != *model, "vertices": points.len(), "triangles": 0, "grid": false,
+    });
+    Ok((candidate, summary))
+}
+
+/// Stores an edited MeshGroup mesh the way `deformer.define_mesh` does, with the same refusals.
+fn write_group(model: &Value, id: u32, built: &BuiltMesh) -> Result<Value, String> {
+    let had = find_node(model, id).map_or(&Value::Null, |node| &node["mesh"]);
+    let mut request = json!({
+        "vertices": flat(&built.vertices), "indices": built.indices, "origin": built.origin,
+    });
+    if had["uvs"].as_array().is_some_and(|uvs| !uvs.is_empty() && uvs.len() != 2 * built.vertices.len()) {
+        request["uvs"] = json!(flat(&built.uvs));
+    }
+    let had_axes = had.get("grid_axes").is_some();
+    let (mut candidate, _) = deformers::define_mesh(model, &[id], &request)?;
+    if had_axes {
+        let mesh = find_node_mut(&mut candidate, id).and_then(|node| node["mesh"].as_object_mut()).ok_or("mesh is missing")?;
+        match &built.grid_axes {
+            Some(axes) => mesh.insert("grid_axes".into(), json!(axes)),
+            None => mesh.remove("grid_axes"),
+        };
+    }
+    Ok(candidate)
+}
+
+/// `mesh.edit`: applies the request's edits to the Part or MeshGroup and returns `(candidate model, summary)`.
 pub(crate) fn edit_part(model: &Value, textures: &[TextureBlob], request: &Value) -> Result<(Value, Value), String> {
     object(
         request,
@@ -2116,8 +2477,15 @@ pub(crate) fn edit_part(model: &Value, textures: &[TextureBlob], request: &Value
         return Err("edits must not be empty".to_owned());
     }
     let mut options = parse_options(request)?;
-    let (old, old_indices) = part_mesh_of(model, id)?;
+    if find_node(model, id).is_some_and(|node| node["type"] == "PathDeformer") {
+        if options.mirror.horizontal || options.mirror.vertical {
+            return Err("mirror needs a Part or a MeshGroup".to_owned());
+        }
+        return move_control_points(model, id, &edits);
+    }
+    let (old, old_indices) = mesh_of(model, id)?;
     let node = find_node(model, id).ok_or_else(|| format!("node {id} was not found"))?;
+    let kind = node["type"].as_str().unwrap_or_default();
     let mut mesh = EditMesh::from_triangles(&old.vertices, &old_indices, old.origin)?;
     options.texture = texture_size(node, textures)?;
     let stable = apply_edits(&mut mesh, &edits, &options)?;
@@ -2127,23 +2495,28 @@ pub(crate) fn edit_part(model: &Value, textures: &[TextureBlob], request: &Value
     // Per-vertex data (depths, skinning weights) stays valid only while vertex i is still vertex i.
     let preserved = stable && !built.permuted && built.vertices.len() == old.vertices.len();
     if moved && has_welds(model, id) {
-        return Err(format!("Part {id} has welds that mesh.edit cannot remap"));
+        return Err(format!("{kind} {id} has welds that mesh.edit cannot remap"));
     }
     if !preserved {
         if has_depth_payload(node) {
-            return Err(format!("Part {id} has a depth payload that mesh.edit cannot resize"));
+            return Err(format!("{kind} {id} has a depth payload that mesh.edit cannot resize"));
         }
         crate::bindings::reject_vertex_weight_resize(model, id, usize::MAX)
-            .map_err(|_| format!("Part {id} has skinning weights that mesh.edit cannot remap"))?;
+            .map_err(|_| format!("{kind} {id} has skinning weights that mesh.edit cannot remap"))?;
     }
 
-    let mut candidate = model.clone();
-    if moved {
-        transfer_bindings(&mut candidate, id, &old, &old_indices, &built.vertices)?;
-    }
-    let target = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
-    write_part(target, &built)?;
-    crate::validate_model(&candidate)?;
+    let candidate = if kind == "MeshGroup" {
+        write_group(model, id, &built)?
+    } else {
+        let mut candidate = model.clone();
+        if moved {
+            transfer_bindings(&mut candidate, id, &old, &old_indices, &built.vertices)?;
+        }
+        let target = find_node_mut(&mut candidate, id).ok_or_else(|| format!("node {id} was not found"))?;
+        write_part(target, &built)?;
+        crate::validate_model(&candidate)?;
+        candidate
+    };
     let summary = json!({
         "id": id,
         "changed": candidate != *model,
@@ -2534,15 +2907,29 @@ pub(crate) fn deform_edit(model: &Value, request: &Value) -> Result<(Value, Valu
     Ok((candidate, summary))
 }
 
-/// `mesh.select`: rectangle or lasso hits (read only). Positions are the Part's mesh vertices, or
-/// `rest + offset` at `key` when `parameter` and `key` are given.
+/// `mesh.select`: rectangle or lasso hits (read only). Positions are the vertices of a Part or MeshGroup, the
+/// control points of a PathDeformer or the points of a GridDeformer, or `rest + offset` at `key` when `parameter`
+/// and `key` are given.
 pub(crate) fn select_vertices(model: &Value, request: &Value) -> Result<Value, String> {
+    select_vertices_in(model, request, None)
+}
+
+/// The same with the positions, `rect` and `lasso` on the canvas when `map` is given.
+pub(crate) fn select_vertices_in(model: &Value, request: &Value, map: Option<&CanvasMap>) -> Result<Value, String> {
     let id = request_id(request)?;
-    let positions = if request.get("parameter").is_some() {
+    let mut positions = if request.get("parameter").is_some() {
         key_positions(model, id, parameter_of(request)?, key_of(request)?)?.1
     } else {
-        part_mesh_of(model, id)?.0.vertices
+        match find_node(model, id) {
+            Some(node) if matches!(node["type"].as_str(), Some("PathDeformer" | "GridDeformer")) => {
+                deformers::node_geometry_points(node)
+            }
+            _ => mesh_of(model, id)?.0.vertices,
+        }
     };
+    if let Some(map) = map {
+        positions = positions.iter().map(|p| map.to_canvas(*p)).collect();
+    }
     let hits = match (request.get("rect"), request.get("lasso")) {
         (Some(rect), None) => {
             let corners = numbers(rect, "rect")?;

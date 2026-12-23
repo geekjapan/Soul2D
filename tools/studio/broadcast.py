@@ -11,7 +11,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-from recording import WEBM
+from recording import OWN_GROUP, WEBM
 
 MAX_MEDIA = 4 * 1024 * 1024
 MAX_PENDING_BYTES = 5 * MAX_MEDIA
@@ -61,7 +61,12 @@ def available_cpus():
         return os.cpu_count() or 1
 
 
-def command(ffmpeg, height, bitrate, audio, rate_control="average"):
+def full_range(data):
+    """Whether the header of a WebM says that its pictures use the full range (Colour, Range 2)."""
+    return b"\x55\xb9\x81\x02" in data[:1024]
+
+
+def command(ffmpeg, height, bitrate, audio, rate_control="average", full=False):
     rate = str(bitrate)+"k"
     if rate_control == "capped":
         # The encoder shares the CPU with the trackers, renderer and WebM recording.
@@ -70,11 +75,14 @@ def command(ffmpeg, height, bitrate, audio, rate_control="average"):
         control = ["-crf", quality]
     else:
         preset, control = "ultrafast", ["-b:v", rate]
+    source = "in_range=full:in_color_matrix=bt709:" if full else ""
     # Frame threading delays both FLV tracks by one input frame when the stage renders slowly.
     args = [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "pipe",
             "-probesize", "65536", "-analyzeduration", "150000", "-threads", "2",
             "-flags:v", "+low_delay", "-f", "matroska", "-i", "pipe:0", "-map", "0:v:0",
-            "-vf", f"fps=30,scale={height*16//9}:{height},format=yuv420p",
+            # Services expect the limited range of BT.709. FFmpeg takes every VP8 picture for limited BT.601.
+            "-vf", f"fps=30,scale={height*16//9}:{height}:{source}out_range=limited:out_color_matrix=bt709,format=yuv420p",
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-c:v", "libx264", "-threads", "3", "-preset", preset,
             "-tune", "zerolatency", "-g", "60", "-sc_threshold", "0", *control, "-maxrate", rate,
             "-bufsize", str(bitrate*2)+"k"]
@@ -111,21 +119,31 @@ class Connection:
         self.threads = []
         try:
             self.sender = subprocess.Popen(sender_args,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **OWN_GROUP)
             address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
-            args = command(exe,config["height"],config["bitrate"],config["audio"],config["rate_control"])
-            self.encoder = subprocess.Popen(args,
-                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL)
-            self.sender.stdin.close()
-            for method in (self.feed,self.measure):
-                worker = threading.Thread(target=method,daemon=True)
-                worker.start()
-                self.threads.append(worker)
+            self.arguments = lambda full: command(
+                exe,config["height"],config["bitrate"],config["audio"],config["rate_control"],full)
+            self.work(self.measure)
         except OSError:
             self.close()
             raise ValueError("Could not start the streaming encoder.") from None
+
+    def work(self, method):
+        worker = threading.Thread(target=method,daemon=True)
+        worker.start()
+        self.threads.append(worker)
+
+    def encode(self, data):
+        """Start the encoder once the first data tells how the colours are coded."""
+        try:
+            self.encoder = subprocess.Popen(self.arguments(full_range(data)),
+                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **OWN_GROUP)
+            self.sender.stdin.close()
+            self.work(self.feed)
+        except OSError:
+            self.failed.set()
 
     def feed(self):
         try:
@@ -166,10 +184,12 @@ class Connection:
             self.prefix.extend(data[:len(WEBM)-len(self.prefix)])
             if not WEBM.startswith(self.prefix):
                 raise ValueError("Live input must start with WebM.")
+        if self.encoder is None:
+            self.encode(data)
         status = self.sender.poll()
         if status==3:
             raise ValueError("RTMPS certificate verification failed. Check the server name and trusted certificates.")
-        if (self.failed.is_set() or status is not None or self.encoder.poll() is not None
+        if (self.failed.is_set() or status is not None or self.encoder is None or self.encoder.poll() is not None
                 or time.monotonic()-self.progress>DEADLINE):
             return dict(state="lost")
         # Count small packets and bytes independently. A few small arrivals should
@@ -214,18 +234,32 @@ class Broadcast:
         self.lock = threading.Lock()
         self.connection = self.config = self.token = None
         self.closed = False
+        self.attempt = 0
+        self.destinations = {}
+        self.silent = lambda: None  # Called after a broadcast ended because its page sent nothing.
+
+    def arm(self, name, server, key):
+        """Keep a destination a person entered, in memory only. A page or an agent then starts it by name."""
+        config = settings(dict(server=server, key=key, bitrate=3200, height=540, audio=True))
+        self.destinations[name] = dict(server=config["server"], key=key)
+        return config["server"].lower().startswith("rtmps:")
 
     def start(self, request):
+        if "destination" in request:
+            armed = self.destinations.get(request["destination"]) if isinstance(request["destination"], str) else None
+            if not armed:
+                raise ValueError("A person must prepare this destination first.")
+            request = dict(request, **armed)
         config = settings(request)
         with self.lock:
             if self.closed or self.config:
                 raise ValueError("Another broadcast is active.")
             self.connection = Connection(self.sender_args, config)
+            self.updated = self.started = time.monotonic()
             self.config = config
             self.token = secrets.token_urlsafe(24)
             self.last_chunk = None
             self.attempt = 0
-            self.updated = time.monotonic()
             self.done = threading.Event()
             threading.Thread(target=self.watch, args=(self.done,), daemon=True).start()
             return dict(id=self.token, attempt=0)
@@ -233,8 +267,11 @@ class Broadcast:
     def watch(self, done):
         while not done.wait(1):
             with self.lock:
-                if self.done is done and time.monotonic()-self.updated>DEADLINE:
+                silent = self.done is done and time.monotonic()-self.updated>DEADLINE
+                if silent:
                     self.end()
+            if silent:
+                self.silent()
 
     def require(self, request):
         if (not self.config or not isinstance(request,dict) or request.get("id")!=self.token
@@ -289,6 +326,22 @@ class Broadcast:
                 raise ValueError("No matching live session.")
             self.end()
             return dict(state="idle")
+
+    def stop_any(self, token=None):
+        """End the stream whoever started it, or only the one with this token. Tell whether it was running."""
+        with self.lock:
+            running = bool(self.config) and token in (None, self.token)
+            if running:
+                self.end()
+            return running
+
+    def status(self):
+        # Without the lock: ending a stream holds it for seconds, and a status must not wait for that.
+        link = self.connection
+        if not self.config:
+            return dict(kbps=0, seconds=0, attempt=0, backlog=0)
+        return dict(kbps=link.kbps if link else 0, seconds=int(time.monotonic()-self.started),
+                    attempt=self.attempt, backlog=len(link.pending) if link else 0)
 
     def close(self):
         with self.lock:

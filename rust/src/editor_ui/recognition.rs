@@ -4,6 +4,12 @@ use eframe::egui;
 use serde_json::{json, Value};
 use soul2d_core::editor_controller::EditorController;
 
+/// The parts of `proposal` that keep a name.
+fn assignments(proposal: &Value) -> Vec<Value> {
+    proposal["items"].as_array().into_iter().flatten().filter(|part| part["name"].is_string())
+        .map(|part| json!({"node":part["node"],"name":part["name"]})).collect()
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     full: bool,
@@ -17,6 +23,31 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn has_draft(&self) -> bool {
         self.draft.is_some()
+    }
+
+    /// The proposal as it was reviewed so far.
+    pub(super) fn content(&self) -> String {
+        format!("{:?}", (&self.draft, self.rename, self.controls))
+    }
+
+    pub(super) fn discard(&mut self) {
+        self.draft = None;
+        self.feedback.clear();
+    }
+
+    pub(super) fn apply(&mut self, controller: &mut EditorController) -> Result<(), String> {
+        let Some(proposal) = &self.draft else { return Ok(()) };
+        let result = controller.core_request(&json!({
+            "op":"deformer.accept_recognition","provider":"local-v1","expectedRevision":proposal["revision"],
+            "reviewed":true,"assignments":assignments(proposal),"rename":self.rename,"controls":self.controls
+        }));
+        if result["succeeded"] != true {
+            self.feedback = result["message"].as_str().unwrap_or_default().to_owned();
+            return Err(self.feedback.clone());
+        }
+        self.draft = None;
+        self.feedback = tr("Created fitted deformers. Inspect the new grids in the node tree.");
+        Ok(())
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, controller: &mut EditorController) -> bool {
@@ -73,31 +104,14 @@ impl Panel {
         }
         ui.checkbox(&mut self.rename, tr("Rename parts to match the skeleton"));
         ui.checkbox(&mut self.controls, tr("Add face turn and hair sway controls"));
-        let assignments = proposal["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|p| p["name"].is_string())
-            .map(|p| json!({"node":p["node"],"name":p["name"]}))
-            .collect::<Vec<_>>();
-        if ui
-            .add_enabled(enabled && !stale && !assignments.is_empty(), egui::Button::new(tr("Apply reviewed roles")))
-            .clicked()
+        let assigned = !assignments(proposal).is_empty();
+        if ui.add_enabled(enabled && !stale && assigned, egui::Button::new(tr("Apply reviewed roles"))).clicked()
+            && self.apply(controller).is_ok()
         {
-            let result = controller.core_request(&json!({
-                "op":"deformer.accept_recognition","provider":"local-v1","expectedRevision":revision,
-                "reviewed":true,"assignments":assignments,"rename":self.rename,"controls":self.controls
-            }));
-            if result["succeeded"] == true {
-                self.draft = None;
-                self.feedback = tr("Created fitted deformers. Inspect the new grids in the node tree.");
-                return true;
-            }
-            self.feedback = result["message"].as_str().unwrap_or_default().to_owned();
+            return true;
         }
         if ui.button(tr("Discard proposed roles")).clicked() {
-            self.draft = None;
-            self.feedback.clear();
+            self.discard();
         }
         if !self.feedback.is_empty() {
             ui.label(&self.feedback);

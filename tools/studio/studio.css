@@ -65,6 +65,25 @@ p {color:#98aaca}
 #peerBadge[data-state=sharing] {color:#ffaca5}
 #guestPanel #icePanel summary {font-size:14px;border:0;padding-top:0}
 #peerStatus {color:#d4e4f8;overflow-wrap:anywhere}
+#agentPanel {margin:-6px -20px 14px;padding:2px 20px 10px;background:#18273b;border-radius:14px 14px 0 0;border-bottom:1px solid #334159}
+#agentPanel p {margin:8px 0;overflow-wrap:anywhere}
+#agentPanel #agentText {color:#edf4fa}
+#agentPause {margin-left:auto}
+#agentBadge {font-size:13px;font-weight:600;border:1px solid #4a5f7d;border-radius:999px;padding:1px 10px;color:#c3d2e8}
+#agentBadge[data-state=connected] {color:#87efd4;border-color:#87efd4}
+#agentBadge[data-state=acting] {color:#0d2632;background:#76e6bd;border-color:#76e6bd}
+#agentBadge[data-state=paused] {color:#271017;background:#ffd69c;border-color:#ffd69c}
+#agentWanted div {display:flex;gap:10px;align-items:center;justify-content:space-between;margin:8px 0;color:#ffd69c}
+#agentPanel summary {font-size:14px;margin:8px 0;padding-top:8px}
+#agentPanel fieldset {border:0;padding:0;margin:0}
+#agentPanel legend {padding:0;color:#98aaca}
+#agentPanel fieldset label {justify-content:flex-start;margin:7px 0}
+#agentLog {margin:0;padding:0;list-style:none;max-height:220px;overflow:auto;scrollbar-color:#35465d #18273b;font-size:13px}
+#agentLog li {display:flex;gap:10px;justify-content:space-between;padding:3px 0;color:#c3d2e8}
+#agentLog li[data-bad] span:last-child {color:#ffd69c}
+#agentLog span:last-child {text-align:right}
+#consolePanel h2 {border:0;margin-top:0}
+.console .monitor>:not(#screen),.console aside>:not(#agentPanel,#consolePanel) {display:none}
 @media(min-width:891px){aside {position:sticky;top:12px;align-self:start;max-height:calc(100vh - 24px);overflow:auto;scrollbar-color:#35465d #121e2e}}
 @media(min-width:891px) and (max-height:850px){
     header {padding-block:10px}

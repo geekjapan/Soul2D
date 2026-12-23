@@ -97,6 +97,40 @@ pub(crate) fn sample(motion: &Value, time: f64) -> Result<Value, String> {
     }))
 }
 
+/// The keys of curve `index` with the point indices that [`set_point`] takes. The controls of a Bezier segment are
+/// the `out` handle of the key before it and the `in` handle of the key after it.
+pub(crate) fn read_points(motion: &Value, index: usize) -> Result<Value, String> {
+    let parsed = parse_motion(motion)?;
+    let curve = parsed.curves.get(index).ok_or_else(|| format!("motion curve index {index} is out of range"))?;
+    let point = |index: usize, point: Point| json!({"index": index, "time": point.time, "value": point.value});
+    let mut at = 0;
+    let mut keys = vec![point(at, curve.points[0])];
+    for segment in &curve.segments {
+        let before = keys.last_mut().expect("a curve has an initial point");
+        let (kind, handle) = match segment {
+            Segment::Linear { .. } => ("linear", None),
+            Segment::Stepped { .. } => ("stepped", None),
+            Segment::InverseStepped { .. } => ("inverseStepped", None),
+            Segment::Bezier { start, control1, control2, end, restricted } => {
+                // Restricted handles are drawn at a third and two thirds, whatever time is stored.
+                let time = |stored: f64, part: f64| {
+                    if *restricted { start.time + (end.time - start.time) * part } else { stored }
+                };
+                before["out"] = point(at + 1, Point { time: time(control1.time, 1.0 / 3.0), ..*control1 });
+                ("bezier", Some(point(at + 2, Point { time: time(control2.time, 2.0 / 3.0), ..*control2 })))
+            }
+        };
+        before["type"] = json!(kind);
+        at += if handle.is_some() { 3 } else { 1 };
+        let mut key = point(at, segment.end());
+        if let Some(handle) = handle {
+            key["in"] = handle;
+        }
+        keys.push(key);
+    }
+    Ok(json!({"curve": index, "target": curve.target, "id": curve.id, "items": keys}))
+}
+
 /// Playback with fades (`fades: true` on `motion3.seek`): the seconds played since the seek, and whether the clip
 /// loops (a looping clip never fades out).
 #[derive(Clone, Copy, Debug, PartialEq)]

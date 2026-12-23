@@ -117,6 +117,41 @@ impl PhysicsGroups {
                 draft != self.view.as_ref().and_then(|view| view["groups"][group]["name"].as_str()).unwrap_or("")))
     }
 
+    /// Whether only names are edited. A value being dragged is written when the drag ends.
+    pub fn names_only(&self) -> bool {
+        self.drag.is_none()
+    }
+
+    pub fn content(&self) -> String {
+        format!("{:?}", (self.revision, &self.drag, &self.names))
+    }
+
+    /// Writes the typed names, each as one undo step, as leaving a name field does.
+    pub fn apply_names(&mut self, controller: &mut EditorController) -> Result<(), String> {
+        let Some(view) = &self.view else { return Ok(()) };
+        for (group, name) in self.names.iter_mut().enumerate() {
+            let Some(typed) = name.as_ref().filter(|typed| *typed != view["groups"][group]["name"].as_str().unwrap_or("")) else {
+                continue;
+            };
+            let revision = &controller.snapshot()["revision"];
+            let response = controller.core_request(&json!({"op": "live2d.physics3.edit", "group": group,
+                "field": "name", "value": typed, "expectedRevision": revision}));
+            if response["succeeded"] != true {
+                return Err(response["message"].as_str().unwrap_or("physics edit failed").to_owned());
+            }
+            *name = None;
+        }
+        self.discard_fields();
+        Ok(())
+    }
+
+    /// Drops what is typed; the next frame reads the groups again.
+    pub fn discard_fields(&mut self) {
+        self.drag = None;
+        self.names.clear();
+        self.read = false;
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }

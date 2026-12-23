@@ -147,3 +147,7 @@ example looks like this.
 INX bindings stay in Soul2D. Use Cubism for the official runtime export and
 [check the result in the target player](https://github.com/geekjapan/Soul2D/issues/27).
 See [the format decision](../../../doc/adr/0004-no-moc3-writer.md).
+
+Agents read the full format in `resource://soul2d/guides/portrait` (`njc resources read`). To add hands, give
+`"gloves":{"left":[292,346],"right":[60,346],"width":50}`: the wrists of the character's own left and right hand, so left is
+on the right of the picture, and the palm width in pixels (24 to 512).

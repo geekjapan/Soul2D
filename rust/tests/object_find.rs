@@ -296,7 +296,7 @@ fn replace_refuses_an_empty_name_the_root_and_cuts_a_long_name_in_the_message() 
     let long = "n".repeat(200);
     let mut taken = session_of(json!([node(40, "Ink", "Node", Value::Null), node(41, &long, "Node", Value::Null)]), json!([]));
     let message = rejected(&mut taken, replace("Ink", &long, json!([40])));
-    assert!(message.contains(&"n".repeat(64)) && !message.contains(&"n".repeat(65)), "{message}");
+    assert!(message.contains(&"n".repeat(48)) && !message.contains(&"n".repeat(49)), "{message}");
     // A replace cannot grow a name without bound: 20 times 256 characters is refused, 20 times 200 is not.
     let mut grows = session_of(json!([node(40, &"a".repeat(20), "Node", Value::Null)]), json!([]));
     let message = rejected(&mut grows, replace("a", &"x".repeat(256), json!([40])));

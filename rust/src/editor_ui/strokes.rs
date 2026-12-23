@@ -50,6 +50,26 @@ impl Panel {
         self.draft.is_some()
     }
 
+    /// What the draft would write.
+    pub(super) fn content(&self) -> String {
+        self.draft.as_ref().map(|draft| draft.request().to_string()).unwrap_or_default()
+    }
+
+    pub(super) fn apply(&mut self, controller: &mut EditorController) -> Result<(), String> {
+        let Some(draft) = &self.draft else { return Ok(()) };
+        let reply = controller.core_request(&draft.request());
+        if reply["succeeded"] != true {
+            let message = reply["message"].as_str().unwrap_or_default().to_owned();
+            self.error = Some(message.clone());
+            return Err(message);
+        }
+        if let Some(id) = reply["result"]["node"].as_u64() {
+            let _ = controller.select_node_target(id);
+        }
+        *self = Self::default();
+        Ok(())
+    }
+
     pub(super) fn show(&mut self, ui: &mut egui::Ui, controller: &mut EditorController) -> bool {
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -92,15 +112,7 @@ impl Panel {
         });
         let discard = ui.button(tr("Discard stroke draft")).clicked();
         if apply && !stale {
-            let reply = controller.core_request(&draft.request());
-            if reply["succeeded"] == true {
-                if let Some(id) = reply["result"]["node"].as_u64() {
-                    let _ = controller.select_node_target(id);
-                }
-                *self = Self::default();
-                return true;
-            }
-            self.error = reply["message"].as_str().map(str::to_owned);
+            return self.apply(controller).is_ok();
         } else if discard {
             *self = Self::default();
         }

@@ -100,7 +100,9 @@ def verify(host, run):
     for mode, expected in EXPECTED.items():
         fixture = run / f"{mode}.inx"
         fixture.write_bytes(PHYSICS.inx(model(mode)))
-        base = host.call(f"{mode}-open", "open", {"path": str(fixture)})
+        # Each mode but the first follows one that ended with an unsaved edit.
+        load = host.call if mode == next(iter(EXPECTED)) else host.replace
+        base = load(f"{mode}-open", "open", {"path": str(fixture)})
         sample(host, f"{mode}-default", 0.25, 1.0)
         host.call(f"{mode}-default-false", "animation_set", {"name": "Loop", "loopEditing": False})
         unchanged = host.call(f"{mode}-after-default-false", "snapshot", {})
@@ -159,7 +161,7 @@ def verify(host, run):
         sample(host, f"{mode}-disabled-default-sample", 0.25, 1.0)
     clock = run / "clock.inx"
     clock.write_bytes(PHYSICS.inx(PHYSICS.model()))
-    host.call("clock-open", "open", {"path": str(clock)})
+    host.replace("clock-open", "open", {"path": str(clock)})
     host.call("clock-seek", "animation_seek", {"name": "Run", "frame": 10})
     for index in range(20):
         advanced = host.call(f"clock-step-{index}", "animation_advance", {"dt": 0.001, "loop": True})

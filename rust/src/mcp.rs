@@ -2,7 +2,28 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
+use crate::api_error::{classify, ApiError, ARGUMENTS_NOT_OBJECT, MISSING_ARGUMENTS, NEEDS_EDITOR, UNKNOWN_ARGUMENTS, UNKNOWN_TOOL};
 use crate::Session;
+
+/// A tool that a module of its own defines: `tools()` there gives the definition, and `dispatch()` runs `op`
+/// through the same path as an operation of `lib.rs`.
+pub(crate) struct ModuleTool {
+    pub name: &'static str,
+    pub op: &'static str,
+    /// The manifest's `effect`; `document-edit` adds the `expectedRevision` check.
+    pub effect: &'static str,
+    /// Whether the operation runs while a CMO3 is open, while a CAN3 is open, and while a deform refresh is pending.
+    pub native: bool,
+    pub animation: bool,
+    pub pending_deform: bool,
+}
+
+pub(crate) fn module_tool(wanted: impl Fn(&ModuleTool) -> bool) -> Option<&'static ModuleTool> {
+    [crate::mcp_edit_tools::TOOLS, crate::mcp_host_tools::TOOLS, crate::edit_batch::TOOLS, crate::mcp_discovery::TOOLS]
+        .into_iter()
+        .flatten()
+        .find(|tool| wanted(tool))
+}
 
 pub(crate) fn handle_mcp(
     session: &mut Session,
@@ -13,12 +34,19 @@ pub(crate) fn handle_mcp(
     if !valid_envelope(request) {
         return Some(rpc_error(Value::Null, -32600, "invalid JSON-RPC request"));
     }
+    let request = &*match crate::mcp_discovery::canonical(request) {
+        Ok(request) => request,
+        Err(refusal) => {
+            let id = request.get("id")?;
+            return Some(json!({ "jsonrpc": "2.0", "id": id, "result": refusal.tool_result() }));
+        }
+    };
     if let Some(call) = editor_request(request) {
         // No window here: the Session-held part of the state is all there is, and the tools have nothing to set.
         let outcome = match call {
             Ok(call) if call["op"] == "editor.state" => Ok(editor_state(session, None)),
             _ => Err(format!(
-                "{} needs the editor: this host has no window",
+                "{}{NEEDS_EDITOR}",
                 request["params"]["name"].as_str().unwrap_or_default()
             )),
         };
@@ -32,13 +60,18 @@ pub(crate) fn handle_mcp(
     let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": protocol_version(&params["protocolVersion"]),
             "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
-            "serverInfo": { "name": "soul2d-core", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": {
+                "name": "soul2d-core",
+                "title": if session.caller.headless { "Soul2D core" } else { "Soul2D editor" },
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "instructions": crate::mcp_guides::INSTRUCTIONS,
         })),
         "notifications/initialized" | "notifications/cancelled" => return None,
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": listed_tools(&session.caller) })),
         "tools/call" => call_tool(session, &params, &mut guard, &mut on_tool_executed),
         "resources/list" => Ok(json!({ "resources": resources(session) })),
         "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
@@ -68,6 +101,28 @@ pub(crate) fn handle_mcp(
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err((code, message)) => rpc_error(id.unwrap_or(Value::Null), code, &message),
     })
+}
+
+/// The version `initialize` answers with: the one the client asked for when it is known, else the newest. A client
+/// that names none is from before versions were negotiated.
+fn protocol_version(asked: &Value) -> &'static str {
+    use crate::caller::PROTOCOLS;
+    if asked.is_null() {
+        return PROTOCOLS[0];
+    }
+    PROTOCOLS.into_iter().find(|known| asked == known).unwrap_or(PROTOCOLS[PROTOCOLS.len() - 1])
+}
+
+/// The tools a client is shown. One that speaks an older protocol gets the three keys that protocol has.
+fn listed_tools(caller: &crate::caller::Caller) -> Vec<Value> {
+    let mut tools = crate::mcp_discovery::list(caller);
+    if !caller.modern {
+        for tool in tools.iter_mut().filter_map(Value::as_object_mut) {
+            tool.remove("title");
+            tool.remove("annotations");
+        }
+    }
+    tools
 }
 
 fn valid_envelope(request: &Value) -> bool {
@@ -120,6 +175,11 @@ pub(crate) const EDITOR_TOOLS: &[&str] = &[
     "editor_workspace_delete", "editor_recovery_list", "editor_recovery_keep", "editor_recovery_restore",
     "editor_settings_get", "editor_settings_set", "editor_shortcut_set",
 ];
+
+pub(crate) fn is_editor_tool(name: &str) -> bool {
+    EDITOR_TOOLS.contains(&name) || crate::mcp_editor_tools::TOOLS.iter().any(|(tool, _)| *tool == name)
+}
+
 /// Longest workspace name, in characters.
 const EDITOR_MAX_WORKSPACE_NAME: usize = 64;
 const EDITOR_MAX_NODES: usize = 4096;
@@ -140,7 +200,7 @@ pub(crate) fn editor_request(request: &Value) -> Option<Result<Value, String>> {
     match request["method"].as_str()? {
         "resources/read" if params["uri"] == EDITOR_STATE_URI => Some(Ok(json!({"op": "editor.state"}))),
         "tools/call" => {
-            let name = params["name"].as_str().filter(|name| EDITOR_TOOLS.contains(name))?;
+            let name = params["name"].as_str().filter(|name| is_editor_tool(name))?;
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             Some(check_declared_arguments(name, &arguments).and_then(|()| editor_tool_request(name, &arguments)))
         }
@@ -206,7 +266,10 @@ fn editor_point(value: &Value, what: &str) -> Result<Value, String> {
 }
 
 fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
-    let args = arguments.as_object().ok_or("tool arguments must be an object")?;
+    if let Some(request) = crate::mcp_editor_tools::request(name, arguments) {
+        return request;
+    }
+    let args = arguments.as_object().ok_or(ARGUMENTS_NOT_OBJECT)?;
     let id = |value: &Value, what: &str| {
         value.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| format!("{what} must be an integer UUID"))
     };
@@ -598,7 +661,7 @@ pub(crate) fn editor_reply(request: &Value, outcome: Result<Value, String>) -> O
     } else {
         match outcome {
             Ok(result) => tool_reply(result),
-            Err(message) => tool_error(&message),
+            Err(message) => classify(message).tool_result(),
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
@@ -636,22 +699,30 @@ fn call_tool(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    if crate::studio_host::route(name) {
+        if let Err(message) = guard(session, &json!({"op": "studio.call", "tool": name, "arguments": arguments})) {
+            return Ok(session.failure(message).tool_result());
+        }
+        let document = session.file_path.clone().filter(|_| name == "studio_start")
+            .map(|path| crate::studio_host::DocumentInfo { path, modified: session.is_modified() });
+        return Ok(crate::studio_host::forward(session.studio(), name, &arguments, document));
+    }
+    if let Err(refusal) = declared_arguments(name, &arguments) {
+        return Ok(refusal.tool_result());
+    }
     if name == crate::mcp_aliases::SCOPE_TOOL {
-        return Ok(tool_reply(crate::mcp_aliases::scope_response(&tools())));
+        return Ok(tool_reply(crate::mcp_aliases::scope_response(tools())));
     }
     if name == "ViewCommand_CaptureLiveScreenshot" {
         return capture_live_screenshot(session, &arguments, guard, on_tool_executed);
     }
-    if let Err(message) = check_declared_arguments(name, &arguments) {
-        return Ok(tool_error(&message));
-    }
     let request = match tool_request(name, &arguments) {
         Ok(request) => request,
-        Err(message) => return Ok(tool_error(&message)),
+        Err(message) => return Ok(classify(message).tool_result()),
     };
     let prepared = match guard(session, &request) {
         Ok(prepared) => prepared,
-        Err(message) => return Ok(tool_error(&message)),
+        Err(message) => return Ok(session.failure(message).tool_result()),
     };
     let response = session.handle_prepared_request(&request, prepared);
     let succeeded = response
@@ -664,7 +735,7 @@ fn call_tool(
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("tool failed");
-        return Ok(tool_error(message));
+        return Ok(session.failure(message.to_owned()).tool_result());
     }
     let result = response.get("result").cloned().unwrap_or(Value::Null);
     if let Some(encoded) = result.get("png").and_then(Value::as_str) {
@@ -687,7 +758,20 @@ fn call_tool(
         content.push(json!({ "type": "text", "text": metadata.to_string() }));
         return Ok(with_structured(json!({ "isError": false, "content": content }), metadata));
     }
-    Ok(tool_reply(result))
+    let text = crate::reply::text(&session.caller, &result);
+    Ok(with_structured(json!({ "isError": false, "content": [{ "type": "text", "text": text }] }), result))
+}
+
+/// Runs one tool of the session for another tool, without a transport or its guard: the operation's own result, or
+/// the error with its code. Not for `editor_*`, `studio_*` and the two tools that `call_tool` answers itself.
+pub(crate) fn run_tool(session: &mut Session, name: &str, arguments: &Value) -> Result<Value, ApiError> {
+    declared_arguments(name, arguments)?;
+    let request = tool_request(name, arguments).map_err(classify)?;
+    let mut response = session.handle_request(&request);
+    if response["succeeded"] == true {
+        return Ok(response["result"].take());
+    }
+    Err(session.failure(response["message"].as_str().unwrap_or("tool failed").to_owned()))
 }
 
 /// A successful `tools/call` answer: the result as JSON text, and as `structuredContent` when it is an object.
@@ -814,7 +898,7 @@ fn capture_live_screenshot(
     })();
     let result = match outcome {
         Ok(result) => result,
-        Err(message) => return Ok(tool_error(&message)),
+        Err(message) => return Ok(session.failure(message).tool_result()),
     };
     let encoded = result.get("png").and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut metadata = result.as_object().cloned().unwrap_or_default();
@@ -923,7 +1007,6 @@ fn take_binding_endpoint(
             request.insert(key.into(), value);
         }
     }
-    args.remove("context");
     if !request.contains_key("root") || !request.contains_key("target") {
         return Err("root and target are required".into());
     }
@@ -1022,59 +1105,125 @@ fn take_context_inspector(
     Ok(())
 }
 
-/// Refuse a name the tool list does not declare, whatever `tool_request` would make of it; a call that leaves
-/// out an argument the tool's schema lists in `required` (a `null` value counts as given); and arguments the
-/// schema does not declare when it says `additionalProperties: false`.
-/// Tools whose schema allows additional properties (the default of `schema()`) are otherwise forwarded unchanged,
-/// except an undeclared key starting with `_`, the prefix of request keys such as `_suffix` that only the tools
-/// declaring them may pass.
-fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String> {
-    static TOOLS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
-    let tools = TOOLS.get_or_init(tools);
-    let Some(input_schema) = tools.iter().find(|tool| tool["name"] == name).map(|tool| &tool["inputSchema"]) else {
-        return Err(format!("unknown tool: {}", echoed([name])));
+/// Refuses a call before anything runs: a name the tool list does not declare, arguments that are no object, an
+/// argument the tool's schema does not declare, or a required one left out (a `null` value counts as given). `op` is
+/// tolerated, and `tool_request` drops it.
+pub(crate) fn declared_arguments(name: &str, arguments: &Value) -> Result<(), ApiError> {
+    let Some(tool) = tools().iter().find(|tool| tool["name"] == name) else {
+        let nearest = nearest(name, tools().iter().filter_map(|tool| tool["name"].as_str()));
+        return Err(ApiError::with_details("unknown_tool", format!("{UNKNOWN_TOOL}{}{}", echoed([name]), did_you_mean(nearest)),
+            json!({"suggestions": nearest.as_slice()})));
     };
+    let Some(arguments) = arguments.as_object() else {
+        return Err(classify(ARGUMENTS_NOT_OBJECT.into()));
+    };
+    let input_schema = &tool["inputSchema"];
+    let declared = input_schema["properties"].as_object();
+    let allowed = || declared.into_iter().flat_map(Map::keys).map(String::as_str);
+    let unknown: Vec<&str> = arguments.keys().map(String::as_str)
+        .filter(|key| *key != "op" && declared.is_none_or(|declared| !declared.contains_key(*key)))
+        .take(MAX_ECHOED)
+        .collect();
+    if !unknown.is_empty() {
+        let shown = unknown.iter().map(|key| format!("{}{}", echoed([*key]), did_you_mean(nearest(key, allowed()))));
+        return Err(ApiError::with_details("invalid_argument",
+            format!("{UNKNOWN_ARGUMENTS}{name}: {}", shown.collect::<Vec<_>>().join(", ")),
+            json!({"unknown": unknown.iter().map(|key| echoed([*key])).collect::<Vec<_>>(),
+                "allowed": allowed().collect::<Vec<_>>()})));
+    }
     let missing: Vec<&str> = input_schema["required"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|key| arguments.get(key).is_none())
+        .filter(|key| !arguments.contains_key(*key))
         .collect();
-    if !missing.is_empty() {
-        return Err(format!("missing required argument(s) for {name}: {}", echoed(missing)));
-    }
-    let Some(arguments) = arguments.as_object() else {
-        return Ok(());
-    };
-    let closed = input_schema["additionalProperties"] == false;
-    let unknown: Vec<&str> = arguments
-        .keys()
-        .map(String::as_str)
-        .filter(|key| input_schema["properties"].get(key).is_none() && (closed || key.starts_with('_')))
-        .collect();
-    if unknown.is_empty() {
+    if missing.is_empty() {
         return Ok(());
     }
-    Err(format!("unknown argument(s) for {name}: {}", echoed(unknown)))
+    Err(ApiError::with_details("invalid_argument", format!("{MISSING_ARGUMENTS}{name}: {}", missing.join(", ")),
+        json!({"missing": missing})))
 }
 
-/// Names or keys as a refusal repeats them: the caller wrote them, so at most 8, of at most 64 characters each.
+/// [`declared_arguments`] with the message alone.
+pub(crate) fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String> {
+    declared_arguments(name, arguments).map_err(|error| error.message)
+}
+
+/// The known name a caller most likely meant: one letter off for each three written, at most two.
+fn nearest<'a>(written: &str, known: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let written: Vec<char> = written.chars().take(MAX_ECHOED_CHARS + 1).collect();
+    known.map(|name| (edit_distance(&written, name), name))
+        .filter(|(distance, _)| *distance * 3 <= written.len().min(6))
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// How many letters to insert, remove, replace or swap with the next one to make `known` of `written`.
+fn edit_distance(written: &[char], known: &str) -> usize {
+    let known: Vec<char> = known.chars().collect();
+    let mut table = vec![vec![0; known.len() + 1]; written.len() + 1];
+    for row in 0..=written.len() {
+        for column in 0..=known.len() {
+            table[row][column] = if row == 0 || column == 0 {
+                row + column
+            } else {
+                let (last, other) = (written[row - 1], known[column - 1]);
+                let swapped = row > 1 && column > 1 && last == known[column - 2] && written[row - 2] == other;
+                (table[row - 1][column - 1] + usize::from(last != other))
+                    .min(table[row - 1][column] + 1)
+                    .min(table[row][column - 1] + 1)
+                    .min(if swapped { table[row - 2][column - 2] + 1 } else { usize::MAX })
+            };
+        }
+    }
+    table[written.len()][known.len()]
+}
+
+fn did_you_mean(name: Option<&str>) -> String {
+    name.map(|name| format!(" (did you mean {name}?)")).unwrap_or_default()
+}
+
+const MAX_ECHOED: usize = 8;
+const MAX_ECHOED_CHARS: usize = 48;
+const MAX_KNOWN: usize = 10;
+
+/// Names or keys as a refusal repeats them: the caller wrote them, so only so many, and only the start of each.
 pub(crate) fn echoed<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
-    let names: Vec<String> = names.into_iter().take(8).map(|name| name.chars().take(64).collect()).collect();
+    let names: Vec<String> = names.into_iter().take(MAX_ECHOED).map(|name| name.chars().take(MAX_ECHOED_CHARS).collect()).collect();
     names.join(", ")
+}
+
+/// The names that are valid where `wanted` is not: the ten most like it, and of how many.
+pub(crate) fn known_names<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) -> String {
+    let words = |name: &str| -> std::collections::BTreeSet<String> {
+        name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+    };
+    let written: Vec<char> = wanted.chars().take(MAX_ECHOED_CHARS).collect();
+    let sought = words(wanted);
+    let mut names: Vec<&str> = names.into_iter().collect();
+    names.sort_by_cached_key(|name| {
+        (std::cmp::Reverse(words(name).intersection(&sought).count()), edit_distance(&written, name))
+    });
+    let shown: Vec<String> = names.iter().take(MAX_KNOWN).map(|name| echoed([*name])).collect();
+    match (names.len(), shown.join(", ")) {
+        (0, _) => "none".into(),
+        (total, shown) if total > MAX_KNOWN => format!("{shown} and {} more", total - MAX_KNOWN),
+        (_, shown) => shown,
+    }
 }
 
 /// Validate the selected tool using the same argument checks as an ordinary call. Keep the public
 /// arguments intact, especially aliases. File and Session checks still run on the original transport.
 pub(crate) fn prepare_browser_tool(name: &str, arguments: Value) -> Result<Value, String> {
     check_declared_arguments(name, &arguments)?;
-    let schema = tools().into_iter().find(|tool| tool["name"] == name)
-        .ok_or("the selected tool is unavailable")?;
+    // The browser runs its tool on the thread of the window, which a Studio call would hold up.
+    if crate::studio_host::route(name) {
+        return Err("run the studio_* tools from the Studio window or an MCP client".into());
+    }
     let effect = crate::manifest::effect_of(name)
-        .or_else(||crate::manifest::effect_from_schema(name, &schema["inputSchema"]))
         .ok_or("the selected tool has no declared effect")?;
-    if EDITOR_TOOLS.contains(&name) {
+    if is_editor_tool(name) {
         editor_tool_request(name, &arguments)?;
     } else if name != crate::mcp_aliases::SCOPE_TOOL && name != "ViewCommand_CaptureLiveScreenshot" {
         tool_request(name, &arguments)?;
@@ -1082,11 +1231,11 @@ pub(crate) fn prepare_browser_tool(name: &str, arguments: Value) -> Result<Value
     Ok(json!({"name":name,"arguments":arguments,"effect":effect}))
 }
 
-fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
+pub(crate) fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
     let mut args = arguments
         .as_object()
         .cloned()
-        .ok_or("tool arguments must be an object")?;
+        .ok_or(ARGUMENTS_NOT_OBJECT)?;
     args.remove("op");
     if let Some(aliased) = crate::mcp_aliases::request(name, &args) {
         return aliased;
@@ -1268,7 +1417,6 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
                     request.insert(key.into(), value);
                 }
             }
-            args.remove("context");
             "rig.set_rest"
         }
         "DepthBoneCommand_SetDepthBoneConstraint" => {
@@ -1278,7 +1426,6 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             if let Some(value) = args.remove("constraint") {
                 request.insert("constraint".into(), value);
             }
-            args.remove("context");
             "rig.set_constraint"
         }
         "DepthBoneCommand_FitDepthBoneZToDepth" => {
@@ -1365,9 +1512,6 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             "node.convert"
         }
         "NodeCommand_ToggleVisibility" => {
-            if args.contains_key("id") {
-                return Err("ToggleVisibility rejects an id argument".into());
-            }
             take_context_node_first(&mut args, &mut request)?;
             "node.enabled.toggle"
         }
@@ -1541,7 +1685,7 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             take_context_node_ids(&mut args, &mut request)?;
             "physics.set"
         }
-        _ => direct_operation(name).ok_or_else(|| format!("unknown tool: {}", echoed([name])))?,
+        _ => direct_operation(name).ok_or_else(|| format!("{UNKNOWN_TOOL}{}", echoed([name])))?,
     };
     // The match above has set what the tool fixes. A leftover argument under the same key would replace it, and
     // so would `id` or `ids` beside `nodes`, which the core reads first.
@@ -2076,7 +2220,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "render" => "render",
         "render_packet" => "render.packet",
         "bounds" => "bounds",
-        _ => return None,
+        _ => return module_tool(|tool| tool.name == name).map(|tool| tool.op),
     })
 }
 
@@ -2094,27 +2238,113 @@ fn number_arg(args: &Map<String, Value>, key: &str) -> Result<Value, String> {
     Ok(value.clone())
 }
 
-/// Every tool the endpoint lists, as `tools/list` returns them (name, description, inputSchema).
+/// Every tool of this build with its title and annotations.
 pub(crate) fn tool_list() -> Vec<Value> {
-    tools()
+    tools().to_vec()
 }
 
-fn tools() -> Vec<Value> {
+/// The definitions of [`tool_list`]. They never change while the program runs.
+pub(crate) fn tools() -> &'static [Value] {
+    static TOOLS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
+    TOOLS.get_or_init(|| {
+        let mut tools = define_tools();
+        tools.iter_mut().for_each(complete);
+        tools
+    })
+}
+
+/// Adds what every definition has in common: the arguments that the session itself reads, a description of each
+/// argument, the title and the annotations. The Studio's definitions come complete.
+fn complete(tool: &mut Value) {
+    let name = tool["name"].as_str().unwrap_or_default().to_owned();
+    if crate::studio_host::route(&name) {
+        return;
+    }
+    let operation = operation(tool);
+    let op = operation.as_deref().unwrap_or_default();
+    let required = tool["inputSchema"]["required"].clone();
+    let properties = tool["inputSchema"]["properties"].as_object_mut().expect("a tool schema has properties");
+    let reads = |key: &str, schema: Value| {
+        properties.get(key) == Some(&schema) && !required.as_array().is_some_and(|required| required.contains(&json!(key)))
+    };
+    let (nodes, parent, target) =
+        (reads("nodes", node_ids_schema()), reads("parent", paste_parent_schema()), reads("target", depth_target_schema()));
+    let mut declare = |key: &str, schema: Value| {
+        properties.entry(key).or_insert(schema);
+    };
+    // The other names under which these operations read their targets.
+    if nodes || parent || target {
+        declare("id", integer_schema());
+        declare("ids", node_list_schema());
+    }
+    if parent || target {
+        declare("nodes", node_list_schema());
+    }
+    let replaces = crate::host_guard::replaces(&json!({"op": op}));
+    if replaces {
+        declare("discardUnsaved", json!({"type": "boolean"}));
+    }
+    if replaces || crate::guarded_model_edit(op) {
+        declare("expectedRevision", count_schema());
+    }
+    // Only a session shapes its replies: not the window, the host or the tool list.
+    let shaped = !is_editor_tool(&name) && !op.starts_with("host.") && name != "ViewCommand_CaptureLiveScreenshot"
+        && crate::mcp_discovery::TOOLS.iter().all(|tool| tool.op != op);
+    if shaped && !op.is_empty() {
+        declare("reply", json!({"type": "string", "enum": ["full", "brief"]}));
+    }
+    let own = op.replace('.', "_");
+    crate::mcp_guides::describe(&[&name, &own], &mut tool["inputSchema"], "");
+    tool["title"] = json!(crate::mcp_guides::title(if own.is_empty() { &name } else { &own }));
+    tool["annotations"] = crate::manifest::annotations(&name, replaces);
+}
+
+/// The operation a tool runs, found by asking the dispatcher what it makes of placeholder arguments. `None` for a
+/// tool that runs none.
+pub(crate) fn operation(tool: &Value) -> Option<String> {
+    let name = tool["name"].as_str()?;
+    if is_editor_tool(name) {
+        return Some(name.replace('_', "."));
+    }
+    if let Some(op) = direct_operation(name) {
+        return Some(op.to_owned());
+    }
+    let declared = tool["inputSchema"]["properties"].as_object()?;
+    // Some aliases refuse a node that is given both by itself and in the context.
+    [&["context", "newNames"][..], &["id"]].into_iter().find_map(|left_out| {
+        let arguments: Map<String, Value> = declared.keys().filter(|key| !left_out.contains(&key.as_str())).map(|key| {
+            (key.clone(), match key.as_str() {
+                "context" => json!({"nodes": [1], "parameters": [1], "armedParameters": [1], "keyPoint": [0, 0]}),
+                "changes" => json!({}),
+                _ => json!(1),
+            })
+        }).collect();
+        tool_request(name, &Value::Object(arguments)).ok()?["op"].as_str().map(str::to_owned)
+    })
+}
+
+fn define_tools() -> Vec<Value> {
+    // What every `Node_Add_*` takes.
+    let add_properties = [
+        ("_suffix", string_schema()), ("name", string_schema()), ("parents", node_list_schema()), ("parent", integer_schema()),
+        ("context", context_nodes_schema()),
+    ];
     let mut tools = vec![
         tool(
             "bounds",
-            "Frame the evaluated world geometry with a small margin.",
-            schema(&[("values", values_schema())], &[]),
+            "The rectangle [left, top, right, bottom] around everything that is drawn at the current parameter values, or at \
+             values, with a small margin, in canvas units. Pass it to render.",
+            schema(&[("values", values_schema()), ("deformations", deformations_schema())], &[]),
         ),
         tool(
             "new",
-            "Create an empty model or install a supplied model.",
+            "Start a new, empty INX document, or one with the given model. Refused while the open document has unsaved changes.",
             schema(&[("model", json!({ "type": "object" }))], &[]),
         ),
         tool(
             "open",
-            "Open an INP/INX or supported native CMO3 file into the authoritative session.",
-            schema(&[("path", string_schema())], &["path"]),
+            "Open an INP, INX, CMO3 or CAN3 file in place of the open document. Refused while the open document has unsaved changes.",
+            schema(&[("path", string_schema()), ("as", string_schema()), ("untitled", json!({"type": "boolean"}))], &["path"]),
         ),
         tool(
             "import_psd",
@@ -2169,7 +2399,7 @@ fn tools() -> Vec<Value> {
              intervals per key span within the reported sampling budget. Other combined poses may differ. \
              Inspect imported.runtime for losses, warnings, linked grids and omitted references. \
              Save to a new .inx path. No authoring project or vendor software is required.",
-            closed_schema(&[("path", string_schema()), ("combineAxes", json!({"type":"boolean"})),
+            schema(&[("path", string_schema()), ("combineAxes", json!({"type":"boolean"})),
                 ("gridSubdivisions", json!({"type":"integer","enum":[1,2,4]}))], &["path"]),
         ),
         tool(
@@ -2286,16 +2516,15 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "export_video_start",
-            "Start encoding the animation of the open INP/INX document with ffmpeg (arguments only, no shell) on a \
-             background thread and return its job id; poll export_video_status. One encode runs at a time. \
-             A failed or cancelled encode can leave a partial output file, and with overwrite an existing \
-             file is already replaced when the encode starts. Extra ffmpeg options are a host setting, not a request \
-             field. preset (instead of codec) picks the encoder and the extension: mp4 (H.264, no transparency), \
-             webm (VP9, with alpha under transparency) or mov (ProRes 4444 with alpha, 422 HQ without). audio names \
-             a sound file to mux in with the container's audio codec (AAC in mp4 and mov), padded with silence \
-             or cut to the video's length. Without it the clip's unmuted audio tracks (animation_audio_add) are \
-             mixed in, each starting where its frame first shows; audioLeftOut in the reply names the tracks \
-             that cannot play. The clip's image tracks (animation_image_add) are drawn with the model; imagesLeftOut in the reply names the ones that cannot be drawn.",
+            "Export an animation of the open INP/INX document as a video. ffmpeg runs in the background, one job at a \
+             time; the job id returned is for export_video_status. An encode that fails or is cancelled can leave a \
+             partial file, also where overwrite replaced a whole one. preset (instead of codec) picks the encoder and \
+             the extension: mp4 (H.264, no transparency), webm (VP9, with alpha under transparency) or mov (ProRes \
+             4444 with alpha, 422 HQ without). ffmpeg options set on the host win over bitrateKbps and pixelFormat. \
+             audio names a sound file to mux in, padded with silence or cut to the video's length. Without it the \
+             clip's unmuted audio tracks (animation_audio_add) are mixed in; audioLeftOut in the reply names those \
+             that cannot play. Its image tracks (animation_image_add) are drawn too; imagesLeftOut names those that \
+             cannot be.",
             schema(&{
                 let mut properties = export_video_properties();
                 properties.push(("codec", string_schema()));
@@ -2414,11 +2643,7 @@ fn tools() -> Vec<Value> {
             "scene_geometry",
             "List the drawn Parts in painter order with world-space vertices, indices, zsort and the evaluated opacity, \
              without texture data.",
-            schema(&[("values", values_schema()), ("deformations", json!({
-                "type": "object", "additionalProperties": {
-                    "type": "array", "items": pair_schema()
-                }
-            }))], &[]),
+            schema(&[("values", values_schema()), ("deformations", deformations_schema())], &[]),
         ),
         tool(
             "scene_overlap",
@@ -2428,7 +2653,7 @@ LinearDodge, a Cubism53 color other than NORMAL, ADD and MULTIPLY, or alpha othe
 only an edge or corner do not count. Result {meshes:[{id, name, blendMode, pairs, triangles}]}, where triangles lists up \
 to 16 index pairs of triangles in the mesh's index order. INX documents only; a native document reports nothing \
 without all.",
-            schema(&[("values", values_schema()), ("all", json!({"type": "boolean"}))], &[]),
+            schema(&[("values", values_schema()), ("deformations", deformations_schema()), ("all", json!({"type": "boolean"}))], &[]),
         ),
         tool(
             "atlas_build",
@@ -2470,17 +2695,17 @@ Result {atlasLayout}.",
         ),
         tool(
             "parameters",
-            "List raw parameter records.",
+            "Return all parameters with their bindings as the file stores them. parameters_list gives a short list.",
             schema(&[], &[]),
         ),
         tool(
             "parameter_get",
-            "Read a parameter or group by UUID.",
+            "Read every stored field of one parameter, with its axis points and bindings, or of one parameter group.",
             schema(&[("id", integer_schema())], &["id"]),
         ),
         tool(
             "parameter_create",
-            "Create a 1D or 2D parameter.",
+            "Create a parameter with a key at both ends of each axis, and at the middle when the range is symmetrical. Bind nodes to it with binding_set_trs or binding_set_deform. One undo step.",
             schema(
                 &[
                     ("dimensions", json!({ "type": "integer", "enum": [1, 2] })),
@@ -2493,7 +2718,7 @@ Result {atlasLayout}.",
         ),
         tool(
             "parameter_rename",
-            "Rename a parameter by UUID.",
+            "Give one parameter or parameter group a new name. One undo step.",
             schema(
                 &[("id", integer_schema()), ("name", string_schema())],
                 &["id", "name"],
@@ -2543,7 +2768,7 @@ Result {atlasLayout}.",
         ),
         tool(
             "parameter_group_set_color",
-            "Set a parameter group's color as three numbers.",
+            "Set the colour that the editor shows a parameter group in. One undo step.",
             schema(&[
                 ("id", integer_schema()),
                 ("color", json!({"type":"array", "minItems":3, "maxItems":3, "items":{"type":"number"}})),
@@ -2716,7 +2941,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "binding_remove",
-            "Remove bindings (node + param_name) from a parameter in one undo.",
+            "Remove bindings from a parameter: the listed values of the listed nodes no longer follow it. One undo step.",
             schema(&[("parameter", integer_schema()), ("bindings", binding_list_schema())],
                 &["parameter", "bindings"]),
         ),
@@ -2731,7 +2956,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "nodes_list",
-            "List node UUIDs, names, types, and parent links.",
+            "List every node with its UUID, name, type and parent. Start here to find the UUIDs that the other tools take.",
             schema(&[], &[]),
         ),
         tool("stroke_create",
@@ -2749,20 +2974,25 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("node", integer_schema()), ("value", number_schema())], &["node"])),
         tool(
             "node_create",
-            "Create Node children under one or more parents.",
+            "Create a node of any type below each parent. Result {created}: the new UUIDs. One undo step.",
             schema(
                 &[
                     ("className", string_schema()),
                     ("_suffix", string_schema()),
                     ("parents", json!({ "type": "array", "items": integer_schema() })),
+                    ("parent", integer_schema()),
                     ("name", string_schema()),
+                    ("boneId", string_schema()),
+                    ("restHead", triple_schema()),
+                    ("restTail", triple_schema()),
+                    ("restRoll", number_schema()),
                 ],
                 &["className"],
             ),
         ),
         tool(
             "node_rename",
-            "Rename a node by UUID.",
+            "Give one node a new name. One undo step.",
             schema(
                 &[("id", integer_schema()), ("name", string_schema())],
                 &["id", "name"],
@@ -2776,7 +3006,7 @@ flip-pair partners. The clipboard is used up.",
                 &[
                     ("text", json!({ "type": "string", "minLength": 1, "maxLength": 256 })),
                     ("types", json!({ "type": "array", "items": string_schema(), "minItems": 1, "maxItems": 4096 })),
-                    ("caseSensitive", json!({ "type": "boolean", "description": "default true" })),
+                    ("caseSensitive", json!({ "type": "boolean", "description": "true tells A from a. Default true." })),
                 ],
                 &["text"],
             ),
@@ -2858,7 +3088,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_enabled_set",
-            "Set a node's enabled flag by UUID.",
+            "Show or hide one node with everything below it. One undo step.",
             schema(
                 &[("id", integer_schema()), ("enabled", json!({ "type": "boolean" }))],
                 &["id", "enabled"],
@@ -2866,7 +3096,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_enabled_toggle",
-            "Toggle a node's enabled flag by UUID.",
+            "Hide one node when it is shown, show it when it is hidden. One undo step.",
             schema(&[("id", integer_schema())], &["id"]),
         ),
         tool(
@@ -2897,19 +3127,17 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_property_set",
-            "Set one Inspector property of a node in one undo: lockToRoot, pinToMesh, zsort; tint, screenTint, \
-             opacity, mask_threshold, blend_mode (Part, DynamicComposite, Composite); emissionStrength (Part, \
+            "Set one property of a node in one undo step: lockToRoot, pinToMesh, zsort; tint, screenTint, opacity, \
+             mask_threshold, blend_mode, alphaBlend (Part, DynamicComposite, Composite); emissionStrength (Part, \
              DynamicComposite); auto_resized (DynamicComposite); propagate_meshgroup (Composite); origin (Mask); \
-             viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue \
-             and Color, which are not modes of INX: render draws them with their formula, render_packet refuses \
-             them, and a program that knows the INX names only does not know them. alphaBlend (Part, \
-             DynamicComposite, Composite) is the Cubism alpha composition Over, Atop, Out, Conjoint or Disjoint; \
-             absent means Over. Any but Over draws the Cubism formula of the blend_mode of the same name, which \
-             render draws and render_packet refuses; Difference, Exclusion, Subtract, Inverse, DestinationIn, \
-             ClipToLower and SliceFromLower have none and take Over only. alphaBlend is not a key of INX. \
-             On imported materials use nativeColorBlend and nativeAlphaBlend with the uppercase source tokens. \
-             The renderer selects the matching blend mode. Use ADD_R2 or MULTIPLY_R2 for alpha composition. \
-             MeshGroup, deformer and SimplePhysics settings use deformer_set and physics_set.",
+             viewport (Camera). blend_mode takes the INX names of its node type, and LinearBurn, LinearLight, Hue and \
+             Color, which are not in INX: render draws them, render_packet refuses them, other INX programs do not \
+             know them. alphaBlend, not in INX either, is the Cubism alpha composition Over (default), Atop, Out, \
+             Conjoint or Disjoint. Any but Over draws the Cubism formula of blend_mode, which render_packet refuses; \
+             Difference, Exclusion, Subtract, Inverse, DestinationIn, ClipToLower and SliceFromLower take Over only. \
+             Imported materials take nativeColorBlend and nativeAlphaBlend with the uppercase source tokens, and \
+             ADD_R2 or MULTIPLY_R2 for alpha composition. MeshGroup, deformer and SimplePhysics settings use \
+             deformer_set and physics_set.",
             schema(
                 &[("id", integer_schema()), ("property", string_schema()), ("value", json!({}))],
                 &["id", "property", "value"],
@@ -2938,22 +3166,22 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_copy",
-            "Copy nodes into the session clipboard without changing the model.",
+            "Copy nodes with everything below them into the clipboard of the session, for node_paste. The document does not change.",
             schema(&[("nodes", node_ids_schema())], &[]),
         ),
         tool(
             "node_cut",
-            "Copy nodes into the session clipboard and delete them.",
+            "Cut nodes with everything below them into the clipboard of the session, for node_paste. One undo step.",
             schema(&[("nodes", node_ids_schema())], &[]),
         ),
         tool(
             "node_paste",
-            "Paste the session clipboard under a parent and consume it.",
-            schema(&[("parent", paste_parent_schema()), ("index", integer_schema())], &[]),
+            "Paste the nodes of the session clipboard below a parent. The clipboard is empty afterwards. One undo step.",
+            schema(&[("parent", paste_parent_schema()), ("newParent", integer_schema()), ("index", position_schema())], &[]),
         ),
         tool(
             "node_insert",
-            "Insert a node above each context node and reparent that node under it.",
+            "Put a new parent between each listed node and its present parent. The nodes stay where they are drawn. One undo step.",
             schema(
                 &[
                     ("className", string_schema()),
@@ -2965,7 +3193,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "deformer_define_vertices",
-            "Set PathDeformer or GridDeformer control points.",
+            "Move the control points of a PathDeformer or a GridDeformer at rest. One undo step.",
             schema(
                 &[
                     ("nodes", node_ids_schema()),
@@ -2976,7 +3204,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "deformer_define_grid",
-            "Set GridDeformer axes.",
+            "Set the lines of a GridDeformer: the grid has a vertex where each column of axisX meets each row of axisY. One undo step.",
             schema(
                 &[
                     ("nodes", node_ids_schema()),
@@ -3039,24 +3267,24 @@ flip-pair partners. The clipboard is used up.",
                 &["sceneGuid", "frame"])),
         tool("live2d_animation_advance", "Advance the selected CAN3 preview by seconds; looping uses the scene frame duration.",
             schema(&[("dt", json!({"type":"number","minimum":0})), ("loop", json!({"type":"boolean"}))], &["dt", "loop"])),
-        tool("live2d_animation_reset", "Clear only the session CAN3 preview values.", schema(&[], &[])),
+        tool("live2d_animation_reset", "End the preview of a CAN3 scene. The parameters return to their values from before it. The document does not change.", schema(&[], &[])),
         tool("live2d_expression_import", "Import a bounded Live2D Expression JSON file into session-only native playback state.",
             schema(&[("name", string_schema()), ("path", string_schema())], &["name", "path"])),
         tool("live2d_expression_apply", "Apply an imported expression once after the active native motion/timeline preview. \
             With fades true it fades in over its FadeInTime as motion, timeline or physics playback advances.",
             schema(&[("name", string_schema()), ("fades", json!({"type":"boolean"}))], &["name"])),
-        tool("live2d_expression_reset", "Clear the active session-only expression.", schema(&[], &[])),
+        tool("live2d_expression_reset", "Take the applied Live2D expression off again. It stays imported.", schema(&[], &[])),
         tool("live2d_expression_list", "List imported session-only expressions and the active expression.", schema(&[], &[])),
         tool("live2d_pose_attach", "Attach an explicit Pose3 file to the native model. Runtime only; linked files are not followed.",
             schema(&[("path", string_schema())], &["path"])),
-        tool("live2d_pose_reset", "Reset native Pose groups and selection signals without editing the document.", schema(&[], &[])),
-        tool("live2d_pose_step", "Advance native Pose by seconds, optionally overriding known selection signals.",
+        tool("live2d_pose_reset", "Put the attached Pose3 back to its start, where each group shows its first Part. The document does not change.", schema(&[], &[])),
+        tool("live2d_pose_step", "Fade the Parts of the attached Pose3 for some seconds toward the ones that the signals select. The document does not change.",
             schema(&[("dt", json!({"type":"number","minimum":0})),
                 ("signals",json!({"type":"object","additionalProperties":{"type":"number"}}))], &["dt"])),
         tool("live2d_physics_attach", "Attach an explicit Physics3 file to the native model. Runtime only; linked files are not followed.",
             schema(&[("path", string_schema())], &["path"])),
-        tool("live2d_physics_reset", "Reset native Physics3 runtime values without editing the document.", schema(&[], &[])),
-        tool("live2d_physics_step", "Advance native Physics3 by seconds without editing the document.",
+        tool("live2d_physics_reset", "Put the physics of the Live2D model back to its start, without swing. The document does not change.", schema(&[], &[])),
+        tool("live2d_physics_step", "Simulate the attached physics of the Live2D model for some seconds. The document does not change.",
             schema(&[("dt", json!({"type":"number","minimum":0}))], &["dt"])),
         tool("live2d_physics_options_set", "Set the complete native Physics3 gravity and wind vectors for this session.",
             json!({
@@ -3078,7 +3306,7 @@ flip-pair partners. The clipboard is used up.",
                 },
                 "required": ["gravity", "wind"]
             })),
-        tool("live2d_physics_stabilize", "Stabilize the native Physics3 runtime pose without editing the document.",
+        tool("live2d_physics_stabilize", "Let the physics of the Live2D model come to rest at the present pose at once. The document does not change.",
             json!({ "type": "object", "properties": {}, "required": [], "additionalProperties": false })),
         tool("motion3_import", "Import Motion3 into INX history or the active CMO3 session-only clip library. CMO3 clips are lost on open/new and must be exported separately; this does not load or render a Live2D model.",
             schema(&[("name", string_schema()), ("path", string_schema())], &["name", "path"])),
@@ -3230,7 +3458,7 @@ flip-pair partners. The clipboard is used up.",
              in the same parent space. An ArtMesh referenceFormGuid selects a third key for displacement-only \
              reflection, otherwise the artwork flips with the geometry. Changes the target once, including when \
              explicitly choosing a default key. Returns the edited snapshot.",
-            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+            schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("fromFormGuid", string_schema()), ("coordinateType", string_schema()),
                 ("axis", json!({"type":"string","enum":["horizontal","vertical"]})),
                 ("center", json!({"type":"string","enum":["space","guide","rotation"]})),
@@ -3242,7 +3470,7 @@ flip-pair partners. The clipboard is used up.",
              positions (target) in the form's coordinate space. Each path has 2 to 1024 [x,y] pairs. Interior \
              vertices follow the tangent. Endpoints stay pinned. Omit indices for all vertices. Resolution is \
              samples per segment (default 40). Changes stored vertices only. Existing controllers stay intact.",
-            closed_schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
+            schema(&[("sourceGuid", string_schema()), ("formGuid", string_schema()),
                 ("coordinateType", string_schema()),
                 ("path", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
                 ("target", json!({"type":"array","items":pair_schema(),"minItems":2,"maxItems":1024})),
@@ -3264,7 +3492,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("path", string_schema())], &[])),
         tool("live2d_convert_inx", "Create an editable INX copy of the current CMO3, optionally with an explicit animation (CAN3 path), or of the current CAN3 with its attached CMO3 or runtime model3 package. For active CAN3 omit animation. resourceGuid selects the resource for a supplied CAN3 and must match the current attachment for an active CAN3. Use expectedRevision and, for active CAN3, expectedAttachmentId from nativePlayback. Omit path to preview the loss report or supply an unused path to write atomically. No history change. Meshes and textures are embedded. Warp, rotation, Glue and blend shapes bake to keys. Physics, controller logic and events are omitted. combineAxes defaults to true for runtime models and false for CMO3. gridSubdivisions requests 1, 2 (default) or 4 intervals per linked span. Check baked.linkedGrids, notConverted, animations.skippedScenes and animations.notConverted. Selected model scenes are sampled at integer frames into Linear parameter and supported Part opacity lanes. Bezier handles are baked. Draw order, opacity, colors and combined poses can differ between keys. Image, Sound and Guide omissions are listed in knownCan3Tracks. Uninspected features are listed by category only.",
             schema(&[("path", string_schema()), ("animation", string_schema()), ("resourceGuid", string_schema()),
-                ("expectedRevision", integer_schema()), ("expectedAttachmentId", integer_schema()),
+                ("expectedRevision", count_schema()), ("expectedAttachmentId", count_schema()),
                 ("combineAxes", json!({"type":"boolean"})),
                 ("gridSubdivisions", json!({"type":"integer","enum":[1,2,4]}))], &[])),
         tool("live2d_physics3_read", "Return the typed full-precision view of the physics settings stored in the active CMO3 document: per-group name, normalization ranges, inputs, outputs and pendulum vertices in document order, with a shared/editable flag on each. For X/Y outputs, translationScaleX and translationScaleY have separate Editable flags. Groups have no stable ID; indexes are positions under the current revision. History is unchanged.",
@@ -3478,14 +3706,14 @@ flip-pair partners. The clipboard is used up.",
              inverses, folded grids, shared writes, generated forms and unsupported bindings. One undo step. \
              Selecting the current target leaves revision and history unchanged. Check live2d_authoring_read or \
              model.sources in resource://vsoul/snapshot. Intermediate poses may differ.",
-            closed_schema(&[("sourceGuid", string_schema()), ("targetDeformerGuid", string_schema()),
+            schema(&[("sourceGuid", string_schema()), ("targetDeformerGuid", string_schema()),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))],
                 &["sourceGuid","targetDeformerGuid","expectedRevision"])),
         tool("live2d_parameter_add", "Create an ordinary unkeyed parameter in the active CMO3 root parameter group. \
              The ID defaults to the first free Param, Param2, etc., and the name defaults to the ID. The default \
              range is -30 to 30, default value 0, repeat false. Explicit numbers round to finite native floats. \
              Returns the new guid and snapshot. One undo step. Requires the current expectedRevision.",
-            closed_schema(&[("id", string_schema()), ("name", string_schema()), ("minimum", json!({"type":"number"})),
+            schema(&[("id", string_schema()), ("name", string_schema()), ("minimum", json!({"type":"number"})),
                 ("maximum", json!({"type":"number"})), ("default", json!({"type":"number"})), ("repeat", json!({"type":"boolean"})),
                 ("expectedRevision", json!({"type":"integer","minimum":0}))], &["expectedRevision"])),
         tool("live2d_parameter_edit", "Change the stored minimum, maximum, default and repeat flag of one parameter of \
@@ -3547,7 +3775,7 @@ flip-pair partners. The clipboard is used up.",
                 &["guid","expectedRevision"])),
         tool("live2d_parameter_set", "Set one runtime parameter of the active Live2D document within its authored range. A value outside the range is refused, or wraps into it when the parameter repeats. Changes subsequent active authoring queries, without changing saved authoring data, revision or undo/redo. This does not render a Cubism pose.",
             schema(&[("parameterId", string_schema()), ("value", number_schema())], &["parameterId", "value"])),
-        tool("motion3_list", "List imported Motion3 data without changing runtime playback.", schema(&[], &[])),
+        tool("motion3_list", "List the imported Motion3 motions with their length and curves.", schema(&[], &[])),
         tool("motion3_read", "Read imported Motion3 JSON from the INX document or CMO3 session-only clip library.",
             schema(&[("name", string_schema())], &["name"])),
         tool("motion3_sample", "Evaluate raw Motion3 curves at seconds, without loop, fades, runtime blending or pose changes.",
@@ -3581,7 +3809,7 @@ flip-pair partners. The clipboard is used up.",
                 "type":"object","properties":{"id":{"type":"string"},"parameter":{"type":"integer","minimum":1},
                 "axis":{"type":"integer","minimum":0,"maximum":1}},"required":["id","parameter","axis"]}})),
                 ("preserve_unknown", json!({"type":"boolean","description":"Keep existing unknown fields for matching IDs; edit only id/parameter/axis. Defaults to false."}))], &["name", "bindings"])),
-        tool("motion3_bindings", "Read persisted Motion3 parameter bindings.", schema(&[("name", string_schema())], &["name"])),
+        tool("motion3_bindings", "Read which parameter and axis each Motion3 parameter ID drives in this INX document.", schema(&[("name", string_schema())], &["name"])),
         tool("motion3_pose", "Read Motion3 runtime parameter values at seconds without applying them. INX uses explicit bindings; CMO3 matches exact native Parameter IDs and returns scalar values. Out-of-range values fail, except the X value of a repeating INX parameter, which evaluation wraps; every unmapped curve is reported. No fades, blending or Cubism pose evaluation.",
             schema(&[("name", string_schema()), ("time", number_schema())], &["name", "time"])),
         tool("motion3_seek", "Apply Motion3 runtime values. CMO3 matches native Parameter IDs and attached Pose selection signals, replaying Pose at 60 Hz for deterministic seeks up to one hour. Leaves document/history unchanged and reports unmapped curves. No blending between motions. \
@@ -3592,32 +3820,33 @@ flip-pair partners. The clipboard is used up.",
         tool("motion3_advance", "Advance the active Motion3 preview by seconds, optionally looping at its effective clip end. Default clamps at the end; fades as the seek set them, no blending.",
             schema(&[("dt", number_schema()), ("loop", json!({"type":"boolean"}))], &["dt"])),
         tool("motion3_reset", "Clear the Motion3 runtime preview and physics without changing document/history. Rejects an active INX animation.", schema(&[], &[])),
-        tool("animation_create", "Create an animation in the shared document history.",
+        tool("animation_create", "Create an empty INX animation of 60 frames at 60 frames for each second. Change length and timing with animation_set, add keys with animation_key_set.",
             schema(&[("name", string_schema())], &["name"])),
         tool("animation_take_import", "Import one Studio take as a new editable INX animation in one undo step. \
             Supply nondecreasing timestamps through durationMs and parameter UUIDs mapped to [x,y], with y=0 for \
             1D controls. Empty values are valid. Up to 250,000 input axis values per take. Times round to the nearest \
             frame inside the clip. The last value for each parameter on a frame wins. Returns name, length, keys and lanes.",
-            closed_schema(&[
+            schema(&[
                 ("name", string_schema()),
                 ("fps", json!({"type":"integer","minimum":1,"maximum":crate::animation::MAX_TAKE_FPS,"default":30})),
                 ("durationMs", json!({"type":"integer","minimum":1,"maximum":crate::animation::MAX_TAKE_DURATION_MS})),
                 ("samples", json!({"type":"array","minItems":1,"maxItems":crate::animation::MAX_TAKE_SAMPLES,
-                    "items":closed_schema(&[
+                    "items":schema(&[
                         ("ms", json!({"type":"integer","minimum":0,"maximum":crate::animation::MAX_TAKE_DURATION_MS})),
                         ("values", values_schema()),
                     ], &["ms", "values"])})),
             ], &["name", "durationMs", "samples"])),
-        tool("animation_rename", "Rename an animation while preserving its lanes and keys.",
+        tool("animation_rename", "Rename an INX animation. Its lanes and keys stay. One undo step.",
             schema(&[("name", string_schema()), ("new_name", string_schema())], &["name", "new_name"])),
-        tool("animation_delete", "Delete an animation in one undo.",
+        tool("animation_delete", "Delete an INX animation with all its lanes, tracks and keys. One undo step.",
             schema(&[("name", string_schema())], &["name"])),
-        tool("animation_set", "Edit animation timing, playback properties and loop editing in one undo.", schema(&[
-            ("name", string_schema()), ("length", integer_schema()), ("timestep", number_schema()),
-            ("leadIn", integer_schema()), ("leadOut", integer_schema()), ("additive", json!({"type":"boolean"})),
+        tool("animation_set", "Change the length, the frame time, the loop points and the way an INX animation joins the pose. Arguments that are not given keep their value. One undo step.", schema(&[
+            ("name", string_schema()),
+            ("length", json!({"type":"integer","minimum":1,"maximum":crate::animation::MAX_ANIMATION_LENGTH})), ("timestep", number_schema()),
+            ("leadIn", json!({"type":"integer","minimum":-1})), ("leadOut", json!({"type":"integer","minimum":-1})), ("additive", json!({"type":"boolean"})),
             ("animationWeight", number_schema()), ("loopEditing", json!({"type":"boolean"})),
         ], &["name"])),
-        tool("animation_key_set", "Set a parameter-axis animation key without changing other lanes.", schema(&[
+        tool("animation_key_set", "Set the value of a lane (one axis of one parameter) on one frame. The lane is made when the animation has none. Other lanes do not change. One undo step.", schema(&[
             ("name", string_schema()), ("parameter", integer_schema()),
             ("axis", json!({"type":"integer","enum":[0,1]})), ("frame", frame_schema()),
             ("value", number_schema()), ("tension", number_schema()),
@@ -3730,7 +3959,7 @@ flip-pair partners. The clipboard is used up.",
             ("path", string_schema()),
             ("recognizer", json!({"type":"string","enum":["phonetic","pocketSphinx"]})),
         ], &["path"])),
-        tool("animation_motionsync_status", "Report a speech-analysis job without blocking: running, finished \
+        tool("animation_motionsync_status", "Report a speech-analysis job, or without job all of them as {jobs}, without blocking: running, finished \
             (with duration and cues [{start, end, value}] of half-open spans in seconds, values one of the Rhubarb \
             shapes A-H/X), failed (with error) or cancelled. Answers {job, state, backend, recognizer, path, ...}; \
             an unknown job is an error.", schema(&[("job", job_schema())], &["job"])),
@@ -3741,7 +3970,7 @@ flip-pair partners. The clipboard is used up.",
             analysis job `job` on every frame `from` to `to` of the animation `name` (default the whole recording \
             starting where its audio track `audio_index` begins, one frame past the end keyed to the rest shape X) \
             as Linear/Forced keys, in one undo step. `mappings` is a nonempty list of at most 32 entries \
-            {parameter (a leaf parameter UUID), axis (0 or 1), shapes {A, B, C, D, E, F, G, H, X: value}}: every \
+            {parameter (a leaf parameter UUID), axis (0 or 1), and shapes {A, B, C, D, E, F, G, H, X: value} or preset openness}: in shapes every \
             shape is required and each value must be a finite f32 inside the parameter's axis range. Cues are \
             half-open [start, end) at audio time (frame - audio frame) * timestep. With `extend` true the clip may \
             be lengthened to reach `to`. The WAV the track names must still be the analyzed file with unchanged \
@@ -3830,11 +4059,11 @@ flip-pair partners. The clipboard is used up.",
             ("mark", json!({"type":"string","enum":["all","unkeyed","listed","unlisted","none"]})),
             ("parameters", json!({"type":"array","items":integer_schema()})), ("active", json!({"type":"boolean"})),
         ], &["name"])),
-        tool("animation_lane_delete", "Delete a parameter-axis lane and its keys in one undo.", schema(&[
+        tool("animation_lane_delete", "Delete a lane (one axis of one parameter) with all its keys. One undo step.", schema(&[
             ("name", string_schema()), ("parameter", integer_schema()),
             ("axis", json!({"type":"integer","enum":[0,1]})),
         ], &["name", "parameter", "axis"])),
-        tool("animation_key_delete", "Delete a parameter-axis key at a frame in one undo.", schema(&[
+        tool("animation_key_delete", "Delete the key on one frame of a lane (one axis of one parameter). The lane stays. One undo step.", schema(&[
             ("name", string_schema()), ("parameter", integer_schema()),
             ("axis", json!({"type":"integer","enum":[0,1]})), ("frame", frame_schema()),
         ], &["name", "parameter", "axis", "frame"])),
@@ -3890,9 +4119,11 @@ flip-pair partners. The clipboard is used up.",
             ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})),
             ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["name", "index"])),
-        tool("animation_image_sequence", "Add a numbered PNG/JPEG image sequence with name, directory and prefix, or reload an existing sequence with name and index. Numeric suffix gaps remain blank exposures. Reload preserves the source-frame origin and timing. Files remain external links; export_collect copies them. One undo; locked tracks and groups refuse reload.", schema(&[
+        tool("animation_image_sequence", "Add a numbered PNG/JPEG image sequence with name, directory and prefix, or reload an existing sequence with name and index. Numeric suffix gaps remain blank exposures. Reload preserves the source-frame origin and timing, and ignores the placement arguments. Files remain external links; export_collect copies them. One undo; locked tracks and groups refuse reload.", schema(&[
             ("name", string_schema()), ("directory", string_schema()), ("prefix", string_schema()),
-            ("index", json!({"type":"integer","minimum":0})),
+            ("index", json!({"type":"integer","minimum":0})), ("x", number_schema()), ("y", number_schema()),
+            ("scale", json!({"type":"number","exclusiveMinimum":0})), ("opacity", json!({"type":"number","minimum":0,"maximum":1})),
+            ("front", json!({"type":"boolean"})), ("guide", json!({"type":"boolean"})), ("group", json!({"type":["string","null"]})),
         ], &["name"])),
         tool("animation_image_time", "Set a sequence track's timeRemap curve in one undo. Each key maps a clip frame to a zero-based source offset from firstNumber; fractional offsets hold the preceding image, and missing or out-of-range offsets are blank. Without a curve, source time follows the clip. Null or empty keyframes clears the curve. Exact keys take effect on their frame.", schema(&[
             ("name", string_schema()), ("index", json!({"type":"integer","minimum":0})),
@@ -4032,7 +4263,7 @@ flip-pair partners. The clipboard is used up.",
         ], &["method", "format", "size", "pixels"])),
         tool(
             "deformer_set",
-            "Set a persisted PathDeformer, GridDeformer, or MeshGroup deform property.",
+            "Set one setting of a PathDeformer, GridDeformer or MeshGroup, such as whether it deforms its children at run time or how a path swings. One undo step.",
             schema(
                 &[
                     ("nodes", node_ids_schema()),
@@ -4046,7 +4277,7 @@ flip-pair partners. The clipboard is used up.",
              rest mesh plus a keyed deform form, has vertices outside the deformer's grid (those vertices are \
              clamped to the grid edge when deformed); empty lists GridDeformer, PathDeformer and MeshGroup nodes \
              without children. values poses the parameters (default the current values). Read only.",
-            schema(&[("values", values_schema())], &[])),
+            schema(&[("values", values_schema()), ("deformations", deformations_schema())], &[])),
         tool("deformer_extend_grid", "Extend each GridDeformer in nodes so that no child leaves it: add a grid line \
              outside each side that deformer_validate reports a child past, at the farthest such point. Each added line \
              takes the keyed offsets of the old edge it continues, so the old area and the children outside it move \
@@ -4111,12 +4342,13 @@ flip-pair partners. The clipboard is used up.",
              for the available targets in the same undo step. Face turns need at least two divisions per axis. \
              Fit inside the closest shared parent by default. Read the result at resource://soul2d/illustration/roles. \
              The editor's ACP client must leave acceptance to the person reviewing the proposal.",
-            schema(&[("provider",json!({"enum":["local-v1"]})), ("expectedRevision",integer_schema()),
+            schema(&[("provider",json!({"enum":["local-v1"]})), ("expectedRevision",count_schema()),
                 ("reviewed",json!({"type":"boolean","enum":[true]})),
                 ("assignments",json!({"type":"array","minItems":1,"maxItems":256,
                     "items":{"type":"object","required":["node","name"],"additionalProperties":false,
                         "properties":{"node":integer_schema(),"name":string_schema()}}})),
-                ("parent",integer_schema()), ("margin",number_schema()), ("divisions",integer_schema()),
+                ("parent",integer_schema()), ("margin",number_schema()),
+                ("divisions",json!({"type":"integer","minimum":1,"maximum":16})),
                 ("rename",json!({"type":"boolean"})), ("controls",json!({"type":"boolean"}))],
                 &["provider","expectedRevision","reviewed","assignments"])),
         tool("deformer_recognition_read", "Read reviewed mesh identities, fitted grids and face and sway target UUIDs. \
@@ -4132,7 +4364,8 @@ flip-pair partners. The clipboard is used up.",
              mesh under it is not created and is listed in notGenerated. Result {created:[{role, node}], \
              notGenerated}. Running it again is refused while the 'Warp <role>' names exist. One undo step.",
             schema(&[("roles", json!({"type":"object","additionalProperties":node_list_schema()})),
-                ("parent", integer_schema()), ("margin", number_schema()), ("divisions", integer_schema())],
+                ("parent", integer_schema()), ("margin", number_schema()),
+                ("divisions", json!({"type":"integer","minimum":1,"maximum":16}))],
                 &["roles"])),
         tool("deformer_apply_to_children", "Apply one GridDeformer to its children and delete it: its keyed deform \
              offsets are added to each direct child's deform binding on the same parameter, key by key, and the \
@@ -4143,7 +4376,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("nodes", node_ids_schema())], &["nodes"])),
         tool(
             "mesh_mirror",
-            "Reflect Path, Grid, or Part vertices with the mesh-editor mirror. A Part needs vertices or mesh.verts. A grid mirror requires every vertex and does not call rig.mirror.",
+            "Reflect Path, Grid, MeshGroup or Part vertices with the mesh-editor mirror. A Part needs vertices or mesh.verts. A grid mirror requires every vertex and does not call rig.mirror.",
             schema(
                 &[
                     ("node", integer_schema()),
@@ -4165,7 +4398,15 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "mesh_edit",
-            "Vertex-definition edits of a Part mesh (the mesh editor's Point, Connect, Edge cutter and Grid tools) as one undo step. Edits run in order: add {pos, connect?}, remove {indices | at}, move {indices, delta}, connect/disconnect/toggle {a, b}, cut {from, to}, grid_create {bounds, cuts?}, grid_axes {ys, xs}, grid_add_axis {pos}, grid_remove_axis {vertex}, grid_move {vertex, to}, triangulate (merges coincident vertices first), flip {axis}, path_deform {path, target, indices?, resolution?}, reset (the quad a default import gives the Part's texture, half sizes rounded down, as Cubism Reset mesh), merge {distance?} (vertices at most distance apart, 0 by default, become the lowest-numbered one). Triangles are rebuilt from the vertex connections, wound counter-clockwise, and UVs are position / texture size + 0.5. Deform bindings are carried over to the new vertices; welds, depth data and skinning weights are rejected when vertices change.",
+            "Edit the vertices of a Part or MeshGroup mesh, or move PathDeformer control points, as one undo step. \
+             Edits run in order: add {pos, connect?}, remove {indices | at}, move {indices, delta}, \
+             connect/disconnect/toggle {a, b}, cut {from, to}, grid_create {bounds, cuts?}, grid_axes {ys, xs}, \
+             grid_add_axis {pos}, grid_remove_axis {vertex}, grid_move {vertex, to}, triangulate (merges coincident \
+             vertices first), flip {axis}, path_deform {path, target, indices?, resolution?}, reset (the quad a \
+             default import gives the Part's texture), merge {distance?} (vertices at most distance apart, default 0, \
+             become the lowest-numbered one). Triangles are rebuilt from the connections, and UVs are position / \
+             texture size + 0.5. Deform bindings are carried over; welds, depth data and skinning weights are \
+             rejected when vertices change.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -4192,7 +4433,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "mesh_select",
-            "Rectangle (rect [x0, y0, x1, y1]) or lasso (clicked points) selection over a Part's vertices, or over rest + keypoint offsets when parameter and key are given. mode is replace, add, remove or toggle against current. Read only.",
+            "Rectangle (rect [x0, y0, x1, y1]) or lasso (clicked points) selection over the vertices of a Part or MeshGroup or the points of a PathDeformer or GridDeformer, or over rest + keypoint offsets when parameter and key are given. mode is replace, add, remove or toggle against current. Read only.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -4208,7 +4449,22 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "deform_edit",
-            "Deform-mode tool gesture on the keypoint key of a parameter, written as one undo step through binding_set_deform. tool is translate {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp and perspective are the temporary deform tool (GEO21): warp lays a lattice of (columns+1)x(rows+1) points (1 to 64 cells a side), row-major from the top left, over the bounding box of the vertices and moves them with it, each cell bilinear (one cell zooms, rotates, transforms freely or distorts); perspective moves the box corners (top left, top right, bottom left, bottom right) to corners, which must make a convex quad, through a projective map. Inflate applies p += (p-center)*amount*brushWeight to current positions in sample order; finite amount in [-1,1], positive expands and negative contracts. At most 4096 samples. Brush kinds include line {radius, angle}: a strip with positive half-width radius, angle in radians, zero horizontal in node-local coordinates, linear falloff across the strip. The vertices a tool works on come from selected, rect or lasso (brush, inflate, path_deform, warp, perspective and reset default to every vertex; reset with none of them returns the whole key to the rest shape). Optional mirror {horizontal, vertical, origin} and zoom; brush, inflate, path_deform, warp and perspective do not apply mirror. space canvas (translate with selected only, PAR18) reads delta as a canvas move of the vertices as drawn at the current parameter values and solves each vertex's local move through the deformers above it (Newton steps); it answers {id, residual} and is refused, changing nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set the parameter onto the edited key first: between keys the key moves by more than delta. Physics bending a PathDeformer and preview poses are not part of the solve.",
+            "Deform the vertices of a node on the keypoint key of a parameter, as one undo step. tool is translate \
+             {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, \
+             path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, \
+             bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice of 1 to \
+             64 cells a side over the bounding box of the vertices and moves them with it, each cell bilinear. \
+             perspective moves the corners of that box, to a convex quad. inflate applies p += \
+             (p-center)*amount*brushWeight in sample order: amount -1 to 1, positive expands; at most 4096 samples. A \
+             line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local \
+             horizontal, linear falloff across it. The vertices come from selected, rect or lasso; brush, inflate, \
+             path_deform, warp, perspective and reset default to every vertex, and reset with none of them returns \
+             the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror \
+             {horizontal, vertical, origin}. space canvas reads every point of the request on the canvas. For \
+             translate on a Part, without mirror, delta is then a move of the vertices as drawn at the current \
+             parameter values, solved through the deformers above; it answers {id, residual} and is refused, changing \
+             nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set \
+             the parameter onto the edited key first. Physics and preview poses are not part of the solve.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -4238,6 +4494,10 @@ flip-pair partners. The clipboard is used up.",
                         "points": { "type": "array", "items": pair_schema() },
                     }, "required": ["columns", "rows", "points"] })),
                     ("corners", json!({ "type": "array", "items": pair_schema(), "minItems": 4, "maxItems": 4 })),
+                    ("index", position_schema()),
+                    ("locked", position_schema()),
+                    ("from", pair_schema()),
+                    ("to", pair_schema()),
                     ("space", json!({ "type": "string", "enum": ["local", "canvas"] })),
                 ],
                 &["id", "parameter", "key", "tool"],
@@ -4313,7 +4573,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "deform_continue",
-            "Write the next whole cells of a pending all-keypoints deform refresh.",
+            "Go on with a refresh of rig-driven deform keys that was too large for one call. Result {pending}: call again while it is true.",
             schema(&[], &[]),
         ),
         tool(
@@ -4333,7 +4593,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "part_clear_weld",
-            "Remove the reciprocal weld between two Parts.",
+            "Separate two welded Parts, on both sides. One undo step.",
             schema(
                 &[("part", integer_schema()), ("target", integer_schema())],
                 &["part", "target"],
@@ -4341,10 +4601,11 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_convert",
-            "Convert structural nodes to another supported type.",
+            "Change the type of nodes that hold other nodes. The children and the transform stay. Refused when a node has data that the new type cannot keep. One undo step.",
             schema(
                 &[
-                    ("className", json!({ "type": "string", "description": "toType is read when className is absent" })),
+                    ("className", string_schema()),
+                    ("toType", string_schema()),
                     ("nodes", node_ids_schema()),
                 ],
                 &[],
@@ -4352,7 +4613,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "node_transform",
-            "Apply local transform components or a full transform payload.",
+            "Move, turn, scale or reorder one node at rest. Give translation, rotation, scale and zsort as needed, or component with value for one number. One undo step.",
             schema(
                 &[
                     ("id", integer_schema()),
@@ -4368,10 +4629,10 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "undo",
-            "Undo the latest persistent edit.",
+            "Take back the last edit of the document. redo brings it back. Previews and session values are not part of the history.",
             schema(&[], &[]),
         ),
-        tool("redo", "Redo the next persistent edit.", schema(&[], &[])),
+        tool("redo", "Take back the last undo. Result: the new state of the history.", schema(&[], &[])),
         tool("history_summary", "Read retained undo history position, capacity and state flags without changing the session.", schema(&[], &[])),
         tool("history_limit_set", "Set how many undo states the history retains (2 to 1000, default 100). Shrinking drops the oldest states, never the current one; the document is untouched.",
             schema(&[("limit", json!({"type":"integer","minimum":2,"maximum":1000}))], &["limit"])),
@@ -4400,7 +4661,7 @@ flip-pair partners. The clipboard is used up.",
             the values they shared and their pose preview; false while off changes nothing.",
             schema(&[("synchronized", json!({"type":"boolean"}))], &["synchronized"])),
         tool("history_clear", "Forget every retained undo state except the current one without changing the document.", schema(&[], &[])),
-        tool("history_goto", "Restore a retained undo state by index when the expected revision matches.", schema(&[
+        tool("history_goto", "Go back or forward to any state that history_summary lists, as several undo or redo calls would.", schema(&[
             ("index", json!({"type":"integer","minimum":0})),
             ("expectedRevision", json!({"type":"integer","minimum":0})),
         ], &["index", "expectedRevision"])),
@@ -4417,12 +4678,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "export",
-            "Return the current INP container bytes.",
+            "Return the open document as an INP file, a list of byte values, without the depth bones and without writing a file. export_inp writes one with a packed atlas.",
             schema(&[], &[]),
         ),
         tool(
             "binding_set_trs",
-            "Set node transform bindings at a 2D parameter key.",
+            "Give nodes a position, turn or scale at one key of a parameter. Only the given values are bound. One undo step.",
             schema(
                 &[
                     ("parameter", integer_schema()),
@@ -4449,7 +4710,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "binding_set_deform",
-            "Set vertex offsets at a parameter key for undriven nodes.",
+            "Give the vertices of nodes their offsets at one key of a parameter. The deform binding is made when a node has none. Refused for nodes that a rig drives. One undo step.",
             schema(&[
                 ("parameter", integer_schema()),
                 ("nodes", json!({"type":"array","items":integer_schema(),"minItems":1})),
@@ -4459,22 +4720,18 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "evaluate",
-            "Evaluate a model at runtime parameter values.",
+            "Compute what the bindings give at the current parameter values, or at values: the transform, opacity and offsets of each node before deformers are applied. Read only.",
             schema(&[("values", values_schema())], &[]),
         ),
         tool(
             "scene_evaluate",
             "Read effective world matrices and local geometry offsets after runtime deformation, and `worldOffsets`: the \
                 model-space offsets a drawn Part takes after glue (form edits in Adjustment Mode 2).",
-            schema(&[("values", values_schema()), ("deformations", json!({
-                "type": "object", "additionalProperties": {
-                    "type": "array", "items": pair_schema()
-                }
-            }))], &[]),
+            schema(&[("values", values_schema()), ("deformations", deformations_schema())], &[]),
         ),
         tool(
             "value_set",
-            "Set one session-only parameter value.",
+            "Set the current value of one parameter to see the pose. The document does not change. values_set takes several.",
             schema(
                 &[("id", integer_schema()), ("value", pair_schema())],
                 &["id", "value"],
@@ -4501,6 +4758,7 @@ flip-pair partners. The clipboard is used up.",
                     ("height", integer_schema()),
                     ("bounds", quad_schema()),
                     ("values", values_schema()),
+                    ("deformations", deformations_schema()),
                     ("solo", json!({"type": "array", "items": integer_schema()})),
                     ("solo_cover", json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255},
                         "minItems": 4, "maxItems": 4})),
@@ -4514,12 +4772,7 @@ flip-pair partners. The clipboard is used up.",
             schema(
                 &[
                     ("values", values_schema()),
-                    ("deformations", json!({
-                        "type": "object",
-                        "additionalProperties": {
-                            "type": "array", "items": pair_schema()
-                        }
-                    })),
+                    ("deformations", deformations_schema()),
                 ],
                 &[],
             ),
@@ -4565,7 +4818,9 @@ flip-pair partners. The clipboard is used up.",
                 &[
                     ("className", string_schema()),
                     ("_suffix", string_schema()),
+                    ("name", string_schema()),
                     ("parents", json!({ "type": "array", "items": integer_schema() })),
+                    ("parent", integer_schema()),
                     ("context", context_nodes_schema()),
                 ],
                 &["className", "_suffix"],
@@ -4591,7 +4846,7 @@ flip-pair partners. The clipboard is used up.",
                 &[
                     ("newParent", integer_schema()),
                     ("parent", integer_schema()),
-                    ("index", integer_schema()),
+                    ("index", count_schema()),
                 ],
                 &[],
             ),
@@ -4619,7 +4874,7 @@ flip-pair partners. The clipboard is used up.",
                 &[
                     ("parent", integer_schema()),
                     ("newParent", integer_schema()),
-                    ("index", integer_schema()),
+                    ("index", count_schema()),
                     ("context", context_nodes_schema()),
                 ],
                 &[],
@@ -4683,12 +4938,12 @@ flip-pair partners. The clipboard is used up.",
         tool(
             "Node_Add_GridDeformer",
             "Add a GridDeformer under context.nodes or the root.",
-            schema(&[("_suffix", string_schema()), ("context", context_nodes_schema())], &["_suffix"]),
+            schema(&add_properties, &["_suffix"]),
         ),
         tool(
             "Node_Add_PathDeformer",
             "Add a PathDeformer under context.nodes or the root.",
-            schema(&[("_suffix", string_schema()), ("context", context_nodes_schema())], &["_suffix"]),
+            schema(&add_properties, &["_suffix"]),
         ),
         tool(
             "Node_Insert_GridDeformer",
@@ -4718,7 +4973,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "VertexCommand_DefineMesh",
-            "Define a MeshGroup mesh. Other drawables stay unsupported.",
+            "Replace the mesh of a MeshGroup: its vertices and the triangles between them. Other node types are refused. One undo step.",
             context_schema(
                 &[
                     ("vertices", json!({ "type": "array", "items": number_schema() })),
@@ -4793,22 +5048,22 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_AddStandardDepthParameters",
-            "Create standard face and body parameters and every D standardDepthBoneBindingSpecs row.",
+            "Create the usual parameters for face and body and bind the bones of a standard skeleton to them. One undo step.",
             schema(&[("root", integer_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "DepthBoneCommand_FitDepthRigRootZToDepth",
-            "Fit descendant DepthBone translation Z values to their current mapped depths.",
+            "Move every bone below a DepthRigRoot in depth to the depth that its targets have at its place. One undo step.",
             schema(&[("root", integer_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "DepthBoneCommand_FitDepthBoneZToDepth",
-            "Fit one DepthBone translation Z value to its current mapped depth.",
+            "Move one DepthBone in depth to the depth that its targets have at its place. One undo step.",
             schema(&[("bone", integer_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "DepthBoneCommand_SetDepthBoneRest",
-            "Set a DepthBone rest head, tail, and roll. One undo restores the deform refresh.",
+            "Set where a DepthBone starts and ends at rest and how it is turned. The targets of the rig follow. One undo step.",
             schema(
                 &[
                     ("bone", integer_schema()),
@@ -4821,7 +5076,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_SetDepthBoneConstraint",
-            "Set DepthBone constraint fields. Locks affect pose. Hinge fields are stored only.",
+            "Limit how a DepthBone moves: locks keep its keys out of the pose, and hingeAxis, rotationLimits and maxStepRadians steer rig_solve_ik. One undo step.",
             schema(
                 &[
                     ("bone", integer_schema()),
@@ -4832,7 +5087,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_AddStandardDepthSkeleton",
-            "Append the standard depth skeleton under a DepthRigRoot. Existing bones stay.",
+            "Create the 19 bones of the standard skeleton below a DepthRigRoot. Bones that exist stay. One undo step.",
             schema(
                 &[("root", integer_schema()), ("scale", number_schema()), ("context", context_nodes_schema())],
                 &[],
@@ -4840,7 +5095,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_ListDepthBones",
-            "List depth bones under a DepthRigRoot.",
+            "List the bones below a DepthRigRoot with their UUIDs, names, parents and rest positions.",
             schema(&[("root", integer_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
@@ -4850,7 +5105,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "rig_add_skeleton",
-            "Append the standard depth skeleton under a DepthRigRoot.",
+            "Create the 19 bones of the standard skeleton below a DepthRigRoot. Bones that exist stay. One undo step.",
             schema(
                 &[("root", integer_schema()), ("scale", number_schema())],
                 &["root"],
@@ -4858,7 +5113,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "rig_list_bones",
-            "List depth bones under a DepthRigRoot.",
+            "List the bones below a DepthRigRoot with their UUIDs, names, parents and rest positions.",
             schema(&[("root", integer_schema())], &["root"]),
         ),
         tool(
@@ -4885,7 +5140,8 @@ flip-pair partners. The clipboard is used up.",
             "rig_gpu_offsets",
             "Compare the software deform kernel with the CPU offsets. Does not edit.",
             schema(
-                &[("root", integer_schema()), ("parameter", integer_schema())],
+                &[("root", integer_schema()), ("parameter", integer_schema()),
+                    ("targets", json!({ "type": "array", "items": integer_schema() }))],
                 &["root"],
             ),
         ),
@@ -4999,13 +5255,18 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "rig_drag_bone",
-            "Move or rotate one DepthBone and refresh deform in that undo.",
+            "Move or turn one DepthBone. The targets of the rig follow. While parameters drive the bone, the change goes into their key. One undo step.",
             schema(
                 &[
                     ("root", integer_schema()),
                     ("bone", integer_schema()),
-                    ("translation", json!({ "type": "array", "items": number_schema(), "minItems": 3, "maxItems": 3 })),
-                    ("rotation", json!({ "type": "array", "items": number_schema(), "minItems": 3, "maxItems": 3 })),
+                    ("translation", triple_schema()),
+                    ("rotation", triple_schema()),
+                    ("scale", pair_schema()),
+                    ("zsort", number_schema()),
+                    ("component", json!({"type": "string", "enum": ["translationX", "translationY", "translationZ",
+                        "rotationX", "rotationY", "rotationZ", "scaleX", "scaleY", "zSort"]})),
+                    ("value", number_schema()),
                 ],
                 &["root", "bone"],
             ),
@@ -5024,7 +5285,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "rig_clear_vertex_weights",
-            "Remove vertexWeights from one binding and return to the gaussian score.",
+            "Remove the stored weights of a target. The influence rule decides again how much each bone moves a vertex. One undo step.",
             schema(
                 &[("root", integer_schema()), ("target", integer_schema())],
                 &["root", "target"],
@@ -5040,7 +5301,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_RemoveDepthBoneSource",
-            "Remove a DepthBone source from the binding of a Grid, Path or Part target.",
+            "Take one bone away from those that move a target. One undo step.",
             schema(
                 &[("root", integer_schema()), ("target", integer_schema()), ("bone", integer_schema())],
                 &["root", "target", "bone"],
@@ -5048,12 +5309,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_ListDepthBoneSources",
-            "List depth bone sources for one Grid, Path or Part target.",
+            "List the bones that move one target, with their settings.",
             schema(&[("root", integer_schema()), ("target", integer_schema())], &["root", "target"]),
         ),
         tool(
             "DepthBoneCommand_SetDepthBoneSourceSettings",
-            "Set weight, depth offset, depth scale, and rotation for one bone source.",
+            "Set how one bone moves one target: its weight, where it stands in depth and how it is turned. One undo step.",
             schema(
                 &[
                     ("root", integer_schema()),
@@ -5066,7 +5327,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_SetDepthBoneInfluenceRule",
-            "Set the influence rule for one Grid, Path or Part target.",
+            "Set the rule that decides how much each bone moves the vertices of one target. The whole rule is replaced. One undo step.",
             schema(
                 &[
                     ("root", integer_schema()),
@@ -5078,12 +5339,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_GetDepthBoneInfluenceRule",
-            "Read the influence rule for one Grid, Path or Part target.",
+            "Read the rule that decides how much each bone moves the vertices of one target.",
             schema(&[("root", integer_schema()), ("target", integer_schema())], &["root", "target"]),
         ),
         tool(
             "DepthBoneCommand_PreviewDepthBoneInfluence",
-            "Read the influence rule and source ids. Does not write deformation.",
+            "Read the influence rule and the bones of one target, as rig_apply_deform would use them. Changes nothing.",
             schema(
                 &[("root", integer_schema()), ("target", integer_schema()), ("bone", integer_schema())],
                 &["root", "target", "bone"],
@@ -5091,7 +5352,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_PreviewDepthBoneDeform",
-            "Write the current depth-bone deformation without history.",
+            "Show the shape that the bones give their targets now as a preview. The document and its history do not change.",
             schema(
                 &[
                     ("root", integer_schema()),
@@ -5104,7 +5365,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthBoneCommand_ApplyDepthBoneDeform",
-            "Write depth-bone offsets into the current deform key of parameter.",
+            "Write the shape that the bones give their targets now into the key of a parameter that is nearest to its current value. One undo step.",
             schema(
                 &[
                     ("root", integer_schema()),
@@ -5125,7 +5386,7 @@ flip-pair partners. The clipboard is used up.",
                     ("restHead", json!({ "type": "array", "items": number_schema(), "minItems": 3, "maxItems": 3 })),
                     ("restTail", json!({ "type": "array", "items": number_schema(), "minItems": 3, "maxItems": 3 })),
                     ("restRoll", number_schema()),
-                    ("name", json!({ "type": "string", "description": "boneId is the name when name is absent" })),
+                    ("name", json!({ "type": "string", "description": "Name of the bone. Default: boneId." })),
                     ("context", context_nodes_schema()),
                 ],
                 &["restHead", "restTail"],
@@ -5133,7 +5394,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_ListDepths",
-            "List per-vertex depth values on a GridDeformer, a PathDeformer or a Part.",
+            "Read the depth of every vertex of a GridDeformer, a PathDeformer or a Part, in the order of its vertices.",
             schema(&[("target", depth_target_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
@@ -5150,12 +5411,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_ClearDepths",
-            "Clear per-vertex depth values on a GridDeformer, a PathDeformer or a Part.",
+            "Remove the depth of every vertex of a GridDeformer, a PathDeformer or a Part, so that it is flat. One undo step.",
             schema(&[("target", depth_target_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "depth_list",
-            "List per-vertex depth values on a GridDeformer, a PathDeformer or a Part.",
+            "Read the depth of every vertex of a GridDeformer, a PathDeformer or a Part, in the order of its vertices.",
             schema(&[("target", depth_target_schema())], &[]),
         ),
         tool(
@@ -5171,17 +5432,17 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "depth_clear",
-            "Clear per-vertex depth values on a GridDeformer, a PathDeformer or a Part.",
+            "Remove the depth of every vertex of a GridDeformer, a PathDeformer or a Part, so that it is flat. One undo step.",
             schema(&[("target", depth_target_schema())], &[]),
         ),
         tool(
             "DepthMapCommand_ListDepthOps",
-            "List saved depth operations on a GridDeformer.",
+            "Read the list of depth operations (rings, planes and raised points) that a GridDeformer keeps.",
             schema(&[("target", depth_target_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "DepthMapCommand_SetDepthOps",
-            "Replace saved depth operations on a GridDeformer.",
+            "Replace the whole list of depth operations that a GridDeformer keeps. depth_ops_apply turns it into depths. One undo step.",
             schema(
                 &[
                     ("target", depth_target_schema()),
@@ -5193,7 +5454,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_AddDepthOp",
-            "Add one saved depth operation.",
+            "Put a depth operation (a ring, a plane or a raised point) into the list that a GridDeformer keeps. depth_ops_apply turns the list into depths. One undo step.",
             schema(
                 &[
                     ("target", depth_target_schema()),
@@ -5206,7 +5467,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_UpdateDepthOp",
-            "Replace one saved depth operation.",
+            "Replace one saved depth operation of a GridDeformer. depth_ops_apply then updates the depths. One undo step.",
             schema(
                 &[
                     ("target", depth_target_schema()),
@@ -5219,7 +5480,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_RemoveDepthOp",
-            "Remove one saved depth operation.",
+            "Remove one saved depth operation of a GridDeformer. depth_ops_apply then updates the depths. One undo step.",
             schema(
                 &[("target", depth_target_schema()), ("context", context_nodes_schema()), ("index", json!({ "type": "integer" }))],
                 &["index"],
@@ -5227,7 +5488,7 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_MoveDepthOp",
-            "Move one saved depth operation.",
+            "Move a saved depth operation of a GridDeformer to another place in the list. One undo step.",
             schema(
                 &[
                     ("target", depth_target_schema()),
@@ -5240,12 +5501,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "DepthMapCommand_ClearDepthOps",
-            "Clear saved depth operations.",
+            "Remove all saved depth operations of a GridDeformer. Its vertices get the depths back that they had before the first one. One undo step.",
             schema(&[("target", depth_target_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
             "DepthMapCommand_ApplyDepthOps",
-            "Bake saved depth operations into per-vertex depths.",
+            "Compute the depths of a GridDeformer from its saved depth operations and write them to its vertices. One undo step.",
             schema(&[("target", depth_target_schema()), ("context", context_nodes_schema())], &[]),
         ),
         tool(
@@ -5427,8 +5688,8 @@ flip-pair partners. The clipboard is used up.",
         tool("split_propose", "Propose a replacement split draft with local-v1. Requires host opt-in and the current expectedRevision and draftRevision. Choose layout bust or full, or pass named marker groups ordered back to front, with visible [x,y] pixels. Returned markers are editable for a second pass. Review the overlay before applying. Optional extendUnder fills only behind opaque upper Parts and marks generated pixels in magenta.",
             schema(&[
                 ("provider", json!({"enum":["local-v1"]})),
-                ("expectedRevision", integer_schema()),
-                ("draftRevision", integer_schema()),
+                ("expectedRevision", count_schema()),
+                ("draftRevision", count_schema()),
                 ("layout", json!({"enum":["bust","full"]})),
                 ("markers", json!({"type":"array","minItems":1,"maxItems":32,
                     "items":{"type":"object","additionalProperties":false,"required":["name","points"],
@@ -5439,7 +5700,12 @@ flip-pair partners. The clipboard is used up.",
             ], &["provider", "expectedRevision", "draftRevision"])),
         tool(
             "portrait_generate",
-            "Build an editable INX portrait, layered PSD, pose previews and transfer tables from a PNG and reviewed JSON guide. Supply a new output directory. Optional plateLayers names up to eight layers for full-size PNG retouching. Keeps the current document and split draft unchanged.",
+            "Make a character from one PNG picture of a face: an INX model that blinks, talks and turns its head, \
+             with a layered PSD, pose previews and tables of its parts and controls. guidePath is a JSON file that \
+             you write first, with the places of the eyes, mouth and chin; read its format and a complete example in \
+             resource://soul2d/guides/portrait (MCP resources/read, or njc resources read). output is a new folder. \
+             The result names the layers, parameters and animations. The open document does not change: open the \
+             portrait.inx to edit it.",
             schema(
                 &[
                     ("path", string_schema()), ("guidePath", string_schema()), ("output", string_schema()),
@@ -5462,8 +5728,8 @@ flip-pair partners. The clipboard is used up.",
                     ("steps", json!({ "type": "array", "items": { "type": "object", "properties": { "op": { "type": "string" } }, "required": ["op"] } })),
                     ("padding", json!({ "type": "integer", "minimum": 0, "maximum": 64 })),
                     ("extendUnder", json!({"type":"integer","minimum":0,"maximum":32})),
-                    ("expectedRevision", integer_schema()),
-                    ("draftRevision", integer_schema()),
+                    ("expectedRevision", count_schema()),
+                    ("draftRevision", count_schema()),
                     ("index", json!({ "type": "integer", "minimum": 0 })),
                 ],
                 &["name", "steps"],
@@ -5510,8 +5776,8 @@ flip-pair partners. The clipboard is used up.",
                     ("parent", integer_schema()),
                     ("plan", json!({ "type": "object" })),
                     ("automesh", json!({ "anyOf": [{ "type": "boolean" }, { "type": "object" }] })),
-                    ("expectedRevision", integer_schema()),
-                    ("draftRevision", integer_schema()),
+                    ("expectedRevision", count_schema()),
+                    ("draftRevision", count_schema()),
                     ("reviewed", json!({"type":"boolean"})),
                 ],
                 &[],
@@ -5524,12 +5790,12 @@ flip-pair partners. The clipboard is used up.",
         ),
         tool(
             "EditCommand_Undo",
-            "Undo the latest persistent edit.",
+            "Take back the last edit of the document. redo brings it back. Previews and session values are not part of the history.",
             schema(&[], &[]),
         ),
         tool(
             "EditCommand_Redo",
-            "Redo the next persistent edit.",
+            "Take back the last undo. Result: the new state of the history.",
             schema(&[], &[]),
         ),
         tool(
@@ -5576,6 +5842,7 @@ flip-pair partners. The clipboard is used up.",
                     ),
                     ("key", pair_integer_schema()),
                     ("translation", pair_schema()),
+                    ("translation_z", number_schema()),
                     ("scale", pair_schema()),
                     ("rotationDegrees", number_schema()),
                     ("applyRotation", json!({ "type": "boolean" })),
@@ -5626,16 +5893,17 @@ flip-pair partners. The clipboard is used up.",
         ));
     }
     let mut move_parent = integer_schema();
-    move_parent["description"] = json!("newParent (an integer UUID) is read when parent is absent");
+    move_parent["description"] = json!("UUID of the new parent. newParent is read when parent is absent.");
     tools.extend([
-        tool("node_get", "Read one node record by UUID.", schema(&[("id", integer_schema())], &["id"])),
+        tool("node_get", "Read every stored field of one node. Its children are part of it.", schema(&[("id", integer_schema())], &["id"])),
         tool("node_move", "Reparent INX nodes under parent, at index when given. Keeps the stored planar world transform \
              including reflections and depth for representable moves. Refuses local shear. Reordering siblings leaves \
              transforms unchanged. Authored transform keys keep their values. Moving a rig-bound grid can regenerate \
              its deformation. Rig nodes keep local rotation and scale.",
-            schema(&[("nodes", node_ids_schema()), ("parent", move_parent), ("index", integer_schema())], &[])),
-        tool("node_delete", "Delete nodes and their subtrees.", schema(&[("nodes", node_ids_schema())], &[])),
-        tool("deformer_define_mesh", "Define a MeshGroup mesh. Other drawables stay unsupported.",
+            schema(&[("nodes", node_ids_schema()), ("parent", move_parent), ("newParent", integer_schema()),
+                ("index", position_schema())], &[])),
+        tool("node_delete", "Delete nodes with everything below them and the bindings on them. One undo step.", schema(&[("nodes", node_ids_schema())], &[])),
+        tool("deformer_define_mesh", "Replace the mesh of a MeshGroup: its vertices and the triangles between them. Other node types are refused. One undo step.",
             schema(&[
                 ("nodes", node_ids_schema()),
                 ("vertices", json!({ "type": "array", "items": number_schema() })),
@@ -5648,6 +5916,9 @@ flip-pair partners. The clipboard is used up.",
         copy["inputSchema"]["required"] = json!(required);
         if let Some(properties) = copy["inputSchema"]["properties"].as_object_mut() {
             properties.remove("context");
+            if *name == "rig_preview_deform" || *name == "rig_apply_deform" {
+                properties.insert("values".into(), values_schema());
+            }
         }
         tools.push(copy);
     }
@@ -5656,7 +5927,7 @@ flip-pair partners. The clipboard is used up.",
         tools.push(tool(
             &format!("Node_Add_{class}"),
             &format!("Add a {class} under context.nodes or the root."),
-            schema(&[("_suffix", string_schema()), ("context", context_nodes_schema())], &["_suffix"]),
+            schema(&add_properties, &["_suffix"]),
         ));
     }
     for class in ["Node", "Composite", "MeshGroup", "DynamicComposite", "Camera"] {
@@ -5677,33 +5948,34 @@ flip-pair partners. The clipboard is used up.",
         tool("merge_images", "Add one Part per PNG/TGA file under parent (default root) in one undo step.",
             schema(&[("paths", json!({ "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] })),
                 ("parent", integer_schema())], &["paths"])),
-        tool("tool_regenerate_node_ids", "Give every node a new UUID and rewrite references to them.",
+        tool("tool_regenerate_node_ids", "Give every node a new UUID and change every reference to it. UUIDs that you read before are no longer valid. One undo step.",
             schema(&[], &[])),
-        tool("tool_repair", "Attempt full repair: regenerates node UUIDs.", schema(&[], &[])),
-        tool("tool_generate_fake_layer_names", "Set every Part's layer path to /name.", schema(&[], &[])),
-        tool("tool_premultiply_textures", "Premultiply every texture by its alpha.", schema(&[], &[])),
-        tool("tool_rebleed_textures", "Bleed colour into fully transparent pixels of every texture.", schema(&[], &[])),
-        tool("tool_import_session_data", "Copy the Inochi Session tracking bindings from another INP/INX file.",
+        tool("tool_repair", "Repair a document whose nodes share UUIDs by giving every node a new one. UUIDs that you read before are no longer valid. One undo step.", schema(&[], &[])),
+        tool("tool_generate_fake_layer_names", "Give every Part the layer path /name, so that a later PSD merge can match it by name. One undo step.", schema(&[], &[])),
+        tool("tool_premultiply_textures", "Multiply the colours of every texture by their alpha. For files whose textures are straight; doing it twice darkens the edges. One undo step.", schema(&[], &[])),
+        tool("tool_rebleed_textures", "Continue the colours of every texture into its transparent pixels, which removes dark seams at the edges. One undo step.", schema(&[], &[])),
+        tool("tool_import_session_data", "Copy the face tracking settings of the program Inochi Session from another INP or INX file. One undo step.",
             schema(&[("path", string_schema())], &["path"])),
         tool("sketch_snapshot", "Keep the puppet as it shows now (the active parameter values and previews) as a \
              guide image: a Part named Snapshot at opacity (default 0.25) over the puppet bounds, under the root and drawn \
              in front of every other node (Cubism snapshot saved as a guide image). One undo step. INX documents.",
             schema(&[("opacity", json!({"type": "number", "minimum": 0, "maximum": 1}))], &[])),
         tool("view_screenshot", "Save a PNG of the whole puppet; the longest side is size pixels (default 1024).",
-            schema(&[("path", string_schema()), ("size", integer_schema())], &["path"])),
-        tool("values_reset", "Reset every parameter to its default value.", schema(&[], &[])),
-        tool("editor_quit", "Action: Request a non-discarding editor exit after this identified reply is locally flushed and a final safety check passes. \
-             Refuses unsaved changes, unapplied drafts, active tools/work and pending dialogs. Acceptance is conditional: new work or failed \
-             delivery cancels exit. No Save/Discard decisions. ACP requires exact human lifecycle approval, the initiating uncancelled \
-             end_turn and release of its owned client before the fresh final check. Headless, notifications and internal calls refuse.",
-            closed_schema(&[], &[])),
+            schema(&[("path", string_schema()), ("size", json!({"type": "integer", "minimum": 16, "maximum": 8192}))], &["path"])),
+        tool("values_reset", "Put every parameter back to its default value and end previews. The document does not change.", schema(&[], &[])),
+        tool("editor_quit", "Action: quit the editor once this reply is delivered and a final check passes. Refuses unsaved \
+             changes unless discardUnsaved is true and expectedRevision is current, and always refuses unapplied drafts, active \
+             tools or work and pending dialogs. New work or a failed delivery cancels the exit; drafts are never discarded. The \
+             built-in coding agent needs the approval of the person, and its turn has to end first. Refused without a window, \
+             as a notification and as an internal call.",
+            schema(&[], &[])),
         tool("editor_coding_agent_cancel", "Action: admit cancellation of the coding agent's current queued or running turn. \
              After this identified reply is locally delivered, the editor rechecks the same run and prompt before using native Cancel. \
              Read codingAgentCancel in editor state and match its attempt: admitted is not executed; requested is not turn completion. \
              Failed, dropped or expired reply delivery never executes. Cancellation-write failure may leave partial remote effects; do not \
              retry automatically. Preserves unsent text, document, drafts and settings; cancels permissions rather than approving them. \
              Does not start an agent or send a new prompt. Headless, notifications and internal calls refuse.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_coding_agent_send", "Action: admit native Send of the exact unsent draft identified by expectedDraftIdentity. \
              Identified external Client requests only; authenticated ACP self-Send, internal calls and notifications refuse. \
              Exact local reply delivery and matching owner, opt-in, draft and prompt-allocation identity precede one native Send. \
@@ -5711,7 +5983,7 @@ flip-pair partners. The clipboard is used up.",
              acceptance or turn completion. immediate_error may follow conversation recording or partial writes; never retry automatically. \
              Original whitespace is preserved. First briefing uses current document context at execution. No launch, enable, \
              permission grant or document edit. Failed/lost/expired reply delivery never sends. Headless hosts refuse.",
-            closed_schema(&[("expectedDraftIdentity", json!({"type":"string"}))], &["expectedDraftIdentity"])),
+            schema(&[("expectedDraftIdentity", json!({"type":"string"}))], &["expectedDraftIdentity"])),
         tool("editor_flip_pairing_open", "Action: admit native Flip Pairing opening or reopening at the exact document revision \
              and flipPairingView.identity. Reopening replaces retained rows, filter, selection, patterns and message when its \
              matching read completes. Poll flipPairingOperation by attempt; admitted is not opened. Execution follows exact \
@@ -5751,7 +6023,7 @@ flip-pair partners. The clipboard is used up.",
              consent and failed/lost/expired delivery prevent execution permanently. No automatic retry. Stored FlipConfig, \
              Session/history/files, sibling drafts and independent pending reads remain unchanged; a later read may create \
              another window. No input contents or dialog answers. Headless, internal calls and notifications refuse.",
-            closed_schema(&[("expectedInputIdentity", json!({"type":"string", "minLength":1}))], &["expectedInputIdentity"])),
+            schema(&[("expectedInputIdentity", json!({"type":"string", "minLength":1}))], &["expectedInputIdentity"])),
         tool("editor_live2d_forms_discard", "Action: admit one native Forms input discard or reload. Read live2dFormInputs.actions \
              and use the selected action's nonempty identity as expectedInputIdentity. Reads never initialize retained inputs. \
              discard_main discards only main inputs; reload_form replaces main, form and source settings through shared native \
@@ -5763,7 +6035,7 @@ flip-pair partners. The clipboard is used up.",
              Native edits, document changes, closing, invalid consent or failed/lost/expired delivery prevent execution. No automatic \
              retry, Session/history/file changes, other-panel discard or dialog answers. Input contents are not returned. \
              Headless, internal calls and notifications refuse.",
-            closed_schema(&[("action", json!({"type":"string", "enum":crate::editor_controller::FormsInputAction::ALL.iter()
+            schema(&[("action", json!({"type":"string", "enum":crate::editor_controller::FormsInputAction::ALL.iter()
                 .map(|action|action.name()).collect::<Vec<_>>()})), ("expectedInputIdentity", json!({"type":"string", "minLength":1}))],
                 &["action", "expectedInputIdentity"])),
         tool("editor_motion3_discard", "Action: admit one native authored Motion3 point, binding or whole-motion input discard/reload. \
@@ -5777,7 +6049,7 @@ flip-pair partners. The clipboard is used up.",
              lanes. Native edits, document changes, closing, invalid consent or failed/lost/expired delivery prevent execution. \
              No automatic retry, Session/history/file changes, other-panel discard or dialog answers. \
              Headless, internal calls and notifications refuse.",
-            closed_schema(&[("action", json!({"type":"string", "enum":crate::editor_controller::Motion3InputAction::ALL.iter()
+            schema(&[("action", json!({"type":"string", "enum":crate::editor_controller::Motion3InputAction::ALL.iter()
                 .map(|action|action.name()).collect::<Vec<_>>()})), ("expectedInputIdentity", json!({"type":"string", "minLength":1}))],
                 &["action", "expectedInputIdentity"])),
         tool("editor_live2d_objects_discard", "Action: admit native Reload and discard of all retained Live2D Object inputs. \
@@ -5789,7 +6061,7 @@ flip-pair partners. The clipboard is used up.",
              original-call human Allow once, even clean inputs. Native edits, document changes, closing, failed/lost/expired \
              delivery or invalid consent prevent execution. Never retry automatically. No Session, history, files, other drafts \
              or dialog answers change. Input contents are not returned. Headless, internal calls and notifications refuse.",
-            closed_schema(&[("expectedInputIdentity", json!({"type":"string", "minLength":1}))], &["expectedInputIdentity"])),
+            schema(&[("expectedInputIdentity", json!({"type":"string", "minLength":1}))], &["expectedInputIdentity"])),
         tool("editor_coding_agent_prompt_set", "Action: replace or clear only the unsent User message field, preserving exact text. \
              Read codingAgentDraft.identity and supply it as expectedDraftIdentity. An identified successful local reply and matching \
              draft/opt-in identity precede one edit; admission is not execution. Read codingAgentDraftEdit and match attempt. \
@@ -5798,7 +6070,7 @@ flip-pair partners. The clipboard is used up.",
              Native edits, failed/lost/expired delivery or invalid consent prevent execution; never retry automatically. \
              The panel must be enabled; active-turn editing preserves the reader, conversation and permissions. \
              Headless, internal calls and notifications refuse.",
-            closed_schema(&[("expectedDraftIdentity", json!({"type":"string"})), ("text", json!({"type":"string"}))], &["expectedDraftIdentity", "text"])),
+            schema(&[("expectedDraftIdentity", json!({"type":"string"})), ("text", json!({"type":"string"}))], &["expectedDraftIdentity", "text"])),
         tool("editor_coding_agent_start", "Action: admit native Start only with the enabled panel and no open owned client. \
              Identified local reply delivery and matching owner, opt-in and launch configuration precede one start. \
              Rechecks native eligibility; a captured closed retained owner is stopped before configuration or launch. \
@@ -5806,7 +6078,7 @@ flip-pair partners. The clipboard is used up.",
              The child receives initialize only, never session/new or a prompt. Authenticated ACP self-Start refuses without review. \
              Shares pending exclusion with New session. Failed, lost or expired output never executes; no automatic retry. \
              Preserves unsent text/identity, document, drafts and settings. No auto-enable, Send, permission grant or settings save. \
-             Headless, notifications and internal calls refuse.", closed_schema(&[], &[])),
+             Headless, notifications and internal calls refuse.", schema(&[], &[])),
         tool("editor_coding_agent_new_session", "Action: admit native New session after identified local reply delivery and matching owner, opt-in and launch configuration. \
              Stops the old owned process before resolving configuration and launching its replacement; active turns can be interrupted. \
              Successful shutdown discards the old conversation even if replacement fails. Failed shutdown retains the closed old owner \
@@ -5816,28 +6088,28 @@ flip-pair partners. The clipboard is used up.",
              Reports shutdown, launch and initialize-write failures separately. Preserves unsent text/identity, document, drafts and settings. \
              Requires the enabled panel; no automatic enable, Send, permission grant, settings save or retry. \
              Failed, lost or expired reply delivery never executes. Headless, notifications and internal calls refuse.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_coding_agent_set", "Action: admit the session-only coding-agent checkbox transition after identified local reply delivery and matching state. \
              Enabling does not launch, bind, save settings or clear errors. Disabling uses native Stop once, then sets enabled=false even if \
              shutdown fails and retains the closed owner without its endpoint. Same-value requests do nothing and never retry Stop. \
              ACP self-disable that stops an owner requires original-call human Allow once, without successful-turn waiting. \
              Read codingAgentSet and match its attempt; admission is not execution. Preserves unsent text, document, drafts, history and settings. \
              Failed, lost or expired delivery never executes. No automatic retry. Headless, notifications and internal calls refuse.",
-            closed_schema(&[("enabled", json!({"type":"boolean"}))], &["enabled"])),
+            schema(&[("enabled", json!({"type":"boolean"}))], &["enabled"])),
         tool("editor_coding_agent_stop", "Action: admit Stop of the exact retained coding-agent run after local reply delivery. \
              ACP self-Stop requires human approval of the original authenticated call, without waiting for a successful turn. \
              Stops and may kill/reap the owned child; successful release discards its conversation but preserves unsent text, \
              document, drafts, history and settings. Failed shutdown can retain a closed owner after removing its endpoint. \
              Read codingAgentStop for the latest attempt and independent approval-write failure; admission is not execution. \
              No automatic retry, provider-completion guarantee, launch or disable. Headless, notifications and internal calls refuse.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_selection_set", "Action: select in the editor. nodes: these nodes, in this order (the first is the \
              primary); an empty list clears the node selection. bindings: these {node, channel} bindings of the armed \
              parameter at its key (the Parameters panel's binding rows). vertices: these indices of the active mesh \
              edit's points (with nodes, the first node must be the edit's node). Give at least one; omitted fields \
              stay as they are. A refused call changes nothing. Editor only: a host without a window refuses it. Not a \
              document edit.",
-            closed_schema(&[
+            schema(&[
                 ("nodes", json!({"type": "array", "items": {"type": "integer"}, "maxItems": EDITOR_MAX_NODES})),
                 ("bindings", json!({"type": "array", "maxItems": EDITOR_MAX_NODES, "items": {"type": "object",
                     "properties": {"node": {"type": "integer"}, "channel": {"type": "string"}},
@@ -5846,53 +6118,53 @@ flip-pair partners. The clipboard is used up.",
             ], &[])),
         tool("editor_armed_set", "Action: arm a parameter in the editor so its keypoint is edited, or disarm with null. \
              The parameter value is not moved; the key is the keypoint closest to it. Editor only. Not a document edit.",
-            closed_schema(&[("parameter", json!({"type": ["integer", "null"]}))], &["parameter"])),
+            schema(&[("parameter", json!({"type": ["integer", "null"]}))], &["parameter"])),
         tool("editor_camera_set", "Action: move the editor viewport. centre is the world point in the middle of the view; \
              zoom is in points per world unit and must be within the editor's zoom limits. mirror sets Mirror View. \
              Give at least one; omitted fields stay unchanged. Session only. Editor only. Not a document edit.",
-            closed_schema(&[("centre", pair_schema()), ("zoom", number_schema()), ("mirror", json!({"type":"boolean"}))], &[])),
+            schema(&[("centre", pair_schema()), ("zoom", number_schema()), ("mirror", json!({"type":"boolean"}))], &[])),
         tool("editor_camera_sync", "Action: give every view the active view's centre and zoom (Same display position). \
              INX and CMO3 documents only. Mirror View stays global. Session only. Editor only. Not a document edit.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_native_parameters_set", "Action: set the CMO3/CAN3 native parameter panel's case-insensitive name-or-ID \
              substring filter. Empty clears it. Available without an attached model (no rows). Returns nativeParameterPanel \
              in editor state. Retained across document replacement, reset on restart. Editor only. No document, settings, \
-             parameter value or playback change.", closed_schema(&[("filter", string_schema())], &["filter"])),
+             parameter value or playback change.", schema(&[("filter", string_schema())], &["filter"])),
         tool("editor_parameters_set", "Action: set the INX Parameters panel's name filter, selected animation, or transient \
              parameter bookmark. An empty filter clears it; bookmark null shows all parameters. labelIndex selects a stored \
              label of the selected animation, or part and model-space point resolve the Part's related parameters. \
              Omitted fields stay unchanged; changing animation pauses playback, resets the local seek frame and clears the \
              old bookmark. Give at least one field. Returns parameterPanel in editor state. Editor only. No document or settings write.",
-            closed_schema(&[("filter", string_schema()), ("animation", string_schema()),
+            schema(&[("filter", string_schema()), ("animation", string_schema()),
                 ("bookmark", json!({"oneOf":[{"type":"null"},
-                    closed_schema(&[("labelIndex", json!({"type":"integer","minimum":0}))], &["labelIndex"]),
-                    closed_schema(&[("part", integer_schema()), ("point", pair_schema())], &["part","point"])]}))], &[])),
+                    schema(&[("labelIndex", json!({"type":"integer","minimum":0}))], &["labelIndex"]),
+                    schema(&[("part", integer_schema()), ("point", pair_schema())], &["part","point"])]}))], &[])),
         tool("editor_camera_fit", "Action: frame the given nodes in the editor viewport, or the whole model when nodes is \
              left out. Editor only. Not a document edit.",
-            closed_schema(&[("nodes", json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": EDITOR_MAX_NODES}))], &[])),
+            schema(&[("nodes", json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": EDITOR_MAX_NODES}))], &[])),
         tool("editor_tool_set", "Action: switch the tool of the editor's current edit mode to one of tool.offered in \
              resource://soul2d/editor/state. Editor only. Not a document edit.",
-            closed_schema(&[("tool", string_schema())], &["tool"])),
+            schema(&[("tool", string_schema())], &["tool"])),
         tool("editor_recovery_list", "Read: the crash-recovery snapshots that earlier sessions left for unsaved documents, \
              newest first, as the editor offers them at startup. Each id is the snapshot's file name. Editor only.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_recovery_keep", "Action: dismiss this window's startup recovery offer, as Keep for later does. \
              Recovery files remain on disk and are offered again at the next startup. Repeating this call succeeds. \
              A temporarily hidden offer may also be dismissed; this does not answer a waiting dialog, change the \
              document or its drafts, or write settings. Returns editor state. Editor only.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_recovery_restore", "Action: open the recovery snapshot with this id (from editor_recovery_list) as an \
-             untitled, modified document, as the Restore button does. Refused like open while a draft is open or the \
-             document has unsaved changes, and while a dialog in the editor waits for the user's answer. Editor only.",
-            closed_schema(&[("id", string_schema())], &["id"])),
+             untitled, modified document, as the Restore button does. Refused while a draft is open, while a dialog waits \
+             for an answer, and over unsaved changes unless discardUnsaved is true and expectedRevision is the current revision. Editor only.",
+            schema(&[("id", string_schema())], &["id"])),
         tool("editor_settings_get", "Read: listed editor preferences (Settings controls and View > Stats for Nerds) with \
-             their current values, types and allowed values or ranges, plus the shortcut bindings. Editor only.",
-            closed_schema(&[], &[])),
+             their current values, types and allowed values or ranges, plus the shortcut bindings. privateSettings says only whether the settings that may hold a secret are set. Editor only.",
+            schema(&[], &[])),
         tool("editor_settings_set", "Action: change one setting that editor_settings_get lists with writable true, \
              validated, applied and saved through the shared preference setter. NerdStats is the Stats for Nerds window's \
-             visibility boolean, off by default. An ACP request that saves settings waits for explicit host approval of \
+             visibility boolean, off by default. The MCP.* settings can only be changed in the Settings window. An ACP request that saves settings waits for explicit host approval of \
              the original call (up to two minutes); do not retry while it waits. Editor only. Not a document edit.",
-            closed_schema(&[("key", string_schema()), ("value", json!({"type": ["boolean", "integer", "string"]}))], &["key", "value"])),
+            schema(&[("key", string_schema()), ("value", json!({"type": ["boolean", "integer", "string"]}))], &["key", "value"])),
         tool("editor_shortcut_set", "Action: bind one editor command to a keyboard shortcut, or unbind it with null, as the \
              Settings window's Shortcuts pane does; the settings file is saved. command is a command id from the shortcuts \
              list of editor_settings_get; shortcut is that list's spec form: Ctrl, Alt, Shift or Super and one key (A-Z, 0-9, \
@@ -5900,13 +6172,13 @@ flip-pair partners. The clipboard is used up.",
              this one and the result names the displaced command. repeat (default: the command's current flag) lets a held \
              key repeat the command. An ACP request waits for host approval like editor_settings_set. Editor only. Not a \
              document edit.",
-            closed_schema(&[("command", string_schema()), ("shortcut", json!({"type": ["string", "null"]})),
+            schema(&[("command", string_schema()), ("shortcut", json!({"type": ["string", "null"]})),
                 ("repeat", json!({"type": "boolean"}))], &["command", "shortcut"])),
         tool("editor_about_set", "Action: open or close the About window, as Help > About and its close button do. \
              Read windows.about in the returned editor state. Repeated values are harmless. Retained across \
              document replacement, layout reset and listener restart; closed on process restart. Editor only, \
              all document formats. No document, history or settings write; no ACP host approval is needed.",
-            closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
+            schema(&[("open", json!({"type":"boolean"}))], &["open"])),
         tool("editor_welcome_set", "Action: open or close the Welcome window, as Help > Welcome does. Opening shows \
              Quick Setup until the quick setup is done and the start page after it; an open window keeps its page. \
              Read windows.welcome in the returned editor state. Repeated values are harmless; closing does not mark \
@@ -5914,7 +6186,7 @@ flip-pair partners. The clipboard is used up.",
              document replacement, layout reset and listener restart. Its choices are editor_settings_set (DarkMode, \
              lang, UIScale), new, open and import_psd. Editor only, all document formats. No document, history or \
              settings write; no ACP host approval is needed.",
-            closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
+            schema(&[("open", json!({"type":"boolean"}))], &["open"])),
         tool("editor_command_browser_read", "Read one explicit page of catalogue, selection, search, arguments, prepared \
              call or result from the open Browser. Use commandBrowserView.identity and document.revision. The reply \
              contains commandBrowserContent. Join decoded base64 pages before parsing UTF-8 JSON. A prepared value \
@@ -5943,7 +6215,7 @@ flip-pair partners. The clipboard is used up.",
              open preserves the current search, selection, argument draft and result; closing clears them. Retained \
              across document replacement, layout reset and listener restart; closed on process restart. Editor only, \
              all document formats. ACP can open directly. For ACP close use editor_command_browser_edit with the current identity and approval.",
-            closed_schema(&[("open", json!({"type":"boolean"}))], &["open"])),
+            schema(&[("open", json!({"type":"boolean"}))], &["open"])),
         tool("editor_texture_viewer_load", "Action: load the selected Part's textures into the already-open Texture Viewer, \
              sharing its Load textures operation. Refuses a closed viewer, pending load or selection that is not a Part. \
              Preserves Slot/Zoom and uses the existing texture_get, decoding and GPU-size checks. \
@@ -5953,7 +6225,7 @@ flip-pair partners. The clipboard is used up.",
              A terminal read/decode/GPU-size failure updates the viewer and returns an error; preflight refusals preserve it. \
              Successful document replacement invalidates loaded images, errors and pending reads, retaining visibility and controls. \
              No implicit opening, document/history/settings write or ACP host approval. Editor only.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_texture_viewer_set", "Action: open or close Texture Viewer, as Tools > Texture Viewer and its close \
              button do. With open:true, optional slot selects position 0 Albedo, 1 Emissive or 2 Bump, not a texture ID, \
              and optional zoom sets a finite display multiplier clamped to 0.1..10 before conversion to f32. \
@@ -5964,7 +6236,7 @@ flip-pair partners. The clipboard is used up.",
              which clears loaded images, errors, loading and pending reads. Retained across layout reset and listener \
              restart; closed on process restart. Editor only, all document formats. No document, \
              history or settings write; no ACP host approval is needed.",
-            closed_schema(&[
+            schema(&[
                 ("open", json!({"type":"boolean"})),
                 ("slot", json!({"type":"integer", "enum":[0,1,2]})),
                 ("zoom", json!({"type":"number"})),
@@ -5978,7 +6250,7 @@ flip-pair partners. The clipboard is used up.",
              Retained across document replacement and layout reset, closed on process restart. Editor only, \
              all document formats. No document, history or settings write. Manifest effect clipboard-write \
              applies to copy; open and close only change window state.",
-            closed_schema(&[
+            schema(&[
                 ("action", json!({"type":"string", "enum":["open","copy","close"]})),
                 ("target", json!({"type":"string", "enum":crate::window_shell::AddressDialogTarget::ALL.map(|target| target.id())})),
             ], &["action"])),
@@ -5989,7 +6261,7 @@ flip-pair partners. The clipboard is used up.",
              bounding-box area (size_sort); it does not change direct hit testing. Sort updates outside INX \
              refuse the entire patch. Retained across document replacement, reset on restart. Session only. \
              Editor only. Not a document edit or a settings write.",
-            closed_schema(&[
+            schema(&[
                 ("vertices", json!({"type":"boolean"})), ("bounds", json!({"type":"boolean"})),
                 ("orientation", json!({"type":"boolean"})),
                 ("partSort", json!({"type":"string","enum":["z_sort","size_sort"]})),
@@ -5999,7 +6271,7 @@ flip-pair partners. The clipboard is used up.",
         tool("editor_grid_set", "Action: show or hide the canvas grid of the editor viewport and set its spacing in world \
              units (1 to 1000000) and its colour as unmultiplied [r, g, b, a]. The lines run through the \
              world origin and are not drawn when they would be closer than 4 points. Editor only. Not a document edit.",
-            closed_schema(&[
+            schema(&[
                 ("show", json!({"type": "boolean"})),
                 ("spacing", json!({"type": "number", "minimum": 1, "maximum": 1000000})),
                 ("colour", json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255},
@@ -6009,7 +6281,7 @@ flip-pair partners. The clipboard is used up.",
              inactive colour as unmultiplied [r, g, b, a], whose alpha is its opacity. With Solo on, the selected \
              nodes of an INX document are drawn in front and the rest under the inactive colour. Editor only. Not a \
              document edit.",
-            closed_schema(&[
+            schema(&[
                 ("show", json!({"type": "boolean"})),
                 ("colour", json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255},
                     "minItems": 4, "maxItems": 4})),
@@ -6018,7 +6290,7 @@ flip-pair partners. The clipboard is used up.",
              an animation previewed (animation_seek), Onion Slice draws the frames around it faintly (animation_onion) \
              and Trajectories draws the paths the selected Part's vertices take (animation_trajectory). INX \
              documents. Editor only. Not a document edit.",
-            closed_schema(&[("onion", json!({"type": "boolean"})), ("trajectories", json!({"type": "boolean"}))], &[])),
+            schema(&[("onion", json!({"type": "boolean"})), ("trajectories", json!({"type": "boolean"}))], &[])),
         tool("editor_playback_set", "Action: turn Lightweight playback of the editor on or off (Cubism Lightweight \
              playback) and the timeline's lock of playback to the animation framerate, either or both. With \
              lightweight on, while the window's Play runs an animation, a CAN3 scene or a Motion3 clip, the parameter \
@@ -6026,14 +6298,14 @@ flip-pair partners. The clipboard is used up.",
              an INX animation in whole frames of its timestep and starts from the whole frame below a fractional \
              one. Playback driven over MCP (animation_advance, motion3_advance) is not the window's and is \
              unaffected. Session only. Editor only. Not a document edit.",
-            closed_schema(&[("lightweight", json!({"type": "boolean"})), ("snapToFramerate", json!({"type": "boolean"}))],
+            schema(&[("lightweight", json!({"type": "boolean"})), ("snapToFramerate", json!({"type": "boolean"}))],
                 &[])),
         tool("editor_playback_control", "Action: start or pause the editor's real-time preview, or set looping. \
              Supply the current document revision. For play, give one INX animation name, CAN3 sceneGuid or Motion3 \
              name and optionally loop. Pause before changing targets. For pause, omit targets and loop. For loop, \
              supply only the loop flag in addition to action and expectedRevision. Returns editor state with transport. \
              Read the playhead from document state. Editor only. Session only.",
-            closed_schema(&[
+            schema(&[
                 ("action", json!({"type":"string","enum":["play","pause","loop"]})),
                 ("expectedRevision", json!({"type":"integer","minimum":0})),
                 ("animation", json!({"type":"string","minLength":1})),
@@ -6046,43 +6318,43 @@ flip-pair partners. The clipboard is used up.",
              0.5 through 10. Returns editor state with timeline.zoom reporting the stored value. Retained across animations, \
              document replacement and layout changes, including while Timeline is hidden, no animation is selected or the document \
              is not INX. A fresh editor starts at 1. Does not seek, pause, edit the document or save settings. Editor only.",
-            closed_schema(&[("zoom", json!({"type":"number"}))], &["zoom"])),
+            schema(&[("zoom", json!({"type":"number"}))], &["zoom"])),
         tool("editor_panel_set", "Action: show or hide one editor panel, outline or timeline, through the same operation as View > Panels. \
              The other panel, panel sizes, drafts and document history stay unchanged. Returns editor state. \
              Saves the setting when the editor has a settings file; a failed write reports that the change holds only for this session. \
              ACP calls that save settings wait for host Allow/Deny on the original HTTP call, for at most two minutes; do not retry while waiting. \
              Editor only. Not a document edit.",
-            closed_schema(&[("panel", json!({"type":"string","enum":["outline","timeline"]})),
+            schema(&[("panel", json!({"type":"string","enum":["outline","timeline"]})),
                 ("visible", json!({"type":"boolean"}))], &["panel","visible"])),
         tool("editor_layout_reset", "Action: reset the editor layout like View > Reset Layout. Show panels whose visibility \
              was stored, forget Outline and Timeline sizes and floating window positions. Never-written visibility keys stay absent. \
              Open windows, collapsed state, saved workspaces, drafts and document history stay unchanged. Returns editor state. \
              Saves existing visibility settings when the editor has a settings file; a failed write reports a session-only reset. \
              ACP calls wait for host file-write approval on the original HTTP call; do not retry while waiting. Editor only.",
-            closed_schema(&[], &[])),
+            schema(&[], &[])),
         tool("editor_workspace_save", "Action: save the editor layout as a named workspace (Cubism Workspace): whether \
              the Outline and Timeline panels are shown, and their sizes. A name that exists is replaced. At most 16 \
              workspaces; names are trimmed, 1 to 64 characters without control characters. Kept in the editor \
              settings. Editor only. Not a document edit.",
-            closed_schema(&[("name", json!({"type": "string"}))], &["name"])),
+            schema(&[("name", json!({"type": "string"}))], &["name"])),
         tool("editor_workspace_apply", "Action: restore a saved workspace: show or hide the Outline and Timeline \
              panels and give them the saved sizes. Floating windows keep their places. Editor only. Not a \
              document edit.",
-            closed_schema(&[("name", json!({"type": "string"}))], &["name"])),
+            schema(&[("name", json!({"type": "string"}))], &["name"])),
         tool("editor_workspace_delete", "Action: delete a saved workspace. Editor only. Not a document edit.",
-            closed_schema(&[("name", json!({"type": "string"}))], &["name"])),
+            schema(&[("name", json!({"type": "string"}))], &["name"])),
         tool("editor_physics_preview_set", "Action: enable or disable the editor's live physics preview. Enabling requires \
              an INX document; disabling is allowed for every document format. The window keeps the flag across document \
              replacement; physics runs only for INX. A failed step or successful physics bake turns it off. \
              Session only. Editor only. Not a document edit or a settings write.",
-            closed_schema(&[("enabled", json!({"type":"boolean"}))], &["enabled"])),
+            schema(&[("enabled", json!({"type":"boolean"}))], &["enabled"])),
         tool("editor_guides_set", "Action: set the guide lines of the editor viewport (Cubism Guide Line). open shows or \
              closes the Guide Settings window, independently of show. lines replaces \
              every guide: each is {axis: horizontal | vertical, position in world units, colour?: unmultiplied [r, g, b, a], \
              memo?}; a guide without a colour gets the default colour, which colour sets. show draws them; snap makes \
              vertices moved with the Point tool adhere to a guide within 8 points. At most 256 guides and 256 characters of \
              memo. Editor only. Not a document edit.",
-            closed_schema(&[
+            schema(&[
                 ("open", json!({"type": "boolean"})),
                 ("show", json!({"type": "boolean"})),
                 ("snap", json!({"type": "boolean"})),
@@ -6102,6 +6374,13 @@ flip-pair partners. The clipboard is used up.",
                 }})),
             ], &[])),
     ]);
+    for more in [crate::mcp_edit_tools::tools(), crate::mcp_editor_tools::tools(), crate::mcp_host_tools::tools(),
+        crate::edit_batch::tools(), crate::mcp_discovery::tools(), crate::studio_host::tools()] {
+        tools.extend(more);
+    }
+    for patch in crate::mcp_edit_tools::patches() {
+        patch.apply(&mut tools);
+    }
     let aliases = crate::mcp_aliases::tools(&tools);
     tools.extend(aliases);
     tools
@@ -6138,12 +6417,7 @@ fn animation_channel_schema() -> Value {
         &["sceneGuid","trackGuid","curveId","expectedRevision"])
 }
 
-fn tool(name: &str, description: &str, mut input_schema: Value) -> Value {
-    if direct_operation(name).is_some_and(crate::guarded_model_edit) {
-        input_schema["properties"]["expectedRevision"] = json!({
-            "type":"integer","minimum":0,"description":"Refuse the edit if the document revision has changed."
-        });
-    }
+pub(crate) fn tool(name: &str, description: &str, input_schema: Value) -> Value {
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
@@ -6211,12 +6485,22 @@ fn motionsync_shapes_schema() -> Value {
     json!({"type":"object","properties":map,"required":required,"additionalProperties":false})
 }
 
-fn schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
+/// The input schema of a tool. `check_declared_arguments` refuses what it does not declare.
+pub(crate) fn schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
     let mut map = Map::new();
     for (name, value) in properties {
         map.insert((*name).to_owned(), value.clone());
     }
-    json!({ "type": "object", "properties": map, "required": required, "additionalProperties": true })
+    json!({ "type": "object", "properties": map, "required": required, "additionalProperties": false })
+}
+/// The name the other modules import it under.
+pub(crate) use schema as closed_schema;
+
+/// An object inside an argument. The operation that reads it checks its keys.
+fn object_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
+    let mut open = schema(properties, required);
+    open["additionalProperties"] = json!(true);
+    open
 }
 
 fn psd_depth_properties() -> Vec<(&'static str, Value)> {
@@ -6278,9 +6562,9 @@ fn browser_schema(operation: &str) -> Value {
             required.push("id");
         }
     }
-    let mut schema=closed_schema(&properties,&required);
+    let mut input = schema(&properties,&required);
     if operation=="edit" {
-        schema["oneOf"]=Value::Array(["search","select","arguments","refresh","close"].into_iter().map(|action|{
+        input["oneOf"]=Value::Array(["search","select","arguments","refresh","close"].into_iter().map(|action|{
             let mut fields=properties[..2].to_vec();
             fields.push(("action",json!({"const":action})));
             match action {
@@ -6289,10 +6573,10 @@ fn browser_schema(operation: &str) -> Value {
                 _=>{}
             }
             let required:Vec<_>=fields.iter().map(|p|p.0).collect();
-            closed_schema(&fields,&required)
+            schema(&fields,&required)
         }).collect());
     }
-    schema
+    input
 }
 
 fn flip_operation_schema(operation: &str) -> Value {
@@ -6314,9 +6598,9 @@ fn flip_operation_schema(operation: &str) -> Value {
         ]);
         required.push("action");
     }
-    let mut schema = closed_schema(&properties, &required);
+    let mut input = schema(&properties, &required);
     if operation == "edit" {
-        schema["oneOf"] = Value::Array(["filter","left_pattern","right_pattern","pick","add","assign","remove","pair"]
+        input["oneOf"] = Value::Array(["filter","left_pattern","right_pattern","pick","add","assign","remove","pair"]
             .into_iter().map(|action| {
                 let extra: &[&str] = match action {"filter"|"left_pattern"|"right_pattern"=>&["text"],
                     "pick"=>&["uuid"], "assign"=>&["row","slot"], "remove"=>&["row"], _=>&[]};
@@ -6325,36 +6609,36 @@ fn flip_operation_schema(operation: &str) -> Value {
                 branch.extend(extra.iter().map(|name|properties.iter().find(|(key,_)|key == name).unwrap().clone()));
                 let mut required = vec!["expectedRevision", "expectedViewIdentity", "action"];
                 required.extend_from_slice(extra);
-                closed_schema(&branch, &required)
+                schema(&branch, &required)
             }).collect());
     }
-    schema
+    input
 }
 
-fn string_schema() -> Value {
+pub(crate) fn string_schema() -> Value {
     json!({ "type": "string" })
 }
-fn integer_schema() -> Value {
+pub(crate) fn integer_schema() -> Value {
     json!({ "type": "integer", "minimum": 1, "maximum": 4294967294u64 })
 }
 fn stroke_schema(create: bool) -> Value {
     let component = json!({"type":"number","minimum":0,"maximum":1});
-    let point = schema(&[
+    let point = object_schema(&[
         ("position", pair_schema()), ("width", json!({"type":"number","minimum":0.001,"maximum":100000})),
         ("opacity", component.clone()),
         ("color", json!({"type":"array","minItems":3,"maxItems":3,"items":component})),
     ], &["position","width"]);
     let points = json!({"type":"array","minItems":2,"maxItems":512,"items":point});
-    let brush = schema(&[
+    let brush = object_schema(&[
         ("name", string_schema()), ("widthScale", number_schema()), ("imageScale", pair_schema()),
         ("smooth", json!({"type":"boolean"})), ("roundCaps", json!({"type":"boolean"})),
     ], &[]);
-    let trace = schema(&[
+    let trace = object_schema(&[
         ("slot", json!({"type":"integer","minimum":0})), ("axis", json!({"type":"string","enum":["x","y"]})),
         ("samples", json!({"type":"integer","minimum":2,"maximum":512})),
         ("threshold", json!({"type":"integer","minimum":1,"maximum":255})),
     ], &["slot"]);
-    let key = schema(&[("value", number_schema()), ("points", points.clone())], &["value","points"]);
+    let key = object_schema(&[("value", number_schema()), ("points", points.clone())], &["value","points"]);
     let mut fields = vec![
         ("expectedRevision", json!({"type":"integer","minimum":0})), ("points", points), ("trace", trace),
         ("texture", json!({"type":["integer","null"],"minimum":0})), ("imagePath", string_schema()),
@@ -6372,7 +6656,7 @@ fn stroke_schema(create: bool) -> Value {
 }
 
 fn image_motion_key_schema() -> Value {
-    schema(&[
+    object_schema(&[
         ("id", json!({"type":"string","enum":crate::IMAGE_CHANNELS})), ("frame", frame_schema()),
         ("value", json!({"type":["number","null"]})),
         ("interpolation", json!({"type":"string","enum":["Linear","Nearest","Stepped","Cubic","Bezier"]})),
@@ -6383,9 +6667,12 @@ fn volume_db_schema() -> Value {
     json!({"type":"number","minimum":-48,"maximum":6})
 }
 fn volume_key_schema() -> Value {
-    schema(&[
+    object_schema(&[
         ("frame", frame_schema()), ("value", volume_db_schema()), ("type", json!({"enum":["LINEAR","STEP"]})),
     ], &["frame","value"])
+}
+fn count_schema() -> Value {
+    json!({ "type": "integer", "minimum": 0 })
 }
 fn frame_schema() -> Value {
     json!({ "type": "integer", "minimum": 0, "maximum": 2147483647i64 })
@@ -6393,11 +6680,14 @@ fn frame_schema() -> Value {
 fn job_schema() -> Value {
     json!({ "type": "integer", "minimum": 1 })
 }
-fn number_schema() -> Value {
+pub(crate) fn number_schema() -> Value {
     json!({ "type": "number" })
 }
-fn pair_schema() -> Value {
+pub(crate) fn pair_schema() -> Value {
     json!({ "type": "array", "items": number_schema(), "minItems": 2, "maxItems": 2 })
+}
+fn triple_schema() -> Value {
+    json!({ "type": "array", "items": number_schema(), "minItems": 3, "maxItems": 3 })
 }
 fn pair_integer_schema() -> Value {
     json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2 })
@@ -6418,21 +6708,21 @@ fn node_list_schema() -> Value {
 fn node_ids_schema() -> Value {
     let mut nodes = node_list_schema();
     nodes["description"] =
-        json!("id (one integer UUID), then ids (an array of them), is read in place of nodes when given");
+        json!("UUIDs of the nodes. id (one UUID), then ids (a list), is read in place of nodes when given.");
     nodes
 }
 /// `parent` of `node_paste`.
 fn paste_parent_schema() -> Value {
     let mut parent = integer_schema();
     parent["description"] =
-        json!("newParent (an integer UUID), then the first of id, ids or nodes, is read when parent is absent");
+        json!("UUID of the new parent. newParent, then the first of id, ids or nodes, is read when parent is absent.");
     parent
 }
 /// `target` of a tool whose operation takes one depth target.
 fn depth_target_schema() -> Value {
     let mut target = integer_schema();
     target["description"] =
-        json!("id (an integer UUID) is read when target is absent, then a nodes or ids of one UUID");
+        json!("UUID of the deformer or Part. id is read when target is absent, then nodes or ids with one UUID.");
     target
 }
 /// `context` of a D alias that reads `context.nodes`.
@@ -6443,20 +6733,21 @@ pub(crate) fn context_nodes_schema() -> Value {
 fn armed_context_schema() -> Value {
     let ids = json!({ "type": "array", "items": integer_schema() });
     json!({ "type": "object", "properties": { "armedParameters": ids, "parameters": ids },
-        "description": "The first of armedParameters, else of parameters, is read when parameter is absent" })
+        "description": "The first of armedParameters, else of parameters, is read when parameter is absent." })
 }
 /// `schema` for a D alias that takes its target nodes from `context.nodes` and from nowhere else.
 fn context_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
     schema(&[properties, &[("context", context_nodes_schema())]].concat(), &[required, &["context"]].concat())
 }
 
-/// Like `schema`, but undeclared arguments are refused (`check_declared_arguments`).
-fn closed_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
-    let mut closed = schema(properties, required);
-    closed["additionalProperties"] = json!(false);
-    closed
+/// Extra vertex offsets by node UUID.
+fn deformations_schema() -> Value {
+    json!({ "type": "object", "additionalProperties": { "type": "array", "items": pair_schema() } })
 }
-
+/// A position in a list.
+fn position_schema() -> Value {
+    json!({ "type": "integer", "minimum": 0 })
+}
 fn values_schema() -> Value {
     json!({ "type": "object", "additionalProperties": pair_schema() })
 }
@@ -6850,7 +7141,10 @@ fn prompt_get(params: &Value) -> Result<Value, (i64, String)> {
     let (_, _, description, text) = crate::mcp_guides::PROMPTS
         .iter()
         .find(|(candidate, ..)| *candidate == name)
-        .ok_or_else(|| (-32602, format!("prompt {name:?} was not found")))?;
+        .ok_or_else(|| {
+            let known = known_names(name, crate::mcp_guides::PROMPTS.iter().map(|(name, ..)| *name));
+            (-32602, format!("the prompts are {known}: prompt {name:?} was not found"))
+        })?;
     Ok(json!({ "description": description,
                "messages": [{ "role": "assistant", "content": { "type": "text", "text": text } }] }))
 }
@@ -6889,10 +7183,6 @@ fn find_resource(value: &Value, id: u32) -> Option<&Value> {
         .as_array()?
         .iter()
         .find_map(|child| find_resource(child, id))
-}
-
-fn tool_error(message: &str) -> Value {
-    json!({ "isError": true, "content": [{ "type": "text", "text": message }] })
 }
 
 fn find_node(value: &Value, id: u32) -> Option<&Value> {
@@ -7020,7 +7310,7 @@ mod tests {
         let declared = tools();
         let declared: Vec<&str> = declared.iter().filter_map(|tool| tool["name"].as_str()).collect();
         let mut matched = Vec::new();
-        for function in ["\nfn tool_request(", "\nfn direct_operation("] {
+        for function in ["\npub(crate) fn tool_request(", "\nfn direct_operation("] {
             let body = source.split(function).nth(1).and_then(|rest| rest.split("\n}\n").next()).unwrap();
             for line in body.lines() {
                 let Some(arm) = line.strip_prefix("        ").filter(|arm| arm.starts_with('"') || arm.starts_with("| \""))
@@ -7124,7 +7414,9 @@ mod tests {
                     "name": name, "arguments": arguments}}))
                 .unwrap();
             assert_eq!(response["result"]["isError"], true, "{name}: {response}");
-            assert_eq!(response["result"]["content"][0]["text"],
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.starts_with(&format!("unknown argument(s) for {name}: {key}")), "{text}");
+            assert_eq!(tool_request(name, &arguments).unwrap_err(),
                 format!("{name} sets {set} itself: do not pass the argument {key}"));
             assert_eq!(session.snapshot(), before, "{name} changed the document");
         }
@@ -7272,7 +7564,9 @@ mod tests {
             assert!(editor_request(&request(args)).unwrap().is_err());
         }
         let tool = tools().into_iter().find(|tool|tool["name"] == "editor_flip_pairing_cancel").unwrap();
-        assert_eq!(tool["inputSchema"]["properties"], json!({"expectedInputIdentity":{"type":"string", "minLength":1}}));
+        let identity = &tool["inputSchema"]["properties"]["expectedInputIdentity"];
+        assert_eq!((&identity["type"], &identity["minLength"]), (&json!("string"), &json!(1)));
+        assert_eq!(tool["inputSchema"]["properties"].as_object().unwrap().len(), 1);
         assert_eq!(tool["inputSchema"]["required"], json!(["expectedInputIdentity"]));
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(crate::manifest::effect_of("editor_flip_pairing_cancel"), Some("editor-state"));
@@ -7323,7 +7617,7 @@ mod tests {
                     "name": name, "arguments": arguments}});
                 // A host without a window answers an editor tool with "needs the editor" whatever the arguments
                 // are, so those are asked the way the editor asks them.
-                let message = if EDITOR_TOOLS.contains(&name) {
+                let message = if is_editor_tool(name) {
                     editor_request(&request).unwrap().unwrap_err()
                 } else {
                     let response = session.handle_mcp(&request).unwrap();
@@ -7549,14 +7843,14 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_repeats_at_most_64_characters_of_a_name_the_caller_wrote() {
+    fn a_refusal_repeats_at_most_48_characters_of_a_name_the_caller_wrote() {
         let mut session = Session::new();
         let response = session
             .handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": "x".repeat(5000), "arguments": {}}}))
             .unwrap();
-        assert_eq!(response["result"]["content"][0]["text"], format!("unknown tool: {}", "x".repeat(64)));
-        assert_eq!(tool_request(&"y".repeat(5000), &json!({})).unwrap_err(), format!("unknown tool: {}", "y".repeat(64)));
+        assert_eq!(response["result"]["content"][0]["text"], format!("unknown tool: {}", "x".repeat(48)));
+        assert_eq!(tool_request(&"y".repeat(5000), &json!({})).unwrap_err(), format!("unknown tool: {}", "y".repeat(48)));
         let mut answer = |name: &str, arguments: Value| {
             let response = session
                 .handle_mcp(&json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
@@ -7565,12 +7859,12 @@ mod tests {
             response["result"]["content"][0]["text"].as_str().unwrap().to_owned()
         };
         assert_eq!(answer("live2d_physics_stabilize", json!({"z".repeat(5000): 1})),
-            format!("unknown argument(s) for live2d_physics_stabilize: {}", "z".repeat(64)));
+            format!("unknown argument(s) for live2d_physics_stabilize: {}", "z".repeat(48)));
         assert_eq!(
             answer("Motion3Command_SetPoint", json!({"name": "m", "curve": 0, "point": 0, "changes": {"w".repeat(5000): 1}})),
-            format!("Unknown Motion3 point change: {}", "w".repeat(64)));
+            format!("Unknown Motion3 point change: {}", "w".repeat(48)));
         let keys: Vec<String> = (0..20).map(|index| format!("{index:02}{}", "k".repeat(100))).collect();
-        assert_eq!(echoed(keys.iter().map(String::as_str)).len(), 8 * 64 + 7 * 2);
+        assert_eq!(echoed(keys.iter().map(String::as_str)).len(), 8 * 48 + 7 * 2);
     }
 
     #[test]
@@ -7870,7 +8164,7 @@ mod tests {
             .into_iter()
             .find(|tool| tool["name"] == "render_packet")
             .unwrap();
-        assert_eq!(tool["inputSchema"]["additionalProperties"], true);
+        assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         assert_eq!(tool["inputSchema"]["required"], json!([]));
         assert!(tool["inputSchema"]["properties"].get("values").is_some());
         assert!(tool["inputSchema"]["properties"]
@@ -8101,7 +8395,7 @@ mod tests {
             .find(|tool| tool["name"] == "live2d_physics_stabilize")
             .unwrap()["inputSchema"];
         assert_eq!(stabilize_schema["additionalProperties"], false);
-        assert_eq!(stabilize_schema["properties"], json!({}));
+        assert_eq!(stabilize_schema["properties"].as_object().unwrap().keys().collect::<Vec<_>>(), ["reply"]);
     }
 
     #[test]
@@ -8115,9 +8409,9 @@ mod tests {
         assert_eq!(refused["isError"], true);
         let message = refused["content"][0]["text"].as_str().unwrap();
         assert!(message.contains("unknown argument(s) for live2d_physics_stabilize: ") && message.contains("path"), "{message}");
-        // Tools whose schema allows additional properties are forwarded as before (the op key is still dropped).
-        let open = call(&mut session, "values_reset", json!({"extra":1}));
-        assert_eq!(open["isError"], false, "{open}");
+        let extra = call(&mut session, "values_reset", json!({"extra":1}));
+        assert_eq!(extra["content"][0]["text"], "unknown argument(s) for values_reset: extra", "{extra}");
+        assert_eq!(call(&mut session, "values_reset", json!({}))["isError"], false);
         let internal = call(&mut session, "values_reset", json!({"_suffix":"x"}));
         assert_eq!(internal["content"][0]["text"], "unknown argument(s) for values_reset: _suffix", "{internal}");
         // Declared arguments of a closed schema are accepted.

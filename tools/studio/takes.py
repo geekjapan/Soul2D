@@ -5,6 +5,7 @@ import hashlib
 from itertools import islice
 import json
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -18,8 +19,12 @@ MAX_KEYS = 250_000
 RATE = 48_000
 MAX_POSE = 128 * 1024
 MAX_ROW = MAX_POSE + 4096
+# A Ctrl+C in the terminal reaches the whole group. The host must save the recording before its children end.
+OWN_GROUP = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt"
+             else dict(start_new_session=True))
 FRAMES_PER_100_MS = FPS // 10
 RECORDER_DRAIN_SECONDS = .5
+running = set()  # The programs of the export that runs.
 
 
 class TakeError(ValueError):
@@ -42,20 +47,22 @@ def digest(path):
 
 
 @contextlib.contextmanager
-def process(command, label, interactive=False):
+def process(command, label, interactive=False, timeout=10, cwd=None):
     try:
-        child = subprocess.Popen(command, stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        child = subprocess.Popen(command, stdin=subprocess.PIPE if interactive else subprocess.DEVNULL, cwd=cwd,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **OWN_GROUP)
     except OSError:
         raise TakeError(f"Cannot start {label}. Check the installation.") from None
     with child:
+        running.add(child)
         try:
             yield child
             if child.stdin:
                 child.stdin.close()
-            if child.wait(timeout=10):
+            if child.wait(timeout=timeout):
                 raise TakeError(f"{label} failed during take export")
         finally:
+            running.discard(child)
             if child.poll() is None:
                 child.kill()
 

@@ -148,7 +148,7 @@ class Host:
             time.sleep(0.2)
 
     def call(self, label, name, arguments, expected_error=False):
-        command = [str(self.njc), "--port", str(self.port),
+        command = [str(self.njc), "--port", str(self.port), "--ignore-tool-error",
                    "tools", "call", name, "--json", json.dumps(arguments)]
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30)
         with (self.run / "commands.jsonl").open("a") as wire:
@@ -166,6 +166,12 @@ class Host:
             return mcp_result
         text = next(c["text"] for c in mcp_result["content"] if c["type"] == "text")
         return json.loads(text)
+
+    def replace(self, label, name, arguments):
+        """Calls open, new or an import over a document that has unsaved changes, and gives them up."""
+        snapshot = self.call(f"{label}-unsaved", "snapshot", {})
+        assert snapshot["modified"] is True, f"{label}: nothing to discard"
+        return self.call(label, name, {**arguments, "discardUnsaved": True, "expectedRevision": snapshot["revision"]})
 
     def tools(self):
         command = [str(self.njc), "--port", str(self.port), "tools", "list"]

@@ -25,13 +25,15 @@ function readFrame(res,buffer) {
     return {...header,layers,skipped:skipped?skipped.split(',').map(s=>s.split('.')):[]}
 }
 
-export function createRenderer() {
+// Every reply names the newest agent command, so a desk that is behind can fetch it at once.
+export function createRenderer(announced=()=>{}) {
     let received=0,missed=0
     return async request=>{
         const body=JSON.stringify(request)
         let res,buffer
         try {
             res=await post('render',body)
+            announced(Number(res.headers.get('X-Studio-Commands')))
             if (res.status===204) return null
             buffer=await res.arrayBuffer()
         } catch (error) {
@@ -50,6 +52,7 @@ export function createRenderer() {
     }
 }
 
+const turned=[] // Per performer: whether it was away in the last picture, and since when.
 export function paint({layers,background,phase,size,width,height,seq}) {
     if (stage.height!==height) { stage.width=width; stage.height=height }
     if (scratch.width!==size) { scratch.width=size; scratch.height=size }
@@ -64,18 +67,27 @@ export function paint({layers,background,phase,size,width,height,seq}) {
         ctx.fillRect(0,0,w,h)
     }
     for (const [i,{effect,pixels}] of layers.entries()) {
-        const x=(i+.5)*w/layers.length
+        const x=(i+.5)*w/layers.length,away=effect==='away',now=performance.now()
+        if (turned[i]?.away!==away) turned[i]={away,since:turned[i]?now:-Infinity}
+        // The performer is gone at once: whoever goes away must not be seen a moment longer. The card eases in, and
+        // the performer who comes back does.
+        const part=Math.min(1,(now-turned[i].since)/300),eased=part*part*(3-2*part)
         if (pixels) {
+            ctx.globalAlpha=eased
             layer.putImageData(new ImageData(pixels,size,size),0,0)
             ctx.drawImage(scratch,x-h/2,0,h,h)
+            ctx.globalAlpha=1
         }
-        if (effect==='away') {
+        if (away) {
+            const y=h/2+24*(1-eased)
+            ctx.globalAlpha=eased
             ctx.fillStyle='#0f213a'
-            ctx.fillRect(x-146,h/2-48,292,96)
+            ctx.fillRect(x-146,y-48,292,96)
             ctx.fillStyle='white'
             ctx.font='bold 32px system-ui'
             ctx.textAlign='center'
-            ctx.fillText('Be right back',x,h/2+10)
+            ctx.fillText('Be right back',x,y+10)
+            ctx.globalAlpha=1
         } else if (effect) {
             const heart=effect==='heart'
             for (let j=0;j<24;j++) {
@@ -140,15 +152,34 @@ export function cameraOutput(active) {
     }
 }
 
+// Copy the painted frame before the caller yields. The next paint must not change the picture.
+export function snapshot(width,format) {
+    const canvas=document.createElement('canvas')
+    canvas.width=width
+    canvas.height=Math.round(width*stage.height/stage.width)
+    const ctx=canvas.getContext('2d')
+    if (format==='jpeg') {
+        ctx.fillStyle='#000'
+        ctx.fillRect(0,0,canvas.width,canvas.height)
+    }
+    ctx.drawImage(stage,0,0,canvas.width,canvas.height)
+    const mimeType='image/'+format
+    return {width:canvas.width,height:canvas.height,mimeType,
+        blob:new Promise((resolve,reject)=>canvas.toBlob(blob=>
+            blob?resolve(blob):reject(Error('The picture could not be encoded.')),mimeType,.8))}
+}
+
 const hash = new URLSearchParams(location.hash.slice(1))
 export const isView=hash.has('view')
+export const headless=hash.has('headless')
 const token=hash.get(isView?'view':'desk')
-export async function post(path,body='',timeout=20000) {
-    const res=await fetch('/'+path,{method:'POST',headers:{Authorization:'Bearer '+token},body,
+export async function post(path,body='',timeout=20000,key=token) {
+    const res=await fetch('/'+path,{method:'POST',headers:{Authorization:'Bearer '+key},body,
         signal:AbortSignal.timeout(timeout)})
     if (!res.ok) {
         const info=await res.json().catch(()=>({}))
-        throw Error(info.error||'Studio access denied. Reopen the original URL.')
+        throw Object.assign(Error(info.error||'Studio access denied. Reopen the original URL.'),
+            {status:res.status,code:info.code,info})
     }
     return res
 }
@@ -165,13 +196,15 @@ function hideAway(frame,mask) {
     if (changed) paint(frame)
 }
 
-export async function view() {
+export async function view(key=token,active=()=>true) {
     let frame
-    while (true) {
+    while (active()) {
         try {
-            const res=await post('view',frame?String(frame.seq):'')
-            if (res.status===200) {
-                frame=readFrame(res,await res.arrayBuffer())
+            const res=await post('view',frame?String(frame.seq):'',20000,key)
+            const data=res.status===200?await res.arrayBuffer():null
+            if (!active()) return
+            if (data) {
+                frame=readFrame(res,data)
                 paint(frame)
             }
             if (res.status!==205) continue
@@ -183,6 +216,7 @@ export async function view() {
                 clear()
             }
         } catch {
+            if (!active()) return
             frame=null
             clear()
             await new Promise(resolve=>setTimeout(resolve,500))
