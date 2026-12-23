@@ -11,12 +11,19 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+import crew
 from recording import OWN_GROUP, WEBM
 
 MAX_MEDIA = 4 * 1024 * 1024
 MAX_PENDING_BYTES = 5 * MAX_MEDIA
 MAX_PENDING_CHUNKS = 20
 DEADLINE = 12
+
+# Rendering and tracking use every CPU that they find. The encoder gets behind them on Windows, its queue fills and the
+# stream is lost. Other systems let a user only lower a priority.
+URGENT = dict(OWN_GROUP)
+if os.name == "nt":
+    URGENT["creationflags"] |= subprocess.ABOVE_NORMAL_PRIORITY_CLASS
 
 
 def settings(data):
@@ -119,33 +126,31 @@ class Connection:
         self.threads = []
         try:
             self.sender = subprocess.Popen(sender_args,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **OWN_GROUP)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **URGENT)
             address = {k:config[k] for k in ("server", "key", "height")}
             self.sender.stdin.write(json.dumps(address).encode()+b"\n")
             self.sender.stdin.flush()
             self.arguments = lambda full: command(
                 exe,config["height"],config["bitrate"],config["audio"],config["rate_control"],full)
-            self.work(self.measure)
+            self.threads = [crew.run(self.measure), crew.run(self.feed)]
         except OSError:
             self.close()
             raise ValueError("Could not start the streaming encoder.") from None
-
-    def work(self, method):
-        worker = threading.Thread(target=method,daemon=True)
-        worker.start()
-        self.threads.append(worker)
 
     def encode(self, data):
         """Start the encoder once the first data tells how the colours are coded."""
         try:
             self.encoder = subprocess.Popen(self.arguments(full_range(data)),
-                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **OWN_GROUP)
+                stdin=subprocess.PIPE, stdout=self.sender.stdin, stderr=subprocess.DEVNULL, **URGENT)
             self.sender.stdin.close()
-            self.work(self.feed)
         except OSError:
             self.failed.set()
 
     def feed(self):
+        with self.available:
+            self.available.wait_for(lambda: self.pending or self.stopped)
+        if self.encoder is None:
+            return
         try:
             with self.encoder.stdin as stream:
                 while True:
@@ -220,8 +225,8 @@ class Connection:
             self.available.notify()
         reap(self.encoder,.65)
         reap(self.sender,.65)
-        for worker in self.threads:
-            worker.join(.5)
+        for done in self.threads:
+            done.wait(.5)
         for pipe in (self.encoder and self.encoder.stdin, self.sender and self.sender.stdin,
                      self.sender and self.sender.stdout):
             if pipe:
@@ -261,7 +266,7 @@ class Broadcast:
             self.last_chunk = None
             self.attempt = 0
             self.done = threading.Event()
-            threading.Thread(target=self.watch, args=(self.done,), daemon=True).start()
+            crew.run(self.watch, self.done)
             return dict(id=self.token, attempt=0)
 
     def watch(self, done):

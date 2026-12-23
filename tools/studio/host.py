@@ -28,6 +28,7 @@ import webbrowser
 
 if __name__ == "__main__" and "__file__" in globals():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+import crew
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
 from broadcast import MAX_MEDIA, Broadcast, available_cpus
@@ -1314,14 +1315,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         raise ValueError("Unknown recording operation")
 
 
-class Server(http.server.ThreadingHTTPServer):
-    # Join in-flight requests before ExitStack closes the renderer and devices.
-    daemon_threads = False
+class Server(http.server.HTTPServer):
     request_queue_size = 16
 
     def __init__(self, *args):
-        self.open = weakref.WeakSet()
+        self.open, self.busy = weakref.WeakSet(), set()
         super().__init__(*args)
+
+    def process_request(self, request, client_address):
+        self.busy = {done for done in self.busy if not done.is_set()}
+        self.busy.add(crew.run(self.serve, request, client_address))
+
+    def serve(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
 
     def server_bind(self):
         """As in http.server, but without its lookup of the host name. That took 35 s on a Mac."""
@@ -1340,11 +1351,14 @@ class Server(http.server.ThreadingHTTPServer):
                 conn.shutdown(how)
 
     def server_close(self):
-        """Let what is being worked on send its reply. Who sends or reads slowly cannot hold up the end."""
+        """Let what is being worked on send its reply, before ExitStack closes the renderer and devices. Who sends or
+        reads slowly cannot hold up the end."""
         self.cut(socket.SHUT_RD)
         timer = threading.Timer(2, self.cut, [socket.SHUT_RDWR])
         timer.start()
         super().server_close()
+        for done in self.busy:
+            done.wait()
         timer.cancel()
 
 

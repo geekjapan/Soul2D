@@ -21,6 +21,7 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import crew
 import host
 from recording import Recording
 from control import Refused
@@ -234,6 +235,37 @@ class TestStudio(unittest.TestCase):
             server = host.Server(("127.0.0.1", 0), host.Handler)
         self.addCleanup(server.server_close)
         self.assertEqual((server.server_name, server.server_port), server.server_address)
+
+    def test_work_that_fails_ends_and_leaves_its_thread_usable(self):
+        seen = []
+        with patch.object(threading, "excepthook", lambda failure: seen.append(failure.exc_type)):
+            for _ in range(3*crew.SPARE):
+                self.assertTrue(crew.run(int, "no number").wait(5))
+        self.assertEqual(seen, [ValueError]*3*crew.SPARE)
+        self.assertTrue(crew.run(int).wait(5))
+
+    def test_replies_do_not_wait_for_new_threads(self):
+        """On Windows under load a new thread took up to three seconds to begin."""
+        post = self.serve(host.Studio([Mock()]))
+        start, late = threading.Thread.start, threading.Event()
+        self.addCleanup(late.set)
+
+        def slow(thread):
+            late.wait(20)
+            start(thread)
+
+        self.assertEqual(post("nothing", b"")[0], 404)
+        with patch.object(threading.Thread, "start", slow):
+            for _ in range(4):
+                self.assertEqual(post("nothing", b"")[0], 404)
+            late.set()
+
+    def test_many_waiting_requests_do_not_keep_others_out(self):
+        post = self.serve(host.Studio([Mock()]))
+        port = int(self.address.rsplit(":", 1)[1])
+        silent = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(40)]
+        self.addCleanup(lambda: [conn.close() for conn in silent])
+        self.assertEqual(post("nothing", b"")[0], 404)
 
     def serve(self, app):
         self.addCleanup(app.close)

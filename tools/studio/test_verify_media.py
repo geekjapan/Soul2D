@@ -105,8 +105,8 @@ class ReceiverClockTest(unittest.TestCase):
 
 
 class TrackingTest(unittest.TestCase):
-    def interval(self, used=1, gap=4000, withheld=False, recovered=None):
-        return dict(tracking=dict(used=used, max_gap_ms=gap, withheld=withheld, recovered_ms=recovered))
+    def interval(self, used=1, gap=100, withheld=False, recovered=None):
+        return dict(tracking=dict(used=used, max_gap_pictures=gap, max_gap_ms=gap*40, withheld=withheld, recovered_ms=recovered))
 
     def test_rejects_missing_poses_even_when_the_tracker_replies(self):
         row = self.interval(used=0)
@@ -115,11 +115,19 @@ class TrackingTest(unittest.TestCase):
             verify_media.check_tracking([row], False)
 
     def test_checks_both_middle_and_tail_gaps(self):
-        ok = self.interval(gap=12000)
+        ok = self.interval(gap=300)
         verify_media.check_tracking([ok,ok], False)
-        for runs in [[ok,self.interval(gap=12000.01),ok], [ok,self.interval(gap=15000)]]:
+        for runs in [[ok,self.interval(gap=301),ok], [ok,self.interval(gap=375)]]:
             with self.assertRaisesRegex(AssertionError, "tracking stalled"):
                 verify_media.check_tracking(runs, False)
+
+    def test_a_slow_camera_is_not_a_stalled_tracker_but_a_stopped_one_fails(self):
+        row = self.interval(gap=150)
+        row["tracking"]["max_gap_ms"] = 14718
+        verify_media.check_tracking([row], False)
+        row["tracking"].update(max_gap_pictures=0, max_gap_ms=60001)
+        with self.assertRaisesRegex(AssertionError, "tracking stalled"):
+            verify_media.check_tracking([row], False)
 
     def test_requires_a_pose_after_the_withheld_reply(self):
         for last in [self.interval(), self.interval(withheld=True)]:

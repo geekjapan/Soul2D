@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import broadcast
+import crew
 
 CONFIG = dict(server="rtmps://studio.invalid:443/live", key="test-key", bitrate=2400, height=1080, audio=True)
 
@@ -273,6 +275,34 @@ class BroadcastTest(unittest.TestCase):
         self.assertEqual(connection.pending_bytes, 0)
         self.assertFalse(connection.pending)
 
+    @unittest.skipUnless(os.name == "nt", "Only Windows lets a user raise a priority")
+    def test_the_encoder_goes_before_rendering_on_windows(self):
+        ask = "import ctypes; k = ctypes.windll.kernel32; print(k.GetPriorityClass(ctypes.c_void_p(-1)))"
+        shown = subprocess.check_output([sys.executable, "-I", "-c", ask], text=True, **broadcast.URGENT)
+        self.assertEqual(int(shown), subprocess.ABOVE_NORMAL_PRIORITY_CLASS)
+
+    @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
+    @patch.object(broadcast.subprocess, "Popen")
+    def test_a_broadcast_does_not_wait_for_new_threads(self, launch):
+        """On Windows under load a new thread took up to three seconds to begin."""
+        launch.return_value.poll.return_value = None
+        launch.return_value.stdout.__enter__.return_value = []
+        crew.run(int).wait(5)
+        begin, late = threading.Thread.start, threading.Event()
+        self.addCleanup(late.set)
+
+        def slow(thread):
+            late.wait(20)
+            begin(thread)
+
+        with patch.object(threading.Thread, "start", slow):
+            began = time.monotonic()
+            handle = self.stream.start(CONFIG)
+            self.stream.append(self.packet(handle, broadcast.WEBM))
+            self.stream.stop(handle)
+            self.assertLess(time.monotonic()-began, 5)
+            late.set()
+
     @patch.object(broadcast.shutil, "which", lambda name: "ffmpeg")
     @patch.object(broadcast.Connection, "measure", lambda self: None)
     @patch.object(broadcast.subprocess, "Popen")
@@ -306,7 +336,7 @@ class BroadcastTest(unittest.TestCase):
         self.assertEqual(written, packets)
         self.assertEqual(connection.pending_bytes, 0)
         self.stream.stop(handle)
-        self.assertTrue(all(not worker.is_alive() for worker in connection.threads))
+        self.assertTrue(all(done.is_set() for done in connection.threads))
 
     @patch.object(broadcast,"Connection",Endpoint)
     def test_only_the_same_live_chunk_can_recover_its_acknowledgement_in_this_attempt(self):

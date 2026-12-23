@@ -75,7 +75,7 @@ macro_rules! embed {
 
 /// Every module of the host and every file of its page.
 const FILES: &[(&str, &str)] = embed![
-    "host.py" "control.py" "browser.py" "signals.py" "takes.py" "recording.py" "broadcast.py"
+    "host.py" "control.py" "browser.py" "signals.py" "takes.py" "recording.py" "broadcast.py" "crew.py"
     "index.html" "studio.css" "desk.js" "agent_desk.js" "agent_motion.js" "voice.js" "library.js" "motion.js"
     "visemes.js" "hands.js" "wardrobe.js" "wardrobe_ui.js" "peer.js" "remote_motion.js" "guest.js" "performance.js"
     "performance_ui.js" "stage.js" "vision.js" "camera.js" "audio.js" "media.js" "webm.js" "live.js"
