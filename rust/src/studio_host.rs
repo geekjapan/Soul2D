@@ -127,7 +127,8 @@ struct Endpoint {
 struct Running {
     /// `None` when the Studio was joined, not started, and until its process is there.
     child: Option<Child>,
-    /// Holds the Studio's stdin open. The end of that pipe tells the Studio that this process is gone.
+    /// Holds the Studio's stdin open. The end of that pipe tells the Studio that this process is gone. A message asks
+    /// the Studio to end.
     client: Option<Sender<()>>,
     headless: bool,
     exits_with_client: bool,
@@ -232,7 +233,7 @@ impl StudioLink {
         };
         let endpoint = self.launch(slot, &mut command, launch)?;
         loop {
-            let status = endpoint.get().and_then(|endpoint| post(endpoint, "studio_status", &json!({}), SHORT_WAIT).ok());
+            let status = endpoint.get().and_then(|endpoint| post(endpoint, "", "studio_status", &json!({}), SHORT_WAIT).ok());
             let ready = status.is_some_and(|status| status["connected"] == true);
             // Another call can have ended this Studio and started the next.
             let mut slot = self.slot();
@@ -277,7 +278,7 @@ impl StudioLink {
                 return Ok(());
             }
         }
-        let outcome = self.request("studio_quit", &json!({"wait": "none"}), SHORT_WAIT).map(drop);
+        let outcome = self.request("", "studio_quit", &json!({"wait": "none"}), SHORT_WAIT).map(drop);
         // What refuses an agent does not refuse the person. A signal leaves the Studio less time to save.
         #[cfg(unix)]
         if outcome.as_ref().is_err_and(|error| error.code == "paused_by_operator") {
@@ -299,20 +300,15 @@ impl StudioLink {
         };
         let Some(mut running) = running.filter(|running| running.headless) else { return };
         let Some(child) = running.child.as_mut() else { return };
-        // Enough for one that exits with its client.
-        running.client = None;
         match running.endpoint.get() {
             Some(endpoint) => {
-                let status = post(endpoint, "studio_status", &json!({}), SHORT_WAIT);
+                let status = post(endpoint, "", "studio_status", &json!({}), SHORT_WAIT);
                 if status.is_ok_and(|status| status["desk"]["kind"] == "window") {
                     return;
                 }
-                if cfg!(not(windows)) {
-                    interrupt(child);
-                } else if !running.exits_with_client
-                    && post(endpoint, "studio_quit", &json!({"wait": "none"}), SHORT_WAIT).is_err() {
-                    // Windows has no signal that the Studio could catch, so a person who paused the agent keeps it.
-                    return;
+                // Not studio_quit: a person who paused the agent does not keep a Studio that nobody sees.
+                if let Some(client) = running.client.take() {
+                    let _ = client.send(());
                 }
             }
             None => interrupt(child),
@@ -324,10 +320,11 @@ impl StudioLink {
     }
 
     /// Calls `tool` of the running Studio and blocks until it answers. The result is the `result` object of the
-    /// Studio's `/api` reply, with the reply's `images` as its member `images`.
-    pub fn call(&self, tool: &str, args: &Value) -> Result<Value, ApiError> {
+    /// Studio's `/api` reply, with the reply's `images` as its member `images`. `client` is who asked, for the Studio
+    /// to name, or empty.
+    pub fn call(&self, client: &str, tool: &str, args: &Value) -> Result<Value, ApiError> {
         crate::mcp::declared_arguments(tool, args)?;
-        self.request(tool, args, CALL_WAIT)
+        self.request(client, tool, args, CALL_WAIT)
     }
 
     pub fn running(&self) -> bool {
@@ -376,7 +373,7 @@ impl StudioLink {
                     _ => {}
                 }
             }
-            match self.request("studio_status", &json!({"include": ["log"]}), SHORT_WAIT) {
+            match self.request("", "studio_status", &json!({"include": ["log"]}), SHORT_WAIT) {
                 Err(error) if matches!(error.code, "studio_closing" | "studio_offline") => {}
                 // It was told to quit. It answers while it saves, and a moment longer.
                 Ok(status) if status["log"].as_array().into_iter().flatten().any(|command| command["tool"] == "studio_quit"
@@ -423,8 +420,8 @@ impl StudioLink {
         drop(slot);
         std::thread::spawn(move || {
             // The process ended when this fails, and that is seen where it is waited for.
-            if stdin.write_all(files().as_bytes()).is_ok() {
-                let _ = connected.recv();
+            if stdin.write_all(files().as_bytes()).is_ok() && connected.recv().is_ok() {
+                let _ = stdin.write_all(END.as_bytes());
             }
         });
         let announced = endpoint.clone();
@@ -450,7 +447,7 @@ impl StudioLink {
             .filter(|(address, _)| address.ip().is_loopback())
             .ok_or_else(missing)?;
         let endpoint = Endpoint { address, token, pid: host.pid };
-        let status = post(&endpoint, "studio_status", &json!({}), SHORT_WAIT)?;
+        let status = post(&endpoint, "", "studio_status", &json!({}), SHORT_WAIT)?;
         let given = status["agent"]["grants"].as_array().cloned().unwrap_or_default();
         let running = Running { child: None, client: None, headless: status["desk"]["kind"] == "headless",
             exits_with_client: false, grants: GRANTS.into_iter().filter(|grant| given.contains(&json!(grant))).collect(),
@@ -460,13 +457,13 @@ impl StudioLink {
         Ok(reply)
     }
 
-    fn request(&self, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
+    fn request(&self, client: &str, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
         let endpoint = match &self.slot().running {
             None => return Err(offline("No VTuber Studio is running. Call studio_start first.")),
             Some(running) => running.endpoint.get().cloned()
                 .ok_or_else(|| ApiError::new("studio_starting", "The VTuber Studio is still starting. Try again."))?,
         };
-        let result = post(&endpoint, tool, args, limit);
+        let result = post(&endpoint, client, tool, args, limit);
         // Every way of ending empties the place at once: a Studio that quits exits after its reply, and one that was
         // joined and then killed leaves its token file.
         let quit = tool == "studio_quit" && result.as_ref().is_ok_and(|record| record["state"] == "ended");
@@ -512,6 +509,9 @@ impl Launch {
         Ok(command)
     }
 }
+
+/// The line that asks a Studio on its stdin to save and end.
+const END: &str = "end\n";
 
 /// Asks the Studio to save and end. Windows has nothing to ask with, so there it ends at once.
 fn interrupt(child: &mut Child) {
@@ -650,14 +650,17 @@ fn invalid(path: &str, message: impl Into<String>) -> ApiError {
     ApiError::with_details("invalid_argument", message, json!({"path": path}))
 }
 
-/// `POST /api/<tool>` of the Studio.
-fn post(endpoint: &Endpoint, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
+/// `POST /api/<tool>` of the Studio, for `client` unless that is empty.
+fn post(endpoint: &Endpoint, client: &str, tool: &str, args: &Value, limit: Duration) -> Result<Value, ApiError> {
     let body = args.to_string();
     if body.len() > MAX_CALL {
         return Err(ApiError::new("too_large", "A call of the VTuber Studio has at most 1 MiB."));
     }
+    // A client chooses its own name, and a header is one line of ASCII.
+    let client: String = client.chars().map(|c| if matches!(c, ' '..='~') { c } else { '?' }).collect();
+    let client = if client.trim().is_empty() { String::new() } else { format!("X-Soul2D-Client: {client}\r\n") };
     let request = format!(
-        "POST /api/{tool} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n\
+        "POST /api/{tool} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n{client}Content-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         endpoint.address, endpoint.token, body.len());
     let mut reply = Vec::new();
@@ -800,9 +803,9 @@ fn check_value(path: &str, value: &Value, schema: &Value) -> Result<(), ApiError
     Ok(())
 }
 
-/// Runs a tool that [`route`] accepts and gives the result of its MCP `tools/call`. Blocks.
-pub fn forward(link: &StudioLink, name: &str, arguments: &Value, document: Option<DocumentInfo>) -> Value {
-    tool_result(if name == START { link.start(arguments, document) } else { link.call(name, arguments) })
+/// Runs a tool that [`route`] accepts for `client` and gives the result of its MCP `tools/call`. Blocks.
+pub fn forward(link: &StudioLink, client: &str, name: &str, arguments: &Value, document: Option<DocumentInfo>) -> Value {
+    tool_result(if name == START { link.start(arguments, document) } else { link.call(client, name, arguments) })
 }
 
 /// Pictures become image content; the rest is text and `structuredContent`.
@@ -964,7 +967,7 @@ mod tests {
         assert_eq!((&reply["state"], &reply["port"], &reply["grants"]), (&json!("starting"), &Value::Null, &json!(["record"])));
         assert!(reply["pid"].is_u64());
         assert_eq!(link.free_slot().err().unwrap().code, "already_active", "the button starts no second one");
-        assert_eq!(link.call("studio_status", &json!({})).unwrap_err().code, "studio_starting");
+        assert_eq!(link.call("", "studio_status", &json!({})).unwrap_err().code, "studio_starting");
         assert_eq!(link.stop(), Ok(()));
         while link.running() {
             assert!(begun.elapsed() < Duration::from_secs(5), "it outlives the button");
@@ -1021,10 +1024,11 @@ mod tests {
                     stream.write_all(reply.as_bytes()).unwrap();
                     String::from_utf8(request).unwrap()
                 });
-                let outcome = post(&endpoint, "studio_picture", &json!({"a": 1}), SHORT_WAIT);
+                let outcome = post(&endpoint, "First agent\r\nX: é", "studio_picture", &json!({"a": 1}), SHORT_WAIT);
                 let request = server.join().unwrap();
                 assert!(request.starts_with("POST /api/studio_picture HTTP/1.1\r\n"), "{request}");
-                assert!(request.contains(&format!("\r\nHost: {address}\r\nAuthorization: Bearer secret\r\n")), "{request}");
+                assert!(request.contains(&format!("\r\nHost: {address}\r\nAuthorization: Bearer secret\r\n\
+                    X-Soul2D-Client: First agent??X: ?\r\n")), "{request}");
                 outcome
             })
         };
@@ -1038,7 +1042,7 @@ mod tests {
         assert_eq!(ask("200 OK", &json!("page")).unwrap_err().code, "internal_error");
         assert_eq!(answer(String::new()).unwrap_err().code, "studio_offline", "it was killed during the call");
         drop(listener);
-        assert_eq!(post(&endpoint, "studio_status", &json!({}), SHORT_WAIT).unwrap_err().code, "studio_offline");
+        assert_eq!(post(&endpoint, "", "studio_status", &json!({}), SHORT_WAIT).unwrap_err().code, "studio_offline");
     }
 
     #[test]

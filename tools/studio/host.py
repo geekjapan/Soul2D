@@ -1562,6 +1562,11 @@ def main(web=None, managed=False, initial=b""):
         server.assets = {k: (args.assets/k).read_bytes() for k in VISION} if args.assets else {}
         app.address = server.address = "127.0.0.1:" + str(server.server_port)
         app.shutdown = server.shutdown
+        # Before anybody learns the address. nohup and a background shell ignore some of them on purpose.
+        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
+            number = getattr(signal, name, None)
+            if number and signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, lambda *_: app.stop(limit=SAVE_WAIT))
         url = "http://" + server.address + "/#desk=" + app.control
         if args.desk_file:
             write_desk(args.desk_file, (url + "\n").encode("ascii"))
@@ -1594,8 +1599,10 @@ def main(web=None, managed=False, initial=b""):
 
         def watch_parent():
             # Leave the buffered stdin lock available to Python during a browser-initiated Quit.
-            while os.read(sys.stdin.fileno(), 4096):
-                pass
+            while data := os.read(sys.stdin.fileno(), 4096):
+                # A host that ends asks for this, also when a person has paused the agent.
+                if managed and data.strip() == b"end":
+                    return app.stop(limit=SAVE_WAIT)
             client_left()
 
         def launch():
@@ -1604,12 +1611,6 @@ def main(web=None, managed=False, initial=b""):
             browser.start()
             return browser
 
-        # Before a person's browser opens, which can take a while. nohup and a background shell ignore some of them on
-        # purpose.
-        for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
-            number = getattr(signal, name, None)
-            if number and signal.getsignal(number) != signal.SIG_IGN:
-                signal.signal(number, lambda *_: app.stop(limit=SAVE_WAIT))
         if args.headless:
             app.unreachable = not args.mcp
             app.supervisor = stack.enter_context(contextlib.closing(Supervisor(

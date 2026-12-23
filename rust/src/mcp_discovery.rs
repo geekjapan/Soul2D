@@ -169,13 +169,25 @@ fn summary(description: &str) -> String {
 }
 
 /// Words too common to tell one tool from another.
-const FILLERS: &[&str] = &["the", "an", "and", "of", "to", "in", "on", "for", "with", "from", "my", "it", "is", "into"];
-/// What a match counts in the name, the title, the description and the arguments of a tool, and there for a word that
-/// only starts with the one sought.
-const WEIGHTS: [f64; 4] = [3.0, 2.0, 1.0, 0.4];
+const FILLERS: &[&str] = &["the", "an", "and", "of", "to", "in", "on", "for", "with", "from", "my", "it", "is", "into",
+    "make"];
+/// What a match counts in the name or title, whichever has it better, in the other one, in the description and in the
+/// arguments of a tool, and there for a word that only starts with the one sought.
+const WEIGHTS: [f64; 4] = [4.0, 1.0, 1.0, 0.4];
 const PREFIX: f64 = 0.3;
 /// An everyday tool counts this much more than another one that matches as well.
-const EVERYDAY: f64 = 1.3;
+const EVERYDAY: f64 = 1.5;
+
+/// Words that people use for the same thing here. A tool found by the other word counts [`ALIKE_WEIGHT`] as much.
+const ALIKE: &[&[&str]] = &[
+    &["layer", "part", "node"], &["colour", "color", "tint"], &["move", "position", "translate"], &["change", "set", "edit"],
+    &["delete", "remove"], &["create", "add", "new"], &["hide", "show", "visibility", "enabled"], &["picture", "image"],
+];
+const ALIKE_WEIGHT: f64 = 0.7;
+/// The query is the name of the tool.
+const NAMED: f64 = 2.0;
+/// A tool for native Live2D sources counts this much, unless the query names them.
+const LIVE2D: f64 = 0.5;
 
 /// The words of `text` in lower case, without their ending, each between spaces.
 fn words(text: &str) -> String {
@@ -212,10 +224,15 @@ struct Entry {
 }
 
 impl Entry {
-    /// How well each text matches `word`, 0 to 1.
+    /// How well each text matches `word` or a word like it, 0 to 1.
     fn matches(&self, word: &str) -> [f64; 4] {
+        let exact = |text: &str, word: &str| text.contains(&format!(" {word} "));
+        let alike = ALIKE.iter().find(|group| group.contains(&word)).copied().unwrap_or_default();
         self.texts.each_ref().map(|text| {
-            if text.contains(&format!(" {word} ")) { 1.0 } else if text.contains(&format!(" {word}")) { PREFIX } else { 0.0 }
+            if exact(text, word) { 1.0 }
+            else if alike.iter().any(|other| exact(text, other)) { ALIKE_WEIGHT }
+            else if text.contains(&format!(" {word}")) { PREFIX }
+            else { 0.0 }
         })
     }
 }
@@ -255,10 +272,14 @@ fn ranked<'a>(entries: &[&'a Entry], query: &str) -> Vec<&'a Entry> {
     let mut found: Vec<(f64, &Entry)> = entries.iter().zip(&matches).map(|(entry, tool)| {
         let (mut score, mut covered) = (0.0, 0.0);
         for (found, rarity) in tool.iter().zip(&rarity).filter(|(found, _)| found.iter().any(|found| *found > 0.0)) {
-            score += rarity * found.iter().zip(WEIGHTS).map(|(found, weight)| found * weight).sum::<f64>();
+            let [name, title, description, arguments] = *found;
+            score += rarity * [name.max(title), name.min(title), description, arguments].iter().zip(WEIGHTS).map(|(found, weight)| found * weight).sum::<f64>();
             covered += rarity / all;
         }
-        (score * covered * if in_core_profile(entry.name) { EVERYDAY } else { 1.0 }, *entry)
+        if in_core_profile(entry.name) { score *= EVERYDAY }
+        if words(entry.name) == query { score *= NAMED }
+        if entry.name.starts_with("live2d_") && !query.contains(" live2d ") { score *= LIVE2D }
+        (score * covered, *entry)
     }).filter(|(score, _)| *score > 0.0).collect();
     // Stable, so equal matches stay in the order of their names.
     found.sort_by(|(a, _), (b, _)| b.total_cmp(a));

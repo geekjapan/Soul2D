@@ -1449,7 +1449,7 @@ def kra_self_test_checks():
         state = {"empty_dropped": 0, "group_blend_dropped": 0, "exact": 0, "bounds_only": 0,
                  "empty": lambda n: rects[id(n)] is None, "rect": lambda n: rects[id(n)]}
         part = {"type": "Part", "name": "same", "enabled": True, "opacity": 1.0, "blend_mode": "Normal",
-                "transform": {"trans": [-3.0, -4.0]}, "mesh": {"verts": [0, 0, 0, 0, 1]}}
+                "transform": {"trans": [-3.0, -3.5]}, "mesh": {"verts": [0, 0, 0, 0.5, 1]}}  # 2x1 pixels
         kra_compare_level(pair, kra_expected(pair["layers"]), [part], (0.0, 0.0), mism, state)
         assert (state["empty_dropped"], state["exact"], set(mism.values())) == (1, 1, {0}), (alphas, state, mism)
         # The bitmap pairing skips it too, so the Part is paired with the painted layer and its texture is checked.

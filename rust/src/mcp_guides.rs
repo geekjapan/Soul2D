@@ -621,6 +621,7 @@ const TITLES: &[(&str, &str)] = &[
     ("value_set", "Set parameter value"),
     ("values_reset", "Reset parameter values"),
     ("values_set", "Set parameter values"),
+    ("node_transform", "Move or transform node"),
     ("view_add", "Add view"),
     ("view_list", "List views"),
     ("view_screenshot", "Save picture of model"),

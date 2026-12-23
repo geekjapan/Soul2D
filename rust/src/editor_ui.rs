@@ -3607,6 +3607,20 @@ impl EditorApp {
         observed
     }
 
+    /// Ctrl+C in the terminal ends the editor without a question, as before a crash: the recovery snapshot has the
+    /// unsaved work. A headless Studio that it started saves its recording first. A second Ctrl+C does not wait.
+    pub fn end_on_signal(&self) {
+        let studio = self.controller.studio().clone();
+        soul2d_core::ending::catch_signals();
+        std::thread::spawn(move || {
+            while !soul2d_core::ending::ending() {
+                std::thread::sleep(soul2d_core::ending::POLL);
+            }
+            studio.end();
+            std::process::exit(130);
+        });
+    }
+
     fn observe_remote_quit(&mut self, ctx: &egui::Context) {
         if !self.remote_quit.active() {
             if let Some(target) = self.remote_quit.target() { self.agent.invalidate_quit(target); }
