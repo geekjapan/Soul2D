@@ -30,6 +30,7 @@ and are marked (ja).
 
 ## MCP, commands and the editor
 
+- [Agent control](agent-control.md): the contract for driving the editor, the core and the live avatar over MCP, the command line and HTTP.
 - [MCP API](mcp_api.md): the public MCP surface (tools, resources, results).
 - [Commands](commands.md): how [`commands.manifest.json`](commands.manifest.json) lists the MCP tools.
 - [GUI operation inventory](gui-operation-inventory.md): GUI operations and the MCP tools that reach them.
