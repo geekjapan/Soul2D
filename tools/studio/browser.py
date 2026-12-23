@@ -84,7 +84,8 @@ def answers(folder):
     if not address:
         return time.time() - folder.stat().st_mtime < 60  # Another host may be writing it.
     try:
-        socket.create_connection(("127.0.0.1", int(address[1])), 1).close()
+        # Windows takes about 2 s to refuse a connection to a closed port.
+        socket.create_connection(("127.0.0.1", int(address[1])), 6 if os.name == "nt" else 1).close()
     except ConnectionRefusedError:
         return False
     except OSError:
