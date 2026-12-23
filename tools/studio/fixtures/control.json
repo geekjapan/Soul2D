@@ -1,0 +1,2583 @@
+{
+ "about": "Exact examples of every message of the Studio remote, for tests of the host, the desk and the core. Written with tools.json; test_contract.py checks both. Tokens and names are invented.",
+ "calls": {
+  "studio_status": {
+   "good": [{}, {"actor": 1, "include": ["settings", "library"]}],
+   "bad": [
+    {"args": {"actor": 3}, "by": "schema", "why": "actor is 1 or 2"},
+    {"args": {"include": ["secrets"]}, "by": "schema", "why": "unknown section"},
+    {"args": {"verbose": true}, "by": "schema", "why": "undeclared argument"}
+   ]
+  },
+  "studio_picture": {
+   "good": [{}, {"width": 1280, "format": "png", "after": "look-3", "values": true}],
+   "bad": [
+    {"args": {"width": 100}, "by": "schema", "why": "width from 320"},
+    {"args": {"format": "webp"}, "by": "schema", "why": "jpeg or png"},
+    {"args": {"id": "p1"}, "by": "schema", "why": "reads have no id"}
+   ]
+  },
+  "studio_wait": {
+   "good": [
+    {},
+    {"ids": ["hello-1", "c42"], "until": "ended", "timeoutMs": 20000},
+    {"after": 812, "kinds": ["record", "operator"]}
+   ],
+   "bad": [
+    {"args": {"ids": []}, "by": "schema", "why": "at least one id"},
+    {"args": {"until": "queued"}, "by": "schema", "why": "not a state to wait for"},
+    {"args": {"timeoutMs": 25001}, "by": "schema", "why": "at most 25000 ms"}
+   ]
+  },
+  "studio_pose": {
+   "good": [
+    {"actor": 1, "look": {"x": 0.6, "y": 0.2}, "id": "look-3"},
+    {
+     "actor": 2,
+     "values": {"smile": 0.8, "eyeL": 0, "roll": -0.3},
+     "holdMs": 1500,
+     "easeMs": 120,
+     "releaseMs": 600,
+     "wait": "settled",
+     "timeoutMs": 3000
+    },
+    {
+     "actor": 1,
+     "values": {"armR": 0.9, "handRVisible": 1},
+     "start": {"after": "hello-1", "at": "start", "delayMs": 300}
+    }
+   ],
+   "bad": [
+    {"args": {"actor": 1}, "by": "rule", "why": "look or values is needed"},
+    {"args": {"look": {"x": 0, "y": 0}}, "by": "schema", "why": "actor is required"},
+    {"args": {"actor": true, "look": {"x": 0, "y": 0}}, "by": "schema", "why": "a boolean is not an integer"},
+    {"args": {"actor": 1, "values": {"yaw": 1.2}}, "by": "schema", "why": "signed channels end at 1"},
+    {"args": {"actor": 1, "values": {"mouth": -0.1}}, "by": "schema", "why": "one-sided channels start at 0"},
+    {"args": {"actor": 1, "values": {"jaw": 1}}, "by": "schema", "why": "unknown channel"},
+    {"args": {"actor": 1, "values": {}}, "by": "schema", "why": "no channel named"},
+    {"args": {"actor": 1, "look": {"x": 0}}, "by": "schema", "why": "look needs x and y"},
+    {"args": {"actor": 1, "look": {"x": 0, "y": 0}, "holdMs": 2500.5}, "by": "schema", "why": "whole milliseconds"},
+    {"args": {"actor": 1, "look": {"x": 0, "y": 0}, "id": "two words"}, "by": "schema", "why": "id has no spaces"},
+    {
+     "args": {"actor": 1, "look": {"x": 0, "y": 0}, "id": "look-3\n"},
+     "by": "schema",
+     "why": "$ must not match before a final newline"
+    },
+    {"args": {"actor": 1, "look": {"x": 0, "y": 0}, "start": {}}, "by": "schema", "why": "empty start"}
+   ]
+  },
+  "studio_motion": {
+   "good": [
+    {"actor": 1, "gesture": "nod"},
+    {
+     "actor": 1,
+     "gesture": "laugh",
+     "strength": 1.2,
+     "speed": 1.5,
+     "start": {"after": "hello-1", "at": "start", "delayMs": 300},
+     "id": "nod-2"
+    },
+    {
+     "actor": 1,
+     "keys": [
+      {"t": 0, "values": {"roll": 0}},
+      {"t": 400, "values": {"roll": 0.5, "smile": 1}, "ease": "linear"},
+      {"t": 900, "values": {"roll": 0}}
+     ],
+     "repeat": 3
+    }
+   ],
+   "bad": [
+    {"args": {"actor": 1}, "by": "rule", "why": "gesture or keys is needed"},
+    {
+     "args": {"actor": 1, "gesture": "nod", "keys": [{"t": 0, "values": {"yaw": 0}}]},
+     "by": "rule",
+     "why": "not both"
+    },
+    {"args": {"actor": 1, "gesture": "dance"}, "by": "schema", "why": "unknown gesture"},
+    {
+     "args": {"actor": 1, "keys": [{"t": 0, "values": {"yaw": 0}}], "speed": 2},
+     "by": "rule",
+     "why": "speed belongs to gesture"
+    },
+    {"args": {"actor": 1, "keys": [{"t": 100, "values": {"yaw": 0}}]}, "by": "rule", "why": "the first key is at 0"},
+    {
+     "args": {
+      "actor": 1,
+      "keys": [{"t": 0, "values": {"yaw": 0}}, {"t": 500, "values": {"yaw": 1}}, {"t": 500, "values": {"yaw": 0}}]
+     },
+     "by": "rule",
+     "why": "times rise"
+    },
+    {
+     "args": {"actor": 1, "keys": [{"t": 0, "values": {"yaw": 0}}, {"t": 60000, "values": {"yaw": 1}}], "repeat": 3},
+     "by": "rule",
+     "why": "180 s in all"
+    },
+    {"args": {"actor": 1, "keys": [{"t": 0}]}, "by": "schema", "why": "a key needs values"},
+    {"args": {"actor": 1, "gesture": "nod", "strength": 2}, "by": "schema", "why": "strength to 1.5"}
+   ]
+  },
+  "studio_say": {
+   "good": [
+    {"actor": 1, "wav": "/home/ann/show/hello.wav", "id": "hello-1"},
+    {"actor": 1, "wav": "/home/ann/show/hello.wav", "gain": 0.8, "start": {"after": "hello-1"}},
+    {"actor": 1, "cues": [{"t": 0, "vowel": "A"}, {"t": 180, "vowel": "I", "level": 0.7}, {"t": 420, "vowel": "N"}]}
+   ],
+   "bad": [
+    {"args": {"actor": 1}, "by": "rule", "why": "wav or cues is needed"},
+    {"args": {"actor": 1, "cues": [{"t": 0, "vowel": "A"}], "gain": 1}, "by": "rule", "why": "gain needs wav"},
+    {
+     "args": {"actor": 1, "cues": [{"t": 200, "vowel": "A"}, {"t": 100, "vowel": "N"}]},
+     "by": "rule",
+     "why": "times rise"
+    },
+    {"args": {"actor": 1, "cues": [{"t": 0, "vowel": "X"}]}, "by": "schema", "why": "unknown shape"},
+    {"args": {"actor": 1, "text": "Hello"}, "by": "schema", "why": "no text to speech"}
+   ]
+  },
+  "studio_stop": {
+   "good": [{}, {"actor": 1, "scope": "motion", "fadeMs": 400}, {"actor": 1, "scope": "clips", "name": "Wave"}],
+   "bad": [
+    {"args": {"scope": "everything"}, "by": "schema", "why": "unknown scope"},
+    {"args": {"name": "Wave"}, "by": "rule", "why": "name needs scope clips"},
+    {"args": {"scope": "all", "name": "Wave"}, "by": "rule", "why": "name needs scope clips"}
+   ]
+  },
+  "studio_play": {
+   "good": [
+    {"actor": 1, "action": "expression", "name": "smile"},
+    {"actor": 1, "action": "prop", "name": "hat", "shown": true},
+    {"actor": 2, "action": "cue1"},
+    {"actor": 1, "action": "away"},
+    {"actor": 1, "action": "clip", "name": "手を振る/1"},
+    {"actor": 1, "action": "outfit", "name": "Original"},
+    {"actor": 1, "action": "heart", "start": {"delayMs": 500}}
+   ],
+   "bad": [
+    {"args": {"actor": 1, "action": "expression"}, "by": "rule", "why": "name is needed"},
+    {"args": {"actor": 1, "action": "heart", "name": "smile"}, "by": "rule", "why": "no name here"},
+    {"args": {"actor": 1, "action": "prop", "name": "hat"}, "by": "rule", "why": "shown is needed"},
+    {"args": {"actor": 1, "action": "mix", "name": "Wave", "shown": true}, "by": "rule", "why": "shown is for prop"},
+    {"args": {"actor": 1, "action": "cue17"}, "by": "schema", "why": "cue1 to cue16"},
+    {"args": {"actor": 1, "action": "clip", "name": ""}, "by": "schema", "why": "empty name"}
+   ]
+  },
+  "studio_set": {
+   "good": [
+    {"program": {"height": 1080, "background": "green"}},
+    {"audio": {"muted": true}},
+    {
+     "actor": 1,
+     "source": "idle",
+     "framing": {"zoom": 2.2, "offset": -0.3},
+     "motion": {"life": "on", "blink": true}
+    },
+    {
+     "actor": 1,
+     "strands": {"hair2": {"source": "hair1", "frequency": 1.2}, "cloth": null},
+     "mapping": [{"channel": "roll", "axis": "101:0"}, {"channel": "cheek", "axis": ""}]
+    },
+    {"actor": 1, "speech": {"driver": "vowels", "voice": null}},
+    {"actor": 1, "neutral": "set", "presetFade": 0.3}
+   ],
+   "bad": [
+    {"args": {}, "by": "rule", "why": "no setting"},
+    {"args": {"actor": 1}, "by": "rule", "why": "no setting"},
+    {"args": {"source": "idle"}, "by": "rule", "why": "actor is needed"},
+    {"args": {"actor": 1, "source": "clip"}, "by": "schema", "why": "clips start with studio_play"},
+    {"args": {"program": {"height": 720}}, "by": "schema", "why": "540 or 1080"},
+    {"args": {"audio": {}}, "by": "schema", "why": "empty part"},
+    {
+     "args": {"actor": 1, "strands": {"hair1": {"source": "hair2"}}},
+     "by": "schema",
+     "why": "a strand follows only earlier ones"
+    },
+    {"args": {"actor": 1, "mapping": [{"channel": "yaw", "axis": "101:2"}]}, "by": "schema", "why": "axis 0 or 1"},
+    {"args": {"actor": 1, "speech": {"calibrate": "silence", "voice": null}}, "by": "rule", "why": "one of the two"},
+    {"args": {"actor": 1, "motion": {"gain": 5}}, "by": "schema", "why": "gain to 3"}
+   ]
+  },
+  "studio_library": {
+   "good": [
+    {
+     "actor": 1,
+     "kind": "expression",
+     "operation": "save",
+     "name": "Blush",
+     "item": {"values": {"107:0": 1, "103:0": -4.5}, "fade": 0.2, "mode": "add"}
+    },
+    {
+     "actor": 1,
+     "kind": "mix",
+     "operation": "save",
+     "name": "Wave",
+     "item": {"clip": "Wave", "weight": 0.8, "targets": ["120:0"], "nodes": []}
+    },
+    {
+     "actor": 1,
+     "kind": "outfit",
+     "operation": "save",
+     "name": "Winter coat",
+     "item": {"visibility": {"14": true, "15": false}}
+    },
+    {
+     "actor": 1,
+     "kind": "prop",
+     "operation": "save",
+     "name": "hat",
+     "item": {"png": "/home/ann/show/hat.png", "node": 4, "y": -0.6, "size": 0.4}
+    },
+    {
+     "actor": 1,
+     "kind": "prop",
+     "operation": "save",
+     "name": "hat",
+     "rename": "top hat",
+     "item": {"node": null, "angle": -12}
+    },
+    {"actor": 1, "kind": "trigger", "operation": "save", "name": "cue1", "item": {"destination": "mix/Wave"}},
+    {"actor": 1, "kind": "trigger", "operation": "delete", "name": "peaceR"},
+    {"actor": 1, "kind": "mix", "operation": "save", "name": "Wave", "rename": "Hello"}
+   ],
+   "bad": [
+    {
+     "args": {"actor": 1, "kind": "expression", "operation": "save", "name": "Blush"},
+     "by": "rule",
+     "why": "item or rename is needed"
+    },
+    {
+     "args": {
+      "actor": 1,
+      "kind": "outfit",
+      "operation": "delete",
+      "name": "Coat",
+      "item": {"visibility": {"1": true}}
+     },
+     "by": "rule",
+     "why": "delete takes no item"
+    },
+    {
+     "args": {"actor": 1, "kind": "expression", "operation": "save", "name": "a/b", "item": {"values": {"1:0": 0}}},
+     "by": "schema",
+     "why": "no slash"
+    },
+    {
+     "args": {
+      "actor": 1,
+      "kind": "expression",
+      "operation": "save",
+      "name": " Blush",
+      "item": {"values": {"1:0": 0}}
+     },
+     "by": "schema",
+     "why": "no outer space"
+    },
+    {
+     "args": {"actor": 1, "kind": "expression", "operation": "save", "name": "Blush", "item": {"clip": "Wave"}},
+     "by": "rule",
+     "why": "clip belongs to mix"
+    },
+    {
+     "args": {"actor": 1, "kind": "trigger", "operation": "save", "name": "cue17", "item": {"destination": "stop"}},
+     "by": "rule",
+     "why": "no such trigger"
+    },
+    {
+     "args": {
+      "actor": 1,
+      "kind": "trigger",
+      "operation": "save",
+      "name": "cue1",
+      "item": {"destination": "play/Wave"}
+     },
+     "by": "schema",
+     "why": "unknown destination"
+    },
+    {
+     "args": {"actor": 1, "kind": "trigger", "operation": "save", "name": "cue1", "rename": "cue2"},
+     "by": "rule",
+     "why": "triggers keep their name"
+    },
+    {
+     "args": {"actor": 1, "kind": "mix", "operation": "save", "name": "Wave", "item": {"shown": true}},
+     "by": "rule",
+     "why": "shown belongs to prop"
+    },
+    {
+     "args": {"actor": 1, "kind": "outfit", "operation": "save", "name": "Coat", "item": {"fade": 1}},
+     "by": "rule",
+     "why": "fade belongs to expression and mix"
+    },
+    {
+     "args": {"actor": 1, "kind": "prop", "operation": "save", "name": "hat", "item": {"weight": 1}},
+     "by": "rule",
+     "why": "weight belongs to mix"
+    },
+    {
+     "args": {"actor": 1, "kind": "trigger", "operation": "save", "name": "cue1", "item": {"fade": 1}},
+     "by": "rule",
+     "why": "a trigger has only a destination"
+    },
+    {
+     "args": {
+      "actor": 1,
+      "kind": "prop",
+      "operation": "save",
+      "name": "hat",
+      "item": {"png": "/home/ann/show/hat.png", "size": 0}
+     },
+     "by": "schema",
+     "why": "size from 0.01"
+    }
+   ]
+  },
+  "studio_profile": {
+   "good": [
+    {"actor": 1, "operation": "save", "path": "/home/ann/show/hero.json", "wait": "settled"},
+    {"actor": 1, "operation": "load", "path": "C:\\Show\\hero.JSON"}
+   ],
+   "bad": [
+    {"args": {"actor": 1, "operation": "save"}, "by": "schema", "why": "path is required"},
+    {"args": {"actor": 1, "operation": "save", "path": "/home/ann/.bashrc"}, "by": "schema", "why": ".json only"}
+   ]
+  },
+  "studio_record": {
+   "good": [
+    {"operation": "start"},
+    {"operation": "stop", "wait": "settled", "id": "take1-stop"},
+    {"operation": "export_clips", "minutes": 15},
+    {"operation": "export_inx", "take": "Studio-20261223-101500-k3x9a_2b"}
+   ],
+   "bad": [
+    {"args": {}, "by": "schema", "why": "operation is required"},
+    {"args": {"operation": "stop", "audio": true}, "by": "rule", "why": "audio belongs to start"},
+    {"args": {"operation": "start", "minutes": 5}, "by": "rule", "why": "minutes belongs to export_clips"},
+    {"args": {"operation": "start", "take": "Studio-1"}, "by": "rule", "why": "take belongs to the exports"},
+    {
+     "args": {"operation": "export_inx", "take": "../secret"},
+     "by": "schema",
+     "why": "a take is a name, not a path"
+    },
+    {"args": {"operation": "export_clips", "minutes": 7}, "by": "schema", "why": "1, 5, 15 or 30"}
+   ]
+  },
+  "studio_broadcast": {
+   "good": [
+    {"operation": "start", "destination": "env", "bitrateKbps": 6000, "rateControl": "average"},
+    {"operation": "start"},
+    {"operation": "stop"}
+   ],
+   "bad": [
+    {
+     "args": {"operation": "start", "server": "rtmp://host/live", "key": "k"},
+     "by": "schema",
+     "why": "servers and keys come from a person"
+    },
+    {"args": {"operation": "start", "bitrateKbps": 100}, "by": "schema", "why": "from 400"},
+    {"args": {"operation": "stop", "destination": "env"}, "by": "rule", "why": "stop takes no settings"}
+   ]
+  },
+  "studio_devices": {
+   "good": [
+    {"operation": "list"},
+    {"operation": "start", "actor": 1, "camera": true, "body": true, "microphone": true, "microphoneId": "9f2c"},
+    {"operation": "stop"},
+    {"operation": "stop", "actor": 1}
+   ],
+   "bad": [
+    {"args": {"operation": "start", "camera": true}, "by": "rule", "why": "actor is needed"},
+    {"args": {"operation": "start", "actor": 1}, "by": "rule", "why": "nothing to start"},
+    {"args": {"operation": "start", "actor": 1, "camera": false}, "by": "rule", "why": "nothing to start"},
+    {
+     "args": {"operation": "start", "actor": 1, "microphone": true, "body": true},
+     "by": "rule",
+     "why": "body needs the camera"
+    },
+    {"args": {"operation": "stop", "camera": true}, "by": "rule", "why": "stop takes no inputs"},
+    {"args": {"operation": "list", "actor": 1}, "by": "rule", "why": "list takes no actor"},
+    {
+     "args": {"operation": "start", "actor": 1, "microphone": true, "cameraId": "b81e"},
+     "by": "rule",
+     "why": "cameraId needs the camera"
+    },
+    {
+     "args": {"operation": "start", "actor": 1, "camera": true, "microphoneId": "9f2c"},
+     "by": "rule",
+     "why": "microphoneId needs the microphone"
+    }
+   ]
+  },
+  "studio_guest": {
+   "good": [
+    {"operation": "invite", "wait": "settled"},
+    {"operation": "join", "code": "{\"v\":1}"},
+    {"operation": "share"},
+    {"operation": "disconnect"}
+   ],
+   "bad": [
+    {"args": {"operation": "join"}, "by": "rule", "why": "code is needed"},
+    {"args": {"operation": "invite", "code": "x"}, "by": "rule", "why": "no code here"},
+    {"args": {"operation": "invite", "ice": "turn:host"}, "by": "schema", "why": "servers come from a person"}
+   ]
+  },
+  "studio_quit": {
+   "good": [{}, {"finish": false}],
+   "bad": [{"args": {"finish": "yes"}, "by": "schema", "why": "true or false"}]
+  },
+  "studio_start": {
+   "good": [
+    {},
+    {"models": ["/home/ann/show/hero.inx"], "height": 1080, "grants": ["record", "devices"]},
+    {"models": ["/a/one.inp", "/a/two.INX"], "headless": false},
+    {"attach": 40123}
+   ],
+   "bad": [
+    {"args": {"attach": 40123, "headless": true}, "by": "rule", "why": "attach stands alone"},
+    {"args": {"models": ["/a/one.inx", "/a/two.inx"], "workers": 2}, "by": "rule", "why": "workers need one model"},
+    {"args": {"models": ["/a/one.psd"]}, "by": "schema", "why": "INX or INP"},
+    {"args": {"models": []}, "by": "schema", "why": "one or two models"},
+    {"args": {"grants": ["all"]}, "by": "schema", "why": "unknown grant"},
+    {"args": {"noSandbox": true}, "by": "schema", "why": "undeclared argument"}
+   ]
+  }
+ },
+ "records": {
+  "queued": {
+   "id": "nod-2",
+   "seq": 44,
+   "tool": "studio_motion",
+   "actor": 1,
+   "state": "queued",
+   "frame": null,
+   "data": {},
+   "notes": []
+  },
+  "applied": {
+   "id": "look-3",
+   "seq": 42,
+   "tool": "studio_pose",
+   "actor": 1,
+   "state": "applied",
+   "frame": 9120,
+   "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+   "notes": []
+  },
+  "settled": {
+   "id": "hello-1",
+   "seq": 41,
+   "tool": "studio_say",
+   "actor": 1,
+   "state": "settled",
+   "frame": 9098,
+   "data": {"durationMs": 2140, "audible": true, "mouth": "wav"},
+   "notes": []
+  },
+  "ended": {
+   "id": "c45",
+   "seq": 45,
+   "tool": "studio_play",
+   "actor": 1,
+   "state": "ended",
+   "frame": 9133,
+   "data": {"name": "smile"},
+   "notes": []
+  },
+  "refused": {
+   "id": "c46",
+   "seq": 46,
+   "tool": "studio_play",
+   "actor": 1,
+   "state": "refused",
+   "code": "too_many_clips",
+   "message": "Four layered clips play already. Stop one first.",
+   "frame": null,
+   "data": {},
+   "notes": []
+  },
+  "expired": {
+   "id": "c47",
+   "seq": 47,
+   "tool": "studio_pose",
+   "actor": 1,
+   "state": "expired",
+   "code": "timeout",
+   "message": "The desk did not take the command within 2 s. It was not executed.",
+   "frame": null,
+   "data": {},
+   "notes": []
+  },
+  "replaced": {
+   "id": "look-2",
+   "seq": 40,
+   "tool": "studio_pose",
+   "actor": 1,
+   "state": "replaced",
+   "frame": 9011,
+   "data": {"channels": ["yaw"], "endsInMs": 3400},
+   "notes": []
+  },
+  "cancelled": {
+   "id": "nod-1",
+   "seq": 39,
+   "tool": "studio_motion",
+   "actor": 1,
+   "state": "cancelled",
+   "frame": 9002,
+   "data": {"channels": ["pitch"], "durationMs": 760, "endsInMs": 1160},
+   "notes": []
+  },
+  "failed": {
+   "id": "live-1",
+   "seq": 48,
+   "tool": "studio_broadcast",
+   "actor": null,
+   "state": "failed",
+   "code": "operation_failed",
+   "message": "Could not reconnect. Check the destination and stream key.",
+   "frame": 9140,
+   "data": {},
+   "notes": []
+  }
+ },
+ "applied": {
+  "studio_pose": [
+   {
+    "args": {"actor": 1, "look": {"x": 0.6, "y": 0.2}, "id": "look-3"},
+    "record": {
+     "id": "look-3",
+     "seq": 42,
+     "tool": "studio_pose",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9120,
+     "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "actor": 2,
+     "values": {"smile": 0.8, "eyeL": 0, "roll": -0.3},
+     "holdMs": 1500,
+     "easeMs": 120,
+     "releaseMs": 600,
+     "wait": "settled",
+     "timeoutMs": 3000
+    },
+    "record": {
+     "id": "c50",
+     "seq": 50,
+     "tool": "studio_pose",
+     "actor": 2,
+     "state": "settled",
+     "frame": 9200,
+     "data": {"channels": ["smile", "roll"], "endsInMs": 2100},
+     "notes": [{"code": "ignored_channels", "text": "eyeL"}]
+    }
+   }
+  ],
+  "studio_motion": [
+   {
+    "args": {"actor": 1, "gesture": "nod"},
+    "record": {
+     "id": "c51",
+     "seq": 51,
+     "tool": "studio_motion",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9210,
+     "data": {"channels": ["pitch"], "durationMs": 760, "endsInMs": 1160},
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "actor": 1,
+     "keys": [
+      {"t": 0, "values": {"roll": 0}},
+      {"t": 400, "values": {"roll": 0.5, "smile": 1}, "ease": "linear"},
+      {"t": 900, "values": {"roll": 0}}
+     ],
+     "repeat": 3
+    },
+    "record": {
+     "id": "c52",
+     "seq": 52,
+     "tool": "studio_motion",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9214,
+     "data": {"channels": ["roll", "smile"], "durationMs": 2700, "endsInMs": 3100},
+     "notes": []
+    }
+   }
+  ],
+  "studio_say": [
+   {
+    "args": {"actor": 1, "wav": "/home/ann/show/hello.wav", "id": "hello-1"},
+    "record": {
+     "id": "hello-1",
+     "seq": 41,
+     "tool": "studio_say",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9098,
+     "data": {"durationMs": 2140, "audible": true, "mouth": "wav"},
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "actor": 1,
+     "cues": [{"t": 0, "vowel": "A"}, {"t": 180, "vowel": "I", "level": 0.7}, {"t": 420, "vowel": "N"}]
+    },
+    "record": {
+     "id": "c53",
+     "seq": 53,
+     "tool": "studio_say",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9230,
+     "data": {"durationMs": 420, "audible": false, "mouth": "cues"},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "wav": "/home/ann/show/hello.wav", "gain": 0.8, "start": {"after": "hello-1"}},
+    "record": {
+     "id": "c49",
+     "seq": 49,
+     "tool": "studio_say",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9164,
+     "data": {"durationMs": 2140, "audible": true, "mouth": "wav"},
+     "notes": [{"code": "output_has_no_audio", "text": "The recording started without sound."}]
+    }
+   }
+  ],
+  "studio_stop": [
+   {
+    "args": {},
+    "record": {
+     "id": "c54",
+     "seq": 54,
+     "tool": "studio_stop",
+     "actor": null,
+     "state": "applied",
+     "frame": 9240,
+     "data": {"cancelled": ["look-3", "nod-2"], "clips": ["Wave"]},
+     "notes": []
+    }
+   }
+  ],
+  "studio_play": [
+   {
+    "args": {"actor": 1, "action": "expression", "name": "smile"},
+    "record": {
+     "id": "c45",
+     "seq": 45,
+     "tool": "studio_play",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9133,
+     "data": {"name": "smile"},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "action": "prop", "name": "hat", "shown": true},
+    "record": {
+     "id": "c55",
+     "seq": 55,
+     "tool": "studio_play",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9250,
+     "data": {"name": "hat", "shown": true},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 2, "action": "cue1"},
+    "record": {
+     "id": "c56",
+     "seq": 56,
+     "tool": "studio_play",
+     "actor": 2,
+     "state": "applied",
+     "frame": 9252,
+     "data": {"destination": "mix/Wave"},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "action": "away"},
+    "record": {
+     "id": "c57",
+     "seq": 57,
+     "tool": "studio_play",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9254,
+     "data": {},
+     "notes": []
+    }
+   }
+  ],
+  "studio_set": [
+   {
+    "args": {"program": {"height": 1080, "background": "green"}},
+    "record": {
+     "id": "c58",
+     "seq": 58,
+     "tool": "studio_set",
+     "actor": null,
+     "state": "ended",
+     "frame": 9260,
+     "data": {},
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "actor": 1,
+     "strands": {"hair2": {"source": "hair1", "frequency": 1.2}, "cloth": null},
+     "mapping": [{"channel": "roll", "axis": "101:0"}, {"channel": "cheek", "axis": ""}]
+    },
+    "record": {
+     "id": "c59",
+     "seq": 59,
+     "tool": "studio_set",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9262,
+     "data": {"moved": {"roll": "yaw"}},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "speech": {"calibrate": "silence"}},
+    "record": {
+     "id": "c60",
+     "seq": 60,
+     "tool": "studio_set",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9264,
+     "data": {"voice": {"gate": 0.012, "voice": 0.0953}},
+     "notes": []
+    }
+   }
+  ],
+  "studio_library": [
+   {
+    "args": {
+     "actor": 1,
+     "kind": "expression",
+     "operation": "save",
+     "name": "Blush",
+     "item": {"values": {"107:0": 1, "103:0": -4.5}, "fade": 0.2, "mode": "add"}
+    },
+    "record": {
+     "id": "c61",
+     "seq": 61,
+     "tool": "studio_library",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9270,
+     "data": {"name": "Blush", "created": true},
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "actor": 1,
+     "kind": "prop",
+     "operation": "save",
+     "name": "hat",
+     "rename": "top hat",
+     "item": {"node": null, "angle": -12}
+    },
+    "record": {
+     "id": "c62",
+     "seq": 62,
+     "tool": "studio_library",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9272,
+     "data": {"name": "top hat", "created": false},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "kind": "trigger", "operation": "delete", "name": "peaceR"},
+    "record": {
+     "id": "c63",
+     "seq": 63,
+     "tool": "studio_library",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9274,
+     "data": {"name": "peaceR", "deleted": true, "unlinked": []},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "kind": "mix", "operation": "delete", "name": "Hello"},
+    "record": {
+     "id": "c64",
+     "seq": 64,
+     "tool": "studio_library",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9276,
+     "data": {"name": "Hello", "deleted": true, "unlinked": ["cue1"]},
+     "notes": []
+    }
+   }
+  ],
+  "studio_profile": [
+   {
+    "args": {"actor": 1, "operation": "save", "path": "/home/ann/show/hero.json", "wait": "settled"},
+    "record": {
+     "id": "c65",
+     "seq": 65,
+     "tool": "studio_profile",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9280,
+     "data": {"path": "/home/ann/show/hero.json", "bytes": 48213},
+     "notes": []
+    }
+   },
+   {
+    "args": {"actor": 1, "operation": "load", "path": "C:\\Show\\hero.JSON"},
+    "record": {
+     "id": "c66",
+     "seq": 66,
+     "tool": "studio_profile",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9290,
+     "data": {"expressions": 2, "mixes": 1, "outfits": 1, "props": 1, "triggers": 1},
+     "notes": []
+    }
+   }
+  ],
+  "studio_record": [
+   {
+    "args": {"operation": "start"},
+    "record": {
+     "id": "c67",
+     "seq": 67,
+     "tool": "studio_record",
+     "actor": null,
+     "state": "ended",
+     "frame": 9300,
+     "data": {"directory": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b", "audio": true},
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "stop", "wait": "settled", "id": "take1-stop"},
+    "record": {
+     "id": "take1-stop",
+     "seq": 68,
+     "tool": "studio_record",
+     "actor": null,
+     "state": "ended",
+     "frame": 9900,
+     "data": {
+      "directory": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b",
+      "frames": 600,
+      "bytes": 8123456,
+      "seconds": 20.0
+     },
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "export_clips", "minutes": 15},
+    "record": {
+     "id": "c69",
+     "seq": 69,
+     "tool": "studio_record",
+     "actor": null,
+     "state": "ended",
+     "frame": null,
+     "data": {"directory": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b/clips-x8k2_a1b", "count": 2},
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "export_inx", "take": "Studio-20261223-101500-k3x9a_2b"},
+    "record": {
+     "id": "c70",
+     "seq": 70,
+     "tool": "studio_record",
+     "actor": null,
+     "state": "ended",
+     "frame": null,
+     "data": {
+      "directory": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b/takes-p0q3mm_z",
+      "files": ["/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b/takes-p0q3mm_z/take-0001-actor-1.inx"]
+     },
+     "notes": []
+    }
+   }
+  ],
+  "studio_broadcast": [
+   {
+    "args": {"operation": "start", "destination": "env", "bitrateKbps": 6000, "rateControl": "average"},
+    "record": {
+     "id": "c71",
+     "seq": 71,
+     "tool": "studio_broadcast",
+     "actor": null,
+     "state": "settled",
+     "frame": 9910,
+     "data": {"destination": "env", "audio": true},
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "stop"},
+    "record": {
+     "id": "c72",
+     "seq": 72,
+     "tool": "studio_broadcast",
+     "actor": null,
+     "state": "ended",
+     "frame": null,
+     "data": {},
+     "notes": [{"code": "ended_by_host", "text": "The desk was offline. The host ended the stream."}]
+    }
+   }
+  ],
+  "studio_devices": [
+   {
+    "args": {"operation": "list"},
+    "record": {
+     "id": "c73",
+     "seq": 73,
+     "tool": "studio_devices",
+     "actor": null,
+     "state": "ended",
+     "frame": 9920,
+     "data": {
+      "cameras": [{"id": "b81e", "label": "USB camera"}],
+      "microphones": [{"id": "9f2c", "label": "USB microphone"}]
+     },
+     "notes": []
+    }
+   },
+   {
+    "args": {
+     "operation": "start",
+     "actor": 1,
+     "camera": true,
+     "body": true,
+     "microphone": true,
+     "microphoneId": "9f2c"
+    },
+    "record": {
+     "id": "c74",
+     "seq": 74,
+     "tool": "studio_devices",
+     "actor": 1,
+     "state": "settled",
+     "frame": 9930,
+     "data": {"camera": true, "body": true, "microphone": true},
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "stop"},
+    "record": {
+     "id": "c75",
+     "seq": 75,
+     "tool": "studio_devices",
+     "actor": null,
+     "state": "ended",
+     "frame": 9940,
+     "data": {"stopped": [1]},
+     "notes": []
+    }
+   }
+  ],
+  "studio_guest": [
+   {
+    "args": {"operation": "invite", "wait": "settled"},
+    "record": {
+     "id": "c76",
+     "seq": 76,
+     "tool": "studio_guest",
+     "actor": null,
+     "state": "ended",
+     "frame": 9950,
+     "data": {
+      "code": "{\"v\":1,\"id\":\"00112233445566778899aabbccddeeff\",\"expires\":1798000000000,\"type\":\"offer\",\"sdp\":\"v=0...\"}"
+     },
+     "notes": []
+    }
+   },
+   {
+    "args": {"operation": "share"},
+    "record": {
+     "id": "c77",
+     "seq": 77,
+     "tool": "studio_guest",
+     "actor": null,
+     "state": "ended",
+     "frame": 9960,
+     "data": {},
+     "notes": []
+    }
+   }
+  ],
+  "studio_quit": [
+   {
+    "args": {},
+    "record": {
+     "id": "c78",
+     "seq": 78,
+     "tool": "studio_quit",
+     "actor": null,
+     "state": "ended",
+     "frame": 9970,
+     "data": {
+      "recording": {
+       "directory": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b",
+       "frames": 600,
+       "bytes": 8123456,
+       "seconds": 20.0
+      },
+      "broadcast": false
+     },
+     "notes": []
+    }
+   }
+  ]
+ },
+ "protocol": [
+  "Desk routes take the desk token. Only the owner may use /render, /checkpoint, /control/blob and /control/blob/get; another desk id gets 409 with code not_owner. /info, /checkpoint/get, /agent and /live/destination need no ownership.",
+  "Page load: /info, then /control with watch. owner null in the 409: /checkpoint/get, restore, then /control as owner. owner given: show the console. Perform here: /checkpoint/get, restore, then /control with claim. Every page polls /control, with or without an agent. An owner that is silent for 3 s loses the show to the next page that asks without watch.",
+  "Every /render request carries desk, and every /render reply (204 too) the header X-Studio-Commands with the newest seq. A larger one than the page took: call /control at once.",
+  "after is the highest seq this page took, 0 for a new page. The host resends what is above it and not yet acknowledged by any page.",
+  "results: the first report of a command without a field means frame null, data {} and notes []. In later reports a missing field keeps its value, data is merged by key, notes are added. frame never changes once set.",
+  "The host itself completes the commands picture and profile save when their blob is accepted; the desk reports only their refusal or failure. data.path and data.bytes of a saved profile come from the host.",
+  "desk events have the kinds notice, device, guest, trigger, record, broadcast, and operator with source, away, return, muted and unmuted. The host makes command, desk, camera, operator with paused, resumed and grants, and record or broadcast events of what it does itself.",
+  "event id is the command that caused it, or null. ms counts from the start of the Studio.",
+  "PUT of /checkpoint answers 204. Errors of desk routes are {error, code?} as today.",
+  "agent.state: paused; else acting while an agent moves or speaks or for 3 s after a command; else connected with a stdio client or an agent request in the last 600 s; else off."
+ ],
+ "enums": {
+  "source": ["idle", "demo", "external", "device", "pad", "clip", "remote"],
+  "awayBy": [null, "operator", "agent"],
+  "effect": [null, "heart", "confetti"],
+  "capture.state": ["off", "starting", "live", "lost", "failed"],
+  "audio.mutedBy": [null, "operator", "agent"],
+  "audio.voice": ["off", "ready", "locked"],
+  "record.state": ["idle", "starting", "recording", "stopping", "exporting", "saved", "failed"],
+  "broadcast.state": ["idle", "connecting", "live", "stalled", "retrying", "stopping", "failed"],
+  "guest.state": ["idle", "creating", "inviting", "replying", "connecting", "connected", "interrupted", "closed", "failed"],
+  "guest.role": [null, "host", "guest"],
+  "guest.quality": [null, "waiting", "live", "stale", "paused"],
+  "desk.kind": [null, "headless", "window"],
+  "agent.state": ["off", "connected", "acting", "paused"],
+  "notes": ["ignored_channels", "output_has_no_audio", "ended_by_host"]
+ },
+ "render": {
+  "request": {
+   "desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55",
+   "actors": [{"zoom": 1, "offset": 0, "effect": "", "values": {"100": [6.3, 0]}}],
+   "size": 384,
+   "background": "alpha",
+   "seq": 9120,
+   "epoch": 8800,
+   "height": 540
+  },
+  "headers": {"X-Studio-Commands": "43"}
+ },
+ "control": {
+  "request": {
+   "desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55",
+   "claim": false,
+   "after": 40,
+   "status": {
+    "desk": {"kind": "headless", "hidden": false},
+    "program": {
+     "height": 540,
+     "size": 384,
+     "background": "alpha",
+     "fps": 30,
+     "actualFps": 29.9,
+     "frame": 9120,
+     "ready": true
+    },
+    "actors": [
+     {
+      "actor": 1,
+      "name": "hero.inx",
+      "source": "idle",
+      "away": false,
+      "awayBy": null,
+      "expression": "neutral",
+      "clip": null,
+      "playing": [{"name": "Wave", "fading": false}],
+      "outfit": "Original",
+      "props": [{"name": "hat", "shown": true}],
+      "effect": null,
+      "agent": {"yaw": {"id": "look-3", "remainingMs": 1800}, "pitch": {"id": "look-3", "remainingMs": 1800}},
+      "speaking": {"id": "hello-1", "remainingMs": 900},
+      "capture": {"state": "off", "camera": false, "microphone": false, "faceHz": null},
+      "loading": false,
+      "names": {
+       "expressions": ["neutral", "smile", "surprise", "sad", "wink", "Blush"],
+       "mixes": ["Wave"],
+       "clips": ["Idle", "Wave"],
+       "outfits": ["Original", "Winter coat"],
+       "gestures": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway"],
+       "triggers": {"cue1": "mix/Wave"}
+      }
+     }
+    ],
+    "audio": {
+     "volume": 1,
+     "muted": false,
+     "mutedBy": null,
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    },
+    "record": {"state": "idle", "error": null},
+    "broadcast": {"state": "idle", "destination": null, "renderLimit": null, "error": null},
+    "guest": {"state": "idle", "role": null, "quality": null, "sharing": false}
+   }
+  },
+  "report": {
+   "desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55",
+   "claim": false,
+   "after": 43,
+   "status": {
+    "desk": {"kind": "headless", "hidden": false},
+    "program": {
+     "height": 540,
+     "size": 384,
+     "background": "alpha",
+     "fps": 30,
+     "actualFps": 29.9,
+     "frame": 9120,
+     "ready": true
+    },
+    "actors": [
+     {
+      "actor": 1,
+      "name": "hero.inx",
+      "source": "idle",
+      "away": false,
+      "awayBy": null,
+      "expression": "neutral",
+      "clip": null,
+      "playing": [{"name": "Wave", "fading": false}],
+      "outfit": "Original",
+      "props": [{"name": "hat", "shown": true}],
+      "effect": null,
+      "agent": {"yaw": {"id": "look-3", "remainingMs": 1800}, "pitch": {"id": "look-3", "remainingMs": 1800}},
+      "speaking": {"id": "hello-1", "remainingMs": 900},
+      "capture": {"state": "off", "camera": false, "microphone": false, "faceHz": null},
+      "loading": false,
+      "names": {
+       "expressions": ["neutral", "smile", "surprise", "sad", "wink", "Blush"],
+       "mixes": ["Wave"],
+       "clips": ["Idle", "Wave"],
+       "outfits": ["Original", "Winter coat"],
+       "gestures": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway"],
+       "triggers": {"cue1": "mix/Wave"}
+      }
+     }
+    ],
+    "audio": {
+     "volume": 1,
+     "muted": false,
+     "mutedBy": null,
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    },
+    "record": {"state": "idle", "error": null},
+    "broadcast": {"state": "idle", "destination": null, "renderLimit": null, "error": null},
+    "guest": {"state": "idle", "role": null, "quality": null, "sharing": false}
+   },
+   "sections": {
+    "library": {
+     "actors": [
+      {
+       "actor": 1,
+       "expressions": [{"name": "Blush", "values": {"107:0": 1}, "fade": 0.2, "mode": "add"}],
+       "mixes": [
+        {
+         "name": "Wave",
+         "clip": "Wave",
+         "weight": 0.8,
+         "loop": false,
+         "fade": 0.2,
+         "mode": "replace",
+         "targets": ["120:0"],
+         "nodes": []
+        }
+       ],
+       "outfits": [{"name": "Winter coat", "visibility": {"14": true, "15": false}}],
+       "props": [
+        {
+         "name": "hat",
+         "node": 4,
+         "x": 0,
+         "y": -0.6,
+         "size": 0.4,
+         "angle": 0,
+         "opacity": 1,
+         "behind": false,
+         "shown": true,
+         "position": 0
+        }
+       ],
+       "triggers": {"cue1": "mix/Wave"},
+       "clips": [
+        {"name": "Idle", "seconds": 4, "targets": ["100:0"], "nodes": []},
+        {"name": "Wave", "seconds": 3, "targets": ["120:0", "101:0"], "nodes": [4]}
+       ],
+       "axes": [
+        {"key": "100:0", "name": "ParamAngleX", "min": -30, "max": 30, "default": 0, "channel": "yaw"},
+        {"key": "101:0", "name": "ParamAngleZ", "min": -30, "max": 30, "default": 0, "channel": "roll"},
+        {"key": "103:0", "name": "ParamAngleY", "min": -30, "max": 30, "default": 0, "channel": "pitch"},
+        {"key": "107:0", "name": "ParamCheek", "min": 0, "max": 1, "default": 0, "channel": null},
+        {"key": "120:0", "name": "ParamArmL", "min": -1, "max": 1, "default": 0, "channel": null}
+       ],
+       "parts": {"4": "Head", "14": "Coat", "15": "Shirt"}
+      }
+     ]
+    }
+   },
+   "results": [
+    {"seq": 41, "state": "applied", "frame": 9098, "data": {"durationMs": 2140, "audible": true, "mouth": "wav"}},
+    {
+     "seq": 42,
+     "state": "applied",
+     "frame": 9120,
+     "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+     "notes": []
+    },
+    {"seq": 41, "state": "settled"},
+    {
+     "seq": 46,
+     "state": "refused",
+     "code": "too_many_clips",
+     "message": "Four layered clips play already. Stop one first."
+    }
+   ],
+   "events": [
+    {
+     "n": 7,
+     "kind": "notice",
+     "actor": 1,
+     "id": null,
+     "code": "mix",
+     "text": "Clip playback stopped. Check the animation keys and masks."
+    }
+   ]
+  },
+  "reply": {
+   "commands": [
+    {
+     "seq": 41,
+     "id": "hello-1",
+     "tool": "studio_say",
+     "args": {"actor": 1},
+     "blob": "b7f0c2d4e6a8091b2c3d4e5f60718293"
+    },
+    {"seq": 42, "id": "look-3", "tool": "studio_pose", "args": {"actor": 1, "look": {"x": 0.6, "y": 0.2}}},
+    {"seq": 43, "id": null, "tool": "studio_picture", "args": {"width": 640, "format": "jpeg", "values": false}}
+   ],
+   "agent": {
+    "state": "acting",
+    "paused": false,
+    "grants": ["record"],
+    "wanted": ["broadcast"],
+    "destinations": [{"name": "env", "secure": true}],
+    "log": [
+     {"id": "hello-1", "tool": "studio_say", "actor": 1, "state": "settled", "code": null},
+     {"id": null, "tool": "studio_broadcast", "actor": null, "state": "refused", "code": "grant_required"},
+     {"id": "look-3", "tool": "studio_pose", "actor": 1, "state": "applied", "code": null}
+    ]
+   }
+  },
+  "idle": {
+   "commands": [],
+   "agent": {
+    "state": "connected",
+    "paused": false,
+    "grants": ["record"],
+    "wanted": [],
+    "destinations": [{"name": "env", "secure": true}],
+    "log": []
+   }
+  },
+  "claim": {
+   "desk": "c0ffee00c0ffee00c0ffee00c0ffee00",
+   "claim": true,
+   "after": 0,
+   "status": {
+    "desk": {"kind": "headless", "hidden": false},
+    "program": {
+     "height": 540,
+     "size": 384,
+     "background": "alpha",
+     "fps": 30,
+     "actualFps": 29.9,
+     "frame": 9120,
+     "ready": true
+    },
+    "actors": [
+     {
+      "actor": 1,
+      "name": "hero.inx",
+      "source": "idle",
+      "away": false,
+      "awayBy": null,
+      "expression": "neutral",
+      "clip": null,
+      "playing": [{"name": "Wave", "fading": false}],
+      "outfit": "Original",
+      "props": [{"name": "hat", "shown": true}],
+      "effect": null,
+      "agent": {"yaw": {"id": "look-3", "remainingMs": 1800}, "pitch": {"id": "look-3", "remainingMs": 1800}},
+      "speaking": {"id": "hello-1", "remainingMs": 900},
+      "capture": {"state": "off", "camera": false, "microphone": false, "faceHz": null},
+      "loading": false,
+      "names": {
+       "expressions": ["neutral", "smile", "surprise", "sad", "wink", "Blush"],
+       "mixes": ["Wave"],
+       "clips": ["Idle", "Wave"],
+       "outfits": ["Original", "Winter coat"],
+       "gestures": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway"],
+       "triggers": {"cue1": "mix/Wave"}
+      }
+     }
+    ],
+    "audio": {
+     "volume": 1,
+     "muted": false,
+     "mutedBy": null,
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    },
+    "record": {"state": "idle", "error": null},
+    "broadcast": {"state": "idle", "destination": null, "renderLimit": null, "error": null},
+    "guest": {"state": "idle", "role": null, "quality": null, "sharing": false}
+   }
+  },
+  "watch": {"desk": "c0ffee00c0ffee00c0ffee00c0ffee00", "watch": true, "kind": "window"},
+  "notOwner": {
+   "status": 409,
+   "body": {
+    "error": "Another page performs the show.",
+    "code": "not_owner",
+    "owner": {"kind": "headless", "ageMs": 40},
+    "agent": {
+     "state": "acting",
+     "paused": false,
+     "grants": ["record"],
+     "wanted": ["broadcast"],
+     "destinations": [{"name": "env", "secure": true}],
+     "log": [
+      {"id": "hello-1", "tool": "studio_say", "actor": 1, "state": "settled", "code": null},
+      {"id": null, "tool": "studio_broadcast", "actor": null, "state": "refused", "code": "grant_required"},
+      {"id": "look-3", "tool": "studio_pose", "actor": 1, "state": "applied", "code": null}
+     ]
+    },
+    "status": {
+     "desk": {"kind": "headless", "hidden": false},
+     "program": {
+      "height": 540,
+      "size": 384,
+      "background": "alpha",
+      "fps": 30,
+      "actualFps": 29.9,
+      "frame": 9120,
+      "ready": true
+     },
+     "actors": [
+      {
+       "actor": 1,
+       "name": "hero.inx",
+       "source": "idle",
+       "away": false,
+       "awayBy": null,
+       "expression": "neutral",
+       "clip": null,
+       "playing": [{"name": "Wave", "fading": false}],
+       "outfit": "Original",
+       "props": [{"name": "hat", "shown": true}],
+       "effect": null,
+       "agent": {"yaw": {"id": "look-3", "remainingMs": 1800}, "pitch": {"id": "look-3", "remainingMs": 1800}},
+       "speaking": {"id": "hello-1", "remainingMs": 900},
+       "capture": {"state": "off", "camera": false, "microphone": false, "faceHz": null},
+       "loading": false,
+       "names": {
+        "expressions": ["neutral", "smile", "surprise", "sad", "wink", "Blush"],
+        "mixes": ["Wave"],
+        "clips": ["Idle", "Wave"],
+        "outfits": ["Original", "Winter coat"],
+        "gestures": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway"],
+        "triggers": {"cue1": "mix/Wave"}
+       }
+      }
+     ],
+     "audio": {
+      "volume": 1,
+      "muted": false,
+      "mutedBy": null,
+      "level": 0.04,
+      "microphones": 0,
+      "voice": "ready",
+      "monitor": false
+     },
+     "record": {"state": "idle", "error": null},
+     "broadcast": {"state": "idle", "destination": null, "renderLimit": null, "error": null},
+     "guest": {"state": "idle", "role": null, "quality": null, "sharing": false}
+    }
+   }
+  }
+ },
+ "blob": {
+  "put": {
+   "path": "/control/blob",
+   "header": {
+    "desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55",
+    "seq": 43,
+    "kind": "picture",
+    "frame": 9120,
+    "width": 640,
+    "height": 360,
+    "mimeType": "image/jpeg",
+    "actors": [{"actor": 1, "away": false, "expression": "neutral", "playing": ["Wave"]}]
+   },
+   "framing": "header as one line of JSON, at most 4096 bytes, then \\n, then the bytes, at most 48 MiB",
+   "reply": {"accepted": true}
+  },
+  "again": {"accepted": false},
+  "profile": {"desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55", "seq": 65, "kind": "profile"},
+  "get": {
+   "path": "/control/blob/get",
+   "body": {"desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55", "blob": "b7f0c2d4e6a8091b2c3d4e5f60718293"},
+   "reply": "the bytes as application/octet-stream, once; 404 when unknown, fetched or older than 60 s"
+  }
+ },
+ "checkpoint": {
+  "put": {
+   "desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55",
+   "actors": [
+    {
+     "profile": "{\"version\":3}",
+     "source": "idle",
+     "clip": null,
+     "expression": "Blush",
+     "away": false,
+     "awayBy": null
+    }
+   ],
+   "program": {"background": "alpha", "height": 540, "size": 384, "fps": 30},
+   "audio": {"volume": 1, "muted": false, "mutedBy": null, "monitor": false}
+  },
+  "get": {"desk": "5f0c9a1e7b3d42668c1f0e2d9ab47c55"},
+  "empty": 204
+ },
+ "agent": {
+  "request": {"paused": true, "grants": ["record", "devices"]},
+  "reply": {
+   "state": "paused",
+   "paused": true,
+   "grants": ["record", "devices"],
+   "wanted": ["broadcast"],
+   "destinations": [{"name": "env", "secure": true}],
+   "log": [
+    {"id": "hello-1", "tool": "studio_say", "actor": 1, "state": "settled", "code": null},
+    {"id": null, "tool": "studio_broadcast", "actor": null, "state": "refused", "code": "grant_required"},
+    {"id": "look-3", "tool": "studio_pose", "actor": 1, "state": "applied", "code": null}
+   ]
+  }
+ },
+ "destination": {
+  "request": {"server": "rtmps://live.example/app", "key": "STREAM_KEY"},
+  "reply": {"name": "desk", "secure": true},
+  "start": {"destination": "desk", "bitrate": 3200, "rateControl": "capped", "height": 540, "audio": true}
+ },
+ "status": {
+  "default": {
+   "connected": true,
+   "ageMs": 12,
+   "desk": {"kind": "headless", "hidden": false, "restarts": 0},
+   "program": {
+    "height": 540,
+    "size": 384,
+    "background": "alpha",
+    "fps": 30,
+    "actualFps": 29.9,
+    "frame": 9120,
+    "ready": true
+   },
+   "actors": [
+    {
+     "actor": 1,
+     "name": "hero.inx",
+     "source": "idle",
+     "away": false,
+     "awayBy": null,
+     "expression": "neutral",
+     "clip": null,
+     "playing": [{"name": "Wave", "fading": false}],
+     "outfit": "Original",
+     "props": [{"name": "hat", "shown": true}],
+     "effect": null,
+     "agent": {"yaw": {"id": "look-3", "remainingMs": 1800}, "pitch": {"id": "look-3", "remainingMs": 1800}},
+     "speaking": {"id": "hello-1", "remainingMs": 900},
+     "capture": {"state": "off", "camera": false, "microphone": false, "faceHz": null},
+     "loading": false,
+     "names": {
+      "expressions": ["neutral", "smile", "surprise", "sad", "wink", "Blush"],
+      "mixes": ["Wave"],
+      "clips": ["Idle", "Wave"],
+      "outfits": ["Original", "Winter coat"],
+      "gestures": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway"],
+      "triggers": {"cue1": "mix/Wave"}
+     }
+    }
+   ],
+   "audio": {
+    "volume": 1,
+    "muted": false,
+    "mutedBy": null,
+    "level": 0.04,
+    "microphones": 0,
+    "voice": "ready",
+    "monitor": false
+   },
+   "record": {"state": "idle", "seconds": 0, "bytes": 0, "directory": null, "error": null},
+   "broadcast": {
+    "state": "idle",
+    "destination": null,
+    "kbps": 0,
+    "seconds": 0,
+    "attempt": 0,
+    "backlog": 0,
+    "renderLimit": null,
+    "error": null
+   },
+   "camera": {"enabled": false, "error": null, "lastFrameAgeMs": null},
+   "guest": {"state": "idle", "role": null, "quality": null, "sharing": false},
+   "agent": {"paused": false, "grants": ["record"], "destinations": [{"name": "env", "secure": true}]},
+   "cursor": 812
+  },
+  "offline": {
+   "connected": false,
+   "ageMs": 2750,
+   "desk": {"kind": null, "hidden": null, "restarts": 1},
+   "program": null,
+   "actors": [],
+   "audio": null,
+   "record": {"state": "idle", "seconds": 0, "bytes": 0, "directory": null, "error": null},
+   "broadcast": {
+    "state": "idle",
+    "destination": null,
+    "kbps": 0,
+    "seconds": 0,
+    "attempt": 0,
+    "backlog": 0,
+    "renderLimit": null,
+    "error": null
+   },
+   "camera": {"enabled": false, "error": null, "lastFrameAgeMs": null},
+   "guest": null,
+   "agent": {"paused": false, "grants": ["record"], "destinations": [{"name": "env", "secure": true}]},
+   "cursor": 815
+  },
+  "settings": {
+   "program": {"background": "alpha", "height": 540, "size": 384, "fps": 30},
+   "audio": {"volume": 1, "muted": false, "monitor": false},
+   "actors": [
+    {
+     "actor": 1,
+     "framing": {"zoom": 1, "offset": 0},
+     "motion": {"gain": 1, "smoothing": 0.06, "prediction": 0.015, "blink": true, "spring": true, "life": "auto"},
+     "speech": {
+      "driver": "level",
+      "gain": 12,
+      "voice": {"version": 1, "gate": 0.009, "voice": 0.0923, "vowels": {}}
+     },
+     "presetFade": 0.18,
+     "strands": {
+      "hair1": {"source": "head", "frequency": 2.25, "damping": 0.68, "strength": 1},
+      "hair2": {"source": "hair1", "frequency": 1.6, "damping": 0.68, "strength": 1},
+      "hairLeft": {"source": "hair1", "frequency": 1.85, "damping": 0.62, "strength": 0.75},
+      "hairRight": {"source": "hair2", "frequency": 1.4, "damping": 0.7, "strength": 0.8},
+      "cloth": {"source": "body", "frequency": 1.2, "damping": 0.75, "strength": 1}
+     },
+     "mapping": [
+      {"channel": "yaw", "axis": "100:0"},
+      {"channel": "roll", "axis": "101:0"},
+      {"channel": "pitch", "axis": "103:0"}
+     ]
+    }
+   ]
+  },
+  "library": {
+   "actors": [
+    {
+     "actor": 1,
+     "expressions": [{"name": "Blush", "values": {"107:0": 1}, "fade": 0.2, "mode": "add"}],
+     "mixes": [
+      {
+       "name": "Wave",
+       "clip": "Wave",
+       "weight": 0.8,
+       "loop": false,
+       "fade": 0.2,
+       "mode": "replace",
+       "targets": ["120:0"],
+       "nodes": []
+      }
+     ],
+     "outfits": [{"name": "Winter coat", "visibility": {"14": true, "15": false}}],
+     "props": [
+      {
+       "name": "hat",
+       "node": 4,
+       "x": 0,
+       "y": -0.6,
+       "size": 0.4,
+       "angle": 0,
+       "opacity": 1,
+       "behind": false,
+       "shown": true,
+       "position": 0
+      }
+     ],
+     "triggers": {"cue1": "mix/Wave"},
+     "clips": [
+      {"name": "Idle", "seconds": 4, "targets": ["100:0"], "nodes": []},
+      {"name": "Wave", "seconds": 3, "targets": ["120:0", "101:0"], "nodes": [4]}
+     ],
+     "axes": [
+      {"key": "100:0", "name": "ParamAngleX", "min": -30, "max": 30, "default": 0, "channel": "yaw"},
+      {"key": "101:0", "name": "ParamAngleZ", "min": -30, "max": 30, "default": 0, "channel": "roll"},
+      {"key": "103:0", "name": "ParamAngleY", "min": -30, "max": 30, "default": 0, "channel": "pitch"},
+      {"key": "107:0", "name": "ParamCheek", "min": 0, "max": 1, "default": 0, "channel": null},
+      {"key": "120:0", "name": "ParamArmL", "min": -1, "max": 1, "default": 0, "channel": null}
+     ],
+     "parts": {"4": "Head", "14": "Coat", "15": "Shirt"}
+    }
+   ]
+  },
+  "channels": {
+   "actors": [
+    {
+     "actor": 1,
+     "channels": {
+      "yaw": {"min": -1, "max": 1, "axis": "100:0"},
+      "pitch": {"min": -1, "max": 1, "axis": "103:0"},
+      "roll": {"min": -1, "max": 1, "axis": "101:0"},
+      "gazeX": {"min": -1, "max": 1, "axis": null},
+      "gazeY": {"min": -1, "max": 1, "axis": null},
+      "eyeL": {"min": 0, "max": 1, "axis": null},
+      "eyeR": {"min": 0, "max": 1, "axis": null},
+      "browL": {"min": -1, "max": 1, "axis": null},
+      "browR": {"min": -1, "max": 1, "axis": null},
+      "mouth": {"min": 0, "max": 1, "axis": null},
+      "smile": {"min": -1, "max": 1, "axis": null},
+      "mouthWidth": {"min": -1, "max": 1, "axis": null},
+      "mouthRound": {"min": 0, "max": 1, "axis": null},
+      "cheek": {"min": 0, "max": 1, "axis": null},
+      "mouthLeft": {"min": -1, "max": 1, "axis": null},
+      "mouthRight": {"min": -1, "max": 1, "axis": null},
+      "vowelA": {"min": 0, "max": 1, "axis": null},
+      "vowelI": {"min": 0, "max": 1, "axis": null},
+      "vowelU": {"min": 0, "max": 1, "axis": null},
+      "vowelE": {"min": 0, "max": 1, "axis": null},
+      "vowelO": {"min": 0, "max": 1, "axis": null},
+      "bodyX": {"min": -1, "max": 1, "axis": null},
+      "bodyY": {"min": -1, "max": 1, "axis": null},
+      "bodyZ": {"min": -1, "max": 1, "axis": null},
+      "breath": {"min": 0, "max": 1, "axis": null},
+      "hair1": {"min": -1, "max": 1, "axis": null},
+      "hair2": {"min": -1, "max": 1, "axis": null},
+      "hairLeft": {"min": -1, "max": 1, "axis": null},
+      "hairRight": {"min": -1, "max": 1, "axis": null},
+      "cloth": {"min": -1, "max": 1, "axis": null},
+      "handL": {"min": 0, "max": 1, "axis": null},
+      "handR": {"min": 0, "max": 1, "axis": null},
+      "handLX": {"min": -1, "max": 1, "axis": null},
+      "handLY": {"min": -1, "max": 1, "axis": null},
+      "handRX": {"min": -1, "max": 1, "axis": null},
+      "handRY": {"min": -1, "max": 1, "axis": null},
+      "leanX": {"min": -1, "max": 1, "axis": null},
+      "leanY": {"min": -1, "max": 1, "axis": null},
+      "hipX": {"min": -1, "max": 1, "axis": null},
+      "hipZ": {"min": -1, "max": 1, "axis": null},
+      "shoulderL": {"min": -1, "max": 1, "axis": null},
+      "armL": {"min": -1, "max": 1, "axis": null},
+      "elbowL": {"min": 0, "max": 1, "axis": null},
+      "wristL": {"min": -1, "max": 1, "axis": null},
+      "thumbL": {"min": 0, "max": 1, "axis": null},
+      "indexL": {"min": 0, "max": 1, "axis": null},
+      "middleL": {"min": 0, "max": 1, "axis": null},
+      "ringL": {"min": 0, "max": 1, "axis": null},
+      "littleL": {"min": 0, "max": 1, "axis": null},
+      "pinchL": {"min": 0, "max": 1, "axis": null},
+      "handLVisible": {"min": 0, "max": 1, "axis": null},
+      "shoulderR": {"min": -1, "max": 1, "axis": null},
+      "armR": {"min": -1, "max": 1, "axis": null},
+      "elbowR": {"min": 0, "max": 1, "axis": null},
+      "wristR": {"min": -1, "max": 1, "axis": null},
+      "thumbR": {"min": 0, "max": 1, "axis": null},
+      "indexR": {"min": 0, "max": 1, "axis": null},
+      "middleR": {"min": 0, "max": 1, "axis": null},
+      "ringR": {"min": 0, "max": 1, "axis": null},
+      "littleR": {"min": 0, "max": 1, "axis": null},
+      "pinchR": {"min": 0, "max": 1, "axis": null},
+      "handRVisible": {"min": 0, "max": 1, "axis": null}
+     }
+    }
+   ]
+  },
+  "values": {
+   "frame": 9120,
+   "actors": [
+    {
+     "actor": 1,
+     "parameters": {"100:0": 6.3, "101:0": 0, "103:0": 2.1, "107:0": 0, "120:0": 0},
+     "channels": {"yaw": 0.21, "roll": 0, "pitch": 0.07}
+    },
+    {"actor": 2, "parameters": null, "channels": null}
+   ]
+  },
+  "devices": {
+   "tracking": true,
+   "external": false,
+   "actors": [
+    {
+     "actor": 1,
+     "state": "live",
+     "camera": {"on": true, "label": "USB camera", "faceHz": 29, "bodyHz": 0},
+     "microphone": {"on": false, "label": null},
+     "text": "Face live"
+    }
+   ]
+  },
+  "takes": [
+   {"name": "Studio-20261223-101500-k3x9a_2b", "seconds": 20.0, "frames": 600, "exports": ["clips-x8k2_a1b"]}
+  ],
+  "output": {"url": "http://127.0.0.1:40123/#view=OUTPUT_TOKEN", "width": 960, "height": 540},
+  "log": [
+   {
+    "id": "hello-1",
+    "seq": 41,
+    "tool": "studio_say",
+    "actor": 1,
+    "state": "settled",
+    "frame": 9098,
+    "data": {"durationMs": 2140, "audible": true, "mouth": "wav"},
+    "notes": [],
+    "ageMs": 3100
+   },
+   {
+    "id": "look-3",
+    "seq": 42,
+    "tool": "studio_pose",
+    "actor": 1,
+    "state": "applied",
+    "frame": 9120,
+    "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+    "notes": [],
+    "ageMs": 1600
+   }
+  ]
+ },
+ "picture": {
+  "result": {
+   "frame": 9120,
+   "width": 640,
+   "height": 360,
+   "actors": [
+    {
+     "actor": 1,
+     "away": false,
+     "expression": "neutral",
+     "playing": ["Wave"],
+     "values": {"yaw": 0.21, "roll": 0, "pitch": 0.07}
+    },
+    {"actor": 2, "away": true, "expression": null, "playing": null, "values": null}
+   ]
+  },
+  "images": [{"mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}]
+ },
+ "wait": {
+  "events": {
+   "cursor": 818,
+   "missed": false,
+   "timedOut": false,
+   "commands": [],
+   "events": [
+    {"cursor": 816, "ms": 5531836, "kind": "operator", "actor": 1, "id": null, "code": "return", "text": ""},
+    {"cursor": 817, "ms": 5531837, "kind": "operator", "actor": null, "id": null, "code": "muted", "text": ""},
+    {"cursor": 818, "ms": 5531838, "kind": "operator", "actor": null, "id": null, "code": "unmuted", "text": ""}
+   ]
+  },
+  "commands": {
+   "cursor": 812,
+   "missed": false,
+   "timedOut": false,
+   "commands": [
+    {
+     "id": "hello-1",
+     "seq": 41,
+     "tool": "studio_say",
+     "actor": 1,
+     "state": "ended",
+     "frame": 9098,
+     "data": {"durationMs": 2140, "audible": true, "mouth": "wav"},
+     "notes": []
+    }
+   ],
+   "events": []
+  },
+  "timeout": {
+   "cursor": 812,
+   "missed": false,
+   "timedOut": true,
+   "commands": [
+    {
+     "id": "nod-2",
+     "seq": 44,
+     "tool": "studio_motion",
+     "actor": 1,
+     "state": "queued",
+     "frame": null,
+     "data": {},
+     "notes": []
+    }
+   ],
+   "events": []
+  }
+ },
+ "start": {
+  "ready": {"state": "ready", "port": 40123, "pid": 5120, "grants": ["record"]},
+  "starting": {"state": "starting", "port": null, "pid": 5120, "grants": ["record"]}
+ },
+ "events": [
+  {
+   "cursor": 780,
+   "ms": 5531800,
+   "kind": "command",
+   "actor": 1,
+   "id": "hello-1",
+   "code": "settled",
+   "text": "studio_say"
+  },
+  {
+   "cursor": 781,
+   "ms": 5531801,
+   "kind": "command",
+   "actor": 1,
+   "id": "look-2",
+   "code": "replaced",
+   "text": "studio_pose"
+  },
+  {
+   "cursor": 782,
+   "ms": 5531802,
+   "kind": "notice",
+   "actor": 1,
+   "id": null,
+   "code": "notice",
+   "text": "Neutral pose set."
+  },
+  {
+   "cursor": 783,
+   "ms": 5531803,
+   "kind": "notice",
+   "actor": 1,
+   "id": null,
+   "code": "mix",
+   "text": "Clip playback stopped."
+  },
+  {"cursor": 784, "ms": 5531804, "kind": "notice", "actor": 1, "id": null, "code": "prop", "text": "PNG added."},
+  {
+   "cursor": 785,
+   "ms": 5531805,
+   "kind": "notice",
+   "actor": 1,
+   "id": null,
+   "code": "profile",
+   "text": "Profile loaded."
+  },
+  {"cursor": 786, "ms": 5531806, "kind": "desk", "actor": null, "id": null, "code": "connected", "text": "headless"},
+  {
+   "cursor": 787,
+   "ms": 5531807,
+   "kind": "desk",
+   "actor": null,
+   "id": null,
+   "code": "lost",
+   "text": "No answer for 2 s."
+  },
+  {
+   "cursor": 788,
+   "ms": 5531808,
+   "kind": "desk",
+   "actor": null,
+   "id": null,
+   "code": "restarted",
+   "text": "Restart 1."
+  },
+  {
+   "cursor": 789,
+   "ms": 5531809,
+   "kind": "desk",
+   "actor": null,
+   "id": null,
+   "code": "replaced",
+   "text": "A person performs here now."
+  },
+  {
+   "cursor": 790,
+   "ms": 5531810,
+   "kind": "desk",
+   "actor": null,
+   "id": null,
+   "code": "failed",
+   "text": "The browser failed five times."
+  },
+  {
+   "cursor": 791,
+   "ms": 5531811,
+   "kind": "record",
+   "actor": null,
+   "id": null,
+   "code": "started",
+   "text": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b"
+  },
+  {
+   "cursor": 792,
+   "ms": 5531812,
+   "kind": "record",
+   "actor": null,
+   "id": null,
+   "code": "saved",
+   "text": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b"
+  },
+  {
+   "cursor": 793,
+   "ms": 5531813,
+   "kind": "record",
+   "actor": null,
+   "id": null,
+   "code": "exported",
+   "text": "/home/ann/Videos/Soul2D/Studio-20261223-101500-k3x9a_2b/clips-x8k2_a1b"
+  },
+  {
+   "cursor": 794,
+   "ms": 5531814,
+   "kind": "record",
+   "actor": null,
+   "id": null,
+   "code": "failed",
+   "text": "Recording write failed. Check free disk space."
+  },
+  {
+   "cursor": 795,
+   "ms": 5531815,
+   "kind": "broadcast",
+   "actor": null,
+   "id": null,
+   "code": "connecting",
+   "text": "env"
+  },
+  {"cursor": 796, "ms": 5531816, "kind": "broadcast", "actor": null, "id": null, "code": "live", "text": "env"},
+  {
+   "cursor": 797,
+   "ms": 5531817,
+   "kind": "broadcast",
+   "actor": null,
+   "id": null,
+   "code": "stalled",
+   "text": "No sender progress"
+  },
+  {
+   "cursor": 798,
+   "ms": 5531818,
+   "kind": "broadcast",
+   "actor": null,
+   "id": null,
+   "code": "retrying",
+   "text": "Signal lost. Retry 1 of 5 in 1 s."
+  },
+  {"cursor": 799, "ms": 5531819, "kind": "broadcast", "actor": null, "id": null, "code": "ended", "text": "env"},
+  {
+   "cursor": 800,
+   "ms": 5531820,
+   "kind": "broadcast",
+   "actor": null,
+   "id": null,
+   "code": "failed",
+   "text": "Could not reconnect."
+  },
+  {
+   "cursor": 801,
+   "ms": 5531821,
+   "kind": "device",
+   "actor": 1,
+   "id": null,
+   "code": "started",
+   "text": "camera microphone"
+  },
+  {"cursor": 802, "ms": 5531822, "kind": "device", "actor": 1, "id": null, "code": "stopped", "text": ""},
+  {
+   "cursor": 803,
+   "ms": 5531823,
+   "kind": "device",
+   "actor": 1,
+   "id": null,
+   "code": "lost",
+   "text": "Mic disconnected"
+  },
+  {"cursor": 804, "ms": 5531824, "kind": "guest", "actor": null, "id": null, "code": "inviting", "text": ""},
+  {"cursor": 805, "ms": 5531825, "kind": "guest", "actor": null, "id": null, "code": "connected", "text": "host"},
+  {"cursor": 806, "ms": 5531826, "kind": "guest", "actor": null, "id": null, "code": "interrupted", "text": ""},
+  {"cursor": 807, "ms": 5531827, "kind": "guest", "actor": null, "id": null, "code": "closed", "text": ""},
+  {
+   "cursor": 808,
+   "ms": 5531828,
+   "kind": "guest",
+   "actor": null,
+   "id": null,
+   "code": "failed",
+   "text": "Invitation expired."
+  },
+  {
+   "cursor": 809,
+   "ms": 5531829,
+   "kind": "camera",
+   "actor": null,
+   "id": null,
+   "code": "failed",
+   "text": "The virtual camera stopped."
+  },
+  {
+   "cursor": 810,
+   "ms": 5531830,
+   "kind": "trigger",
+   "actor": 1,
+   "id": null,
+   "code": "fired",
+   "text": "cue1 mix/Wave"
+  },
+  {"cursor": 811, "ms": 5531831, "kind": "operator", "actor": null, "id": null, "code": "paused", "text": ""},
+  {"cursor": 812, "ms": 5531832, "kind": "operator", "actor": null, "id": null, "code": "resumed", "text": ""},
+  {
+   "cursor": 813,
+   "ms": 5531833,
+   "kind": "operator",
+   "actor": null,
+   "id": null,
+   "code": "grants",
+   "text": "record devices"
+  },
+  {"cursor": 814, "ms": 5531834, "kind": "operator", "actor": 1, "id": null, "code": "source", "text": "device"},
+  {"cursor": 815, "ms": 5531835, "kind": "operator", "actor": 1, "id": null, "code": "away", "text": ""},
+  {"cursor": 816, "ms": 5531836, "kind": "operator", "actor": 1, "id": null, "code": "return", "text": ""},
+  {"cursor": 817, "ms": 5531837, "kind": "operator", "actor": null, "id": null, "code": "muted", "text": ""},
+  {"cursor": 818, "ms": 5531838, "kind": "operator", "actor": null, "id": null, "code": "unmuted", "text": ""}
+ ],
+ "transport": {
+  "api": [
+   {
+    "request": "POST /api/studio_pose",
+    "status": 200,
+    "body": {
+     "ok": true,
+     "result": {
+      "id": "look-3",
+      "seq": 42,
+      "tool": "studio_pose",
+      "actor": 1,
+      "state": "applied",
+      "frame": 9120,
+      "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+      "notes": []
+     }
+    }
+   },
+   {
+    "request": "POST /api/studio_picture",
+    "status": 200,
+    "body": {
+     "ok": true,
+     "result": {
+      "frame": 9120,
+      "width": 640,
+      "height": 360,
+      "actors": [
+       {
+        "actor": 1,
+        "away": false,
+        "expression": "neutral",
+        "playing": ["Wave"],
+        "values": {"yaw": 0.21, "roll": 0, "pitch": 0.07}
+       },
+       {"actor": 2, "away": true, "expression": null, "playing": null, "values": null}
+      ]
+     },
+     "images": [{"mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRg=="}]
+    }
+   },
+   {
+    "request": "POST /api/studio_play",
+    "status": 409,
+    "body": {
+     "ok": false,
+     "error": {
+      "code": "too_many_clips",
+      "message": "Four layered clips play already. Stop one first.",
+      "details": {
+       "command": {
+        "id": "c46",
+        "seq": 46,
+        "tool": "studio_play",
+        "actor": 1,
+        "state": "refused",
+        "code": "too_many_clips",
+        "message": "Four layered clips play already. Stop one first.",
+        "frame": null,
+        "data": {},
+        "notes": []
+       }
+      }
+     }
+    }
+   },
+   {
+    "request": "POST /api/studio_pose",
+    "status": 400,
+    "body": {
+     "ok": false,
+     "error": {
+      "code": "invalid_argument",
+      "message": "unknown argument(s) for studio_pose: hold (did you mean holdMs?)",
+      "details": {
+       "path": "",
+       "unknown": ["hold"],
+       "allowed": ["actor", "easeMs", "holdMs", "id", "look", "releaseMs", "start", "timeoutMs", "values", "wait"]
+      }
+     }
+    }
+   },
+   {
+    "request": "POST /api/studio_pose",
+    "status": 400,
+    "body": {
+     "ok": false,
+     "error": {"code": "invalid_argument", "message": "values.yaw is at most 1.", "details": {"path": "values.yaw"}}
+    }
+   },
+   {
+    "request": "POST /api/studio_broadcast",
+    "status": 403,
+    "body": {
+     "ok": false,
+     "error": {
+      "code": "grant_required",
+      "message": "A person must allow broadcast first: on the desk under Agent, or at launch with --agent-allow.",
+      "details": {"grant": "broadcast"}
+     }
+    }
+   }
+  ],
+  "mcp": {
+   "success": {
+    "isError": false,
+    "structuredContent": {
+     "id": "look-3",
+     "seq": 42,
+     "tool": "studio_pose",
+     "actor": 1,
+     "state": "applied",
+     "frame": 9120,
+     "data": {"channels": ["gazeX", "gazeY", "yaw", "pitch"], "endsInMs": 3400},
+     "notes": []
+    },
+    "content": [
+     {
+      "type": "text",
+      "text": "{\"id\": \"look-3\", \"seq\": 42, \"tool\": \"studio_pose\", \"actor\": 1, \"state\": \"applied\", \"frame\": 9120, \"data\": {\"channels\": [\"gazeX\", \"gazeY\", \"yaw\", \"pitch\"], \"endsInMs\": 3400}, \"notes\": []}"
+     }
+    ]
+   },
+   "picture": {
+    "isError": false,
+    "structuredContent": {
+     "frame": 9120,
+     "width": 640,
+     "height": 360,
+     "actors": [
+      {
+       "actor": 1,
+       "away": false,
+       "expression": "neutral",
+       "playing": ["Wave"],
+       "values": {"yaw": 0.21, "roll": 0, "pitch": 0.07}
+      },
+      {"actor": 2, "away": true, "expression": null, "playing": null, "values": null}
+     ]
+    },
+    "content": [
+     {"type": "image", "mimeType": "image/jpeg", "data": "/9j/4AAQSkZJRg=="},
+     {
+      "type": "text",
+      "text": "{\"frame\": 9120, \"width\": 640, \"height\": 360, \"actors\": [{\"actor\": 1, \"away\": false, \"expression\": \"neutral\", \"playing\": [\"Wave\"], \"values\": {\"yaw\": 0.21, \"roll\": 0, \"pitch\": 0.07}}, {\"actor\": 2, \"away\": true, \"expression\": null, \"playing\": null, \"values\": null}]}"
+     }
+    ]
+   },
+   "failure": {
+    "isError": true,
+    "structuredContent": {
+     "error": {
+      "code": "too_many_clips",
+      "message": "Four layered clips play already. Stop one first.",
+      "details": {
+       "command": {
+        "id": "c46",
+        "seq": 46,
+        "tool": "studio_play",
+        "actor": 1,
+        "state": "refused",
+        "code": "too_many_clips",
+        "message": "Four layered clips play already. Stop one first.",
+        "frame": null,
+        "data": {},
+        "notes": []
+       }
+      }
+     }
+    },
+    "content": [{"type": "text", "text": "too_many_clips: Four layered clips play already. Stop one first."}]
+   }
+  },
+  "health": {"service": "soul2d", "kind": "studio", "version": "0.9.1", "pid": 5120}
+ },
+ "authorityDefaults": {
+  "paused": false,
+  "grants": ["record"],
+  "awayBy": [null, null],
+  "audio": {
+   "volume": 1,
+   "muted": false,
+   "mutedBy": null,
+   "level": 0.04,
+   "microphones": 0,
+   "voice": "ready",
+   "monitor": false
+  }
+ },
+ "authority": [
+  {"tool": "studio_status", "args": {}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_picture", "args": {}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_wait", "args": {}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_stop", "args": {}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_play", "args": {"actor": 1, "action": "away"}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_play", "args": {"actor": 1, "action": "stop"}, "state": {"paused": true}, "expect": null},
+  {
+   "tool": "studio_play",
+   "args": {"actor": 1, "action": "heart"},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {"tool": "studio_play", "args": {"actor": 1, "action": "heart"}, "state": {}, "expect": null},
+  {
+   "tool": "studio_pose",
+   "args": {"actor": 1, "look": {"x": 0, "y": 0}},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_play",
+   "args": {"actor": 1, "action": "return"},
+   "state": {"awayBy": ["operator"]},
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_play",
+   "args": {"actor": 2, "action": "return"},
+   "state": {"awayBy": ["operator", "agent"]},
+   "expect": null
+  },
+  {"tool": "studio_play", "args": {"actor": 1, "action": "return"}, "state": {"awayBy": ["agent"]}, "expect": null},
+  {"tool": "studio_set", "args": {"audio": {"muted": true}}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_set", "args": {"audio": {"volume": 0.4}}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_set", "args": {"actor": 1, "audio": {"muted": true}}, "state": {"paused": true}, "expect": null},
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 0.4, "muted": false}},
+   "state": {"paused": true},
+   "expect": null
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 1.5}},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 1.5}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": false,
+     "mutedBy": null,
+     "level": 0.04,
+     "microphones": 1,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": null
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"monitor": true}},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 2}},
+   "state": {
+    "paused": true,
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "agent",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": true}, "program": {"fps": 15}},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "agent",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": null
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "agent",
+     "level": 0.04,
+     "microphones": 1,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "grant_required"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "agent",
+     "level": 0.04,
+     "microphones": 1,
+     "voice": "ready",
+     "monitor": false
+    },
+    "grants": ["devices"]
+   },
+   "expect": null
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 1,
+     "voice": "ready",
+     "monitor": false
+    },
+    "grants": ["devices"]
+   },
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 1}},
+   "state": {
+    "audio": {
+     "volume": 0,
+     "muted": false,
+     "mutedBy": "agent",
+     "level": 0.04,
+     "microphones": 1,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "grant_required"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 1}},
+   "state": {
+    "audio": {
+     "volume": 0,
+     "muted": false,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "held_by_operator"
+  },
+  {
+   "tool": "studio_set",
+   "args": {"audio": {"volume": 0, "muted": false}},
+   "state": {
+    "audio": {
+     "volume": 1,
+     "muted": true,
+     "mutedBy": "operator",
+     "level": 0.04,
+     "microphones": 0,
+     "voice": "ready",
+     "monitor": false
+    }
+   },
+   "expect": "held_by_operator"
+  },
+  {"tool": "studio_set", "args": {"program": {"fps": 60}}, "state": {}, "expect": null},
+  {
+   "tool": "studio_library",
+   "args": {"actor": 1, "kind": "mix", "operation": "delete", "name": "Wave"},
+   "state": {},
+   "expect": null
+  },
+  {
+   "tool": "studio_profile",
+   "args": {"actor": 1, "operation": "save", "path": "/home/ann/show/hero.json"},
+   "state": {},
+   "expect": null
+  },
+  {"tool": "studio_quit", "args": {}, "state": {"paused": true}, "expect": "paused_by_operator"},
+  {"tool": "studio_record", "args": {"operation": "start"}, "state": {}, "expect": null},
+  {"tool": "studio_record", "args": {"operation": "start"}, "state": {"grants": []}, "expect": "grant_required"},
+  {
+   "tool": "studio_record",
+   "args": {"operation": "start"},
+   "state": {"paused": true},
+   "expect": "paused_by_operator"
+  },
+  {
+   "tool": "studio_record",
+   "args": {"operation": "export_inx"},
+   "state": {"grants": []},
+   "expect": "grant_required"
+  },
+  {"tool": "studio_record", "args": {"operation": "stop"}, "state": {"paused": true, "grants": []}, "expect": null},
+  {"tool": "studio_broadcast", "args": {"operation": "start"}, "state": {}, "expect": "grant_required"},
+  {"tool": "studio_broadcast", "args": {"operation": "start"}, "state": {"grants": ["broadcast"]}, "expect": null},
+  {"tool": "studio_broadcast", "args": {"operation": "stop"}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_devices", "args": {"operation": "list"}, "state": {}, "expect": "grant_required"},
+  {
+   "tool": "studio_devices",
+   "args": {"operation": "start", "actor": 1, "camera": true},
+   "state": {},
+   "expect": "grant_required"
+  },
+  {"tool": "studio_devices", "args": {"operation": "stop"}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_guest", "args": {"operation": "invite"}, "state": {}, "expect": "grant_required"},
+  {"tool": "studio_guest", "args": {"operation": "join", "code": "x"}, "state": {}, "expect": "grant_required"},
+  {"tool": "studio_guest", "args": {"operation": "accept", "code": "x"}, "state": {}, "expect": "grant_required"},
+  {"tool": "studio_guest", "args": {"operation": "share"}, "state": {}, "expect": "grant_required"},
+  {"tool": "studio_guest", "args": {"operation": "pause"}, "state": {"paused": true}, "expect": null},
+  {"tool": "studio_guest", "args": {"operation": "disconnect"}, "state": {"paused": true}, "expect": null}
+ ],
+ "announce": "{\"port\": 40123, \"pid\": 5120}",
+ "hostFiles": {
+  "mcp-40123.json": {
+   "schema": 1,
+   "kind": "studio",
+   "pid": 5120,
+   "address": "127.0.0.1:40123",
+   "url": "http://127.0.0.1:40123/mcp",
+   "auth": "token-file",
+   "version": "0.9.1",
+   "title": "hero.inx",
+   "startedAt": "2026-12-23T10:00:00Z"
+  },
+  "mcp-40123.token": "127.0.0.1:40123\nAGENT_TOKEN\n"
+ }
+}

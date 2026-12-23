@@ -1,3 +1,4 @@
+pub mod api_error;
 mod animation;
 mod audio_volume;
 pub use audio_volume::sample_audio_levels;
@@ -26,6 +27,7 @@ mod authoring_parameter;
 mod authoring_scene;
 mod authoring_values;
 pub mod caff;
+pub mod caller;
 pub mod crashdump;
 pub mod cv;
 pub mod depth_draw;
@@ -52,18 +54,33 @@ mod bone_deform;
 mod bone_edit;
 mod deformers;
 mod depth_ops;
+mod depth_render;
 mod depth_resample;
 mod depth_session;
 mod depths;
 mod dirty;
 mod document;
 pub mod editor_controller;
+mod edit_batch;
+pub mod events;
+pub mod host_guard;
+pub mod host_registry;
+pub mod http_front;
+pub mod jsonl;
+pub mod one_shot;
+pub mod openapi;
+pub mod scene_pick;
+pub mod studio_host;
 mod binding_grid;
 mod evaluation;
 mod fit_z;
 mod gpu_deform;
 mod mcp;
+pub mod mcp_discovery;
+mod mcp_edit_tools;
+mod mcp_editor_tools;
 pub mod mcp_guides;
+mod mcp_host_tools;
 mod mcp_aliases;
 mod mesh_mirror;
 mod motion3;
@@ -107,6 +124,7 @@ mod psd_depth;
 mod random_pose;
 mod recognition;
 mod render;
+mod reply;
 mod gltf_export;
 mod gltf_mesh;
 mod gltf_rig;
@@ -317,6 +335,12 @@ pub struct Session {
     part_split: part_split::State,
     /// The host alone can enable local illustration proposals for this Session.
     local_illustration: bool,
+    /// Who sent the running request; set by `with_caller`.
+    caller: caller::Caller,
+    /// The code and details an operation gave its refusal with `fail`.
+    failure: Option<api_error::ApiError>,
+    /// The Studio of this host; survives new/open.
+    studio: Arc<studio_host::StudioLink>,
     #[cfg(test)]
     pub(crate) fail_save_after_staging: bool,
 }
@@ -358,6 +382,8 @@ impl Session {
         let motion_sync = std::mem::take(&mut self.motion_sync);
         let config_dir = self.config_dir.take();
         let local_illustration = self.local_illustration;
+        let caller = std::mem::take(&mut self.caller);
+        let studio = self.studio.clone();
         *self = Self::from_document(document, revision, file_path, file_baseline);
         self.gpu_probe = gpu_probe;
         self.scene_ambient = scene_ambient;
@@ -366,6 +392,28 @@ impl Session {
         self.motion_sync = motion_sync;
         self.config_dir = config_dir;
         self.local_illustration = local_illustration;
+        self.caller = caller;
+        self.studio = studio;
+    }
+
+    /// The Studio link that a host's connection threads share with this session.
+    pub fn studio(&self) -> &Arc<studio_host::StudioLink> {
+        &self.studio
+    }
+
+    /// Gives a refusal its code and details. Returns `message`, which the operation returns as its error.
+    #[allow(dead_code)] // parts A and D
+    pub(crate) fn fail(&mut self, code: &'static str, message: impl Into<String>, details: Value) -> String {
+        let error = api_error::ApiError::with_details(code, message, details);
+        let message = error.message.clone();
+        self.failure = Some(error);
+        message
+    }
+
+    /// The whole error behind the `message` that a request was refused with.
+    #[allow(dead_code)] // part A
+    pub(crate) fn failure(&mut self, message: String) -> api_error::ApiError {
+        self.failure.take().filter(|error| error.message == message).unwrap_or_else(|| api_error::classify(message))
     }
 
     pub fn handle_request(&mut self, request: &Value) -> Value {
@@ -373,10 +421,11 @@ impl Session {
     }
 
     pub(crate) fn handle_prepared_request(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>) -> Value {
+        self.failure = None;
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_inner(request, prepared)))
         {
             Ok(result) => result,
-            Err(_) => error("internal panic while handling request"),
+            Err(_) => error(api_error::PANICKED),
         }
     }
 
@@ -860,6 +909,9 @@ impl Session {
             depth_draw,
             part_split: part_split::State::default(),
             local_illustration: false,
+            caller: caller::Caller::default(),
+            failure: None,
+            studio: Arc::default(),
             #[cfg(test)]
             fail_save_after_staging: false,
         }
@@ -876,7 +928,7 @@ impl Session {
         let checked;
         let request = if let Some(revision) = object.get("expectedRevision").filter(|_| guarded_model_edit(op)) {
             let Some(revision) = revision.as_u64() else {
-                return error("expectedRevision must be an unsigned integer");
+                return error(api_error::BAD_REVISION);
             };
             if revision != self.revision {
                 return error("model edit revision conflict");
@@ -890,7 +942,7 @@ impl Session {
         };
         self.history_op = op.to_owned();
         if self.deform_cursor.is_some() && !allows_pending_deform(op) {
-            return error("a deform refresh is still pending");
+            return error(api_error::DEFORM_PENDING);
         }
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
@@ -941,8 +993,8 @@ impl Session {
                     | "texture.get"
                     | "bounds"
                     | "scene.ambient.set"
-            ) {
-            return error("operation is not supported for the active CAN3 animation document");
+            ) && mcp::module_tool(|tool| tool.op == op && tool.animation).is_none() {
+            return error(api_error::NOT_FOR_CAN3);
         }
         if self.document.is_native() && !matches!(op,
             "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
@@ -992,8 +1044,13 @@ impl Session {
                     | "texture.get"
                     | "bounds"
                     | "scene.ambient.set"
-            ) {
-            return error("operation is not supported for the active Live2D document");
+            ) && mcp::module_tool(|tool| tool.op == op && tool.native).is_none() {
+            return error(api_error::NOT_FOR_LIVE2D);
+        }
+        for dispatch in [mcp_edit_tools::dispatch, mcp_host_tools::dispatch, edit_batch::dispatch, mcp_discovery::dispatch] {
+            if let Some(result) = dispatch(self, op, request) {
+                return respond(result);
+            }
         }
         let result = match op {
             "new" => self.op_new(request),
@@ -1426,14 +1483,7 @@ impl Session {
             "part.clear_weld" => self.op_clear_weld(request),
             _ => Err(format!("unknown operation: {op}")),
         };
-        match result {
-            Ok(result) => {
-                let mut response = json!({ "succeeded": true, "status": "ok" });
-                response["result"] = result;
-                response
-            }
-            Err(message) => error(&message),
-        }
+        respond(result)
     }
 
     fn op_new(&mut self, request: &Value) -> Result<Value, String> {
@@ -7751,6 +7801,17 @@ fn empty_model() -> Value {
     })
 }
 
+fn respond(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(result) => {
+            let mut response = json!({ "succeeded": true, "status": "ok" });
+            response["result"] = result;
+            response
+        }
+        Err(message) => error(&message),
+    }
+}
+
 fn error(message: &str) -> Value {
     json!({ "succeeded": false, "status": "error", "message": message, "result": null })
 }
@@ -7993,7 +8054,7 @@ fn guarded_model_edit(op: &str) -> bool {
         | "animation.key.set" | "animation.key.delete" | "animation.key.delete_all" | "animation.key.add"
         | "animation.key.add_all" | "animation.key.paste" | "animation.lane.set" | "animation.lane.delete"
         | "animation.form.key" | "animation.form.delete" | "animation.form.time"
-    )
+    ) || mcp::module_tool(|tool| tool.op == op && tool.effect == "document-edit").is_some()
 }
 
 fn flip_flag(request: &Value) -> Result<bool, String> {
@@ -8445,7 +8506,7 @@ fn allows_pending_deform(op: &str) -> bool {
             | "history.limit.set"
             | "save"
             | "deform.continue"
-    )
+    ) || mcp::module_tool(|tool| tool.op == op && tool.pending_deform).is_some()
 }
 
 fn depth_targets(request: &Value) -> Vec<u32> {

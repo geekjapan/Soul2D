@@ -2,7 +2,29 @@ use base64::Engine;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
+use crate::api_error::{ARGUMENTS_NOT_OBJECT, MISSING_ARGUMENTS, NEEDS_EDITOR, UNKNOWN_ARGUMENTS, UNKNOWN_TOOL};
 use crate::Session;
+
+/// A tool that a module of its own defines: `tools()` there gives the definition, and `dispatch()` runs `op`
+/// through the same path as an operation of `lib.rs`.
+#[allow(dead_code)] // parts A5, A6, B2 and D fill the tables
+pub(crate) struct ModuleTool {
+    pub name: &'static str,
+    pub op: &'static str,
+    /// The manifest's `effect`; `document-edit` adds the `expectedRevision` check.
+    pub effect: &'static str,
+    /// Whether the operation runs while a CMO3 is open, while a CAN3 is open, and while a deform refresh is pending.
+    pub native: bool,
+    pub animation: bool,
+    pub pending_deform: bool,
+}
+
+pub(crate) fn module_tool(wanted: impl Fn(&ModuleTool) -> bool) -> Option<&'static ModuleTool> {
+    [crate::mcp_edit_tools::TOOLS, crate::mcp_host_tools::TOOLS, crate::edit_batch::TOOLS, crate::mcp_discovery::TOOLS]
+        .into_iter()
+        .flatten()
+        .find(|tool| wanted(tool))
+}
 
 pub(crate) fn handle_mcp(
     session: &mut Session,
@@ -18,7 +40,7 @@ pub(crate) fn handle_mcp(
         let outcome = match call {
             Ok(call) if call["op"] == "editor.state" => Ok(editor_state(session, None)),
             _ => Err(format!(
-                "{} needs the editor: this host has no window",
+                "{}{NEEDS_EDITOR}",
                 request["params"]["name"].as_str().unwrap_or_default()
             )),
         };
@@ -38,7 +60,7 @@ pub(crate) fn handle_mcp(
         })),
         "notifications/initialized" | "notifications/cancelled" => return None,
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
+        "tools/list" => Ok(json!({ "tools": crate::mcp_discovery::list(&session.caller) })),
         "tools/call" => call_tool(session, &params, &mut guard, &mut on_tool_executed),
         "resources/list" => Ok(json!({ "resources": resources(session) })),
         "resources/templates/list" => Ok(json!({ "resourceTemplates": resource_templates() })),
@@ -120,6 +142,11 @@ pub(crate) const EDITOR_TOOLS: &[&str] = &[
     "editor_workspace_delete", "editor_recovery_list", "editor_recovery_keep", "editor_recovery_restore",
     "editor_settings_get", "editor_settings_set", "editor_shortcut_set",
 ];
+
+pub(crate) fn is_editor_tool(name: &str) -> bool {
+    EDITOR_TOOLS.contains(&name) || crate::mcp_editor_tools::TOOLS.iter().any(|(tool, _)| *tool == name)
+}
+
 /// Longest workspace name, in characters.
 const EDITOR_MAX_WORKSPACE_NAME: usize = 64;
 const EDITOR_MAX_NODES: usize = 4096;
@@ -140,7 +167,7 @@ pub(crate) fn editor_request(request: &Value) -> Option<Result<Value, String>> {
     match request["method"].as_str()? {
         "resources/read" if params["uri"] == EDITOR_STATE_URI => Some(Ok(json!({"op": "editor.state"}))),
         "tools/call" => {
-            let name = params["name"].as_str().filter(|name| EDITOR_TOOLS.contains(name))?;
+            let name = params["name"].as_str().filter(|name| is_editor_tool(name))?;
             let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             Some(check_declared_arguments(name, &arguments).and_then(|()| editor_tool_request(name, &arguments)))
         }
@@ -206,7 +233,10 @@ fn editor_point(value: &Value, what: &str) -> Result<Value, String> {
 }
 
 fn editor_tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
-    let args = arguments.as_object().ok_or("tool arguments must be an object")?;
+    if let Some(request) = crate::mcp_editor_tools::request(name, arguments) {
+        return request;
+    }
+    let args = arguments.as_object().ok_or(ARGUMENTS_NOT_OBJECT)?;
     let id = |value: &Value, what: &str| {
         value.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or_else(|| format!("{what} must be an integer UUID"))
     };
@@ -642,6 +672,14 @@ fn call_tool(
     if name == "ViewCommand_CaptureLiveScreenshot" {
         return capture_live_screenshot(session, &arguments, guard, on_tool_executed);
     }
+    if crate::studio_host::route(name) {
+        if let Err(message) = guard(session, &json!({"op": "studio.call", "tool": name, "arguments": arguments})) {
+            return Ok(tool_error(&message));
+        }
+        let document = session.file_path.clone().filter(|_| name == "studio_start")
+            .map(|path| crate::studio_host::DocumentInfo { path, modified: session.is_modified() });
+        return Ok(crate::studio_host::forward(session.studio(), name, &arguments, document));
+    }
     if let Err(message) = check_declared_arguments(name, &arguments) {
         return Ok(tool_error(&message));
     }
@@ -688,6 +726,20 @@ fn call_tool(
         return Ok(with_structured(json!({ "isError": false, "content": content }), metadata));
     }
     Ok(tool_reply(result))
+}
+
+/// Runs one tool of the session for another tool, without a transport or its guard: the operation's own result, or
+/// the error with its code. Not for `editor_*`, `studio_*` and the two tools that `call_tool` answers itself.
+#[allow(dead_code)] // part A5 runs the edits of a batch with it
+pub(crate) fn run_tool(session: &mut Session, name: &str, arguments: &Value) -> Result<Value, crate::api_error::ApiError> {
+    let request = check_declared_arguments(name, arguments)
+        .and_then(|()| tool_request(name, arguments))
+        .map_err(crate::api_error::classify)?;
+    let mut response = session.handle_request(&request);
+    if response["succeeded"] == true {
+        return Ok(response["result"].take());
+    }
+    Err(session.failure(response["message"].as_str().unwrap_or("tool failed").to_owned()))
 }
 
 /// A successful `tools/call` answer: the result as JSON text, and as `structuredContent` when it is an object.
@@ -1028,11 +1080,11 @@ fn take_context_inspector(
 /// Tools whose schema allows additional properties (the default of `schema()`) are otherwise forwarded unchanged,
 /// except an undeclared key starting with `_`, the prefix of request keys such as `_suffix` that only the tools
 /// declaring them may pass.
-fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String> {
+pub(crate) fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String> {
     static TOOLS: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     let tools = TOOLS.get_or_init(tools);
     let Some(input_schema) = tools.iter().find(|tool| tool["name"] == name).map(|tool| &tool["inputSchema"]) else {
-        return Err(format!("unknown tool: {}", echoed([name])));
+        return Err(format!("{UNKNOWN_TOOL}{}", echoed([name])));
     };
     let missing: Vec<&str> = input_schema["required"]
         .as_array()
@@ -1042,7 +1094,7 @@ fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String>
         .filter(|key| arguments.get(key).is_none())
         .collect();
     if !missing.is_empty() {
-        return Err(format!("missing required argument(s) for {name}: {}", echoed(missing)));
+        return Err(format!("{MISSING_ARGUMENTS}{name}: {}", echoed(missing)));
     }
     let Some(arguments) = arguments.as_object() else {
         return Ok(());
@@ -1056,7 +1108,7 @@ fn check_declared_arguments(name: &str, arguments: &Value) -> Result<(), String>
     if unknown.is_empty() {
         return Ok(());
     }
-    Err(format!("unknown argument(s) for {name}: {}", echoed(unknown)))
+    Err(format!("{UNKNOWN_ARGUMENTS}{name}: {}", echoed(unknown)))
 }
 
 /// Names or keys as a refusal repeats them: the caller wrote them, so at most 8, of at most 64 characters each.
@@ -1074,7 +1126,7 @@ pub(crate) fn prepare_browser_tool(name: &str, arguments: Value) -> Result<Value
     let effect = crate::manifest::effect_of(name)
         .or_else(||crate::manifest::effect_from_schema(name, &schema["inputSchema"]))
         .ok_or("the selected tool has no declared effect")?;
-    if EDITOR_TOOLS.contains(&name) {
+    if is_editor_tool(name) {
         editor_tool_request(name, &arguments)?;
     } else if name != crate::mcp_aliases::SCOPE_TOOL && name != "ViewCommand_CaptureLiveScreenshot" {
         tool_request(name, &arguments)?;
@@ -1086,7 +1138,7 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
     let mut args = arguments
         .as_object()
         .cloned()
-        .ok_or("tool arguments must be an object")?;
+        .ok_or(ARGUMENTS_NOT_OBJECT)?;
     args.remove("op");
     if let Some(aliased) = crate::mcp_aliases::request(name, &args) {
         return aliased;
@@ -1541,7 +1593,7 @@ fn tool_request(name: &str, arguments: &Value) -> Result<Value, String> {
             take_context_node_ids(&mut args, &mut request)?;
             "physics.set"
         }
-        _ => direct_operation(name).ok_or_else(|| format!("unknown tool: {}", echoed([name])))?,
+        _ => direct_operation(name).ok_or_else(|| format!("{UNKNOWN_TOOL}{}", echoed([name])))?,
     };
     // The match above has set what the tool fixes. A leftover argument under the same key would replace it, and
     // so would `id` or `ids` beside `nodes`, which the core reads first.
@@ -2076,7 +2128,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "render" => "render",
         "render_packet" => "render.packet",
         "bounds" => "bounds",
-        _ => return None,
+        _ => return module_tool(|tool| tool.name == name).map(|tool| tool.op),
     })
 }
 
@@ -6102,6 +6154,13 @@ flip-pair partners. The clipboard is used up.",
                 }})),
             ], &[])),
     ]);
+    for more in [crate::mcp_edit_tools::tools(), crate::mcp_editor_tools::tools(), crate::mcp_host_tools::tools(),
+        crate::edit_batch::tools(), crate::mcp_discovery::tools(), crate::studio_host::tools()] {
+        tools.extend(more);
+    }
+    for patch in crate::mcp_edit_tools::patches() {
+        patch.apply(&mut tools);
+    }
     let aliases = crate::mcp_aliases::tools(&tools);
     tools.extend(aliases);
     tools
@@ -6138,7 +6197,7 @@ fn animation_channel_schema() -> Value {
         &["sceneGuid","trackGuid","curveId","expectedRevision"])
 }
 
-fn tool(name: &str, description: &str, mut input_schema: Value) -> Value {
+pub(crate) fn tool(name: &str, description: &str, mut input_schema: Value) -> Value {
     if direct_operation(name).is_some_and(crate::guarded_model_edit) {
         input_schema["properties"]["expectedRevision"] = json!({
             "type":"integer","minimum":0,"description":"Refuse the edit if the document revision has changed."
@@ -6331,10 +6390,10 @@ fn flip_operation_schema(operation: &str) -> Value {
     schema
 }
 
-fn string_schema() -> Value {
+pub(crate) fn string_schema() -> Value {
     json!({ "type": "string" })
 }
-fn integer_schema() -> Value {
+pub(crate) fn integer_schema() -> Value {
     json!({ "type": "integer", "minimum": 1, "maximum": 4294967294u64 })
 }
 fn stroke_schema(create: bool) -> Value {
@@ -6393,10 +6452,10 @@ fn frame_schema() -> Value {
 fn job_schema() -> Value {
     json!({ "type": "integer", "minimum": 1 })
 }
-fn number_schema() -> Value {
+pub(crate) fn number_schema() -> Value {
     json!({ "type": "number" })
 }
-fn pair_schema() -> Value {
+pub(crate) fn pair_schema() -> Value {
     json!({ "type": "array", "items": number_schema(), "minItems": 2, "maxItems": 2 })
 }
 fn pair_integer_schema() -> Value {
@@ -6451,7 +6510,7 @@ fn context_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
 }
 
 /// Like `schema`, but undeclared arguments are refused (`check_declared_arguments`).
-fn closed_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
+pub(crate) fn closed_schema(properties: &[(&str, Value)], required: &[&str]) -> Value {
     let mut closed = schema(properties, required);
     closed["additionalProperties"] = json!(false);
     closed
@@ -7323,7 +7382,7 @@ mod tests {
                     "name": name, "arguments": arguments}});
                 // A host without a window answers an editor tool with "needs the editor" whatever the arguments
                 // are, so those are asked the way the editor asks them.
-                let message = if EDITOR_TOOLS.contains(&name) {
+                let message = if is_editor_tool(name) {
                     editor_request(&request).unwrap().unwrap_err()
                 } else {
                     let response = session.handle_mcp(&request).unwrap();

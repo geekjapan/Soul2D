@@ -1,0 +1,2079 @@
+{
+ "schema": 1,
+ "version": "2.0",
+ "instructions": "You perform a live VTuber avatar. Work in a loop: studio_status to see names, gestures and grants; act; studio_picture to look at the result. A pose, motion or speech ends by itself, and then the avatar idles with blinks and breath, so keep it alive with a look or a small gesture every few seconds. An expression, outfit or Away stays until you change it. Movement, look and speech combine: send studio_say, then a studio_motion with start.after. Give your commands an id: a retry then acts once, and studio_wait can follow it. Positive is picture right and up. A person at the desk can pause you and decides over devices, guests and broadcasts. If the person pressed Away or mute, leave it. studio_stop calms everything and always works.",
+ "codes": {
+  "bad_request": 400,
+  "invalid_argument": 400,
+  "unsupported_protocol": 400,
+  "unauthorized": 401,
+  "forbidden_origin": 403,
+  "grant_required": 403,
+  "person_only": 403,
+  "paused_by_operator": 403,
+  "held_by_operator": 403,
+  "unknown_tool": 404,
+  "not_found": 404,
+  "unknown_name": 404,
+  "unknown_actor": 404,
+  "method_not_allowed": 405,
+  "request_timeout": 408,
+  "length_required": 411,
+  "too_large": 413,
+  "headers_too_large": 431,
+  "id_conflict": 409,
+  "audio_locked": 409,
+  "browser_permission": 409,
+  "unmapped_channels": 409,
+  "unsupported_gesture": 409,
+  "guest_controls_pose": 409,
+  "clip_controls_pose": 409,
+  "too_many_clips": 409,
+  "limit_reached": 409,
+  "file_refused": 409,
+  "different_model": 409,
+  "not_ready": 409,
+  "program_locked": 409,
+  "already_active": 409,
+  "not_active": 409,
+  "dependency_failed": 409,
+  "render_refused": 409,
+  "cancelled": 409,
+  "browser_missing": 409,
+  "browser_sandbox": 409,
+  "operation_failed": 422,
+  "rate_limited": 429,
+  "internal_error": 500,
+  "busy": 503,
+  "desk_offline": 503,
+  "studio_offline": 503,
+  "studio_starting": 503,
+  "studio_closing": 503,
+  "timeout": 504
+ },
+ "rules": {
+  "arguments": {
+   "purpose": "Checks a JSON Schema without oneOf cannot state. tools[].rules lists them. Apply the schema first, then the rules in order. The first broken rule is invalid_argument with its text as the message. Clients never see rules; the descriptions say the same.",
+   "when": "The rule applies only if this matches. {present:[names]}: at least one of them is given. {name:[values]}: the argument is given and is one of the values. No when: always.",
+   "within": "Look at this object argument instead of the top level, for every key except when. Skip the rule if it is not given.",
+   "require": "All are given.",
+   "forbid": "None is given.",
+   "only": "Nothing else is given.",
+   "exactlyOne": "Exactly one is given.",
+   "atLeastOne": "One or more are given.",
+   "atMostOne": "None or one is given.",
+   "anyTrue": "One or more are given as true.",
+   "among": "{name:[values]}: the argument, if given, is one of the values.",
+   "ascending": "[list,field]: the field strictly rises along the list. first: the value of the first one.",
+   "maxTotalMs": "of [list,field], times: the last field value times that argument (1 if not given) is at most this.",
+   "maxItemsOf": "{name:n}: the list, if given, has at most n items."
+  },
+  "authority": {
+   "class": "authority.cases[args[authority.by]] if there is one, else authority.default. authority.condition audio then applies the audio rule below. Classes: always, perform, record, devices, guest, broadcast.",
+   "order": [
+    "always: allowed, also while paused.", "Paused: paused_by_operator, whatever the class.",
+    "held: held_by_operator, see below. No grant lifts it.",
+    "record, devices, guest, broadcast: grant_required unless granted. details.grant names it."
+   ],
+   "held": [
+    "studio_play with action return, when awayBy of that performer is operator.",
+    "studio_set with audio that restores the sound or takes muted from true to false, when audio.mutedBy is operator."
+   ],
+   "audio": {
+    "loudness": "0 if muted, else volume. before is the current one; after is the current audio with the patch laid over it.",
+    "lowers": "Each given field is no more than now: volume at most the current volume, muted true or as it is, monitor false or as it is. If the call has audio and no other setting (actor, id, wait and timeoutMs are not settings), its class is always.",
+    "restores": "before is 0 and after is above 0. If audio.microphones is above 0, its class is devices. Otherwise perform.",
+    "mutedBy": "Who made the loudness 0, by mute or by volume 0: operator or agent. null while it is above 0. While it stays 0, the operator pressing mute or setting volume 0 makes it operator, and nothing an agent does changes it. awayBy works the same way: away from an agent leaves operator in place."
+   },
+   "where": "The host decides at receipt from the newest desk status and its own pause and grants. With no desk there is no audio or awayBy to judge: the condition is skipped and the call ends as desk_offline. The desk decides held once more when it executes the command, because the person can be faster. A trigger linked to away never ends an Away of the operator: held_by_operator, at the desk."
+  },
+  "commands": [
+   "Order at receipt: schema, arguments rules, unknown_actor, repeated id, authority, no desk, hooks. A refusal up to here makes no record, uses up no id and has no details.command.",
+   "Repeated id: compare tool and arguments without id, wait and timeoutMs. The same: follow the first record with the new wait, also while paused. Different: id_conflict. The default id is c<seq>; if a caller already used it, c<seq>_.",
+   "No desk (its last /control is older than 2 s): desk_offline at once, unless the host can run the call itself. A command that no desk takes within 2 s is expired.",
+   "An id that studio_wait, studio_picture or start.after names and the ledger does not hold: not_found.",
+   "start.after: if that command is refused, expired or failed, this one is refused with dependency_failed; if it is cancelled, this one is cancelled; replaced counts as its end. at start counts from the frame that first contained it. A moment already past means now. The desk treats an id it does not know as ended now, because the host checked it.",
+   "studio_picture after: refused, expired or failed gives dependency_failed. Any other end counts as settled.",
+   "A name, axis, clip, part or trigger link that the performer does not have: unknown_name. A value outside the model's range, a rename to a taken name, and a new entry without its required field: invalid_argument. A full list: limit_reached.",
+   "A path that is not absolute: invalid_argument with details.path. A file that is missing, too large or not of its type, and a studio_profile save over an existing file: file_refused.",
+   "not_ready: source device or neutral set without a live input, source external without a receiver, calibrate without a clear sound, a destination nobody armed, invite with one performer, share or accept at the wrong time. already_active: start of a recording or broadcast that runs. not_active: stop of one that does not.",
+   "No-ops that succeed: studio_stop with nothing to stop, devices stop, guest pause or disconnect without one, away while away, return while visible, delete of a trigger without a link (deleted false).",
+   "destination left out: the only one armed. None: not_ready. Two: invalid_argument.",
+   "A command the old desk took and did not finish when another desk takes over, or when the desk is lost: failed with desk_offline. The new desk gets only commands that no desk took."
+  ],
+  "defaults": {
+   "wait": "applied",
+   "timeoutMs": {
+    "none": 0,
+    "applied": 1000,
+    "settled": 25000,
+    "ended": 25000,
+    "studio_wait": 10000,
+    "studio_picture": 10000,
+    "studio_quit": 25000
+   }
+  }
+ },
+ "tools": [
+  {
+   "name": "studio_status",
+   "title": "Studio status",
+   "description": "Read the live performance: connection, program, performers with their available names and gestures, sound, recording, broadcast, guest, and which grants a person gave. Call it first, and use only names it returns. It never fails when the desk is offline: connected is false. The default reply is about 1.5 KB; ask for more with include.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Limit the performers in the reply to one, 1 or 2. Default: all."
+     },
+     "include": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "Extra sections, 1 to 8.",
+      "items": {
+       "type": "string",
+       "enum": ["settings", "library", "channels", "values", "devices", "takes", "output", "log"],
+       "description": "settings: current values in the form studio_set takes. library: full definitions of expressions, mixes, outfits, props and triggers, clips, and the parameter axes with ranges. channels: all 62 with range and mapped axis. values: resolved parameters and channels of the last frame. devices: active inputs. takes: the 20 newest recordings. output: the private OBS address. log: the last 50 commands."
+      }
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+   "effect": "-",
+   "authority": {"default": "always"}
+  },
+  {
+   "name": "studio_picture",
+   "title": "Program picture",
+   "description": "See what the audience sees: one complete program frame with both performers and the background. A performer who is away shows only the away card, and no pose is reported for it. To check a change, pass its command id in after. Sound is not included.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "width": {
+      "type": "integer",
+      "minimum": 320,
+      "maximum": 1920,
+      "description": "Picture width in pixels, 320 to 1920. Default 640. Height follows at 16:9."
+     },
+     "format": {
+      "type": "string",
+      "enum": ["jpeg", "png"],
+      "description": "jpeg (default, quality 0.8, no transparency: a transparent program is shown on black) or png (exact, keeps transparency)."
+     },
+     "after": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Wait until the command with this id is settled, then take the picture."
+     },
+     "afterFrame": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Take a frame with a number above this one, 0 or more."
+     },
+     "values": {
+      "type": "boolean",
+      "description": "Also return the channel values of each visible performer in that frame. Default false."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait for after, afterFrame and the picture in milliseconds, 0 to 25000. Default 10000. Then: timeout."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+   "effect": "-",
+   "authority": {"default": "always"}
+  },
+  {
+   "name": "studio_wait",
+   "title": "Wait for commands or events",
+   "description": "Block until something happens instead of polling. With ids: until every named command has reached the state in until, or can no longer reach it. Without ids: until at least one event newer than after exists. The reply has commands, events, cursor and timedOut; a timeout is a normal reply. Pass the returned cursor as the next after, so that no event is lost. With ids, events come only if after or kinds is given.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "description": "Command ids to follow, 1 to 16.",
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$", "description": "A command id."}
+     },
+     "until": {
+      "type": "string",
+      "enum": ["applied", "settled", "ended"],
+      "description": "State to wait for with ids. Default settled."
+     },
+     "after": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Event cursor, 0 or more. Default: now, so only new events count."
+     },
+     "kinds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "description": "Event kinds to return, 1 to 10. Default all.",
+      "items": {
+       "type": "string",
+       "enum": [
+        "command", "notice", "desk", "record", "broadcast", "device", "guest", "camera", "trigger", "operator"
+       ],
+       "description": "command: later state changes. notice: texts the desk shows. operator: what the person did, such as pause, Away or mute."
+      }
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in milliseconds, 0 to 25000. Default 10000."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+   "effect": "-",
+   "authority": {"default": "always"}
+  },
+  {
+   "name": "studio_pose",
+   "title": "Hold a pose",
+   "description": "Hold gaze, head, face or body channels for a while. Give look, values or both; values wins on a channel both name. The pose ends by itself: after holdMs the channels go back to the camera or to idle life (blinks, breath, small gaze changes). Send it again to renew it; there is no jump. A later pose or motion takes over only the channels it names. Picture right and up are positive, as the viewer sees it. L and R follow the rig's parameters: in Soul2D portraits eyeL, browL and mouthLeft are on picture left, while armL, handL and the other limbs are the character's own left, on picture right. Channels the model does not have are skipped and listed in a note; if it has none of them the call is refused with unmapped_channels. Blinking goes on over held eyes. Refused while a full clip plays or a guest moves this performer. Settled after easeMs, ended after holdMs + releaseMs.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "look": {
+      "type": "object",
+      "description": "Look somewhere: the eyes go first and the head follows 80 ms later. {x:0,y:0} looks at the viewer.",
+      "properties": {
+       "x": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 picture left to 1 picture right."},
+       "y": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 down to 1 up."},
+       "head": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Share of the direction the head follows, 0 eyes only to 1 full. Default 0.35."
+       }
+      },
+      "required": ["x", "y"],
+      "additionalProperties": false
+     },
+     "values": {
+      "type": "object",
+      "description": "Channel values to hold, as fractions of the model's range from its rest pose.",
+      "properties": {
+       "yaw": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Head turn: -1 picture left, 1 picture right"
+       },
+       "pitch": {"type": "number", "minimum": -1, "maximum": 1, "description": "Head nod: -1 down, 1 up"},
+       "roll": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Head tilt: -1 picture left, 1 picture right"
+       },
+       "gazeX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Eyes: -1 picture left, 1 picture right"
+       },
+       "gazeY": {"type": "number", "minimum": -1, "maximum": 1, "description": "Eyes: -1 down, 1 up"},
+       "eyeL": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left eyelid: 0 closed, 1 open"},
+       "eyeR": {"type": "number", "minimum": 0, "maximum": 1, "description": "Right eyelid: 0 closed, 1 open"},
+       "browL": {"type": "number", "minimum": -1, "maximum": 1, "description": "Left brow: -1 lowered, 1 raised"},
+       "browR": {"type": "number", "minimum": -1, "maximum": 1, "description": "Right brow: -1 lowered, 1 raised"},
+       "mouth": {"type": "number", "minimum": 0, "maximum": 1, "description": "Jaw: 0 closed, 1 wide open"},
+       "smile": {"type": "number", "minimum": -1, "maximum": 1, "description": "Mouth corners: -1 frown, 1 smile"},
+       "mouthWidth": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Mouth width: -1 narrow, 1 wide"
+       },
+       "mouthRound": {"type": "number", "minimum": 0, "maximum": 1, "description": "Lip rounding: 0 none, 1 round"},
+       "cheek": {"type": "number", "minimum": 0, "maximum": 1, "description": "Blush: 0 none, 1 full"},
+       "mouthLeft": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Left mouth corner: -1 lowered, 1 raised"
+       },
+       "mouthRight": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Right mouth corner: -1 lowered, 1 raised"
+       },
+       "vowelA": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth shape A: 0 none, 1 full"},
+       "vowelI": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth shape I: 0 none, 1 full"},
+       "vowelU": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth shape U: 0 none, 1 full"},
+       "vowelE": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth shape E: 0 none, 1 full"},
+       "vowelO": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth shape O: 0 none, 1 full"},
+       "bodyX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Torso turn: -1 picture left, 1 picture right"
+       },
+       "bodyY": {"type": "number", "minimum": -1, "maximum": 1, "description": "Torso: -1 sinks, 1 rises"},
+       "bodyZ": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Torso lean: -1 picture left, 1 picture right"
+       },
+       "breath": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Chest: 0 breathed out, 1 breathed in"
+       },
+       "hair1": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Front hair swing: -1 picture left, 1 picture right"
+       },
+       "hair2": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Back hair swing: -1 picture left, 1 picture right"
+       },
+       "hairLeft": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Left side hair swing: -1 picture left, 1 picture right"
+       },
+       "hairRight": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Right side hair swing: -1 picture left, 1 picture right"
+       },
+       "cloth": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Clothing swing: -1 picture left, 1 picture right"
+       },
+       "handL": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left hand: 0 closed, 1 spread open"},
+       "handR": {"type": "number", "minimum": 0, "maximum": 1, "description": "Right hand: 0 closed, 1 spread open"},
+       "handLX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Left hand place: -1 picture left, 1 picture right"
+       },
+       "handLY": {"type": "number", "minimum": -1, "maximum": 1, "description": "Left hand place: -1 low, 1 high"},
+       "handRX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Right hand place: -1 picture left, 1 picture right"
+       },
+       "handRY": {"type": "number", "minimum": -1, "maximum": 1, "description": "Right hand place: -1 low, 1 high"},
+       "leanX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Upper body lean: -1 picture left, 1 picture right"
+       },
+       "leanY": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Upper body lean: -1 away from the viewer, 1 toward the viewer"
+       },
+       "hipX": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Hips shift: -1 picture left, 1 picture right"
+       },
+       "hipZ": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Hips tilt: -1 picture left side down, 1 picture right side down"
+       },
+       "shoulderL": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Left shoulder: -1 lowered, 1 raised"
+       },
+       "armL": {"type": "number", "minimum": -1, "maximum": 1, "description": "Left upper arm: -1 down, 1 raised"},
+       "elbowL": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left elbow: 0 straight, 1 bent"},
+       "wristL": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Left hand tip: -1 picture left, 1 picture right"
+       },
+       "thumbL": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left thumb: 0 straight, 1 curled"},
+       "indexL": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Left index finger: 0 straight, 1 curled"
+       },
+       "middleL": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Left middle finger: 0 straight, 1 curled"
+       },
+       "ringL": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Left ring finger: 0 straight, 1 curled"
+       },
+       "littleL": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Left little finger: 0 straight, 1 curled"
+       },
+       "pinchL": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Left thumb and index: 0 apart, 1 touching"
+       },
+       "handLVisible": {"type": "number", "minimum": 0, "maximum": 1, "description": "Left hand: 0 hidden, 1 shown"},
+       "shoulderR": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Right shoulder: -1 lowered, 1 raised"
+       },
+       "armR": {"type": "number", "minimum": -1, "maximum": 1, "description": "Right upper arm: -1 down, 1 raised"},
+       "elbowR": {"type": "number", "minimum": 0, "maximum": 1, "description": "Right elbow: 0 straight, 1 bent"},
+       "wristR": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "Right hand tip: -1 picture left, 1 picture right"
+       },
+       "thumbR": {"type": "number", "minimum": 0, "maximum": 1, "description": "Right thumb: 0 straight, 1 curled"},
+       "indexR": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right index finger: 0 straight, 1 curled"
+       },
+       "middleR": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right middle finger: 0 straight, 1 curled"
+       },
+       "ringR": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right ring finger: 0 straight, 1 curled"
+       },
+       "littleR": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right little finger: 0 straight, 1 curled"
+       },
+       "pinchR": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right thumb and index: 0 apart, 1 touching"
+       },
+       "handRVisible": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "Right hand: 0 hidden, 1 shown"
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "holdMs": {
+      "type": "integer",
+      "minimum": 50,
+      "maximum": 120000,
+      "description": "Milliseconds from the start until the release begins, easing in included, 50 to 120000. Default 3000."
+     },
+     "easeMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000,
+      "description": "Milliseconds to blend in from the present pose, 0 to 5000. Default 250."
+     },
+     "releaseMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000,
+      "description": "Milliseconds to blend back to the source or idle life at the end, 0 to 5000. Default 400."
+     },
+     "start": {
+      "type": "object",
+      "description": "Schedule on the desk clock, free of network jitter. The command stays queued until then. Default: at once.",
+      "properties": {
+       "delayMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Delay in milliseconds, 0 to 10000. Default 0."
+       },
+       "after": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+        "description": "Id of another command to follow. If that one is refused or fails, this one is refused with dependency_failed."
+       },
+       "at": {
+        "type": "string",
+        "enum": ["start", "end"],
+        "description": "Point of the `after` command that delayMs counts from: its start, or its end (default)."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform"},
+   "rules": [{"atLeastOne": ["look", "values"], "text": "Give look, values or both."}]
+  },
+  {
+   "name": "studio_motion",
+   "title": "Play a movement",
+   "description": "Play one timed movement, smooth whatever the network does. Give exactly one of gesture or keys. studio_status lists the gestures this model supports. For keys, t starts at 0 and rises; values use the channels and signs of studio_pose, and each channel eases between the keys that name it. It ends by itself after the last key and releases its channels; keys times repeat may last 120000 ms. Channels it does not name stay free, so a nod works during speech or a held look. Refused while a full clip plays or a guest moves this performer. Settled at the last key, ended after releaseMs.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "gesture": {
+      "type": "string",
+      "enum": ["nod", "shake", "tilt", "bow", "laugh", "think", "look_around", "sway", "bounce", "shrug", "wave"],
+      "description": "Ready-made movement of 0.7 to 2.8 seconds. nod, shake, tilt, bow, laugh, think, look_around, sway and bounce need head or body channels; shrug needs both shoulders; wave needs an arm or hand."
+     },
+     "strength": {
+      "type": "number",
+      "minimum": 0.2,
+      "maximum": 1.5,
+      "description": "Size of the gesture, 0.2 to 1.5. Default 1. Only with gesture."
+     },
+     "speed": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 2,
+      "description": "Speed of the gesture, 0.5 half to 2 double. Default 1. Only with gesture."
+     },
+     "keys": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "description": "Your own movement, 1 to 256 keys in rising time.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "t": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 120000,
+         "description": "Milliseconds from the start, 0 to 120000. The first key is 0."
+        },
+        "values": {
+         "type": "object",
+         "description": "Channels at this time, as in studio_pose. Those of -1 to 1 are positive for picture right, up, raised, wide and smile. Those of 0 to 1 are 1 for open, bent, curled, touching and shown.",
+         "properties": {
+          "yaw": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "pitch": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "roll": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "gazeX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "gazeY": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "eyeL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "eyeR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "browL": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "browR": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "mouth": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "smile": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "mouthWidth": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "mouthRound": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "cheek": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "mouthLeft": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "mouthRight": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "vowelA": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "vowelI": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "vowelU": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "vowelE": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "vowelO": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "bodyX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "bodyY": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "bodyZ": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "breath": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "hair1": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "hair2": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "hairLeft": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "hairRight": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "cloth": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "handL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "handR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "handLX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "handLY": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "handRX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "handRY": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "leanX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "leanY": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "hipX": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "hipZ": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "shoulderL": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "armL": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "elbowL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "wristL": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "thumbL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "indexL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "middleL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "ringL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "littleL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "pinchL": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "handLVisible": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "shoulderR": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "armR": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "elbowR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "wristR": {"type": "number", "minimum": -1, "maximum": 1, "description": "-1 to 1"},
+          "thumbR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "indexR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "middleR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "ringR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "littleR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "pinchR": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"},
+          "handRVisible": {"type": "number", "minimum": 0, "maximum": 1, "description": "0 to 1"}
+         },
+         "additionalProperties": false,
+         "minProperties": 1
+        },
+        "ease": {
+         "type": "string",
+         "enum": ["smooth", "linear", "hold"],
+         "description": "How to arrive at this key from the one before: smooth (default), linear, or hold = jump at this key."
+        }
+       },
+       "required": ["t", "values"],
+       "additionalProperties": false
+      }
+     },
+     "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "description": "Times to play it, 1 to 20. Default 1."
+     },
+     "easeMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000,
+      "description": "Milliseconds to blend in from the present pose, 0 to 5000. Default 150."
+     },
+     "releaseMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5000,
+      "description": "Milliseconds to blend back to the source or idle life at the end, 0 to 5000. Default 400."
+     },
+     "start": {
+      "type": "object",
+      "description": "Schedule on the desk clock, free of network jitter. The command stays queued until then. Default: at once.",
+      "properties": {
+       "delayMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Delay in milliseconds, 0 to 10000. Default 0."
+       },
+       "after": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+        "description": "Id of another command to follow. If that one is refused or fails, this one is refused with dependency_failed."
+       },
+       "at": {
+        "type": "string",
+        "enum": ["start", "end"],
+        "description": "Point of the `after` command that delayMs counts from: its start, or its end (default)."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform"},
+   "rules": [
+    {"exactlyOne": ["gesture", "keys"], "text": "Give exactly one of gesture and keys."},
+    {
+     "when": {"present": ["keys"]},
+     "forbid": ["strength", "speed"],
+     "text": "strength and speed work only with gesture."
+    },
+    {"ascending": ["keys", "t"], "first": 0, "text": "Key times start at 0 and rise."},
+    {
+     "maxTotalMs": 120000,
+     "of": ["keys", "t"],
+     "times": "repeat",
+     "text": "The keys times repeat last at most 120000 ms."
+    }
+   ]
+  },
+  {
+   "name": "studio_say",
+   "title": "Speak",
+   "description": "Play speech through the avatar: the sound goes into the program mix, recording and broadcast, and the mouth follows it. Give wav, cues or both. With wav alone the mouth follows the vowels heard. With both, the cues drive the mouth. With cues alone the mouth moves in silence. There is no text to speech here: make the WAV first. A new say replaces the one that is playing on this performer; to queue sentences, pass the id of the one before in start.after, and send it before that one ends for no gap. data.audible is false if the mix is muted or at volume 0. audio_locked means the person must click once on the desk. Settled when the sound starts, ended when it is over. Combine it with studio_pose and studio_motion.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "wav": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Absolute path on the Studio's computer of a WAV file: PCM or float, 1 or 2 channels, 8 to 96 kHz, at most 64 MiB and 300 s."
+     },
+     "cues": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "description": "Mouth shapes in rising time, 1 to 2000. Each holds until the next. End with N; without wav, speech ends at the last cue.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "t": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 300000,
+         "description": "Milliseconds from the start of the speech, 0 to 300000."
+        },
+        "vowel": {
+         "type": "string",
+         "enum": ["A", "I", "U", "E", "O", "N"],
+         "description": "Mouth shape. N closes the mouth. Default N."
+        },
+        "level": {"type": "number", "minimum": 0, "maximum": 1, "description": "Mouth opening, 0 to 1. Default 1."}
+       },
+       "required": ["t"],
+       "additionalProperties": false
+      }
+     },
+     "gain": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 2,
+      "description": "Loudness of this speech, 0 silent, 1 as recorded (default), 2 double. Only with wav."
+     },
+     "start": {
+      "type": "object",
+      "description": "Schedule on the desk clock, free of network jitter. The command stays queued until then. Default: at once.",
+      "properties": {
+       "delayMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Delay in milliseconds, 0 to 10000. Default 0."
+       },
+       "after": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+        "description": "Id of another command to follow. If that one is refused or fails, this one is refused with dependency_failed."
+       },
+       "at": {
+        "type": "string",
+        "enum": ["start", "end"],
+        "description": "Point of the `after` command that delayMs counts from: its start, or its end (default)."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform"},
+   "rules": [
+    {"atLeastOne": ["wav", "cues"], "text": "Give wav, cues or both."},
+    {"when": {"present": ["gain"]}, "require": ["wav"], "text": "gain works only with wav."},
+    {"ascending": ["cues", "t"], "text": "Cue times rise."}
+   ]
+  },
+  {
+   "name": "studio_stop",
+   "title": "Stop movement and speech",
+   "description": "Fade out what is playing. all (default) releases poses and motions, ends speech, fades layered clips, ends effects, sets the expression to neutral, and leaves a full clip for the source that ran before it. It also cancels commands that wait for their start. It never changes the source, Away, the outfit, devices, a recording or a broadcast. Always allowed, also while a person has paused you.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {"type": "integer", "enum": [1, 2], "description": "Performer, 1 or 2. Default: all."},
+     "scope": {
+      "type": "string",
+      "enum": ["all", "pose", "motion", "say", "clips", "effects"],
+      "description": "What to stop. pose, motion, say: that part of your movement. clips: layered clips and a full clip. effects: hearts and confetti. Default all."
+     },
+     "name": {
+      "type": "string",
+      "pattern": "^[^/\\\\\\s]([^/\\\\]*[^/\\\\\\s])?$",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "One layered clip to stop, 1 to 48 characters. Only with scope clips. Default: every clip."
+     },
+     "fadeMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3000,
+      "description": "Fade in milliseconds, 0 to 3000. Default 250. Layered clips use their own fade."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "always"},
+   "rules": [
+    {"when": {"present": ["name"]}, "require": ["scope"], "text": "name works only with scope clips."},
+    {"when": {"present": ["name"]}, "among": {"scope": ["clips"]}, "text": "name works only with scope clips."}
+   ]
+  },
+  {
+   "name": "studio_play",
+   "title": "Play a look, clip or effect",
+   "description": "Use what the performer has saved. Names come from studio_status and must match exactly. expression stays until another one, neutral or studio_stop. clip turns the whole performer over to an animation that loops until studio_stop; pose, motion and say are refused meanwhile, and an expression or a mix ends it. mix layers a saved clip over live movement and ends by itself unless it was saved as a loop; at most four play at once. outfit stays; Original is the model as drawn. prop needs shown. heart and confetti last 2.4 seconds. away hides the performer behind a card and return brings it back, but not if a person chose Away. pause and resume hold a full clip. stop equals studio_stop with scope all. cue1 to cue16 and the hand names fire what is linked to that trigger; data.destination says what it did.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "action": {
+      "type": "string",
+      "enum": [
+       "expression", "clip", "mix", "outfit", "prop", "heart", "confetti", "away", "return", "pause", "resume",
+       "stop", "cue1", "cue2", "cue3", "cue4", "cue5", "cue6", "cue7", "cue8", "cue9", "cue10", "cue11", "cue12",
+       "cue13", "cue14", "cue15", "cue16", "openL", "fistL", "peaceL", "pointL", "pinchL", "openR", "fistR",
+       "peaceR", "pointR", "pinchR"
+      ],
+      "description": "What to play. expression, clip, mix and outfit need name; prop needs name and shown."
+     },
+     "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Exact name from studio_status, 1 to 256 characters."
+     },
+     "shown": {"type": "boolean", "description": "For prop: true shows it, false hides it."},
+     "start": {
+      "type": "object",
+      "description": "Schedule on the desk clock, free of network jitter. The command stays queued until then. Default: at once.",
+      "properties": {
+       "delayMs": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Delay in milliseconds, 0 to 10000. Default 0."
+       },
+       "after": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+        "description": "Id of another command to follow. If that one is refused or fails, this one is refused with dependency_failed."
+       },
+       "at": {
+        "type": "string",
+        "enum": ["start", "end"],
+        "description": "Point of the `after` command that delayMs counts from: its start, or its end (default)."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor", "action"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform", "by": "action", "cases": {"away": "always", "stop": "always"}},
+   "rules": [
+    {
+     "when": {"action": ["expression", "clip", "mix", "outfit", "prop"]},
+     "require": ["name"],
+     "text": "This action needs a name from studio_status."
+    },
+    {
+     "when": {
+      "action": [
+       "heart", "confetti", "away", "return", "pause", "resume", "stop", "cue1", "cue2", "cue3", "cue4", "cue5",
+       "cue6", "cue7", "cue8", "cue9", "cue10", "cue11", "cue12", "cue13", "cue14", "cue15", "cue16", "openL",
+       "fistL", "peaceL", "pointL", "pinchL", "openR", "fistR", "peaceR", "pointR", "pinchR"
+      ]
+     },
+     "forbid": ["name"],
+     "text": "This action takes no name."
+    },
+    {"when": {"action": ["prop"]}, "require": ["shown"], "text": "prop needs shown."},
+    {"when": {"present": ["shown"]}, "among": {"action": ["prop"]}, "text": "shown works only with prop."}
+   ]
+  },
+  {
+   "name": "studio_set",
+   "title": "Change settings",
+   "description": "Change any settings in one patch: program picture, sound, source, framing, motion, lip sync, hair and mapping. Only what you name changes. Everything is checked first: if one part is wrong, nothing changes. studio_status with include settings returns the same shape. program and audio are shared; every other part needs actor. Muting or lowering the sound is always allowed. Making a silent mix audible again needs the devices grant while a microphone is live, and is refused if a person muted it. The height is locked during a recording, a broadcast and with the virtual camera. Settled when a frame with the change is painted.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, 1 or 2. Required for every part except program and audio."
+     },
+     "program": {
+      "type": "object",
+      "description": "The picture the audience gets.",
+      "properties": {
+       "background": {
+        "type": "string",
+        "enum": ["alpha", "green", "blue", "dark"],
+        "description": "alpha is transparent, for OBS. green and blue are for keying. dark is midnight blue."
+       },
+       "height": {
+        "type": "integer",
+        "enum": [540, 1080],
+        "description": "Program height in pixels. The width is 960 or 1920."
+       },
+       "size": {
+        "type": "integer",
+        "enum": [256, 384, 512, 704, 960, 1080],
+        "description": "Square the model is drawn in, in pixels. Larger is sharper and slower."
+       },
+       "fps": {"type": "integer", "enum": [15, 30, 60], "description": "Target frames per second."}
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "audio": {
+      "type": "object",
+      "description": "Program sound: voices and microphones together.",
+      "properties": {
+       "volume": {"type": "number", "minimum": 0, "maximum": 2, "description": "0 silent, 1 as recorded, 2 double."},
+       "muted": {"type": "boolean", "description": "true silences the program. The mouth still moves."},
+       "monitor": {
+        "type": "boolean",
+        "description": "true also plays your speech on the Studio computer's speakers, for OBS desktop capture. Start value false."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "source": {
+      "type": "string",
+      "enum": ["idle", "demo", "external", "pad", "device"],
+      "description": "What moves the performer when you do not. idle: idle life. demo: a test movement. external: the local OSC or JSON tracker. pad: a gamepad. device: camera or microphone, already started with studio_devices. A clip starts with studio_play."
+     },
+     "neutral": {
+      "type": "string",
+      "enum": ["set", "clear"],
+      "description": "set takes the tracked pose of this moment as straight ahead. clear forgets it."
+     },
+     "framing": {
+      "type": "object",
+      "description": "Crop of this performer.",
+      "properties": {
+       "zoom": {
+        "type": "number",
+        "minimum": 0.75,
+        "maximum": 5,
+        "description": "0.75 small to 5 close-up. 1 shows the whole model."
+       },
+       "offset": {
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "description": "-1 to 1. Positive moves the avatar up in the picture, so lower parts show."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "motion": {
+      "type": "object",
+      "description": "How the source moves the model.",
+      "properties": {
+       "gain": {
+        "type": "number",
+        "minimum": 0.25,
+        "maximum": 3,
+        "description": "Sensitivity to the source, 0.25 to 3. Does not scale your poses."
+       },
+       "smoothing": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.35,
+        "description": "Filter in seconds, 0 to 0.35. Higher is calmer and later."
+       },
+       "prediction": {"type": "number", "minimum": 0, "maximum": 0.08, "description": "Lead in seconds, 0 to 0.08."},
+       "blink": {"type": "boolean", "description": "Blink automatically."},
+       "spring": {"type": "boolean", "description": "Hair and clothing swing with the movement."},
+       "life": {
+        "type": "string",
+        "enum": ["auto", "on", "off"],
+        "description": "Small idle head and gaze movement. auto: on when nothing tracks and an agent performs."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "speech": {
+      "type": "object",
+      "description": "Lip sync from the microphone. studio_say does not need it.",
+      "properties": {
+       "driver": {
+        "type": "string",
+        "enum": ["level", "vowels", "face"],
+        "description": "What opens the mouth: microphone loudness, microphone vowels, or the tracked face."
+       },
+       "gain": {"type": "number", "minimum": 1, "maximum": 50, "description": "Lip sensitivity, 1 to 50."},
+       "calibrate": {
+        "type": "string",
+        "enum": ["silence", "voice", "A", "I", "U", "E", "O"],
+        "description": "Measure the live microphone now: silence, a normal voice, or one held vowel."
+       },
+       "voice": {
+        "type": ["object", "null"],
+        "description": "Lip sync voice profile, as studio_status returns it. null restores the default.",
+        "required": ["version", "gate", "voice", "vowels"],
+        "additionalProperties": false,
+        "properties": {
+         "version": {"type": "integer", "enum": [1], "description": "Format, always 1."},
+         "gate": {
+          "type": "number",
+          "minimum": 0.001,
+          "maximum": 0.2,
+          "description": "Loudness (RMS) that counts as silence, 0.001 to 0.2."
+         },
+         "voice": {
+          "type": "number",
+          "minimum": 0.004,
+          "maximum": 1,
+          "description": "Loudness (RMS) of normal speech, up to 1. At least gate + 0.003."
+         },
+         "vowels": {
+          "type": "object",
+          "description": "Learned vowels. Leave out those not learned.",
+          "properties": {
+           "A": {
+            "type": "array",
+            "minItems": 19,
+            "maxItems": 19,
+            "description": "Learned spectrum of A, 19 values of 0 to 1.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1, "description": "Band level, 0 to 1."}
+           },
+           "I": {
+            "type": "array",
+            "minItems": 19,
+            "maxItems": 19,
+            "description": "Learned spectrum of I, 19 values of 0 to 1.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1, "description": "Band level, 0 to 1."}
+           },
+           "U": {
+            "type": "array",
+            "minItems": 19,
+            "maxItems": 19,
+            "description": "Learned spectrum of U, 19 values of 0 to 1.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1, "description": "Band level, 0 to 1."}
+           },
+           "E": {
+            "type": "array",
+            "minItems": 19,
+            "maxItems": 19,
+            "description": "Learned spectrum of E, 19 values of 0 to 1.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1, "description": "Band level, 0 to 1."}
+           },
+           "O": {
+            "type": "array",
+            "minItems": 19,
+            "maxItems": 19,
+            "description": "Learned spectrum of O, 19 values of 0 to 1.",
+            "items": {"type": "number", "minimum": 0, "maximum": 1, "description": "Band level, 0 to 1."}
+           }
+          },
+          "additionalProperties": false
+         }
+        }
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "presetFade": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "Fade of the built-in expressions in seconds, 0 to 3."
+     },
+     "strands": {
+      "type": "object",
+      "description": "Swing of hair and clothing. source is head or body movement, one head axis, or another strand.",
+      "properties": {
+       "hair1": {
+        "type": ["object", "null"],
+        "description": "Front hair. null: default.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+         "source": {
+          "type": "string",
+          "enum": ["head", "body", "yaw", "pitch", "roll"],
+          "description": "Movement it follows."
+         },
+         "frequency": {"type": "number", "minimum": 0.5, "maximum": 4, "description": "Hertz, 0.5 slow to 4 fast."},
+         "damping": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.5,
+          "description": "0.2 swings long to 1.5 stops at once."
+         },
+         "strength": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2,
+          "description": "Amount, -2 to 2. Negative is reversed."
+         }
+        }
+       },
+       "hair2": {
+        "type": ["object", "null"],
+        "description": "Back hair. null: default.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+         "source": {
+          "type": "string",
+          "enum": ["head", "body", "yaw", "pitch", "roll", "hair1"],
+          "description": "Movement it follows."
+         },
+         "frequency": {"type": "number", "minimum": 0.5, "maximum": 4, "description": "Hertz, 0.5 slow to 4 fast."},
+         "damping": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.5,
+          "description": "0.2 swings long to 1.5 stops at once."
+         },
+         "strength": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2,
+          "description": "Amount, -2 to 2. Negative is reversed."
+         }
+        }
+       },
+       "hairLeft": {
+        "type": ["object", "null"],
+        "description": "Left side hair. null: default.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+         "source": {
+          "type": "string",
+          "enum": ["head", "body", "yaw", "pitch", "roll", "hair1", "hair2"],
+          "description": "Movement it follows."
+         },
+         "frequency": {"type": "number", "minimum": 0.5, "maximum": 4, "description": "Hertz, 0.5 slow to 4 fast."},
+         "damping": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.5,
+          "description": "0.2 swings long to 1.5 stops at once."
+         },
+         "strength": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2,
+          "description": "Amount, -2 to 2. Negative is reversed."
+         }
+        }
+       },
+       "hairRight": {
+        "type": ["object", "null"],
+        "description": "Right side hair. null: default.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+         "source": {
+          "type": "string",
+          "enum": ["head", "body", "yaw", "pitch", "roll", "hair1", "hair2", "hairLeft"],
+          "description": "Movement it follows."
+         },
+         "frequency": {"type": "number", "minimum": 0.5, "maximum": 4, "description": "Hertz, 0.5 slow to 4 fast."},
+         "damping": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.5,
+          "description": "0.2 swings long to 1.5 stops at once."
+         },
+         "strength": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2,
+          "description": "Amount, -2 to 2. Negative is reversed."
+         }
+        }
+       },
+       "cloth": {
+        "type": ["object", "null"],
+        "description": "Clothing. null: default.",
+        "minProperties": 1,
+        "additionalProperties": false,
+        "properties": {
+         "source": {
+          "type": "string",
+          "enum": ["head", "body", "yaw", "pitch", "roll", "hair1", "hair2", "hairLeft", "hairRight"],
+          "description": "Movement it follows."
+         },
+         "frequency": {"type": "number", "minimum": 0.5, "maximum": 4, "description": "Hertz, 0.5 slow to 4 fast."},
+         "damping": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 1.5,
+          "description": "0.2 swings long to 1.5 stops at once."
+         },
+         "strength": {
+          "type": "number",
+          "minimum": -2,
+          "maximum": 2,
+          "description": "Amount, -2 to 2. Negative is reversed."
+         }
+        }
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "mapping": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 62,
+      "description": "Which model axis a channel moves, 1 to 62 changes in order. An axis follows one channel, so an axis in use moves to the new one and data.moved says from where.",
+      "items": {
+       "type": "object",
+       "properties": {
+        "channel": {
+         "type": "string",
+         "enum": [
+          "yaw", "pitch", "roll", "gazeX", "gazeY", "eyeL", "eyeR", "browL", "browR", "mouth", "smile", "mouthWidth",
+          "mouthRound", "cheek", "mouthLeft", "mouthRight", "vowelA", "vowelI", "vowelU", "vowelE", "vowelO",
+          "bodyX", "bodyY", "bodyZ", "breath", "hair1", "hair2", "hairLeft", "hairRight", "cloth", "handL", "handR",
+          "handLX", "handLY", "handRX", "handRY", "leanX", "leanY", "hipX", "hipZ", "shoulderL", "armL", "elbowL",
+          "wristL", "thumbL", "indexL", "middleL", "ringL", "littleL", "pinchL", "handLVisible", "shoulderR", "armR",
+          "elbowR", "wristR", "thumbR", "indexR", "middleR", "ringR", "littleR", "pinchR", "handRVisible"
+         ],
+         "description": "Channel of studio_pose."
+        },
+        "axis": {
+         "type": "string",
+         "pattern": "^([0-9]+:[01])?$",
+         "maxLength": 24,
+         "description": "Axis \"<parameter id>:<0 or 1>\" from include library, or \"\" for none."
+        }
+       },
+       "required": ["channel", "axis"],
+       "additionalProperties": false
+      }
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform", "condition": "audio"},
+   "rules": [
+    {
+     "atLeastOne": [
+      "program", "audio", "source", "neutral", "framing", "motion", "speech", "presetFade", "strands", "mapping"
+     ],
+     "text": "Name at least one setting."
+    },
+    {
+     "when": {"present": ["source", "neutral", "framing", "motion", "speech", "presetFade", "strands", "mapping"]},
+     "require": ["actor"],
+     "text": "Everything except program and audio needs actor."
+    },
+    {"within": "speech", "atMostOne": ["calibrate", "voice"], "text": "Give calibrate or voice, not both."}
+   ]
+  },
+  {
+   "name": "studio_library",
+   "title": "Edit saved looks",
+   "description": "Save or delete expressions, layered clips (mix), outfits, props and triggers. save creates an entry, or changes the one with that name: fields you leave out keep their value. Nothing is played or worn; use studio_play. rename keeps the place in the list and the triggers that point to it. Get axes, clips and part ids from studio_status with include library. Limits per performer: 16 expressions, 16 mixes, 16 outfits, 8 props. Looks live until the Studio ends; keep them with studio_profile. Deleting cannot be undone.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "kind": {
+      "type": "string",
+      "enum": ["expression", "mix", "outfit", "prop", "trigger"],
+      "description": "What to edit."
+     },
+     "operation": {
+      "type": "string",
+      "enum": ["save", "delete"],
+      "description": "save creates or changes. delete removes; for a trigger it removes the link."
+     },
+     "name": {
+      "type": "string",
+      "pattern": "^[^/\\\\\\s]([^/\\\\]*[^/\\\\\\s])?$",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Name, 1 to 48 characters without slashes or outer spaces. Not a built-in one: neutral, smile, surprise, sad, wink, heart, confetti, away, return, stop, Original. For trigger: cue1 to cue16, or openL, fistL, peaceL, pointL, pinchL and the same with R."
+     },
+     "rename": {
+      "type": "string",
+      "pattern": "^[^/\\\\\\s]([^/\\\\]*[^/\\\\\\s])?$",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "New name for an existing entry, same rules as name."
+     },
+     "item": {
+      "type": "object",
+      "description": "The content. Each field says which kind it belongs to; others are refused.",
+      "properties": {
+       "values": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 64,
+        "description": "expression, required when new: 1 to 64 values by axis \"<parameter id>:<0 or 1>\", in the parameter's own units and range. Leave mouth axes out for live speech.",
+        "additionalProperties": {"type": "number", "description": "Value in the parameter's own units."}
+       },
+       "fade": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 3,
+        "description": "expression, mix: fade in seconds, 0 to 3. New ones use presetFade."
+       },
+       "mode": {
+        "type": "string",
+        "enum": ["replace", "add"],
+        "description": "expression, mix: replace goes to the value (default), add adds its difference from rest."
+       },
+       "clip": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "mix, required when new: name of the model's clip, 1 to 256 characters."
+       },
+       "weight": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 1,
+        "description": "mix: strength, 0.01 to 1. Default 1."
+       },
+       "loop": {"type": "boolean", "description": "mix: true repeats until stopped. Default false."},
+       "targets": {
+        "type": "array",
+        "maxItems": 256,
+        "description": "mix: axes the clip may move, 0 to 256, and 1 to 256 together with nodes. A new mix or a new clip without targets and nodes gets all except mapped eyes and mouth; with only one of them the other is empty.",
+        "items": {
+         "type": "string",
+         "pattern": "^[0-9]+:[01]$",
+         "maxLength": 24,
+         "description": "Axis \"<parameter id>:<0 or 1>\"."
+        }
+       },
+       "nodes": {
+        "type": "array",
+        "maxItems": 256,
+        "description": "mix: parts whose shape the clip may change, 0 to 256.",
+        "items": {"type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Part id, 0 or more."}
+       },
+       "visibility": {
+        "type": "object",
+        "minProperties": 1,
+        "maxProperties": 256,
+        "description": "outfit, required when new: part id to true (show) or false (hide), 1 to 256. A hidden parent hides its children.",
+        "additionalProperties": {"type": "boolean", "description": "true shows the part, false hides it."}
+       },
+       "png": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096,
+        "description": "prop, required when new: absolute path on the Studio's computer of a PNG, at most 6 MiB and 1024 by 1024 pixels."
+       },
+       "node": {
+        "type": ["integer", "null"],
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "prop: part id it follows, or null for the picture frame (default)."
+       },
+       "x": {
+        "type": "number",
+        "minimum": -1.5,
+        "maximum": 1.5,
+        "description": "prop: across, -1.5 to 1.5 model widths. Positive is picture right. Default 0."
+       },
+       "y": {
+        "type": "number",
+        "minimum": -1.5,
+        "maximum": 1.5,
+        "description": "prop: down, -1.5 to 1.5 model heights. Positive is DOWN, unlike channels. Default 0."
+       },
+       "size": {
+        "type": "number",
+        "minimum": 0.01,
+        "maximum": 1.5,
+        "description": "prop: 0.01 to 1.5 of the model frame. Default 0.22."
+       },
+       "angle": {
+        "type": "number",
+        "minimum": -180,
+        "maximum": 180,
+        "description": "prop: degrees clockwise, -180 to 180. Default 0."
+       },
+       "opacity": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "description": "prop: 0 invisible to 1 solid. Default 1."
+       },
+       "behind": {"type": "boolean", "description": "prop: true draws it behind the model. Default false."},
+       "shown": {"type": "boolean", "description": "prop: visible now. A new prop starts visible."},
+       "position": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 7,
+        "description": "prop: drawing order, 0 back to 7 front."
+       },
+       "destination": {
+        "type": "string",
+        "pattern": "^((expression|mix|outfit|prop)/[^/]+|stop|reset|heart|confetti|away)$",
+        "minLength": 1,
+        "maxLength": 59,
+        "description": "trigger, required: what it does. expression/NAME, mix/NAME, outfit/NAME, prop/NAME (toggles), stop (layered clips), reset (Original outfit), heart, confetti, or away (toggles)."
+       }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor", "kind", "operation", "name"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "perform"},
+   "rules": [
+    {"when": {"operation": ["save"]}, "atLeastOne": ["item", "rename"], "text": "save needs item, rename or both."},
+    {"when": {"operation": ["delete"]}, "forbid": ["item", "rename"], "text": "delete takes only kind and name."},
+    {"when": {"kind": ["trigger"]}, "forbid": ["rename"], "text": "A trigger cannot be renamed."},
+    {
+     "when": {"kind": ["trigger"]},
+     "among": {
+      "name": [
+       "cue1", "cue2", "cue3", "cue4", "cue5", "cue6", "cue7", "cue8", "cue9", "cue10", "cue11", "cue12", "cue13",
+       "cue14", "cue15", "cue16", "openL", "fistL", "peaceL", "pointL", "pinchL", "openR", "fistR", "peaceR",
+       "pointR", "pinchR"
+      ]
+     },
+     "text": "Use cue1 to cue16 or a hand trigger."
+    },
+    {
+     "when": {"kind": ["expression"]},
+     "within": "item",
+     "only": ["values", "fade", "mode"],
+     "text": "An expression has values, fade and mode."
+    },
+    {
+     "when": {"kind": ["mix"]},
+     "within": "item",
+     "only": ["clip", "weight", "loop", "fade", "mode", "targets", "nodes"],
+     "text": "A mix has clip, weight, loop, fade, mode, targets and nodes."
+    },
+    {"when": {"kind": ["outfit"]}, "within": "item", "only": ["visibility"], "text": "An outfit has visibility."},
+    {
+     "when": {"kind": ["prop"]},
+     "within": "item",
+     "only": ["png", "node", "x", "y", "size", "angle", "opacity", "behind", "shown", "position"],
+     "text": "A prop has png, node, x, y, size, angle, opacity, behind, shown and position."
+    },
+    {"when": {"kind": ["trigger"]}, "within": "item", "only": ["destination"], "text": "A trigger has destination."}
+   ]
+  },
+  {
+   "name": "studio_profile",
+   "title": "Save or load a performer",
+   "description": "Keep a performer's mapping, settings and looks in one file, pictures included. save writes a NEW .json file and never overwrites. load replaces all settings and looks of the performer at once, or changes nothing if the file is wrong; it fits only the same model (different_model). Loading never starts a camera, microphone or broadcast.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, counted from 1 in studio_status order."
+     },
+     "operation": {"type": "string", "enum": ["save", "load"], "description": "save to a new file, or load one."},
+     "path": {
+      "type": "string",
+      "pattern": "\\.[jJ][sS][oO][nN]$",
+      "minLength": 6,
+      "maxLength": 4096,
+      "description": "Absolute path on the Studio's computer, ending in .json, 6 to 4096 characters. save: a new file in an existing folder. load: at most 48 MiB."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["actor", "operation", "path"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+   "effect": "file-write",
+   "authority": {"default": "perform"}
+  },
+  {
+   "name": "studio_record",
+   "title": "Record and export",
+   "description": "Record the program with sound and an editable copy of the movement. Files go only into new folders under the recordings folder. start is settled at the first recorded frame. stop is settled when the file is safe; its data has directory, frames, bytes and seconds, so call it with wait settled. export_inx writes editable INX projects from a finished take, export_clips cuts its WebM into pieces; both can take minutes, so follow them with studio_wait. start and the exports need the record grant, which is on unless a person removed it. stop is always allowed, and not_active if nothing is recording.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": ["start", "stop", "export_inx", "export_clips"],
+      "description": "What to do."
+     },
+     "audio": {
+      "type": "boolean",
+      "description": "start: include the program sound, also of speech that comes later. Default true."
+     },
+     "minutes": {
+      "type": "integer",
+      "enum": [1, 5, 15, 30],
+      "description": "export_clips: length of each piece in minutes. Default 5."
+     },
+     "take": {
+      "type": "string",
+      "pattern": "^Studio-[A-Za-z0-9_-]+$",
+      "minLength": 8,
+      "maxLength": 64,
+      "description": "Exports: folder name of a take from studio_status include takes. Default: the last take of this Studio."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["operation"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "file-write",
+   "authority": {"default": "record", "by": "operation", "cases": {"stop": "always"}},
+   "rules": [
+    {"when": {"present": ["audio"]}, "among": {"operation": ["start"]}, "text": "audio works only with start."},
+    {
+     "when": {"present": ["minutes"]},
+     "among": {"operation": ["export_clips"]},
+     "text": "minutes works only with export_clips."
+    },
+    {
+     "when": {"present": ["take"]},
+     "among": {"operation": ["export_inx", "export_clips"]},
+     "text": "take works only with the exports."
+    }
+   ]
+  },
+  {
+   "name": "studio_broadcast",
+   "title": "Go live or stop",
+   "description": "Send the program to a stream server that a person prepared. You name the destination; you never see its address or key. start needs the broadcast grant and makes the avatar public, so do it only when asked. It is settled when the stream is live. A lost connection is retried five times and reported as events. Check studio_status for the state. stop is always allowed, and not_active without a broadcast.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": ["start", "stop"],
+      "description": "start goes live, stop ends the stream."
+     },
+     "destination": {
+      "type": "string",
+      "enum": ["desk", "env"],
+      "description": "start: desk is the one the person armed on the desk, env the one from the host's environment. Default: the only one ready. studio_status lists them."
+     },
+     "bitrateKbps": {
+      "type": "integer",
+      "minimum": 400,
+      "maximum": 16000,
+      "description": "start: video limit in kilobits per second, 400 to 16000. Default 3200."
+     },
+     "rateControl": {
+      "type": "string",
+      "enum": ["capped", "average"],
+      "description": "start: capped varies below the limit (default), average aims at it."
+     },
+     "audio": {"type": "boolean", "description": "start: include the program sound. Default true."},
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["operation"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+   "effect": "session-state",
+   "authority": {"default": "broadcast", "by": "operation", "cases": {"stop": "always"}},
+   "rules": [
+    {
+     "when": {"operation": ["stop"]},
+     "forbid": ["destination", "bitrateKbps", "rateControl", "audio"],
+     "text": "stop takes no settings."
+    }
+   ]
+  },
+  {
+   "name": "studio_devices",
+   "title": "Camera and microphone",
+   "description": "Use the camera and microphone of the Studio's computer to move a performer. This captures the person there, so list and start need the devices grant, and a visible browser also asks the person. start switches the performer's source to device and is settled when the input is live. stop is always allowed. You can perform without any device.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "actor": {
+      "type": "integer",
+      "enum": [1, 2],
+      "description": "Performer, 1 or 2. Required for start. stop without it stops all."
+     },
+     "operation": {
+      "type": "string",
+      "enum": ["list", "start", "stop"],
+      "description": "list the inputs, start or stop them."
+     },
+     "camera": {"type": "boolean", "description": "start: track the face. Default false."},
+     "body": {"type": "boolean", "description": "start: also track body and fingers. Needs camera. Default false."},
+     "microphone": {
+      "type": "boolean",
+      "description": "start: use the microphone. It is heard in the program. Default false."
+     },
+     "cameraId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "start: camera id from list, 1 to 256 characters. Default: the system's."
+     },
+     "microphoneId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "start: microphone id from list, 1 to 256 characters. Default: the system's."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["operation"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "session-state",
+   "authority": {"default": "devices", "by": "operation", "cases": {"stop": "always"}},
+   "rules": [
+    {"when": {"operation": ["start"]}, "require": ["actor"], "text": "start needs actor."},
+    {
+     "when": {"operation": ["start"]},
+     "anyTrue": ["camera", "microphone"],
+     "text": "start needs camera or microphone true."
+    },
+    {
+     "when": {"operation": ["list", "stop"]},
+     "forbid": ["camera", "body", "microphone", "cameraId", "microphoneId"],
+     "text": "Only start takes inputs."
+    },
+    {"when": {"operation": ["list"]}, "forbid": ["actor"], "text": "list takes no actor."},
+    {"when": {"body": [true]}, "anyTrue": ["camera"], "text": "body needs camera true."},
+    {"when": {"present": ["cameraId"]}, "anyTrue": ["camera"], "text": "cameraId needs camera true."},
+    {
+     "when": {"present": ["microphoneId"]},
+     "anyTrue": ["microphone"],
+     "text": "microphoneId needs microphone true."
+    }
+   ]
+  },
+  {
+   "name": "studio_guest",
+   "title": "Remote guest",
+   "description": "Connect two Studios so that a guest's movement drives performer 2 here, or your performer 1 drives one there. Only movement is sent. Host: invite, give data.code to the guest, then accept the guest's reply. Guest: join with the invitation, return data.code, then share. Codes expire after five minutes, show network addresses and appear only in that reply: pass them on privately and call with wait settled. invite, join, accept and share need the guest grant. share is refused with person_only while performer 1 uses a camera or microphone. pause and disconnect are always allowed.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "operation": {
+      "type": "string",
+      "enum": ["invite", "join", "accept", "share", "pause", "disconnect"],
+      "description": "invite: make an invitation, needs two performers. join: answer one. accept: finish with the guest's reply. share, pause: start or stop sending performer 1. disconnect: end it."
+     },
+     "code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32768,
+      "description": "join: the invitation. accept: the guest's reply. The whole text, 1 to 32768 characters."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 1000 for applied, else 25000. Then the record as it is, no error."
+     }
+    },
+    "required": ["operation"],
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true},
+   "effect": "session-state",
+   "authority": {"default": "guest", "by": "operation", "cases": {"pause": "always", "disconnect": "always"}},
+   "rules": [
+    {"when": {"operation": ["join", "accept"]}, "require": ["code"], "text": "join and accept need code."},
+    {
+     "when": {"operation": ["invite", "share", "pause", "disconnect"]},
+     "forbid": ["code"],
+     "text": "Only join and accept take a code."
+    }
+   ]
+  },
+  {
+   "name": "studio_quit",
+   "title": "End the Studio",
+   "description": "End the performance and the Studio for everybody, the person at the desk included. A running recording is saved first and a broadcast ends. The reply comes before the Studio exits. To stop only your movement use studio_stop.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "finish": {
+      "type": "boolean",
+      "description": "true (default) saves a running recording. false abandons it and keeps the partial files."
+     },
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$",
+      "description": "Retry key, 1 to 64 of A-Z a-z 0-9 . _ : - . The same id with the same arguments acts once."
+     },
+     "wait": {
+      "type": "string",
+      "enum": ["none", "applied", "settled", "ended"],
+      "description": "Reply when it is executed (applied, default), visibly complete (settled), over (ended), or at once (none)."
+     },
+     "timeoutMs": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 25000,
+      "description": "Longest wait in ms, 0 to 25000. Default 25000. Then the record as it is, no error."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false},
+   "effect": "application-lifecycle",
+   "authority": {"default": "perform"}
+  },
+  {
+   "name": "studio_start",
+   "title": "Start or join a Studio",
+   "description": "Start the live Studio with one or two saved models, or join one that runs. Afterwards the other studio_ tools work on this connection. It returns {state,port,pid,grants}: ready, or starting if it needs longer; then call studio_status until connected is true. The Studio outlives this host unless exitWithClient is true; end it with studio_quit. Only one per host: a second start is already_active.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "models": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "description": "One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved.",
+      "items": {
+       "type": "string",
+       "pattern": "\\.[iI][nN][xXpP]$",
+       "minLength": 5,
+       "maxLength": 4096,
+       "description": "Absolute path ending in .inx or .inp."
+      }
+     },
+     "headless": {
+      "type": "boolean",
+      "description": "true (default) runs without a window. false opens the desk in the person's browser."
+     },
+     "height": {"type": "integer", "enum": [540, 1080], "description": "Program height in pixels. Default 540."},
+     "workers": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4,
+      "description": "Render processes, 1 to 4. Default 1. More than 1 needs one model."
+     },
+     "recordings": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Absolute folder for recordings, made if missing. Default: Videos/Soul2D in the home folder."
+     },
+     "assets": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "Absolute folder with the face and hand tracking files. Needed only for the camera."
+     },
+     "oscPort": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "description": "Local UDP port for an external tracker, 1024 to 65535. Default: none."
+     },
+     "virtualCamera": {
+      "type": "boolean",
+      "description": "true also feeds the system's virtual camera. Locks the height. Default false."
+     },
+     "grants": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 4,
+      "description": "Limit your grants to these. Default: record, and what the person added in SOUL2D_STUDIO_ALLOW. Others are refused with grant_required.",
+      "items": {"type": "string", "enum": ["record", "devices", "guest", "broadcast"], "description": "One grant."}
+     },
+     "attach": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "Port of a running Studio to join, 1 to 65535. Give nothing else with it."
+     },
+     "exitWithClient": {
+      "type": "boolean",
+      "description": "true ends the Studio, recording saved, when this host ends. Default false."
+     }
+    },
+    "additionalProperties": false
+   },
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+   "effect": "application-lifecycle",
+   "authority": {"default": "perform"},
+   "rules": [
+    {"when": {"present": ["attach"]}, "only": ["attach"], "text": "attach takes no other argument."},
+    {
+     "when": {"workers": [2, 3, 4]},
+     "maxItemsOf": {"models": 1},
+     "text": "More than one worker needs a single model."
+    }
+   ],
+   "hosts": ["core", "editor"]
+  }
+ ]
+}

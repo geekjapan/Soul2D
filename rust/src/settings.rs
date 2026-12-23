@@ -344,7 +344,7 @@ impl Settings {
 }
 
 /// `YYYYMMDDTHHMMSS.nnnnnnnnnZ` for the current UTC time.
-fn iso_timestamp_utc() -> String {
+pub(crate) fn iso_timestamp_utc() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();

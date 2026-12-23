@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use soul2d_core::{mcp_http, Session};
+use soul2d_core::{mcp_http, one_shot, Session};
 use std::net::TcpListener;
 
 mod studio_publish;
@@ -50,6 +50,7 @@ fn main() {
             }
         }
         [flag] if flag == "--mcp" => run_mcp(local),
+        [command, ..] if one_shot::COMMANDS.contains(&command.as_str()) => run_one_shot(args, local),
         [flag] if flag == "--help" || flag == "-h" => print!("{USAGE}"),
         _ => run_http(args, local),
     }
@@ -139,31 +140,17 @@ fn run_http(args: &[String], local: bool) {
     mcp_http::serve(&listener, &mut session, bearer.as_deref());
 }
 
-fn run_jsonl(local: bool) {
-    let stdin = io::stdin();
-    let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let mut session = new_session(local);
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let response = match serde_json::from_str::<Value>(&line) {
-            Ok(request) => session.handle_request(&request),
-            Err(error) => json!({
-                "succeeded": false,
-                "status": "error",
-                "message": format!("invalid JSON: {error}"),
-                "result": null,
-            }),
-        };
-        if writeln!(stdout, "{response}")
-            .and_then(|()| stdout.flush())
-            .is_err()
-        {
-            break;
-        }
+fn run_one_shot(args: &[String], local: bool) {
+    match one_shot::run(&mut new_session(local), args, &mut io::stderr()) {
+        Ok(result) => println!("{result}"),
+        Err(one_shot::Failure::Refused(message)) => fail(&message, 1),
+        Err(one_shot::Failure::Usage(message)) => fail(&message, 2),
     }
+}
+
+fn run_jsonl(local: bool) {
+    let stdout = io::BufWriter::new(io::stdout().lock());
+    soul2d_core::jsonl::serve(&mut new_session(local), io::stdin().lock(), stdout);
 }
 
 fn run_mcp(local: bool) {

@@ -1513,6 +1513,10 @@ impl EditorView<'_> {
                 if call["op"] == "split.apply" {
                     return Err("Split application needs human review. Use Apply reviewed split in Part split review.".to_owned());
                 }
+                if call["op"] == "studio.call" && matches!(call["tool"].as_str(), Some("studio_start" | "studio_quit")) {
+                    // Part C replaces this with an approval request.
+                    return Err("Starting or ending the VTuber Studio needs approval by the person at the editor".into());
+                }
                 if call["op"] == "deformer.accept_recognition" {
                     return Err("Recognition needs human review. Use Apply reviewed roles in Part recognition.".into());
                 }
@@ -16574,6 +16578,20 @@ mod shell_flow_tests {
         harness.click(Role::Button, "Apply reviewed roles", |ctx| app.update(ctx, &mut frame));
         assert!(!app.recognition.has_draft());
         assert_eq!(app.controller.snapshot()["revision"], revision + 1);
+    }
+
+    #[test]
+    fn acp_cannot_start_or_end_the_studio_without_a_person() {
+        let (mut app, _dir) = app("acp-studio");
+        let harness = Harness::new();
+        for (name, agent, text) in [("studio_start", true, "needs approval"), ("studio_quit", true, "needs approval"),
+            ("studio_status", true, "No VTuber Studio"), ("studio_start", false, "cannot start")] {
+            let call = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name, "arguments":{}}});
+            let mut approval = crate::editor_agent::HostApproval::default();
+            let origin = if agent { McpOrigin::Agent(&mut approval) } else { McpOrigin::Client };
+            let response = editor_view!(app, &harness.ctx).mcp(&mut app.controller, &call, origin).into_message().unwrap();
+            assert!(response["result"]["content"][0]["text"].as_str().unwrap().contains(text), "{name}: {response}");
+        }
     }
 
     #[test]

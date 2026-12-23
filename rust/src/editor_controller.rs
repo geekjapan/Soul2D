@@ -1287,6 +1287,28 @@ impl EditorController {
         response
     }
 
+    /// Runs `run` for `caller`, as `Session::with_caller` does.
+    pub fn with_caller<R>(&mut self, caller: crate::caller::Caller, run: impl FnOnce(&mut Self) -> R) -> R {
+        crate::caller::scoped(self, caller, |controller| &mut controller.session.caller, run)
+    }
+
+    /// The Studio link of the session, for the threads that serve this editor's clients.
+    pub fn studio(&self) -> &Arc<crate::studio_host::StudioLink> {
+        self.session.studio()
+    }
+
+    /// The document fields of the state the event hub observes, from the last snapshot: cheap enough for every frame.
+    /// The window fills in the rest, `op` and `client` included.
+    pub fn host_state(&self) -> crate::events::HostState {
+        crate::events::HostState {
+            revision: self.revision(),
+            format: self.snapshot["documentFormat"].as_str().unwrap_or_default().to_owned(),
+            project_path: self.snapshot["projectPath"].as_str().map(Into::into),
+            modified: self.modified(),
+            ..Default::default()
+        }
+    }
+
     pub fn mcp_request(&mut self, request: &Value) -> Option<Value> {
         self.mcp_request_guarded(request, &mut |_| Ok(()))
     }

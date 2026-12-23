@@ -2,6 +2,7 @@ mod editor_agent;
 mod editor_binding_values;
 mod editor_depth;
 mod editor_depth_draw;
+mod editor_drafts;
 mod editor_inspector;
 mod editor_input_epoch;
 mod editor_live2d_forms;
