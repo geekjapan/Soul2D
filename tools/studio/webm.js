@@ -43,7 +43,20 @@ function element(id,...payload) {
 const number=(id,n)=>element(id,uint(n))
 const string=(id,s)=>element(id,new TextEncoder().encode(s))
 
-export function webmHeader({width,height,codec},channels) {
+// The codes of ITU-T H.273 for the names that WebCodecs uses.
+const matrices={rgb:0,bt709:1,bt470bg:5,smpte170m:6,'bt2020-ncl':9}
+const transfers={bt709:1,smpte170m:6,linear:8,'iec61966-2-1':13,pq:16,hlg:18}
+const primaries={bt709:1,bt470bg:5,smpte170m:6,bt2020:9,smpte432:12}
+
+// VP8 cannot say how its colours are coded. Players then assume the limited range, and dark parts turn black.
+function colour(space) {
+    if (!space) return []
+    const codes=[[0x55b1,matrices[space.matrix]],[0x55b9,space.fullRange==null?undefined:space.fullRange?2:1],
+        [0x55ba,transfers[space.transfer]],[0x55bb,primaries[space.primaries]]]
+    return [element(0x55b0,...codes.filter(([,code])=>code!==undefined).map(([id,code])=>number(id,code)))]
+}
+
+export function webmHeader({width,height,codec},channels,colorSpace) {
     const header=element(0x1a45dfa3,number(0x4286,1),number(0x42f7,1),number(0x42f2,4),
         number(0x42f3,8),string(0x4282,'webm'),number(0x4287,4),number(0x4285,2))
     const segment=new Uint8Array([0x18,0x53,0x80,0x67,0x01,255,255,255,255,255,255,255])
@@ -52,7 +65,7 @@ export function webmHeader({width,height,codec},channels) {
     const video=codec===vp9Codec?
         [string(0x86,'V_VP9'),element(0x63a2,new Uint8Array([1,1,0,2,1,41,3,1,8]))]:[string(0x86,'V_VP8')]
     const tracks=[element(0xae,number(0xd7,1),number(0x73c5,1),number(0x83,1),...video,
-        number(0x23e383,33333333),element(0xe0,number(0xb0,width),number(0xba,height)))]
+        number(0x23e383,33333333),element(0xe0,number(0xb0,width),number(0xba,height),...colour(colorSpace)))]
     if (channels) {
         const sampleRate=new Uint8Array(4)
         new DataView(sampleRate.buffer).setFloat32(0,48000)
@@ -192,7 +205,8 @@ class StageVideo {
             try {this.submit()} catch (cause) {error(cause)}
             this.resume?.()
         }
-        this.encoder=new VideoEncoder({error,output:chunk=>{
+        this.encoder=new VideoEncoder({error,output:(chunk,metadata)=>{
+            this.colorSpace=metadata?.decoderConfig?.colorSpace??this.colorSpace
             while (this.inFlight[0]<=chunk.timestamp) this.inFlight.shift()
             for (const session of this.sessions) {
                 if (chunk.timestamp<session.firstVideo || chunk.timestamp>session.lastVideo) continue
@@ -317,7 +331,8 @@ export class ProgramEncoder {
             }
             this.source=videos.get(this.stage)??new StageVideo(this.stage,this.bitrate)
             this.source.join(this)
-            this.header=webmHeader(this.source.config,mic?channels:0)
+            // The encoder tells the colours with its first picture.
+            this.header=()=>webmHeader(this.source.config,mic?channels:0,this.source.colorSpace)
             this.video=this.source.encoder
             const reader=this.reader
             if (reader) {
@@ -392,8 +407,8 @@ export class ProgramEncoder {
         if (!packets.length) return
         this.pending=this.pending.filter(p=>p.ms>through)
         this.bytes=this.pending.reduce((total,p)=>total+p.data.length,0)
-        const data=new Blob([...this.header,cluster(packets)],{type:'video/webm'})
-        this.header=[]
+        const data=new Blob([...this.header?.()??[],cluster(packets)],{type:'video/webm'})
+        this.header=null
         this.ondataavailable({data})
     }
     async cancelAudio() {

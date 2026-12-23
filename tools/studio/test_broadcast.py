@@ -77,8 +77,11 @@ class BroadcastTest(unittest.TestCase):
                 args = broadcast.command("ffmpeg", 1080, 3200, True, "capped")
                 self.assertEqual(args[args.index("-preset")+1], preset)
                 self.assertEqual(args[args.index("-crf")+1], "24")
-                self.assertIn("fps=30,scale=1920:1080,format=yuv420p", args)
+                self.assertIn("fps=30,scale=1920:1080:out_range=limited:out_color_matrix=bt709,format=yuv420p", args)
                 self.assertIn("3200k", args)
+                full = broadcast.command("ffmpeg", 1080, 3200, True, "capped", True)
+                self.assertIn("fps=30,scale=1920:1080:in_range=full:in_color_matrix=bt709:"
+                              "out_range=limited:out_color_matrix=bt709,format=yuv420p", full)
                 self.assertIn("6400k", args)
                 self.assertIn("0:a:0", args)
                 legacy = broadcast.command("ffmpeg", 1080, 3200, True)
@@ -118,7 +121,8 @@ class BroadcastTest(unittest.TestCase):
                 server = scheme + "://studio.invalid/live"
                 try:
                     handle = app.start(dict(CONFIG, server=server))
-                    app.retry(handle)
+                    app.append(self.packet(handle, broadcast.WEBM))
+                    app.append(self.packet(app.retry(handle), broadcast.WEBM))
                 finally:
                     app.close()
                 self.assertEqual(launch.call_count, 4)
@@ -138,11 +142,14 @@ class BroadcastTest(unittest.TestCase):
     @patch.object(broadcast.subprocess, "Popen")
     def test_retry_keeps_the_selected_encoder_and_private_key_separate(self, launch):
         handle = self.stream.start(dict(CONFIG, rateControl="capped"))
-        self.stream.retry(handle)
+        self.stream.append(self.packet(handle, broadcast.WEBM))
+        self.stream.append(self.packet(self.stream.retry(handle), broadcast.WEBM + b"\x55\xb9\x81\x02"))
         self.assertEqual(launch.call_count, 4)
         first, retry = [call.args[0] for call in launch.call_args_list[1::2]]
         self.assertIn("-crf", first)
-        self.assertEqual(first, retry)
+        # Each attempt reads from its own header how the colours are coded.
+        self.assertIn("in_range=full", retry[retry.index("-vf")+1])
+        self.assertEqual([arg for arg in first if "scale=" not in arg], [arg for arg in retry if "scale=" not in arg])
         for call in launch.call_args_list:
             self.assertNotIn(CONFIG["key"], " ".join(call.args[0]))
 

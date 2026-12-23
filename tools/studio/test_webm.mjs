@@ -68,6 +68,12 @@ test('WebM tracks match the microphone opt-in and preserve millisecond times pas
     assert.ok(!mute.includes('A_OPUS'))
     assert.ok(!mute.includes(Buffer.from([0x63,0xa2])))
     assert.ok(Buffer.concat(webmHeader({width:960,height:540,codec:'vp8'},2)).includes('OpusHead'))
+    // Full range, BT.709 matrix and primaries, sRGB transfer; names without a code are left out.
+    const colour={matrix:'bt709',fullRange:true,transfer:'iec61966-2-1',primaries:'bt709'}
+    const coloured=space=>Buffer.concat(webmHeader({width:960,height:540,codec:'vp8'},0,space)).toString('hex')
+    assert.ok(coloured(colour).includes('55b090'+'55b18101'+'55b98102'+'55ba810d'+'55bb8101'))
+    assert.ok(coloured({...colour,matrix:'new',fullRange:null}).includes('55b088'+'55ba810d'+'55bb8101'))
+    assert.ok(!mute.toString('hex').includes('55b0'))
     const header={track:1,ms:3600000,key:true,data:new Uint8Array(127)}
     const bytes=Buffer.from(cluster([header,{...header,track:2,ms:3600123}]))
     assert.equal(bytes.readUInt32BE(),0x1f43b675)
