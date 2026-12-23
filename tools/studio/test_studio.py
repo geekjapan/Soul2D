@@ -229,6 +229,12 @@ class TestStudio(unittest.TestCase):
         with self.assertRaises(OSError):
             send(OSError("unexpected failure"), True)
 
+    def test_the_server_starts_without_a_name_lookup(self):
+        with patch.object(host.socket, "getfqdn", side_effect=AssertionError("asked for the name of the host")):
+            server = host.Server(("127.0.0.1", 0), host.Handler)
+        self.addCleanup(server.server_close)
+        self.assertEqual((server.server_name, server.server_port), server.server_address)
+
     def serve(self, app):
         self.addCleanup(app.close)
         server = host.Server(("127.0.0.1",0),host.Handler)

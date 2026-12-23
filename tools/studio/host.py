@@ -16,6 +16,7 @@ import secrets
 import shutil
 import signal
 import socket
+import socketserver
 import stat
 import struct
 import subprocess
@@ -1321,6 +1322,11 @@ class Server(http.server.ThreadingHTTPServer):
     def __init__(self, *args):
         self.open = weakref.WeakSet()
         super().__init__(*args)
+
+    def server_bind(self):
+        """As in http.server, but without its lookup of the host name. That took 35 s on a Mac."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def get_request(self):
         conn, addr = super().get_request()
