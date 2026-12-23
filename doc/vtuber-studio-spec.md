@@ -421,10 +421,12 @@ Use `verify_media.py --selected-mic --both` to check the named input's A/V sync 
 
 On Chromium, timestamp video and microphone samples against the same clock. On the operator
 page, check [WebCodecs support](https://www.w3.org/TR/webcodecs/#dom-videoencoder-isconfigsupported)
-for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 1920 × 1080,
-30 fps and 8 Mbps. Use VP9 for a new 1080p encoder only after a positive result. Keep VP8 at
-540p and when the check is pending, unavailable or unsuccessful. Each [WebM track](https://www.webmproject.org/docs/container/)
-must describe the active encoder, including when the second output joins after the check completes.
+for [VP9 profile 0](https://www.webmproject.org/vp9/mp4/#codecs-parameter-string) at 30 fps, for
+1920 × 1080 at 8 Mbps and for 960 × 540 at 3.5 Mbps. Use VP9 for a new encoder only after a positive
+result for its size. Keep VP8 while the check is pending, and when it is unavailable or unsuccessful.
+FFmpeg shows dark parts of a VP8 file too dark, because it ignores the full colour range. Each
+[WebM track](https://www.webmproject.org/docs/container/) must describe the active encoder,
+including when the second output joins after the check completes.
 Encode microphone audio with Opus. With one active 48 kHz mono or stereo microphone,
 use its capture timestamps and apply the program gain and mute to the recorded channels.
 Keep the level meter and mouth analysis active. Use the Web Audio mix when multiple inputs

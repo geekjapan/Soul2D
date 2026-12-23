@@ -152,8 +152,9 @@ test('a late VP9 check preserves the recording clock and codec across live joins
     await recorder.start()
     recorder.frame(8)
     await recorder.stop()
-    assert.deepEqual(probes,[{codec:'vp09.00.41.08',width:1920,height:1080,framerate:30,bitrate:8000000,
-        latencyMode:'realtime',alpha:'discard'}])
+    const vp9={codec:'vp09.00.41.08',framerate:30,latencyMode:'realtime',alpha:'discard'}
+    assert.deepEqual(probes,[{...vp9,width:1920,height:1080,bitrate:8000000},
+        {...vp9,width:960,height:540,bitrate:3500000}])
     assert.deepEqual(videos[1].config,probes[0])
     const [,,body]=requests.findLast(([path])=>path==='/record/chunk')
     const bytes=Buffer.from(await body.arrayBuffer())
