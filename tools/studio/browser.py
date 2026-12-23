@@ -25,6 +25,7 @@ FLAGS = ("--remote-debugging-pipe", "--autoplay-policy=no-user-gesture-required"
 PREFIX = "soul2d-desk-"
 SILENT = 5  # Seconds without a request after which a page counts as gone.
 CONTACT = 20  # Seconds a new page has to answer for the first time.
+FIRST = 60  # The same for the first browser. Reading the program from a slow disk took up to 23 s.
 READY = 6  # Seconds after which a browser that still runs counts as started.
 MAX_FAILURES, FAILURE_WINDOW = 5, 600
 
@@ -227,7 +228,7 @@ class Supervisor:
             return self.begun()
         if self.browser:
             self.answered |= owner is not None
-            if self.browser.alive() and (owner or not self.answered and now-self.since < CONTACT):
+            if self.browser.alive() and (owner or not self.answered and now-self.since < (CONTACT if self.failures else FIRST)):
                 if owner or now-self.since > READY:
                     self.begun()
                 return

@@ -118,6 +118,7 @@ export class Voice {
         take.source.connect(take.volume)
         take.volume.connect(line.analyser)
         take.source.onended=()=>take.volume.disconnect()
+        when=Math.max(0,when) // A clock that has just started can be behind the time that passed since.
         take.until=when+take.buffer.duration
         take.source.start(when)
     }

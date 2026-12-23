@@ -200,6 +200,16 @@ class SupervisorTest(unittest.TestCase):
         self.ready.assert_called_once()
         self.fatal.assert_not_called()
 
+    def test_the_first_browser_may_take_longer_to_answer(self):
+        self.pass_time(browser.FIRST-1)
+        self.assertEqual((len(self.pages), self.events), (1, []))
+        self.pass_time(2, "headless")
+        self.pages[-1].alive.return_value = False
+        self.pass_time(2)
+        self.contact = (None, None)
+        self.pass_time(browser.CONTACT+4)
+        self.assertEqual((len(self.pages), self.events), (3, ["restarted"]*2))
+
     def test_failures_far_apart_do_not_add_up(self):
         self.pass_time(1, "headless")
         for _ in range(8):
