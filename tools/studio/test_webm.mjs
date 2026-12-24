@@ -344,6 +344,44 @@ test('a newer due render supersedes an early redraw without queuing a duplicate'
     recorder.close()
 })
 
+test('a redraw that a busy page runs late keeps the time at which it was due',t=>{
+    t.mock.timers.enable({apis:['setTimeout']})
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,stage}=fixture()
+    const sent=()=>{
+        const {timestamp,keyFrame}=recorder.video.frames.at(-1)
+        recorder.video.output(chunk(timestamp))
+        return [timestamp,keyFrame]
+    }
+    const late=(drawn,run)=>{
+        now=drawn
+        recorder.present(drawn)
+        now=run
+        t.mock.timers.tick(40)
+        return sent()[0]
+    }
+    recorder.present(1)
+    assert.equal(late(4010,4120),4034000)
+    // The next picture is due at once, and keeps its own time.
+    now=4121
+    recorder.present(2)
+    assert.equal(sent()[0],4121000)
+    // A page that stood still for seconds must not look like a lost clock.
+    assert.equal(late(4125,9000),8000000)
+    // An output that joins before the late redraw still receives the picture.
+    now=9001
+    recorder.present(3)
+    now=9005
+    recorder.present(4)
+    now=9090
+    const live=start(stage)
+    t.mock.timers.tick(40)
+    assert.deepEqual(sent(),[9090000,true])
+    live.recorder.close()
+    recorder.close()
+})
+
 test('a deferred redraw respects the codec queue and stops with the last session',t=>{
     t.mock.timers.enable({apis:['Date','setTimeout'],now:4000})
     t.mock.method(performance,'now',()=>Date.now())

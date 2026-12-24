@@ -191,6 +191,7 @@ class StageVideo {
         this.sessions=new Set()
         this.inFlight=[]
         this.lastTimestamp=-1
+        this.due=0
         const {width,height}=stage
         this.config=supportedVp9.find(c=>c.width===width && c.height===height && c.bitrate===bitrate)??
             {...realtime,codec:'vp8',width,height,bitrate}
@@ -199,7 +200,10 @@ class StageVideo {
         }
         this.redraw=()=>{
             this.redrawTimer=null
-            try {this.capture(this.earlySeq)} catch (cause) {error(cause)}
+            // A busy page runs this late, but the stage has shown the picture since before it was due.
+            // Keep that time, or the picture falls behind the sound. Stay near the clock after a long stop.
+            const due=Math.max(this.due,nowUs()-1000000)
+            try {this.capture(this.earlySeq,false,due)} catch (cause) {error(cause)}
         }
         const ready=()=>{
             try {this.submit()} catch (cause) {error(cause)}
@@ -232,6 +236,7 @@ class StageVideo {
         // A pending frame can predate the join even when the timer has not advanced.
         session.firstVideo=Math.max(session.origin,this.lastTimestamp+1)
         session.lastVideo=Infinity
+        this.due=Math.max(this.due,session.firstVideo)
         this.nextFrame=session.origin
         this.nextKey=session.firstVideo
     }
@@ -254,13 +259,17 @@ class StageVideo {
         this.capture(seq,last)
         this.resume?.(seq)
     }
-    capture(seq,last=false) {
-        const timestamp=Math.max(nowUs(),this.lastTimestamp+1)
+    capture(seq,last=false,due=Infinity) {
+        const timestamp=Math.max(Math.min(nowUs(),due),this.lastTimestamp+1)
         // The next render may arrive long after the picture is due. Sample the stage
         // once at the deadline, without retaining a snapshot for every early render.
         if (!last && timestamp<this.nextFrame) {
             this.earlySeq=seq
-            this.redrawTimer??=setTimeout(this.redraw,Math.ceil((this.nextFrame-timestamp)/1000))
+            if (this.redrawTimer==null) {
+                const wait=Math.ceil((this.nextFrame-timestamp)/1000)
+                this.due=timestamp+wait*1000
+                this.redrawTimer=setTimeout(this.redraw,wait)
+            }
             return
         }
         this.cancelRedraw()
