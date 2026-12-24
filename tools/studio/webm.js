@@ -376,7 +376,7 @@ export class ProgramEncoder {
             }
             const {done,value}=await reader.read()
             if (done) {
-                if (reader===this.reader) throw Error('Microphone mix stopped')
+                if (reader===this.reader && this.state==='recording') throw Error('Microphone mix stopped')
                 return
             }
             try {
@@ -385,6 +385,7 @@ export class ProgramEncoder {
             } finally {
                 value.close()
             }
+            this.heard?.()
         }
     }
     present(seq) {
@@ -432,7 +433,25 @@ export class ProgramEncoder {
         this.source?.leave(this)
         if (this.audio && this.audio.state!=='closed') this.audio.close()
     }
+    // The microphone lags behind the stage, above all on a busy page. Read on to the last picture.
+    async catchUp() {
+        if (!this.reader) return
+        let timer
+        const reached=new Promise(resolve=>{
+            this.heard=()=>{
+                if (this.origin+this.clock.frames*1e6/rate>=this.lastVideo) this.cancelAudio().then(resolve,resolve)
+            }
+            timer=setTimeout(resolve,1000)
+            this.heard()
+        })
+        try {
+            await Promise.race([reached,this.reading])
+        } finally {
+            clearTimeout(timer)
+        }
+    }
     async drain() {
+        await this.catchUp()
         await Promise.all([this.cancelAudio(),this.reading])
         if (this.state!=='stopping') return
         await Promise.all([this.video.flush(),this.audio?.flush()])
