@@ -188,6 +188,50 @@ test('save encodes a mic block already read before flushing, while discard only 
     assert.deepEqual(first.recorder.audio.sent,[])
 })
 
+for (const [name,arrives] of [['reads on to the last picture',150],['keeps what arrived when the mic ends',60]]) {
+    test('save behind a busy page '+name,async t=>{
+        t.mock.timers.enable({apis:['setTimeout']})
+        let now=4000
+        t.mock.method(performance,'now',()=>now)
+        const {recorder,track,send,blocks,errors,pieces}=session()
+        recorder.start(500)
+        recorder.present(1)
+        send(30)
+        await tick()
+        now+=250
+        recorder.present(2)
+        const saved=recorder.stop()
+        await tick()
+        send(arrives-30)
+        await tick()
+        if (arrives<150) track.input.close()
+        await saved
+        // The last picture is at 250 ms. The mic goes on after it, so the sound must not.
+        const {sent}=recorder.audio
+        assert.deepEqual(sent,blocks.slice(0,sent.length))
+        assert.equal(sent.length,arrives<150?arrives:Math.ceil(.25*48000/128))
+        assert.deepEqual(errors,[])
+        assert.equal(pieces.at(-1),'done')
+    })
+}
+
+test('save waits at most a second for a silent mic',async t=>{
+    t.mock.timers.enable({apis:['setTimeout']})
+    let now=4000
+    t.mock.method(performance,'now',()=>now)
+    const {recorder,errors,pieces}=session()
+    recorder.start(500)
+    recorder.present(1)
+    now+=250
+    const saved=recorder.stop()
+    await tick()
+    assert.deepEqual(pieces,[])
+    t.mock.timers.tick(1000)
+    await saved
+    assert.deepEqual(errors,[])
+    assert.equal(pieces.at(-1),'done')
+})
+
 test('a mic read error reaches the active output and is ignored after close',async()=>{
     const active=session()
     active.recorder.start(500)
