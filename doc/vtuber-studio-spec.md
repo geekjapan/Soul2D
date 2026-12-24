@@ -437,6 +437,7 @@ continuity. Keep the one-second interruption limit for current audio. Trim parti
 and supply silence if the first block starts late. An input still opening cannot opt a new
 output into audio.
 
+Hold up to one second of microphone blocks (100 blocks of 10 ms) for a page that stands still.
 Allow up to 100 queued audio submissions per encoder, reserving room for a gap and a
 microphone block. Wait for the encoder to free those slots for at most one second.
 Saving drains delivered audio and video. Stopping a live broadcast cancels unsent media.

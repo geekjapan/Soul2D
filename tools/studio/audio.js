@@ -4,8 +4,12 @@ export function rms(samples) {
     return Math.sqrt(energy/samples.length)
 }
 
+// Blocks last 10 ms. A busy page can stand still for more than half a second, and a full buffer
+// drops sound. Hold the one second that AudioClock can bridge.
+const heldBlocks=100
+
 export function trackReader(track) {
-    return new MediaStreamTrackProcessor({track,maxBufferSize:50}).readable.getReader()
+    return new MediaStreamTrackProcessor({track,maxBufferSize:heldBlocks}).readable.getReader()
 }
 
 // Some audio servers move a live track to another input on unplug. Check the named
@@ -34,7 +38,7 @@ export function selectedMicrophone(input,deviceId,disconnected) {
         while (!closed) {
             const {value,done}=await reader.read()
             if (done) return lost()
-            if (closed || pending.length>=50) value.close()
+            if (closed || pending.length>=heldBlocks) value.close()
             else pending.push(value)
         }
     }
