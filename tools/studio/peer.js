@@ -1,6 +1,6 @@
 import {channelCount} from './remote_motion.js'
 
-const inviteLifetime=300000,reconnectLifetime=15000,maxCode=32768
+const inviteLifetime=300000,reconnectLifetime=15000,slowConnection=10000,maxCode=32768
 const tickSize=6,header=10,packetSize=header+2*channelCount,sendRate=30,interval=1000/sendRate
 const tickInterval=100,freshness=450,maxTicks=Math.ceil(freshness/tickInterval)
 
@@ -72,6 +72,10 @@ function allow(times,now,limit) {
     return true
 }
 
+// A page cannot tell why no route opens. Often the system keeps the browser off the local network.
+const advice="On both computers, check the browser's Local Network access and the connection settings."
+const unreachable=`Could not connect. ${advice} Then exchange new codes.`
+
 const coded=(code,message)=>Object.assign(Error(message),{code})
 
 export class Peer {
@@ -106,6 +110,7 @@ export class Peer {
         if (!session) return
         this.#session=null
         clearTimeout(session.timer)
+        clearTimeout(session.slowTimer)
         clearTimeout(session.pauseTimer)
         clearTimeout(session.tickTimer)
         session.cancel()
@@ -123,7 +128,8 @@ export class Peer {
         return false
     }
     #expire() {
-        this.#finish('failed',this.state==='interrupted'?'Reconnect timed out.':'Invitation expired.')
+        this.#finish('failed',this.state==='interrupted'?'Reconnect timed out.':
+            this.state==='connecting'?unreachable:'Invitation expired.')
     }
     #deadline(session,deadline) {
         clearTimeout(session.timer)
@@ -136,7 +142,8 @@ export class Peer {
         if (!this.#active(session)) return
         const {pc,channel}=session
         if (pc.connectionState==='failed' || pc.connectionState==='closed') {
-            this.#finish('failed','Connection lost. Exchange new codes.')
+            this.#finish('failed',['connecting','replying'].includes(this.state)?unreachable:
+                'Connection lost. Exchange new codes.')
         } else if (pc.connectionState==='disconnected' && this.state==='connected') {
             clearTimeout(session.tickTimer)
             clearTimeout(session.pauseTimer)
@@ -247,6 +254,11 @@ export class Peer {
             this.#status('inviting',message,code)
             throw coded('operation_failed',message)
         }
+        if (!this.#active(session) || this.state!=='connecting') return
+        session.slowTimer=setTimeout(()=>{
+            if (this.#session===session && this.state==='connecting')
+                this.#status('connecting',`Still connecting. ${advice}`)
+        },slowConnection)
     }
     share(on) {
         const session=this.#session

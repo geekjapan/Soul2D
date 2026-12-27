@@ -341,6 +341,44 @@ test('invitation deadline covers gathering, waiting for a guest, and waiting for
     await assert.rejects(guest.join(invite))
 })
 
+test('a connection that never starts names what to check, and a working or lost one does not',async t=>{
+    const connections=browser(t),check=/Local Network access and the connection settings/
+    const codes=async()=>{
+        connections.length=0
+        const host=new Peer(()=>{}),guest=new Peer(()=>{})
+        await host.invite()
+        await guest.join(host.code)
+        await host.accept(guest.code)
+        return {host,guest}
+    }
+    let {host,guest}=await codes()
+    t.mock.timers.tick(9999)
+    assert.equal(host.message,'Connecting…')
+    t.mock.timers.tick(1)
+    assert.equal(host.state,'connecting')
+    assert.match(host.message,/^Still connecting\. /)
+    assert.match(host.message,check)
+    connections[0].open()
+    assert.equal(host.message,'Connected.')
+
+    ;({host,guest}=await codes())
+    t.mock.timers.tick(300000)
+    assert.match(host.message,/^Could not connect\. /)
+    assert.match(host.message,check)
+    assert.equal(guest.message,'Invitation expired.')
+
+    ;({host,guest}=await codes())
+    for (const pc of connections) pc.connection('failed')
+    for (const peer of [host,guest]) assert.match(peer.message,/^Could not connect\. /)
+
+    ;({host,guest}=await codes())
+    for (const pc of connections) pc.open()
+    t.mock.timers.tick(10000)
+    assert.equal(host.message,'Connected.')
+    for (const pc of connections) pc.connection('failed')
+    for (const peer of [host,guest]) assert.equal(peer.message,'Connection lost. Exchange new codes.')
+})
+
 test('a wall clock adjustment cannot extend a pending local deadline',async t=>{
     browser(t)
     const host=new Peer(()=>{})
