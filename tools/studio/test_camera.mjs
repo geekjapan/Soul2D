@@ -540,6 +540,13 @@ test('permission granted after Stop is released and denial is reported',async()=
         await assert.rejects(capture.start(true,false,false),{code})
         assert.equal(capture.summary().state,'failed')
     }
+    for (const [video,audio,devices] of [[true,false,'camera'],[false,true,'microphone'],[true,true,'camera and microphone']]) {
+        navigator.mediaDevices.getUserMedia=async()=>{throw Object.assign(Error('Permission denied'),{name:'NotAllowedError'})}
+        const advice=`Access to the ${devices} is blocked. Allow it in the browser's settings for this page `
+            +"and in the system's privacy settings. Then start the devices again."
+        await assert.rejects(capture.start(video,audio,false),{code:'browser_permission',message:advice})
+        assert.equal(status(),advice)
+    }
     capture.stop()
     assert.equal(capture.summary().state,'off')
 })

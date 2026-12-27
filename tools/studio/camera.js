@@ -331,8 +331,12 @@ export class Capture {
             this.callbackWatch=setTimeout(watch,stallMs)
         } catch(e) {
             if (id!==this.version) return
-            fail(e)
-            throw Object.assign(Error(e.message||String(e)),{code:refusals[e.name]??'operation_failed'})
+            const blocked=e.name==='NotAllowedError' && !this.stream && 'Access to the '
+                +[video&&'camera',audio&&'microphone'].filter(Boolean).join(' and ')
+                +" is blocked. Allow it in the browser's settings for this page and in the system's privacy settings."
+                +' Then start the devices again.'
+            fail(blocked||e)
+            throw Object.assign(Error(blocked||e.message||String(e)),{code:refusals[e.name]??'operation_failed'})
         }
     }
     summary() {

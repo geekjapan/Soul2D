@@ -43,6 +43,10 @@ Select **Camera**, **Microphone**, or both. Add **Body & fingers** if needed. Pr
 and allow the browser prompt. Click **Refresh devices** to see device names after permission.
 Select the camera and microphone for this performer and press **Start devices** to switch inputs.
 
+If the desk says that access is blocked, allow the camera or microphone in the browser's settings for this page.
+On macOS, also open **System Settings > Privacy & Security**, choose **Camera** or **Microphone**, and turn on the
+browser that shows the desk. Then press **Start devices** again.
+
 **Default microphone** follows the system default, which can change when you unplug a device.
 To stay on a particular input, choose it by name in a recent Chromium browser. Studio stops that
 microphone if it disappears from the browser's device list or the check fails. Other microphones
