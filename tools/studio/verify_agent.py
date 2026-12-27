@@ -301,7 +301,9 @@ def speech(show, files):
     assert record["data"]["audible"] and record["data"]["durationMs"] == 1200, record
     joined = show("say", actor=1, wav=str(files.voice), start=dict(after="first"), wait="none")
     assert until(lambda: show.channels()["mouth"] > .5, 2, "the lips")
-    assert show.actor()["speaking"]["id"] == "first" and show.status()["audio"]["level"] > 0
+    # The desk reports the sound level a few times a second, so it can follow the lips by one report.
+    until(lambda: show.status()["audio"]["level"] > 0, 1, "the sound level")
+    assert show.actor()["speaking"]["id"] == "first"
     assert show("wait", ids=[joined["id"]], until="ended")["commands"][0]["state"] == "ended"
     cues = [dict(t=0, vowel="A"), dict(t=500, vowel="N")]
     record = show("say", actor=1, cues=cues, wait="settled")
