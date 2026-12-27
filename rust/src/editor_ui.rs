@@ -25757,8 +25757,16 @@ mod editor_state_tests {
     #[test]
     fn coding_agent_cancel_public_state_reports_request_failure_without_raw_errors_or_retry() {
         let mut app = app("coding-agent-cancel-public-write-failure");
-        let mut peer = LifecyclePeer::attach(&mut app, None);
+        let wire = temp_dir("coding-agent-cancel-public-wire").join("wire.jsonl");
+        let mut peer = LifecyclePeer::attach_with_capture(&mut app, None, Some(&wire));
         lifecycle_prompt(&mut app, &peer);
+        // `python3` may be a launcher script, such as a pyenv shim. If it is killed while it starts, its helper
+        // processes keep the pipe open and the write succeeds. The file shows that Python itself runs.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !wire.exists() {
+            assert!(Instant::now() < deadline, "the peer did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let before = app.controller.snapshot().clone();
         app.agent.set_prompt_for_test("Retained failure draft".into());
         let reply = request_agent_cancel(&mut app);
