@@ -329,6 +329,12 @@ Keep the receiver local during interruption. Allow a short recovery window, then
 invitation. Both sides can end the connection. Revoke codes, detach callbacks and drop queued
 motion on disconnect, Quit and page exit.
 
+When a reply was accepted but no connection opens within ten seconds, keep trying and tell the host to
+check Local Network access and the connection settings on both computers. Give the same advice when the
+attempt ends without a connection. A page without camera or microphone permission offers only `.local`
+names, which need multicast DNS. macOS blocks that for a browser without Local Network access, and a
+headless browser counts as the app that started the Studio.
+
 ## Direct broadcast
 
 The operator starts a broadcast with an RTMP or RTMPS application URL, a separate key and a

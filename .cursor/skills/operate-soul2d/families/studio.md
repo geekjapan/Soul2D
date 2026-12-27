@@ -117,7 +117,7 @@ There is no text to speech in Soul2D. Make a WAV with a tool of your choice and 
 | `studio_record` | `{operation, audio?, minutes?, take?}` `start`, `stop`, `export_inx`, `export_clips`. Call `stop` with `wait:"settled"`; then `data.directory` holds the finished files. |
 | `studio_broadcast` | `{operation, destination?, bitrateKbps?, rateControl?, audio?}` go live at a destination a person prepared, or stop. |
 | `studio_devices` | `{operation, actor?, camera?, microphone?, body?}` camera and microphone. They capture the person at that computer. You do not need them to perform. |
-| `studio_guest` | `{operation, code?}` connect two Studios. Codes show network addresses: pass them on privately. |
+| `studio_guest` | `{operation, code?}` connect two Studios. Codes show network addresses: pass them on privately. If `guest.state` stays `connecting`, the system may block the local network for the app that started a headless Studio: tell the person. |
 | `studio_quit` | `{finish?}` end the Studio for everybody, a running recording saved first. To stop only your movement use `studio_stop`. |
 
 ## Mistakes to avoid

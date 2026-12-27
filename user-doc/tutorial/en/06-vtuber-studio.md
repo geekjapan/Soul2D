@@ -283,6 +283,8 @@ movement if you map the same controls on both sides.
    If Studio says the invitation is not valid yet or has already expired, check the time on both
    computers. Ask the host for a new invitation once the clocks agree.
    Connecting stops performer 2's local devices, including that performer's microphone.
+   If the host's desk still says **Still connecting** after 10 seconds, see
+   [If the guest does not connect](#if-the-guest-does-not-connect).
 4. The guest checks the host's plans to record or broadcast, then clicks **Share movement**.
    Check **2 · Live** on the host. Only mapped movement and expressions are sent. Camera images,
    audio, models, outfits, props and clip layers stay local. Arrange a separate voice connection.
@@ -290,6 +292,17 @@ movement if you map the same controls on both sides.
    After 450 ms without a fresh pose the receiving model returns to idle. A temporary interruption
    allows up to 15 seconds to reconnect. Use **Revoke invitation** or **Disconnect** to end the
    connection. Start again with a fresh invitation. Local devices stay off until you restart them.
+
+### If the guest does not connect
+
+A direct connection fails when the system keeps a browser off the local network. Check both computers:
+
+- **macOS:** open **System Settings > Privacy & Security > Local Network** and turn on the browser that shows the desk.
+- **Studio without a window:** it uses the permission of the app that started it, such as your terminal. Turn on that
+  app instead.
+- **Different networks:** enter a STUN server or a TURN relay under **Connection settings** on both desks.
+
+Then start again with a fresh invitation. If a direct connection still fails, use a TURN relay.
 
 ## Perform with an agent
 
