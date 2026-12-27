@@ -140,8 +140,10 @@ and restart the devices and outputs you need.
 Use **Open output** for a clean view. **Copy OBS URL** copies a read-only URL for an OBS Browser Source.
 Match its width and height to **Program** and leave **Custom CSS** empty. Studio supplies the styling.
 Keep the control page running. Choose **Transparent** and check the edges of the hair over a light
-and a dark scene. For a color key, choose **Green** or **Blue** and set the same color in the OBS
-**Chroma Key** filter. Use **Midnight** for a solid dark background.
+and a dark scene. For a color key, choose **Green** and add the OBS **Chroma Key** filter with
+its green preset. **Blue** suits a green avatar, but the blue preset of OBS is another blue and can
+remove most of the avatar. Set **Key Color Type** to **Custom Color**, the color to `#0000ff` and
+**Similarity** to about 200. A thin blue edge can stay. Use **Midnight** for a solid dark background.
 The control URL grants control for the session. Keep both URLs private and update OBS after restarting.
 The fps control is a target. Use smaller render sizes for slower machines.
 Browser throttling of background tabs can affect live output.
