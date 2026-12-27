@@ -240,6 +240,7 @@ def run(page, url, port, args, folder):
             constructor(url){super(url);this.addEventListener('message',({data})=>{
                 if(data.matrix)reads.push('face');if(data.pose)reads.push('pose');
                 if(data.hands?.length)reads.push('hands');
+                if(data.hands?.length===2)reads.push(data.hands.map(h=>h.side).join());
             })}
         };
     """)
@@ -359,6 +360,8 @@ def run(page, url, port, args, folder):
     until(page, "document.getElementById('level').value>.01")
     if args.inputs:
         until(page, "['face','pose','hands'].every(k=>reads.includes(k))", timeout=45)
+        # The photo shows the backs of two right hands. hands.js relies on this name.
+        until(page, "reads.includes('Right,Right')", timeout=45)
         signals.update(page.evaluate("reads"))
         # The fixture alternates faces, poses and hands. A tracker update between two
         # Playwright calls can invalidate a previously live face.
