@@ -54,9 +54,10 @@ def rotation(name, quaternion):
     if not math.isfinite(scale) or scale < 1e-6:
         raise ValueError("Invalid bone rotation")
     x, y, z, w = (v/scale for v in quaternion)
+    # Unity's axes, avatar facing +Z: +X nods down, +Y turns to picture left, +Z leans to picture right.
     angles = (
-        math.asin(max(-1, min(1, 2*(w*y-z*x)))),
-        math.atan2(2*(w*x+y*z), 1-2*(x*x+y*y)),
+        -math.asin(max(-1, min(1, 2*(w*y-z*x)))),
+        -math.atan2(2*(w*x+y*z), 1-2*(x*x+y*y)),
         math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)),
     )
     keys = ("yaw", "pitch", "roll") if name == "Head" else ("bodyX", "bodyY", "bodyZ")

@@ -522,6 +522,18 @@ class TestStudio(unittest.TestCase):
                 rx.actions[0].append(("cue1",time.monotonic()-2))
             self.assertIsNone(rx.read()[0]["action"])
 
+    def test_vmc_directions(self):
+        # Unity's axes, avatar facing +Z: +X nods down, +Y turns to its own right, +Z leans to its own left.
+        half = math.radians(7.5)  # 15 of the 30 degrees of travel
+        for bone, (yaw, pitch, roll) in (("Head", ("yaw", "pitch", "roll")), ("Chest", ("bodyX", "bodyY", "bodyZ"))):
+            for axis, (key, expected) in enumerate(((pitch, -.5), (yaw, -.5), (roll, .5))):
+                quaternion = [0, 0, 0, math.cos(half)]
+                quaternion[axis] = math.sin(half)
+                result = signals.rotation(bone, quaternion)
+                self.assertAlmostEqual(result.pop(key), expected)
+                for value in result.values():
+                    self.assertAlmostEqual(value, 0)
+
     def test_nested_vmc_bundle(self):
         blend = osc("/VMC/Ext/Blend/Val") + osc(",sf") + osc("Blink_L") + struct.pack(">f", .75)
         head = osc("/VMC/Ext/Bone/Pos") + osc(",sfffffff") + osc("Head")
@@ -529,7 +541,7 @@ class TestStudio(unittest.TestCase):
         bundle = b"#bundle\0" + bytes(8) + b"".join(struct.pack(">I", len(m))+m for m in [blend,head])
         events = list(signals.parse(bundle))
         self.assertEqual(events[0][1], {"eyeL": .25})
-        self.assertAlmostEqual(events[1][1]["yaw"], .5)
+        self.assertAlmostEqual(events[1][1]["yaw"], -.5)
         with self.assertRaises(ValueError):
             list(signals.parse(bundle[:-1]))
 
@@ -555,6 +567,7 @@ class TestStudio(unittest.TestCase):
     def test_phone_sample(self):
         sample = b"eyeBlink_L&100|mouthSmile_L&90|mouthSmile_R&80|jawOpen&38|=head#12,-15,60,0,0,0|"
         result = phone.parse(sample)
+        self.assertAlmostEqual(result["pitch"], -.4)  # +X nods down.
         self.assertEqual((result["eyeL"],result["eyeR"],result["yaw"],result["roll"]), (0,1,-.5,2))
         self.assertAlmostEqual(result["smile"], .85)
         self.assertAlmostEqual(result["mouth"], .38)

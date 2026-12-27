@@ -19,6 +19,7 @@ def parse(packet):
                 raise ValueError("Missing head angle")
             for name, angle in zip(("pitch", "yaw", "roll"), angles):
                 values[name] = float(angle)/30
+            values["pitch"] *= -1  # +X nods down.
         elif "&" in part:
             name, amount = part.split("&", 1)
             blend[name] = float(amount)/100

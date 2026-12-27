@@ -233,7 +233,8 @@ OSC accepts `/studio/<channel>` or `/studio/<action>` with one float or integer.
 an action. Optionally put the actor index after the prefix, as in `/studio/1/wristR` or `/studio/1/cue4`.
 The [VMC protocol](https://protocol.vmc.info/english.html) subset handles
 `/VMC/Ext/Blend/Val` for blink, mouth, smile and brow aliases and `/VMC/Ext/Bone/Pos` for Head and Chest.
-It maps local quaternion angles to 30° travel. Bone translations and bundle timing are ignored.
+It maps local quaternion angles to 30° travel, so that the avatar turns, nods and leans to the same side
+of the picture as the sender's avatar seen from the front. Bone translations and bundle timing are ignored.
 Unindexed OSC and VMC target performer zero. This local socket trusts other processes on the same computer.
 
 For an iPhone on a trusted private network, run the optional
