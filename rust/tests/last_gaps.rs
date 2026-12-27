@@ -589,7 +589,20 @@ fn the_title_follows_d_format() {
 #[test]
 fn window_geometry_defaults_clamps_and_keeps_the_normal_size_under_maximise() {
     let mut store = Settings::empty();
-    assert_eq!(WindowGeometry::load(&store), WindowGeometry { width: 1280.0, height: 800.0, maximized: false });
+    let default = WindowGeometry { width: 1920.0, height: 1200.0, maximized: false };
+    assert_eq!(WindowGeometry::load(&store), default);
+    assert!(default.is_default() && !WindowGeometry { maximized: true, ..default }.is_default());
+    // The old default was stored at every exit.
+    store.set("WinW", 1280i64).unwrap();
+    store.set("WinH", 800i64).unwrap();
+    assert_eq!(WindowGeometry::load(&store), default);
+    store.set("WinH", 801i64).unwrap();
+    assert_eq!(WindowGeometry::load(&store), WindowGeometry { width: 1280.0, height: 801.0, maximized: false });
+    // 4K at 150 % and 200 %, 3K at 200 %, and a screen too small for the smallest window.
+    for (screen, size) in [((2560.0, 1440.0), (1920.0, 1200.0)), ((1920.0, 1080.0), (1632.0, 918.0)),
+                           ((1440.0, 900.0), (1224.0, 765.0)), ((200.0, 200.0), (320.0, 320.0))] {
+        assert_eq!(WindowGeometry::first_size(screen), size);
+    }
     store.set("WinW", 5i64).unwrap();
     store.set("WinH", 99_999i64).unwrap();
     store.set("WinMax", true).unwrap();
