@@ -10,6 +10,7 @@ const MAX_LINE: u64 = 256 * 1024;
 struct Performer {
     session: Session,
     cache: evaluation::DeformCache,
+    posed: Option<Value>,
     props: props::Assets,
 }
 
@@ -29,8 +30,12 @@ impl Performer {
             .inx_sections()
             .ok_or("Studio requires INX or INP")?;
         let cache = Some(&mut self.cache);
+        let posed = self.posed.take();
         let evaluate = |model: &Value, values: &_| {
-            let mut posed = evaluation::evaluate_nodes(model, values)?;
+            let mut posed = match posed {
+                Some(posed) => evaluation::evaluate_nodes_again(model, values, posed)?,
+                None => evaluation::evaluate_nodes(model, values)?,
+            };
             if let Some(visibility) = request.get("visibility") {
                 let changes = visibility
                     .as_object()
@@ -74,6 +79,7 @@ impl Performer {
         if request.get("props").is_some() {
             self.props.paint(&mut pixels, &model, &geometry, request)?;
         }
+        self.posed = Some(model);
         reply["result"]["bytes"] = json!(pixels.len());
         Ok((reply, pixels))
     }
@@ -86,6 +92,7 @@ impl Performer {
             },
             Some("open") => {
                 self.cache = evaluation::DeformCache::default();
+                self.posed = None;
                 self.props = props::Assets::default();
                 self.session.handle_request(request)
             }
@@ -121,6 +128,7 @@ pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> 
     let mut actor = Performer {
         session: Session::new(),
         cache: Default::default(),
+        posed: None,
         props: Default::default(),
     };
     let mut line = Vec::new();
@@ -198,6 +206,7 @@ mod tests {
         let actor = Performer {
             session: Session::from_document(doc, 0, None, None),
             cache: Default::default(),
+            posed: None,
             props: Default::default(),
         };
         let draw = json!({"op":"render","width":48,"height":48,"bounds":[0,0,6,6],

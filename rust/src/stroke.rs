@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 const MAX_POINTS: usize = 512;
 const MAX_KEYS: usize = 64;
 const MAX_SAMPLES: usize = 32_768;
-const FIELD: &str = "soul2dStroke";
+pub(crate) const FIELD: &str = "soul2dStroke";
 const WHITE: [f64; 3] = [1.0; 3];
 
 fn one() -> f64 {
@@ -642,6 +642,31 @@ mod tests {
             *invalid.pointer_mut(pointer).unwrap() = json!(90);
             assert!(validate(&invalid, 1).is_err(), "{pointer}");
         }
+    }
+
+    #[test]
+    fn a_reused_tree_holds_nothing_of_the_last_pose() {
+        use crate::evaluation::{evaluate_nodes, evaluate_nodes_again};
+        let mut model = model();
+        model["nodes"]["uuid"] = json!(1);
+        model["nodes"]["children"][0]["uuid"] = json!(2);
+        model["nodes"]["transform"] = json!({});
+        model["nodes"]["children"][0]["transform"] = json!({});
+        let binding = |name: &str, low: f64, high: f64| {
+            json!({"node":2, "param_name":name, "interpolate_mode":"Linear", "values":[[low],[high]], "isSet":[[true],[true]]})
+        };
+        model["param"] = json!([{"uuid":7, "is_vec2":false, "min":[-1.0,0.0], "max":[1.0,1.0], "defaults":[0.0,0.0],
+            "axis_points":[[0.0,1.0],[0.0]],
+            "bindings":[binding("opacity", 0.5, 1.0), binding("transform.t.x", 0.0, 8.0)]}]);
+        let at = |value: f64| BTreeMap::from([(7, [value, 0.0])]);
+        let [rest, moved] = [0.0, 1.0].map(|value| evaluate_nodes(&model, &at(value)).unwrap());
+        for field in ["mesh", "vertices", "opacity", "transform"] {
+            assert_ne!(rest["nodes"]["children"][0][field], moved["nodes"]["children"][0][field], "{field}");
+        }
+        let mut worn = moved.clone();
+        worn["nodes"]["children"][0]["enabled"] = json!(false);
+        assert_eq!(evaluate_nodes_again(&model, &at(0.0), worn).unwrap(), rest);
+        assert_eq!(evaluate_nodes_again(&model, &at(1.0), rest).unwrap(), moved);
     }
 
     #[test]
