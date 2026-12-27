@@ -498,11 +498,11 @@ class TestStudio(unittest.TestCase):
             cue = f"cue{n}"
             expected = cue if n in (1,16) else None
             packet = osc("/studio/1/"+cue)+osc(",i")
-            self.assertEqual(list(signals.parse(packet+struct.pack(">i",1))), [(1,{},expected)])
-            self.assertEqual(list(signals.parse(packet+bytes(4))), [(1,{},None)])
+            self.assertEqual(list(signals.parse(packet+struct.pack(">i",1))), [(1,{},expected,"")])
+            self.assertEqual(list(signals.parse(packet+bytes(4))), [(1,{},None,"")])
             message = dict(actor=0,action=cue,values=dict(wristL=-.2, handRVisible=1, littleR=.4, other=3))
             self.assertEqual(list(signals.parse(json.dumps(message).encode())),
-                             [(0,dict(wristL=-.2, handRVisible=1, littleR=.4),expected)])
+                             [(0,dict(wristL=-.2, handRVisible=1, littleR=.4),expected,"")])
 
     def test_bundled_shortcuts_arrive_once_in_order_and_do_not_revive_expired_actions(self):
         rx = signals.Receiver(0)
@@ -544,6 +544,34 @@ class TestStudio(unittest.TestCase):
         self.assertAlmostEqual(events[1][1]["yaw"], -.5)
         with self.assertRaises(ValueError):
             list(signals.parse(bundle[:-1]))
+
+    def test_unused_vmc_expressions_do_not_undo_a_blink_or_the_mouth(self):
+        def expressions(**values):
+            return [osc("/VMC/Ext/Blend/Val")+osc(",sf")+osc(k)+struct.pack(">f",v) for k,v in values.items()]
+        def bundle(messages):
+            return b"#bundle\0"+bytes(8)+b"".join(struct.pack(">I",len(m))+m for m in messages)
+        unused = dict.fromkeys(["Blink_L","Blink_R","EyeBlinkLeft","EyeBlinkRight","JawOpen","MouthSmileRight"], 0)
+        # VSeeFace sends every expression of the model in one packet: over 10 KB with 121 of them.
+        others = {f"Expression{n}": 0 for n in range(230)}
+        closed = expressions(A=.75, Blink=1, Joy=.5, **unused, **others)
+        left = expressions(A=0, O=.5, Blink=0, Joy=0, **{**unused, "Blink_L": 1}, **others)
+        self.assertGreater(len(bundle(closed)), 10_000)
+        for name, packets in (("one packet", lambda m: [bundle(m)]), ("a packet for each", lambda m: m)):
+            with self.subTest(name):
+                rx = signals.Receiver(0)
+                self.addCleanup(rx.close)
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
+                    tx.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65535)
+                    for sent, expected in ((closed, dict(eyeL=0, eyeR=0, mouth=.75, smile=.5)),
+                                           (left, dict(eyeL=0, eyeR=1, mouth=.37, smile=0))):
+                        for packet in packets(sent):
+                            tx.sendto(packet, rx.socket.getsockname())
+                        for _ in range(100):
+                            result = rx.read()[0]["values"]
+                            if result == expected:
+                                break
+                            time.sleep(.01)
+                        self.assertEqual(result, expected)
 
     def test_udp_event_and_timeout(self):
         rx = signals.Receiver(0)
