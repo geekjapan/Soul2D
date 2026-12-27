@@ -49,6 +49,41 @@ pub(crate) fn evaluate_nodes(model: &Value, values: &BTreeMap<u32, [f64; 2]>) ->
     evaluate_into(model, values, Value::Object([("nodes".into(), root.clone())].into_iter().collect()))
 }
 
+/// `evaluate_nodes` in `posed`, its result for an earlier pose of the same model. A mesh holds a heap string per number, and a portrait
+/// has some 200,000 of them, so copying and freeing the tree can take longer than drawing it.
+pub(crate) fn evaluate_nodes_again(
+    model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut posed: Value,
+) -> Result<Value, String> {
+    restore_nodes(&mut posed["nodes"], model.get("nodes").ok_or("model.nodes is missing")?);
+    evaluate_into(model, values, posed)
+}
+
+/// Undo what a pose wrote into a copy of `source`. Only a stroke writes into the arrays of a mesh.
+fn restore_nodes(node: &mut Value, source: &Value) {
+    let (Some(fields), Some(original)) = (node.as_object_mut(), source.as_object()) else {
+        *node = source.clone();
+        return;
+    };
+    let fixed = |key: &str| {
+        matches!(key, "mesh" | "vertices" | "uvs" | "indices") && !original.contains_key(crate::stroke::FIELD)
+    };
+    fields.retain(|key, _| original.contains_key(key));
+    for (key, value) in original {
+        match (fields.get_mut(key), value) {
+            (Some(Value::Array(children)), Value::Array(originals))
+                if key == "children" && children.len() == originals.len() =>
+            {
+                children.iter_mut().zip(originals).for_each(|(child, original)| restore_nodes(child, original));
+            }
+            (Some(_), _) if fixed(key) => {}
+            (Some(field), _) if field == value => {}
+            _ => {
+                fields.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Value) -> Result<Value, String> {
     let linked = resolve_links(model, values)?;
     let values = &*linked;

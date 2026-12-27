@@ -133,6 +133,8 @@ impl NativeTextures {
 }
 
 const MAX_PREVIEW_TEXTURE_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest canvas to keep between frames: that of a 1080 px Studio layer.
+const MAX_KEPT_CANVAS: usize = 1080 * 1080 * 4;
 
 /// Poses and mesh edits share an immutable texture section. A weak reference identifies
 /// that allocation without keeping discarded history or the original image bytes alive.
@@ -170,6 +172,8 @@ struct PreviewCache {
     pixels: HashMap<usize, CpuTexture>,
     chains: HashMap<usize, Vec<CpuTexture>>,
     bytes: u64,
+    /// The memory of the last canvas. Fresh pages for every frame cost Windows about a tenth of the frame.
+    canvas: Vec<f32>,
 }
 
 impl PreviewCache {
@@ -867,7 +871,9 @@ fn render_rgba_composited(
     let deformations = &geometry.local_offsets;
     let scene = collect_scene(root, geometry)?;
     let pixel_count = usize::try_from(pixel_count).unwrap();
-    let mut canvas = vec![0.0f32; pixel_count * 4];
+    let mut canvas = cache.as_deref_mut().map(|cache| std::mem::take(&mut cache.canvas)).unwrap_or_default();
+    canvas.clear();
+    canvas.resize(pixel_count * 4, 0.0f32);
     let source_draws = scene
         .sources
         .values()
@@ -914,7 +920,7 @@ fn render_rgba_composited(
         context.solo = Some(SoloPass::Only(only));
     }
     render_scope(&scene, 0, &mut canvas, None, &mut context)?;
-    if let Some(cache) = cache {
+    if let Some(cache) = cache.as_deref_mut() {
         cache.keep(context.decoded_textures, context.mip_chains, MAX_PREVIEW_TEXTURE_BYTES);
     }
     let mut bytes = Vec::with_capacity(canvas.len());
@@ -927,6 +933,9 @@ fn render_rgba_composited(
         }
         let channel = |i: usize| ((pixel[i] * ambient[i] / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
         bytes.extend_from_slice(&[channel(0), channel(1), channel(2), alpha_byte]);
+    }
+    if let Some(cache) = cache.filter(|_| canvas.len() <= MAX_KEPT_CANVAS) {
+        cache.canvas = canvas;
     }
     Ok(bytes)
 }
@@ -3553,6 +3562,7 @@ fn raster_part(
         context.height,
         context.bounds,
     )?;
+    let stroked = node.get(crate::stroke::FIELD).is_some();
     let mut dirty = None;
     for triangle in arrays.indices.chunks_exact(3) {
         let ids = checked_triangle_ids(triangle, arrays.vertices.len(), id)?;
@@ -3564,7 +3574,7 @@ fn raster_part(
             ],
             RasterTarget::Color {
                 uvs: [uvs[ids[0]], uvs[ids[1]], uvs[ids[2]]],
-                colors: crate::stroke::colors(node, ids),
+                colors: if stroked { crate::stroke::colors(node, ids) } else { None },
                 texture,
                 mips: mips.map_or(&[][..], Vec::as_slice),
                 material,
@@ -3883,6 +3893,7 @@ fn raster_triangle(
             && material.opacity == 1.0 && material.tint == [1.0; 3] && material.screen_tint == [0.0; 3]);
     let sign = if area > 0.0 { 1.0 } else { -1.0 };
     for y in y0..=y1 {
+        let [x0, x1] = row_span(&vertices, f64::from(y) + 0.5, x0, x1);
         for x in x0..=x1 {
             let point = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             let e0 = edge(vertices[1], vertices[2], point);
@@ -3986,6 +3997,24 @@ fn raster_triangle(
         }
     }
     Ok(Some([x0, y0, x1, y1]))
+}
+
+/// The pixels of a row that a triangle can cover, with a pixel to spare on both sides: the edge test still decides.
+/// More than half of the box around a triangle is outside it.
+fn row_span(vertices: &[[f64; 2]; 3], y: f64, x0: u32, x1: u32) -> [u32; 2] {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (a, b) in [(0, 1), (1, 2), (2, 0)].map(|(a, b)| (vertices[a], vertices[b])) {
+        if y < a[1].min(b[1]) || y > a[1].max(b[1]) {
+            continue;
+        }
+        let crossings = if a[1] == b[1] { [a[0], b[0]] } else { [a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]); 2] };
+        low = low.min(crossings[0]).min(crossings[1]);
+        high = high.max(crossings[0]).max(crossings[1]);
+    }
+    if low > high {
+        return [x0, x1];
+    }
+    [x0.max((low - 2.0).max(0.0) as u32), x1.min((high + 1.0).max(0.0) as u32)]
 }
 
 fn blend_material(destination: [f32; 4], source: [f32; 4], material: Material) -> [f32; 4] {
@@ -4381,6 +4410,37 @@ mod tests {
                 assert_ne!(super::edge_inside(forward, a, b, sign), super::edge_inside(backward, b, a, sign));
             }
         }
+    }
+
+    #[test]
+    fn a_row_span_holds_every_covered_pixel() {
+        let mut state = 7u64;
+        let mut next = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 33) as f64 / (1u64 << 31) as f64 * 60.0 - 14.0
+        };
+        let mut covered = 0;
+        for i in 0..4000 {
+            let mut v = [[next(), next()], [next(), next()], [next(), next()]];
+            match i % 4 {
+                1 => v = v.map(|p| p.map(f64::round)),
+                2 => v[1][1] = v[0][1],
+                3 => v[2] = [v[1][0] + 0.01, v[1][1] + 0.7],
+                _ => {}
+            }
+            let sign = edge(v[0], v[1], v[2]).signum();
+            for y in 0..32u32 {
+                let [low, high] = row_span(&v, f64::from(y) + 0.5, 0, 31);
+                for x in 0..32u32 {
+                    let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+                    let inside = [(1, 2), (2, 0), (0, 1)]
+                        .iter().all(|&(a, b)| edge_inside(edge(v[a], v[b], p), v[a], v[b], sign));
+                    covered += usize::from(inside);
+                    assert!(!inside || (low..=high).contains(&x), "{v:?} at {x}, {y}");
+                }
+            }
+        }
+        assert!(covered > 100_000, "{covered}");
     }
 
     #[test]
