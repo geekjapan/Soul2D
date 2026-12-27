@@ -3116,6 +3116,8 @@ pub struct EditorApp {
     /// "Don't save" was chosen: the document replacement under way may discard unsaved changes.
     discarding: bool,
     window: WindowGeometry,
+    /// The window opened at the default size and is not yet fitted to its screen.
+    fit_window: bool,
     last_title: String,
     mcp_server: Option<EditorHost>,
     mcp_error: Option<String>,
@@ -3281,6 +3283,7 @@ impl EditorApp {
             unsaved: None,
             discarding: false,
             window: WindowGeometry::load(&tools.store),
+            fit_window: WindowGeometry::load(&tools.store).is_default(),
             last_title: String::new(),
             mcp_server: None,
             mcp_error: None,
@@ -14296,15 +14299,23 @@ impl EditorApp {
 
     /// Title, size bookkeeping, and the files dropped on the window.
     fn window_chrome(&mut self, ctx: &egui::Context) {
-        let (inner, maximized, dropped) = ctx.input(|input| {
+        let (screen, inner, maximized, dropped) = ctx.input(|input| {
             let viewport = input.viewport();
             (
+                viewport.monitor_size.map(|size| (size.x, size.y)),
                 viewport.inner_rect.map(|rect| (rect.width(), rect.height())),
                 viewport.maximized,
                 input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>(),
             )
         });
         self.window.observe(inner, maximized);
+        if let (true, Some(screen)) = (self.fit_window, screen) {
+            self.fit_window = false;
+            let size = WindowGeometry::first_size(screen);
+            if size != (self.window.width, self.window.height) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.into()));
+            }
+        }
         let snapshot = self.controller.snapshot();
         let subtitle = window_shell::document_subtitle(
             self.controller.project_path(),
@@ -18952,6 +18963,29 @@ mod shell_flow_tests {
         app.on_exit(None);
         let stored = app_settings::Settings::load(&app_settings::settings_path(&dir)).unwrap().settings;
         assert_eq!(WindowGeometry::load(&stored), WindowGeometry { width: 900.0, height: 700.0, maximized: true });
+    }
+
+    #[test]
+    fn the_default_window_is_fitted_to_its_screen_once_and_a_chosen_size_is_left_alone() {
+        let resized = |app: &mut EditorApp, screen: Option<egui::Vec2>| {
+            let ctx = egui::Context::default();
+            let mut input = egui::RawInput::default();
+            input.viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = screen;
+            let output = ctx.run(input, |ctx| app.window_chrome(ctx));
+            output.viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|command| match command {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            })
+        };
+        let uhd = Some(egui::vec2(1920.0, 1080.0));
+        let (mut app, dir) = app("flow-first-size");
+        assert_eq!(resized(&mut app, None), None, "the screen is not known yet");
+        assert_eq!(resized(&mut app, uhd), Some(egui::vec2(1632.0, 918.0)));
+        assert_eq!(resized(&mut app, uhd), None);
+        app.window.observe(Some((1700.0, 1000.0)), Some(false));
+        app.on_exit(None);
+        let mut app = EditorApp::build(None, None, Ok(dir));
+        assert_eq!(resized(&mut app, uhd), None);
     }
 
     #[test]

@@ -163,17 +163,37 @@ pub struct WindowGeometry {
 
 const MIN_SIDE: i64 = 320;
 const MAX_SIDE: i64 = 16_384;
+/// For 3K and 4K screens, in points: 2880x1800 pixels at a scale of 150 %. `first_size` fits it to the screen.
+const DEFAULT_SIZE: (i64, i64) = (1920, 1200);
+/// The default up to 0.9.1. Every exit stored it, so it means that nobody chose a size.
+const OLD_DEFAULT_SIZE: (i64, i64) = (1280, 800);
+/// Leaves room for the title bar, the menu bar and the taskbar.
+const SCREEN_SHARE: f32 = 0.85;
 
 impl WindowGeometry {
-    /// D defaults: 1280x800, not maximised. Stored sizes are clamped so a bad file cannot make a tiny or
-    /// absurd window.
+    /// Stored sizes are clamped so a bad file cannot make a tiny or absurd window.
     pub fn load(store: &Settings) -> Self {
-        let side = |key: &str, default: i64| store.get_or::<i64>(key, default).unwrap_or(default).clamp(MIN_SIDE, MAX_SIDE) as f32;
+        let side = |key: &str, default: i64| store.get_or::<i64>(key, default).unwrap_or(default).clamp(MIN_SIDE, MAX_SIDE);
+        let mut size = (side("WinW", DEFAULT_SIZE.0), side("WinH", DEFAULT_SIZE.1));
+        if size == OLD_DEFAULT_SIZE {
+            size = DEFAULT_SIZE;
+        }
         Self {
-            width: side("WinW", 1280),
-            height: side("WinH", 800),
+            width: size.0 as f32,
+            height: size.1 as f32,
             maximized: store.get_or::<bool>("WinMax", false).unwrap_or(false),
         }
+    }
+
+    /// Whether the window opens at the default size, which `first_size` then fits to the screen.
+    pub fn is_default(&self) -> bool {
+        !self.maximized && (self.width, self.height) == (DEFAULT_SIZE.0 as f32, DEFAULT_SIZE.1 as f32)
+    }
+
+    /// The default size on a screen of this size, both in points. The screen is known once the window is open.
+    pub fn first_size(screen: (f32, f32)) -> (f32, f32) {
+        let side = |default: i64, screen: f32| (screen * SCREEN_SHARE).floor().clamp(MIN_SIDE as f32, default as f32);
+        (side(DEFAULT_SIZE.0, screen.0), side(DEFAULT_SIZE.1, screen.1))
     }
 
     pub fn store(&self, store: &mut Settings) -> Result<(), String> {
