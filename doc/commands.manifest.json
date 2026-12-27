@@ -10576,7 +10576,7 @@
             "type": "object"
           },
           "height": {
-            "description": "Height of the picture in pixels. Width times height is at most 67108864.",
+            "description": "Height of the picture in pixels.",
             "maximum": 4294967294,
             "minimum": 1,
             "type": "integer"
@@ -14806,7 +14806,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Preview an animation frame without changing document history. Set compact:true for just revision, documentFormat, values and animation.",
+      "description": "Preview an animation frame without changing document history.",
       "effect": "session-state",
       "guiEntry": [
         "Animation controls"
@@ -16223,7 +16223,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Multiple Keys Editing: every set key of every binding of nodes on channel (opacity, zSort, tint or screenTint) in parameters (default all) becomes value (method overwrite, the default), itself plus value (add) or, for tint and screenTint, itself multiplied or screened by value. value is one number, or [r,g,b] for a colour. Opacity and colours are clamped to 0..1. Result {changed}: the number of keys changed. One undo step; nothing changes when no key matches.",
+      "description": "Multiple Keys Editing: every set key of every binding of nodes on channel (opacity, zSort, tint or screenTint) in parameters (default all) becomes value (method overwrite, the default), itself plus value (add) or, for tint and screenTint, itself multiplied or screened by value. Opacity and colours are clamped to 0..1. Result {changed}: the number of keys changed. One undo step; nothing changes when no key matches.",
       "effect": "document-edit",
       "headless_ok": true,
       "id": "binding_multi_edit",
@@ -17151,7 +17151,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Deform the vertices of a node on the keypoint key of a parameter, as one undo step. tool is translate {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice of 1 to 64 cells a side over the bounding box of the vertices and moves them with it, each cell bilinear. perspective moves the corners of that box, to a convex quad. inflate applies p += (p-center)*amount*brushWeight in sample order: amount -1 to 1, positive expands; at most 4096 samples. A line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local horizontal, linear falloff across it. The vertices come from selected, rect or lasso; brush, inflate, path_deform, warp, perspective and reset default to every vertex, and reset with none of them returns the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror {horizontal, vertical, origin}. space canvas reads every point of the request on the canvas. For translate on a Part, without mirror, delta is then a move of the vertices as drawn at the current parameter values, solved through the deformers above; it answers {id, residual} and is refused, changing nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set the parameter onto the edited key first. Physics and preview poses are not part of the solve.",
+      "description": "Deform the vertices of a node on the keypoint key of a parameter, as one undo step. tool is translate {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice over the bounding box of the vertices and moves them with it, each cell bilinear. perspective moves the corners of that box, to a convex quad. inflate applies p += (p-center)*amount*brushWeight in sample order. A line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local horizontal, linear falloff across it. The vertices come from selected, rect or lasso; brush, inflate, path_deform, warp, perspective and reset default to every vertex, and reset with none of them returns the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror. For translate on a Part in space canvas, without mirror, delta is a move of the vertices as drawn at the current parameter values, solved through the deformers above; it answers {id, residual} and is refused, changing nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set the parameter onto the edited key first. Physics and preview poses are not part of the solve.",
       "effect": "document-edit",
       "guiEntry": [
         "Parameters panel, armed bindings"
@@ -17162,7 +17162,7 @@
         "additionalProperties": false,
         "properties": {
           "brush": {
-            "description": "kind (circle, double_threshold, rectangle or line) and its sizes in the node's units: radius, innerRadius, width, height. angle is in radians.",
+            "description": "kind (circle, double_threshold, rectangle or line) and its sizes in the node's units: radius, innerRadius, width, height; angle for line.",
             "type": "object"
           },
           "corners": {
@@ -17180,7 +17180,7 @@
             "type": "array"
           },
           "delta": {
-            "description": "Move [dx, dy] for translate and bezier_translate, in the units of space.",
+            "description": "Move [dx, dy].",
             "items": {
               "type": "number"
             },
@@ -17248,7 +17248,7 @@
             "type": "integer"
           },
           "index": {
-            "description": "Number of the control point, from 0, for bezier_translate and bezier_rotate.",
+            "description": "Number of the control point to move, from 0.",
             "minimum": 0,
             "type": "integer"
           },
@@ -17263,7 +17263,7 @@
             "type": "array"
           },
           "lasso": {
-            "description": "Corners [x, y] of the outline around the vertices, in the units of space.",
+            "description": "Corners [x, y] of the outline around the vertices.",
             "items": {
               "items": {
                 "type": "number"
@@ -17291,7 +17291,7 @@
             "type": "integer"
           },
           "path": {
-            "description": "Points [x, y] of the path as it runs over the mesh now, in the units of space.",
+            "description": "Points [x, y] of the path as it runs over the mesh now.",
             "items": {
               "items": {
                 "type": "number"
@@ -17304,7 +17304,7 @@
             "type": "array"
           },
           "rect": {
-            "description": "Work on the vertices between two corners [x0, y0, x1, y1], in the units of space.",
+            "description": "Work on the vertices between two corners [x0, y0, x1, y1].",
             "items": {
               "type": "number"
             },
@@ -17336,7 +17336,7 @@
                   "type": "number"
                 },
                 "center": {
-                  "description": "Middle [x, y] of the brush, in the units of space.",
+                  "description": "Middle [x, y] of the brush.",
                   "items": {
                     "type": "number"
                   },
@@ -17356,7 +17356,7 @@
             "type": "array"
           },
           "selected": {
-            "description": "Numbers, from 0, of the vertices to work on. Give selected, rect or lasso.",
+            "description": "Numbers, from 0, of the vertices to work on.",
             "items": {
               "minimum": 0,
               "type": "integer"
@@ -17377,7 +17377,7 @@
             "type": "string"
           },
           "stroke": {
-            "description": "Points [x, y] that the brush passes, in the units of space.",
+            "description": "Points [x, y] that the brush passes.",
             "items": {
               "items": {
                 "type": "number"
@@ -17412,7 +17412,7 @@
             "type": "array"
           },
           "tool": {
-            "description": "translate, reset, brush, inflate, path_deform, warp, perspective, bezier_translate or bezier_rotate. Each reads its own arguments.",
+            "description": "One of the tools in the description, with the arguments named there.",
             "type": "string"
           },
           "zoom": {
@@ -25266,7 +25266,7 @@
             "type": "string"
           },
           "audio": {
-            "description": "Sound file to add. Default: the audio tracks of the animation.",
+            "description": "Sound file to add.",
             "type": "string"
           },
           "background": {
@@ -25328,7 +25328,7 @@
             "type": "string"
           },
           "preset": {
-            "description": "Encoder and file type together. mov keeps transparency, webm too.",
+            "description": "Encoder and file type together.",
             "enum": [
               "mp4",
               "webm",
@@ -25457,7 +25457,7 @@
             "type": "string"
           },
           "audio": {
-            "description": "Sound file to add. Default: the audio tracks of the animation.",
+            "description": "Sound file to add.",
             "type": "string"
           },
           "background": {
@@ -25519,7 +25519,7 @@
             "type": "string"
           },
           "preset": {
-            "description": "Encoder and file type together. mov keeps transparency, webm too.",
+            "description": "Encoder and file type together.",
             "enum": [
               "mp4",
               "webm",
@@ -31925,7 +31925,7 @@
           },
           "space": {
             "default": "local",
-            "description": "All points and moves in the request; brush sizes and mirror directions stay the node's own. local is the node's own coordinates, canvas those of render bounds, mapped by the node's transform at the current parameter values; what a deformer above does to its vertices is not undone.",
+            "description": "All points and moves in the request; mirror directions stay the node's own. local is the node's own coordinates, canvas those of render bounds, mapped by the node's transform at the current parameter values; what a deformer above does to its vertices is not undone.",
             "enum": [
               "local",
               "canvas"
@@ -33118,7 +33118,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Start a new, empty INX document, or one with the given model. Refused while the open document has unsaved changes.",
+      "description": "Start a new, empty INX document, or one with the given model.",
       "effect": "project-reset",
       "guiEntry": [
         "File > Close Project",
@@ -34608,7 +34608,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open an INP, INX, CMO3 or CAN3 file in place of the open document. Refused while the open document has unsaved changes.",
+      "description": "Open an INP, INX, CMO3 or CAN3 file in place of the open document.",
       "effect": "project-reset",
       "guiEntry": [
         "File > Open",
@@ -36722,7 +36722,7 @@
         "additionalProperties": false,
         "properties": {
           "guidePath": {
-            "description": "JSON file with the places of the eyes, mouth and chin, as an absolute path. Its format is the resource resource://soul2d/guides/portrait.",
+            "description": "The JSON file of the description, as an absolute path.",
             "type": "string"
           },
           "output": {
@@ -37035,7 +37035,7 @@
             "type": "object"
           },
           "height": {
-            "description": "Height of the picture in pixels. Width times height is at most 67108864.",
+            "description": "Height of the picture in pixels.",
             "maximum": 4294967294,
             "minimum": 1,
             "type": "integer"
@@ -37053,7 +37053,7 @@
             "type": "string"
           },
           "solo": {
-            "description": "UUIDs of the only nodes to draw. Those below them count too.",
+            "description": "UUIDs of the only nodes to draw.",
             "items": {
               "maximum": 4294967294,
               "minimum": 1,
