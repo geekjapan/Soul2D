@@ -216,7 +216,8 @@ the picture and its original expiry time until the fully composed Away frame is 
 ### Local controls and phone input
 
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
-of up to 8192 bytes. Values use the channel names in [motion.js](../tools/studio/motion.js).
+or an OSC message or bundle, up to the largest size UDP allows. Values use the channel names in
+[motion.js](../tools/studio/motion.js).
 Use 0 to 1 for openness, blink-free eyes (1 is open), breathing, hand openness, hand visibility,
 elbow flexion, finger curl and pinch. Use −1 to 1 for signed axes. Head, gaze and torso values may
 reach ±3, so that a neutral pose beyond the travel can be subtracted. The avatar still moves within
@@ -234,6 +235,9 @@ OSC accepts `/studio/<channel>` or `/studio/<action>` with one float or integer.
 an action. Optionally put the actor index after the prefix, as in `/studio/1/wristR` or `/studio/1/cue4`.
 The [VMC protocol](https://protocol.vmc.info/english.html) subset handles
 `/VMC/Ext/Blend/Val` for blink, mouth, smile and brow aliases and `/VMC/Ext/Bone/Pos` for Head and Chest.
+The vowels A, I, U, E and O open the mouth by as much as they do for the microphone.
+When several aliases of one channel arrive, use the most closed eye and the largest other value. A sender
+such as VSeeFace reports the expressions that it does not use as 0, and they must not undo the others.
 It maps local quaternion angles to 30° travel, so that the avatar turns, nods and leans to the same side
 of the picture as the sender's avatar seen from the front. Bone translations and bundle timing are ignored.
 Unindexed OSC and VMC target performer zero. This local socket trusts other processes on the same computer.
