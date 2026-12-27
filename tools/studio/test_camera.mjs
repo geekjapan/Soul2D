@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {Capture,signals} from './camera.js'
+import {Motion} from './motion.js'
 
 const faceData={matrix:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],blend:{jawOpen:.5}}
 const bodyData={pose:[{x:.5,y:.6,visibility:1},{x:.75,y:.6,visibility:1}]}
@@ -13,6 +14,35 @@ test('the head turns, nods and tilts the way the person in the unmirrored pictur
     near(head(c,0,-s, 0,1,0, s,0,c).yaw,.5) // The face points picture right.
     near(head(1,0,0, 0,c,s, 0,-s,c).pitch,-.5) // The face points down.
     near(head(c,-s,0, s,c,0, 0,0,1).roll,.5) // The top of the head leans picture right.
+})
+
+test('a neutral pose beyond the travel still leaves all of it for the head and the torso',()=>{
+    const picture=(degrees,y)=>{ // Degrees that the face points up, and the height of the shoulders.
+        const a=degrees*Math.PI/180,s=Math.sin(a),c=Math.cos(a)
+        return signals({matrix:[1,0,0,0, 0,c,-s,0, 0,s,c,0, 0,0,-50,1],
+            pose:[{x:.4,y,visibility:1},{x:.6,y,visibility:1}]})
+    }
+    const settings={gain:1,smoothing:0,prediction:0,blink:false,spring:false}
+    const settle=(motion,raw)=>{let pose;for (let i=0;i<60;i++) pose=motion.sample(i/60,raw,settings);return pose}
+    const near=(value,expected)=>assert.ok(Math.abs(value-expected)<1e-6,`${value} is not ${expected}`)
+    const motion=new Motion()
+    motion.calibrate(picture(45,.95)) // A camera above the head of a person who sits low in the picture.
+    near(settle(motion,picture(45,.95)).pitch,0)
+    const lower=settle(motion,picture(30,.99))
+    near(lower.pitch,-.5)
+    near(lower.bodyY,-.16)
+    near(settle(motion,picture(60,.85)).pitch,.5)
+    near(settle(motion,picture(60,.85)).bodyY,.4)
+    assert.equal(settle(new Motion(),picture(45,.5)).pitch,1) // The avatar keeps its limits.
+})
+
+test('the torso follows a tracked head only as far as the head of the avatar turns',()=>{
+    const settings={gain:1,smoothing:0,prediction:0,blink:false,spring:false},motion=new Motion()
+    const a=Math.PI/3,raw=signals({matrix:[Math.cos(a),0,-Math.sin(a),0, 0,1,0,0, Math.sin(a),0,Math.cos(a),0, 0,0,-50,1]})
+    let pose
+    for (let i=0;i<60;i++) pose=motion.sample(i/60,raw,settings)
+    assert.equal(pose.yaw,1)
+    assert.ok(Math.abs(pose.bodyX-.42)<1e-6)
 })
 
 function setup({raf=false}={}) {

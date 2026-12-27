@@ -1,5 +1,6 @@
 import {channels,bindings,presets,clamp,lips,mapPose,refused,springDefaults,springSources} from './motion.js'
 import {Visemes,validProfile} from './visemes.js'
+import {widest} from './hands.js'
 
 export const ranges={
     zoom:['Zoom',.75,5,1],offset:['Vertical',-1,1,0],gain:['Sensitivity',.25,3,1],
@@ -239,7 +240,7 @@ function unpack(model,p) {
         if (value!=='') parameter(model,value)
         map[key]=value
     }
-    check(Object.values(p.origin).every(x=>bounded(x,-1,1)),'Invalid neutral pose.')
+    check(Object.values(p.origin).every(x=>bounded(x,-widest,widest)),'Invalid neutral pose.')
     const performance=new PerformanceMix(model)
     if (p.version===2) performance.load(p.performance)
     return {options,map,performance}

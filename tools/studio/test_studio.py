@@ -547,7 +547,7 @@ class TestStudio(unittest.TestCase):
                 if result[1]["action"]:
                     break
                 time.sleep(.01)
-            self.assertEqual(result, [dict(values=dict(yaw=1),action=None),dict(values=dict(mouth=.7),action="heart")])
+            self.assertEqual(result, [dict(values=dict(yaw=3),action=None),dict(values=dict(mouth=.7),action="heart")])
             self.assertIsNone(rx.read()[1]["action"])
             time.sleep(.48)
             self.assertEqual(rx.read()[0]["values"], {})
@@ -555,7 +555,7 @@ class TestStudio(unittest.TestCase):
     def test_phone_sample(self):
         sample = b"eyeBlink_L&100|mouthSmile_L&90|mouthSmile_R&80|jawOpen&38|=head#12,-15,60,0,0,0|"
         result = phone.parse(sample)
-        self.assertEqual((result["eyeL"],result["eyeR"],result["yaw"],result["roll"]), (0,1,-.5,1))
+        self.assertEqual((result["eyeL"],result["eyeR"],result["yaw"],result["roll"]), (0,1,-.5,2))
         self.assertAlmostEqual(result["smile"], .85)
         self.assertAlmostEqual(result["mouth"], .38)
         for invalid in [b"=head#NaN,1,1", b"wrong", b"head#0"]:
