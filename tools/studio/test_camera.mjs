@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {Capture} from './camera.js'
+import {Capture,signals} from './camera.js'
 
 const faceData={matrix:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],blend:{jawOpen:.5}}
 const bodyData={pose:[{x:.25,y:.6,visibility:1},{x:.5,y:.6,visibility:1}]}
+
+// The detector's matrix is column-major and right-handed: x picture right, y up, z out of the picture.
+test('the head turns, nods and tilts the way the person in the unmirrored picture does',()=>{
+    const s=Math.sin(Math.PI/12),c=Math.cos(Math.PI/12) // 15 of the 30 degrees of travel
+    const head=(...m)=>signals({matrix:[...m.slice(0,3),0,...m.slice(3,6),0,...m.slice(6),0,0,0,-50,1]})
+    const near=(value,expected)=>assert.ok(Math.abs(value-expected)<1e-6,`${value} is not ${expected}`)
+    near(head(c,0,-s, 0,1,0, s,0,c).yaw,.5) // The face points picture right.
+    near(head(1,0,0, 0,c,s, 0,-s,c).pitch,-.5) // The face points down.
+    near(head(c,-s,0, s,c,0, 0,0,1).roll,.5) // The top of the head leans picture right.
+})
 
 function setup({raf=false}={}) {
     let now=0,callback=null,status='',options

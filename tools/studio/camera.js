@@ -9,8 +9,8 @@ export function signals(data) {
         const angle = 180/(Math.PI*30)
         Object.assign(out,{
             yaw:clamp(Math.asin(clamp(-m[2]))*angle),
-            pitch:clamp(Math.atan2(m[6],m[10])*angle),
-            roll:clamp(Math.atan2(m[1],m[0])*angle),
+            pitch:clamp(-Math.atan2(m[6],m[10])*angle),
+            roll:clamp(-Math.atan2(m[1],m[0])*angle),
             eyeL:clamp(1-1.25*b.eyeBlinkLeft,0,1), eyeR:clamp(1-1.25*b.eyeBlinkRight,0,1),
             gazeX:clamp(b.eyeLookOutLeft+b.eyeLookInRight-b.eyeLookInLeft-b.eyeLookOutRight),
             gazeY:clamp(b.eyeLookUpLeft+b.eyeLookUpRight-b.eyeLookDownLeft-b.eyeLookDownRight),
