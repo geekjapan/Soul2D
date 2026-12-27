@@ -493,8 +493,8 @@ fn a_timeout_exits_3_and_cancels_the_call() {
 #[test]
 fn a_host_that_is_missing_or_wants_another_token_exits_3() {
     let config = Config::new();
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    config.njc(&["--port", &closed, "call", "x"]).failed(3, &["no Soul2D host answers", "njc hosts", "njc start core"]);
+    // Port 1: a port that was free a moment ago can already belong to the host of another test.
+    config.njc(&["--port", "1", "call", "x"]).failed(3, &["no Soul2D host answers", "njc hosts", "njc start core"]);
     let core = Core::start(&config);
     config.njc(&["--port", &core.1, "--bearer", "wrong", "call", "nodes_list"])
         .failed(3, &["401 Unauthorized", &format!("mcp-{}.token", core.1), "--bearer"]);
