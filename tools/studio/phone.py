@@ -31,7 +31,8 @@ def parse(packet):
     values["smile"] = sum(blend.get("mouthSmile_"+s, 0)-blend.get("mouthFrown_"+s, 0) for s in ("L", "R"))/2
     values["gazeX"] = blend.get("eyeLookOut_L", 0)-blend.get("eyeLookIn_L", 0)
     values["gazeY"] = blend.get("eyeLookUp_L", 0)-blend.get("eyeLookDown_L", 0)
-    return {name: max(-1, min(1, value)) for name, value in values.items()}
+    # signals.py limits the values. The desk needs the full head angle to subtract the neutral pose.
+    return values
 
 
 def main():

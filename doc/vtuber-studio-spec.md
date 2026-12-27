@@ -217,9 +217,10 @@ the picture and its original expiry time until the fully composed Away frame is 
 The optional `--osc-port PORT` listens on IPv4 loopback. One UDP datagram can contain a JSON object
 of up to 8192 bytes. Values use the channel names in [motion.js](../tools/studio/motion.js).
 Use 0 to 1 for openness, blink-free eyes (1 is open), breathing, hand openness, hand visibility,
-elbow flexion, finger curl and pinch. Use −1 to 1 for signed axes. Missing signals expire
-independently after 450 ms. Keep the last 16 events per performer. Deliver one in order per poll
-and discard any older than one second. Actor indices start at zero.
+elbow flexion, finger curl and pinch. Use −1 to 1 for signed axes. Head, gaze and torso values may
+reach ±3, so that a neutral pose beyond the travel can be subtracted. The avatar still moves within
+−1 to 1. Missing signals expire independently after 450 ms. Keep the last 16 events per performer.
+Deliver one in order per poll and discard any older than one second. Actor indices start at zero.
 
 ```json
 {"actor":0,"values":{"yaw":0.45,"roll":-0.2,"eyeL":0,"eyeR":1,"mouth":0.6},"action":"heart"}

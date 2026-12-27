@@ -137,7 +137,7 @@ test('a versioned profile restores a whole performance or nothing and upgrades e
     a.performance.mixes.push(mix(a.model,wave))
     a.performance.strands.cloth.damping=.88
     a.performance.speech='vowels'
-    a.motion.calibrate({yaw:.125})
+    a.motion.calibrate({yaw:.125,pitch:1.5})
     const saved=JSON.parse(profile(a))
     restore(b,saved)
     assert.deepEqual(JSON.parse(profile(b)),saved)
@@ -151,7 +151,7 @@ test('a versioned profile restores a whole performance or nothing and upgrades e
         x=>x.performance.mixes[0].clip='Unknown',
         x=>x.performance.mixes.push(wave),
         x=>x.performance.fade=Infinity,
-        x=>x.options.gain=null,x=>x.map.hair2='9:1',x=>x.profile='z',
+        x=>x.origin.pitch=3.1,x=>x.options.gain=null,x=>x.map.hair2='9:1',x=>x.profile='z',
     ]) {
         const copy=structuredClone(saved)
         corrupt(copy)

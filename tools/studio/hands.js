@@ -11,6 +11,9 @@ for (const side of sides) {
 }
 
 const clamp=(v,lo=-1)=>Math.max(lo,Math.min(1,v))
+// Head, gaze and torso go beyond the travel of 1 until Motion has subtracted the neutral pose. For an angle, 3 is 90°.
+export const widest=3
+export const wide=v=>Math.max(-widest,Math.min(widest,v))
 const finite=p=>Number.isFinite(p?.x) && Number.isFinite(p.y) && (p.z===undefined || Number.isFinite(p.z))
 const reliable=score=>Number.isFinite(score) && score>.55 && score<=1
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z??0)-(b.z??0))
@@ -38,9 +41,9 @@ function bodySignals(out,pose,world,aspect) {
     const shoulder=pose.length===2 ? 0 : 11
     if (p[shoulder] && p[shoulder+1]) {
         const left=pose[shoulder],right=pose[shoulder+1]
-        out.bodyX=clamp((left.x+right.x-1)*2)
-        out.bodyY=clamp((1.25-left.y-right.y)*2)
-        out.bodyZ=clamp((left.y-right.y)*4)
+        out.bodyX=wide((left.x+right.x-1)*2)
+        out.bodyY=wide((1.25-left.y-right.y)*2)
+        out.bodyZ=wide((left.y-right.y)*4)
     }
     if (pose.length===2) return
     for (const [i,side] of sides.entries()) {

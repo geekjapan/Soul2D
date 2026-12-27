@@ -16,6 +16,8 @@ leanX leanY hipX hipZ
 CHANNELS.update(name+side for side in "LR"
                 for name in ("shoulder", "arm", "elbow", "wrist", "thumb", "index", "middle", "ring", "little", "pinch"))
 CHANNELS.update(("handLVisible", "handRVisible"))
+# The desk subtracts the neutral pose from these and limits the result to 1. For an angle, 3 is 90 degrees.
+WIDE = {"yaw", "pitch", "roll", "gazeX", "gazeY", "bodyX", "bodyY", "bodyZ"}
 ACTIONS = {"neutral", "smile", "surprise", "sad", "wink", "away", "heart", "confetti"}
 ACTIONS.update(f"cue{i}" for i in range(1, 17))
 BLENDS = {
@@ -31,7 +33,8 @@ def channel(name, value):
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError("Invalid signal")
     if name in CHANNELS:
-        return {name: max(-1, min(1, value))}
+        limit = 3 if name in WIDE else 1
+        return {name: max(-limit, min(limit, value))}
     name = name.lower()
     if name == "blink":
         return {"eyeL": 1 - value, "eyeR": 1 - value}
@@ -57,7 +60,7 @@ def rotation(name, quaternion):
         math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)),
     )
     keys = ("yaw", "pitch", "roll") if name == "Head" else ("bodyX", "bodyY", "bodyZ")
-    return {key: max(-1, min(1, math.degrees(value)/30)) for key, value in zip(keys, angles)}
+    return {key: max(-3, min(3, math.degrees(value)/30)) for key, value in zip(keys, angles)}
 
 
 def osc(data, depth=0):

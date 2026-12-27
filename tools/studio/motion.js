@@ -131,8 +131,9 @@ export class Motion {
         target.breath ??= .5-.5*Math.cos(t*2.35)
         for (const k of axes) target[k] = Number.isFinite(raw[k]) ? (raw[k]-(this.origin[k]||0))*settings.gain : 0
         for (const key of Object.keys(channels)) if (key!=='bodyX' && key!=='bodyZ') merge(key)
-        target.bodyX = Number.isFinite(raw.bodyX) ? target.bodyX : .42*target.yaw
-        target.bodyZ = Number.isFinite(raw.bodyZ) ? target.bodyZ : .55*target.roll
+        const most = Math.max(1,settings.gain) // The head stops at 1. The torso may not go on alone.
+        target.bodyX = Number.isFinite(raw.bodyX) ? target.bodyX : .42*clamp(target.yaw,-most,most)
+        target.bodyZ = Number.isFinite(raw.bodyZ) ? target.bodyZ : .55*clamp(target.roll,-most,most)
         merge('bodyX')
         merge('bodyZ')
         target.eyeL = Math.min(blink,target.eyeL)

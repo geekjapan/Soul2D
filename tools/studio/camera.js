@@ -1,6 +1,6 @@
 import {clamp} from './motion.js'
 import {rms,selectedMicrophone} from './audio.js'
-import {limbSignals} from './hands.js'
+import {limbSignals,wide} from './hands.js'
 
 export function signals(data) {
     const {matrix:m,blend:b={}}=data
@@ -8,12 +8,12 @@ export function signals(data) {
     if (m?.length===16) {
         const angle = 180/(Math.PI*30)
         Object.assign(out,{
-            yaw:clamp(Math.asin(clamp(-m[2]))*angle),
-            pitch:clamp(-Math.atan2(m[6],m[10])*angle),
-            roll:clamp(-Math.atan2(m[1],m[0])*angle),
+            yaw:wide(Math.asin(clamp(-m[2]))*angle),
+            pitch:wide(-Math.atan2(m[6],m[10])*angle),
+            roll:wide(-Math.atan2(m[1],m[0])*angle),
             eyeL:clamp(1-1.25*b.eyeBlinkLeft,0,1), eyeR:clamp(1-1.25*b.eyeBlinkRight,0,1),
-            gazeX:clamp(b.eyeLookOutLeft+b.eyeLookInRight-b.eyeLookInLeft-b.eyeLookOutRight),
-            gazeY:clamp(b.eyeLookUpLeft+b.eyeLookUpRight-b.eyeLookDownLeft-b.eyeLookDownRight),
+            gazeX:wide(b.eyeLookOutLeft+b.eyeLookInRight-b.eyeLookInLeft-b.eyeLookOutRight),
+            gazeY:wide(b.eyeLookUpLeft+b.eyeLookUpRight-b.eyeLookDownLeft-b.eyeLookDownRight),
             mouth:clamp(1.6*b.jawOpen,0,1),
             smile:clamp(b.mouthSmileLeft+b.mouthSmileRight-b.mouthFrownLeft-b.mouthFrownRight-b.mouthPucker),
             browL:clamp(b.browOuterUpLeft+b.browInnerUp-b.browDownLeft),
