@@ -69,7 +69,8 @@ Chromium and Pillow to check the exported page, partial alpha, undo, masks and a
   and hand controls when supplied. Map normalized signals to discovered parameter ranges including
   asymmetric defaults. Ignore absent bindings and report unmapped channels. Allow manual re-mapping.
 - Calibrate at a neutral pose. Apply time-based filtering and bounded prediction. Treat stale data as loss,
-  relax to idle and reacquire. An active microphone can drive mouth opening independently of face loss.
+  relax to idle and reacquire. After a loss or an implausibly fast turn, use a face only once four pictures
+  in a row agree. An active microphone can drive mouth opening independently of face loss.
   Expressions override selected signals. Away mode suspends live motion. Support repeatable, timed clips.
 - Update the face indicator at the 450 ms sample deadline even if video callbacks cease. Keep at most
   one pending expiry check per capture. At wakeup, use the newest sample and ignore stopped sessions.

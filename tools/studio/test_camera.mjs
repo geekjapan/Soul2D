@@ -142,6 +142,32 @@ test('a slow body detector cannot stall face tracking or extend the life of a po
     capture.stop()
 })
 
+test('after a loss or a jump a face counts only once four pictures in a row agree',async()=>{
+    const {capture,workers,frame,status}=setup()
+    await capture.start(true,false,false)
+    let at=0
+    const see=async degrees=>{ // Degrees that the face points to picture right, or nothing for no face.
+        await frame(at+=33)
+        const a=degrees*Math.PI/180,s=Math.sin(a),c=Math.cos(a)
+        workers.face.reply(degrees===undefined?{blend:{}}:{matrix:[c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,-50,1],blend:{}})
+        const {yaw}=capture.read()
+        return yaw===undefined?undefined:Math.round(yaw*30)
+    }
+    assert.equal(await see(0),0) // The first face counts at once.
+    assert.equal(await see(15),15) // A quick turn, 450 degrees per second.
+    assert.equal(await see(-60),15) // One wrong picture keeps the last pose.
+    for (const x of [14,13,12]) assert.equal(await see(x),15)
+    assert.equal(await see(11),11)
+    assert.equal(await see(),undefined)
+    for (const x of [29,undefined,-20,30,-10,undefined,66]) assert.equal(await see(x),undefined) // Recorded near a loss.
+    assert.equal(status(),'Face lost')
+    await see()
+    for (const x of [35,28,23]) assert.equal(await see(x),undefined)
+    assert.equal(await see(17),17)
+    assert.equal(status(),'Face live')
+    capture.stop()
+})
+
 test('a stalled camera loses the live label at the newest capture deadline without another callback',async t=>{
     const {capture,workers,frame,status}=setup()
     t.mock.timers.enable({apis:['Date','setTimeout'],now:100})
