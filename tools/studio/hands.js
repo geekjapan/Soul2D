@@ -32,13 +32,14 @@ function bend(a,b,c) {
     return Math.acos(clamp(dot/(u*v)))
 }
 
+// Detector: x picture right, y down, z away from the viewer. Channels: picture right, up, toward the viewer.
 function bodySignals(out,pose,world,aspect) {
     const p=landmarks(pose,world,aspect,true)
     const shoulder=pose.length===2 ? 0 : 11
     if (p[shoulder] && p[shoulder+1]) {
         const left=pose[shoulder],right=pose[shoulder+1]
-        out.bodyX=clamp((1-left.x-right.x)*2)
-        out.bodyY=clamp((left.y+right.y-1.25)*2)
+        out.bodyX=clamp((left.x+right.x-1)*2)
+        out.bodyY=clamp((1.25-left.y-right.y)*2)
         out.bodyZ=clamp((left.y-right.y)*4)
     }
     if (pose.length===2) return
@@ -55,10 +56,10 @@ function bodySignals(out,pose,world,aspect) {
     }
     const a=p[23],b=p[24]
     if (!a || !b || distance(a,b)<1e-6) return
-    out.hipX=clamp((1-pose[23].x-pose[24].x)*2)
+    out.hipX=clamp((pose[23].x+pose[24].x-1)*2)
     out.hipZ=clamp(2*(a.y-b.y)/distance(a,b))
     if (!p[11] || !p[12]) return
-    const x=a.x+b.x-p[11].x-p[12].x,y=a.y+b.y-p[11].y-p[12].y
+    const x=p[11].x+p[12].x-a.x-b.x,y=a.y+b.y-p[11].y-p[12].y
     const z=a.z+b.z-p[11].z-p[12].z
     const length=Math.hypot(x,y,Number.isFinite(z)?z:0)
     if (length<1e-6) return
@@ -73,9 +74,9 @@ function handSignals(out,{points,world},side,aspect) {
     if (palm<1e-6) return
     const hand='hand'+side
     out[hand+'Visible']=1
-    out[hand+'X']=clamp(1-2*points[9].x)
+    out[hand+'X']=clamp(2*points[9].x-1)
     out[hand+'Y']=clamp(1-2*points[9].y)
-    const dx=points[0].x-points[9].x,dy=(points[0].y-points[9].y)/aspect
+    const dx=points[9].x-points[0].x,dy=(points[0].y-points[9].y)/aspect
     if (Math.hypot(dx,dy)>.001) out['wrist'+side]=clamp(Math.atan2(dx,dy)*2/Math.PI)
     const dist=i=>Math.hypot(points[i].x-points[0].x,points[i].y-points[0].y)
     const tips=[8,12,16,20]
@@ -99,10 +100,10 @@ export function limbSignals({pose,poseWorld,hands,aspect=1}) {
     const out={}
     if (!Number.isFinite(aspect) || aspect<=0) aspect=1
     if (Array.isArray(pose)) bodySignals(out,pose,poseWorld,aspect)
-    // Video frames are unmirrored. The hand detector assumes a mirrored selfie.
+    // The detector names the person's own hand in an unmirrored picture. A mirrored one would swap them.
     if (Array.isArray(hands)) {
         for (const h of [...hands].sort((a,b)=>(b?.score??1)-(a?.score??1))) {
-            const side=h?.side==='Left'?'R':h?.side==='Right'?'L':null
+            const side=h?.side==='Left'?'L':h?.side==='Right'?'R':null
             if (!side || out['hand'+side+'Visible'] || !Array.isArray(h.points) || h.points.length!==21) continue
             if (h.score!==undefined && !reliable(h.score)) continue
             handSignals(out,h,side,aspect)

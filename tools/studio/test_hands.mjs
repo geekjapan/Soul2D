@@ -31,9 +31,9 @@ function body() {
     return pose
 }
 
-test('legacy shoulders and palm position and openness retain their screen coordinates',()=>{
-    const sample=hand('Left')
-    assert.deepEqual(signals({pose:[point(.25,.5),point(.5,.75)]}),{bodyX:.5,bodyY:0,bodyZ:-1})
+test('two shoulders and the palm give body and hand places in picture directions',()=>{
+    const sample=hand('Right')
+    assert.deepEqual(signals({pose:[point(.25,.5),point(.5,.75)]}),{bodyX:-.5,bodyY:0,bodyZ:-1})
     const raw=signals({hands:[sample]})
     assert.equal(raw.handR,1)
     assert.equal(raw.handRX,0)
@@ -43,8 +43,8 @@ test('legacy shoulders and palm position and openness retain their screen coordi
 
 test('unmirrored hands keep each finger independent, including joints bent in depth',()=>{
     for (const finger of digits) {
-        const left=hand('Right',[finger])
-        const right=hand('Left',digits.filter(d=>d!==finger))
+        const left=hand('Left',[finger])
+        const right=hand('Right',digits.filter(d=>d!==finger))
         const raw=signals({hands:[left,right]})
         assert.equal(raw.handLVisible,1)
         assert.equal(raw.handRVisible,1)
@@ -56,23 +56,23 @@ test('unmirrored hands keep each finger independent, including joints bent in de
 })
 
 test('world landmarks drive bend and fingertip contact, screen space drives wrist rotation',()=>{
-    const left=hand('Right')
-    left.world=hand('Right',['middle']).points
+    const left=hand('Left')
+    left.world=hand('Left',['middle']).points
     left.world[4]=left.world[8]
     left.points[0]=point(.7,.55)
-    const right=hand('Left')
+    const right=hand('Right')
     right.points[0]=point(.3,.55)
     const raw=signals({hands:[left,right]})
-    assert.equal(raw.wristL,1)
-    assert.equal(raw.wristR,-1)
+    assert.equal(raw.wristL,-1)
+    assert.equal(raw.wristR,1)
     assert.ok(raw.middleL>.8)
     assert.equal(raw.pinchL,1)
     assert.ok(raw.pinchR<.8)
 })
 
 test('a half bend stays intermediate when the palm turns in depth',()=>{
-    const h=hand('Right')
-    h.world=hand('Right').points
+    const h=hand('Left')
+    h.world=hand('Left').points
     h.world[11]=point(.5,.4,-.05)
     h.world[12]=point(.5,.4,-.12)
     const bent=signals({hands:[h]}).middleL
@@ -82,7 +82,7 @@ test('a half bend stays intermediate when the palm turns in depth',()=>{
 })
 
 test('duplicate labels choose one reliable hand without borrowing missing fingertips',()=>{
-    const strong={...hand('Left',digits),score:.94},weak={...hand('Left'),score:.73}
+    const strong={...hand('Right',digits),score:.94},weak={...hand('Right'),score:.73}
     for (const p of strong.points) p.visibility=0
     strong.points[8].x=1.1
     for (const hands of [[strong,weak],[weak,strong]]) {
@@ -101,7 +101,7 @@ test('arm lift, elbow flexion, hip shift, tilt and lean follow visible joints',(
     assert.ok(raw.shoulderL>raw.shoulderR)
     assert.ok(raw.elbowL<.01)
     assert.ok(raw.elbowR>.4 && raw.elbowR<.8)
-    assert.ok(raw.hipX<0 && raw.leanX>0)
+    assert.ok(raw.hipX>0 && raw.leanX<0)
     assert.equal(raw.hipZ,0)
     const poseWorld=body()
     poseWorld[13]=point(.65,.25)
@@ -114,19 +114,35 @@ test('arm lift, elbow flexion, hip shift, tilt and lean follow visible joints',(
     assert.ok(moved.hipZ<0 && moved.leanY>0)
 })
 
+test('the body and the hands go the way the person in the unmirrored picture goes',()=>{
+    const moved=(from,change)=>(pose=>{for (const i of from) change(pose[i]);return pose})(body())
+    const still=signals({pose:body()})
+    const right=signals({pose:moved([11,12,23,24],p=>{p.x+=.1})})
+    assert.ok(right.bodyX>still.bodyX && right.hipX>still.hipX)
+    const leaning=signals({pose:moved([11,12],p=>{p.x+=.1})})
+    assert.ok(leaning.leanX>still.leanX)
+    const taller=signals({pose:moved([11,12],p=>{p.y-=.1})})
+    assert.ok(taller.bodyY>still.bodyY && taller.shoulderL>still.shoulderL)
+    const place=change=>{const h=hand('Left');h.points.forEach(change);return signals({hands:[h]})}
+    const middle=place(()=>{})
+    assert.ok(place(p=>{p.x+=.1}).handLX>middle.handLX)
+    assert.ok(place(p=>{p.y-=.1}).handLY>middle.handLY)
+    assert.ok(place((p,i)=>{if (i) p.x+=.1}).wristL>middle.wristL) // The wrist stays, the fingers go right.
+})
+
 test('occlusion drops only affected joints and malformed input produces no phantom poses',()=>{
     const pose=body()
     pose[13].visibility=.25
     pose[24].x=NaN
-    const left=hand('Right')
+    const left=hand('Left')
     left.points[8].visibility=.2
-    const raw=signals({pose,hands:[left,hand('Left')]})
+    const raw=signals({pose,hands:[left,hand('Right')]})
     for (const key of ['armL','elbowL','leanX','leanY','hipX','hipZ','indexL','pinchL','handL'])
         assert.equal(raw[key],undefined,key)
     for (const key of ['elbowR','bodyX','middleL','handLVisible','indexR','handR'])
         assert.ok(Number.isFinite(raw[key]),key)
     assert.deepEqual(signals({pose:[null,{}],hands:[null,{},hand('unknown'),
-        {points:Array(21).fill(point(.5,.5)),side:'Left'},{...hand('Right'),score:.35}]}),{})
+        {points:Array(21).fill(point(.5,.5)),side:'Right'},{...hand('Left'),score:.35}]}),{})
     assert.deepEqual(signals({pose:{},hands:{}}),{})
     assert.deepEqual(signals({}),{})
 })
@@ -136,7 +152,7 @@ test('bindings use the full range for each finger and elbow and the default for 
         .flatMap(name=>[name+'L',name+'R'])
     names.push('ParamElbowL','ParamWristR','ParamHandLVisible','ParamPinchR')
     const params=names.map((name,i)=>({name,uuid:i+1,min:[-4],max:[6],defaults:[2]}))
-    const raw=signals({hands:[hand('Right',digits),hand('Left')]})
+    const raw=signals({hands:[hand('Left',digits),hand('Right')]})
     const values=mapPose({...raw,elbowL:.5},bindings(params),params)
     assert.deepEqual(params.map(p=>values[p.uuid]?.[0]),[6,-4,6,-4,6,-4,6,-4,6,-4,1,2,6,-4])
 })
@@ -149,12 +165,12 @@ test('a rigged pinch takes over index and thumb travel without suppressing the o
     assert.deepEqual(params.map(p=>values[p.uuid][0]),[0,0,0,1,.45,.7])
     const unbound=mapPose(raw,{...bindings(params),pinchL:''},params)
     assert.deepEqual(params.map(p=>unbound[p.uuid]?.[0]),[1,.8,.6,undefined,.45,.7])
-    assert.equal(signals({hands:[hand('Right',digits)]}).pinchL,0)
+    assert.equal(signals({hands:[hand('Left',digits)]}).pinchL,0)
 })
 
 const poses={open:[],fist:digits,peace:['ring','little'],point:['middle','ring','little'],pinch:[]}
 function sample(name,side='L') {
-    const h=hand(side==='L'?'Right':'Left',poses[name])
+    const h=hand(side==='L'?'Left':'Right',poses[name])
     if (name==='pinch') h.points[4]=h.points[8]
     return signals({hands:[h]})
 }

@@ -3,7 +3,7 @@ import test from 'node:test'
 import {Capture,signals} from './camera.js'
 
 const faceData={matrix:[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],blend:{jawOpen:.5}}
-const bodyData={pose:[{x:.25,y:.6,visibility:1},{x:.5,y:.6,visibility:1}]}
+const bodyData={pose:[{x:.5,y:.6,visibility:1},{x:.75,y:.6,visibility:1}]}
 
 // The detector's matrix is column-major and right-handed: x picture right, y up, z out of the picture.
 test('the head turns, nods and tilts the way the person in the unmirrored picture does',()=>{
