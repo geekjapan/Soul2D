@@ -35,6 +35,15 @@ function pictureNumber(video) {
     catch { return 0 }
 }
 
+// When a face turns far away, the detector finds wrong faces in single pictures. After a loss or a jump a face
+// counts only once this many pictures in a row agree. Measured heads turn at up to 300 degrees per second.
+const steady=4,fastest=600
+function turned(a,b) {
+    let dot=0
+    for (const i of [0,1,2,4,5,6,8,9,10]) dot+=a[i]*b[i]
+    return Math.acos(clamp((dot-1)/2))*180/Math.PI
+}
+
 class Detector {
     constructor(group) {
         this.group=group
@@ -53,6 +62,17 @@ class Detector {
         this.lastPicture=0
         this.stamp=-Infinity
         this.sample={}
+        this.seen=null
+        this.agreed=steady
+    }
+    trusts({matrix,t}) {
+        if (this.group!=='face') return true
+        const {seen}=this
+        this.seen=matrix?.length===16 ? {matrix,t} : null
+        if (!this.seen) this.agreed=0
+        else if (seen && turned(seen.matrix,matrix)>fastest*(t-seen.t)/1000) this.agreed=1
+        else this.agreed++
+        return !this.seen || this.agreed>=steady
     }
     start(changed,failed) {
         this.restart=()=>{
@@ -79,8 +99,10 @@ class Detector {
                 else {
                     this.retried=false
                     this.warning=''
-                    this.sample=signals(data)
-                    this.stamp=data.t
+                    if (this.trusts(data)) {
+                        this.sample=signals(data)
+                        this.stamp=data.t
+                    }
                     this.frames++
                     this.times=this.times.filter(t=>now-t<1000)
                     this.times.push(now)
