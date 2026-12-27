@@ -2338,12 +2338,12 @@ fn define_tools() -> Vec<Value> {
         ),
         tool(
             "new",
-            "Start a new, empty INX document, or one with the given model. Refused while the open document has unsaved changes.",
+            "Start a new, empty INX document, or one with the given model.",
             schema(&[("model", json!({ "type": "object" }))], &[]),
         ),
         tool(
             "open",
-            "Open an INP, INX, CMO3 or CAN3 file in place of the open document. Refused while the open document has unsaved changes.",
+            "Open an INP, INX, CMO3 or CAN3 file in place of the open document.",
             schema(&[("path", string_schema()), ("as", string_schema()), ("untitled", json!({"type": "boolean"}))], &["path"]),
         ),
         tool(
@@ -3541,8 +3541,8 @@ flip-pair partners. The clipboard is used up.",
         tool("binding_multi_edit", "Multiple Keys Editing: every set key of every binding of nodes on channel \
              (opacity, zSort, tint or screenTint) in parameters (default all) becomes value (method overwrite, the \
              default), itself plus value (add) or, for tint and screenTint, itself multiplied or screened by value. \
-             value is one number, or [r,g,b] for a colour. Opacity and colours are clamped to 0..1. Result \
-             {changed}: the number of keys changed. One undo step; nothing changes when no key matches.",
+             Opacity and colours are clamped to 0..1. Result {changed}: the number of keys changed. One undo step; \
+             nothing changes when no key matches.",
             schema(&[("nodes", node_ids_schema()),
                 ("channel", json!({"type":"string","enum":["opacity","zSort","tint","screenTint"]})),
                 ("value", json!({"oneOf":[number_schema(), {"type":"array","items":number_schema(),"minItems":3,"maxItems":3}]})),
@@ -4227,7 +4227,7 @@ flip-pair partners. The clipboard is used up.",
             schema(&[("name", string_schema()), ("node", integer_schema()), ("from", number_schema()),
                 ("to", number_schema()), ("step", number_schema()),
                 ("vertices", json!({"type": "array", "items": {"type": "integer", "minimum": 0}}))], &["name", "node"])),
-        tool("animation_seek", "Preview an animation frame without changing document history. Set compact:true for just revision, documentFormat, values and animation.",
+        tool("animation_seek", "Preview an animation frame without changing document history.",
             schema(&[("name", string_schema()), ("frame", number_schema()), ("compact", json!({"type":"boolean"}))],
                 &["name", "frame"])),
         tool("animation_advance", "Advance by dt seconds using the preview timing and loop markers. Random poses ignore loop. \
@@ -4452,19 +4452,18 @@ flip-pair partners. The clipboard is used up.",
             "Deform the vertices of a node on the keypoint key of a parameter, as one undo step. tool is translate \
              {delta}, reset, brush {brush, stroke, flow?, snapAxis?}, inflate {brush, samples:[{center,amount}]}, \
              path_deform {path, target, resolution?}, warp {grid: {columns, rows, points}}, perspective {corners}, \
-             bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice of 1 to \
-             64 cells a side over the bounding box of the vertices and moves them with it, each cell bilinear. \
-             perspective moves the corners of that box, to a convex quad. inflate applies p += \
-             (p-center)*amount*brushWeight in sample order: amount -1 to 1, positive expands; at most 4096 samples. A \
-             line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local \
+             bezier_translate {index, delta} or bezier_rotate {locked, index, from, to}. warp lays a lattice \
+             over the bounding box of the vertices and moves them with it, each cell bilinear. perspective moves the \
+             corners of that box, to a convex quad. inflate applies p += (p-center)*amount*brushWeight in sample \
+             order. A line brush {radius, angle} is a strip: half-width radius, angle in radians from the node-local \
              horizontal, linear falloff across it. The vertices come from selected, rect or lasso; brush, inflate, \
              path_deform, warp, perspective and reset default to every vertex, and reset with none of them returns \
-             the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror \
-             {horizontal, vertical, origin}. space canvas reads every point of the request on the canvas. For \
-             translate on a Part, without mirror, delta is then a move of the vertices as drawn at the current \
-             parameter values, solved through the deformers above; it answers {id, residual} and is refused, changing \
-             nothing, when a vertex does not follow the key at the current values or the solve does not converge. Set \
-             the parameter onto the edited key first. Physics and preview poses are not part of the solve.",
+             the whole key to the rest shape. brush, inflate, path_deform, warp and perspective do not apply mirror. \
+             For translate on a Part in space canvas, without mirror, delta is a move of the vertices as drawn at the \
+             current parameter values, solved through the deformers above; it answers {id, residual} and is refused, \
+             changing nothing, when a vertex does not follow the key at the current values or the solve does not \
+             converge. Set the parameter onto the edited key first. Physics and preview poses are not part of the \
+             solve.",
             schema(
                 &[
                     ("id", integer_schema()),

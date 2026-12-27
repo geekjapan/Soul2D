@@ -157,7 +157,8 @@ pub(crate) fn patches() -> Vec<Patch> {
         })),
         patch("mesh_select", json!({"space": space_schema(&format!("{rect}{CANVAS}")),
             "id": described(integer_schema(), "Part, MeshGroup, PathDeformer (control points) or GridDeformer (points row by row).")})),
-        patch("mesh_edit", json!({"space": space_schema(&format!("{edits}{CANVAS}")),
+        patch("mesh_edit", json!({"space": space_schema(&format!("All points and moves in the request; mirror \
+            directions stay the node's own. {CANVAS}")),
             "id": described(integer_schema(), "Part, MeshGroup, or PathDeformer, which takes move edits only.")})),
         patch("deform_edit", json!({"space": space_schema(&format!("{edits}{CANVAS} translate on a Part does undo it, \
             without mirror."))})),
