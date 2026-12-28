@@ -185,9 +185,7 @@ fn map_textures(
             out.push(blob.clone());
             continue;
         }
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        after.write_to(&mut bytes, format).map_err(|error| format!("texture {slot} could not be encoded: {error}"))?;
-        out.push(TextureBlob { tag: blob.tag, data: bytes.into_inner() });
+        out.push(TextureBlob { tag: blob.tag, data: encode_rgba(&after, format, slot)? });
         changed = true;
     }
     Ok(changed.then_some(out))
@@ -397,6 +395,9 @@ fn decoded_blob(blob: &TextureBlob, slot: usize) -> Result<image::RgbaImage, Str
 }
 
 fn encode_rgba(rgba: &image::RgbaImage, format: image::ImageFormat, slot: usize) -> Result<Vec<u8>, String> {
+    if format == image::ImageFormat::Tga {
+        return crate::inp_export::encode_tga(rgba.as_raw(), rgba.width(), rgba.height(), 4);
+    }
     let mut bytes = std::io::Cursor::new(Vec::new());
     rgba.write_to(&mut bytes, format).map_err(|error| format!("texture slot {slot} could not be encoded: {error}"))?;
     Ok(bytes.into_inner())
@@ -610,10 +611,8 @@ impl Session {
         if rgba == old_rgba {
             return Ok(result(false));
         }
-        let mut bytes = std::io::Cursor::new(Vec::new());
-        rgba.write_to(&mut bytes, format).map_err(|error| format!("texture could not be encoded: {error}"))?;
         let mut blobs = old.to_vec();
-        blobs[slot] = TextureBlob { tag: old_blob.tag, data: bytes.into_inner() };
+        blobs[slot] = TextureBlob { tag: old_blob.tag, data: encode_rgba(&rgba, format, slot)? };
         let sections = self.document.sections_with_textures(blobs)?;
         self.commit_with_sections(self.document.model.clone(), sections)?;
         Ok(result(true))
