@@ -14311,9 +14311,11 @@ impl EditorApp {
         self.window.observe(inner, maximized);
         if let (true, Some(screen)) = (self.fit_window, screen) {
             self.fit_window = false;
-            let size = WindowGeometry::first_size(screen);
-            if size != (self.window.width, self.window.height) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size.into()));
+            // Wayland can report the viewport size without a window position (and thus without inner_rect).
+            let size = egui::Vec2::from(WindowGeometry::first_size(screen));
+            // A different monitor may need a correction. Ignore subpixel rounding at fractional scales.
+            if (size - ctx.viewport_rect().size()).abs().max_elem() * ctx.pixels_per_point() >= 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         }
         let snapshot = self.controller.snapshot();
@@ -18967,25 +18969,36 @@ mod shell_flow_tests {
 
     #[test]
     fn the_default_window_is_fitted_to_its_screen_once_and_a_chosen_size_is_left_alone() {
-        let resized = |app: &mut EditorApp, screen: Option<egui::Vec2>| {
+        let resized = |app: &mut EditorApp, screen: Option<egui::Vec2>, actual: egui::Vec2, scale: f32| {
             let ctx = egui::Context::default();
             let mut input = egui::RawInput::default();
-            input.viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = screen;
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, actual));
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.monitor_size = screen;
+            viewport.native_pixels_per_point = Some(scale);
             let output = ctx.run(input, |ctx| app.window_chrome(ctx));
             output.viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|command| match command {
                 egui::ViewportCommand::InnerSize(size) => Some(*size),
                 _ => None,
             })
         };
-        let uhd = Some(egui::vec2(1920.0, 1080.0));
+        // Wayland supplies a viewport size but no window position. Do not resize an already fitted window.
+        let small = Some(egui::vec2(1280.0, 800.0));
+        let (mut fitted, _) = app("flow-wayland-size");
+        assert_eq!(resized(&mut fitted, small, egui::vec2(1088.0, 680.0), 1.0), None);
+        let (mut scaled, _) = app("flow-fractional-size");
+        assert_eq!(resized(&mut scaled, Some(egui::vec2(1536.0, 864.0)), egui::vec2(1304.8, 734.4), 1.25), None);
+
+        // The window opened on a smaller monitor than the one eframe used at startup.
+        let large = egui::vec2(1920.0, 1200.0);
         let (mut app, dir) = app("flow-first-size");
-        assert_eq!(resized(&mut app, None), None, "the screen is not known yet");
-        assert_eq!(resized(&mut app, uhd), Some(egui::vec2(1632.0, 918.0)));
-        assert_eq!(resized(&mut app, uhd), None);
+        assert_eq!(resized(&mut app, None, large, 1.0), None, "the screen is not known yet");
+        assert_eq!(resized(&mut app, small, large, 1.0), Some(egui::vec2(1088.0, 680.0)));
+        assert_eq!(resized(&mut app, small, large, 1.0), None);
         app.window.observe(Some((1700.0, 1000.0)), Some(false));
         app.on_exit(None);
         let mut app = EditorApp::build(None, None, Ok(dir));
-        assert_eq!(resized(&mut app, uhd), None);
+        assert_eq!(resized(&mut app, small, large, 1.0), None);
     }
 
     #[test]

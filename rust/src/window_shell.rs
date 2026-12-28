@@ -190,7 +190,13 @@ impl WindowGeometry {
         !self.maximized && (self.width, self.height) == (DEFAULT_SIZE.0 as f32, DEFAULT_SIZE.1 as f32)
     }
 
-    /// The default size on a screen of this size, both in points. The screen is known once the window is open.
+    /// Screen dimensions above which `first_size` no longer grows, in points.
+    pub fn fit_limit() -> (f32, f32) {
+        let limit = |side: i64| (side as f32 / SCREEN_SHARE).ceil();
+        (limit(DEFAULT_SIZE.0), limit(DEFAULT_SIZE.1))
+    }
+
+    /// The default size on a screen of this size, both in points.
     pub fn first_size(screen: (f32, f32)) -> (f32, f32) {
         let side = |default: i64, screen: f32| (screen * SCREEN_SHARE).floor().clamp(MIN_SIDE as f32, default as f32);
         (side(DEFAULT_SIZE.0, screen.0), side(DEFAULT_SIZE.1, screen.1))
