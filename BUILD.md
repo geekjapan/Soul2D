@@ -86,6 +86,8 @@ ctypes, so build first. `./tools/verify-command-manifest.sh` rewrites
 `tools/verify-http-api.py` drives the HTTP API of a private core host. On Linux, CI also drives a real editor window with
 `xvfb-run -a python3 -I tools/verify-editor-remote.py`, which needs `xdotool`.
 The other `tools/verify-*.py` scripts drive the Rust binaries and fixtures.
+`./tools/verify-inp-nijilive.sh <nijilive checkout> [model.inx ...]` exports INP files and loads them with nijilive, which
+shares no code with Soul2D. It needs `dub` and `ldc2`, so CI does not run it: run it after a change to the INP export.
 On Linux, CI also runs `./tools/verify-linux-launch.sh` with Xvfb, Weston and Mesa
 installed. It retains launch logs and screenshots for three days, including on failure.
 `tools/verify-editor-texture-cache.py` separately checks a production X11 window over stdio MCP.

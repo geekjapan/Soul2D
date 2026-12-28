@@ -273,7 +273,7 @@ pub fn export_inp_report(
         let mut indices = [None; 3];
         for (index, image) in atlas.slots.iter().enumerate() {
             if let Some(image) = image {
-                slots.push(Texture { tag: TEXTURE_TGA, data: encode_tga(image, if index == 0 { 4 } else { 3 })? });
+                slots.push(Texture { tag: TEXTURE_TGA, data: encode_atlas(image, if index == 0 { 4 } else { 3 })? });
                 indices[index] = Some(slots.len() - 1);
             }
         }
@@ -436,21 +436,34 @@ fn decode_texture(blob: &Texture, slot: usize) -> Result<PixelImage, String> {
     PixelImage::from_pixels(decoded.width(), decoded.height(), PixelFormat::Rgba, decoded.into_raw())
 }
 
-fn encode_tga(image: &PixelImage, channels: usize) -> Result<Vec<u8>, String> {
+fn encode_atlas(image: &PixelImage, channels: usize) -> Result<Vec<u8>, String> {
     let [width, height] = image.size();
-    let (data, color) = if channels == 4 {
-        (image.pixels().to_vec(), image::ExtendedColorType::Rgba8)
-    } else {
-        // D keeps emissive and bump atlases at three channels.
-        (
-            image.pixels().chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect(),
-            image::ExtendedColorType::Rgb8,
-        )
-    };
+    if channels == 4 {
+        return encode_tga(image.pixels(), width, height, 4);
+    }
+    // D keeps emissive and bump atlases at three channels.
+    let rgb: Vec<u8> = image.pixels().chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+    encode_tga(&rgb, width, height, 3)
+}
+
+/// A run-length encoded TGA of RGB or RGBA pixels, for every texture slot that holds one. It encodes one row at a time:
+/// the encoder lets a run go on into the next row, which nijilive's reader refuses.
+pub(crate) fn encode_tga(data: &[u8], width: u32, height: u32, channels: usize) -> Result<Vec<u8>, String> {
+    const HEADER: usize = 18;
+    let color = if channels == 4 { image::ExtendedColorType::Rgba8 } else { image::ExtendedColorType::Rgb8 };
+    let rows = u16::try_from(height).ok().filter(|rows| *rows > 0 && width > 0)
+        .ok_or_else(|| format!("could not encode a TGA of {width}x{height}"))?;
     let mut out = Vec::new();
-    image::codecs::tga::TgaEncoder::new(&mut out)
-        .encode(&data, width, height, color)
-        .map_err(|error| format!("could not encode atlas: {error}"))?;
+    for row in data.chunks_exact(width as usize * channels) {
+        let start = out.len();
+        image::codecs::tga::TgaEncoder::new(&mut out)
+            .encode(row, width, 1, color)
+            .map_err(|error| format!("could not encode a TGA: {error}"))?;
+        if start > 0 {
+            out.drain(start..start + HEADER);
+        }
+    }
+    out[14..16].copy_from_slice(&rows.to_le_bytes());
     Ok(out)
 }
 

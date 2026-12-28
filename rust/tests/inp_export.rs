@@ -206,6 +206,91 @@ fn exports_prune_pack_flatten_and_rewrites_uvs_and_slots() {
     assert_eq!(parsed.model["animations"]["Idle"]["lanes"], json!([{"uuid": 41, "target": 0}]));
 }
 
+/// Walks the packets of a run-length encoded TGA and fails when one goes on into the next row.
+fn assert_packets_end_with_their_row(tga: &[u8]) {
+    let short = |at: usize| usize::from(u16::from_le_bytes([tga[at], tga[at + 1]]));
+    let (width, height, pixel) = (short(12), short(14), usize::from(tga[16]) / 8);
+    assert_eq!((tga[0], tga[2]), (0, 10), "a run-length encoded true colour image without an id");
+    let (mut at, mut done) = (18, 0);
+    while done < width * height {
+        let count = usize::from(tga[at] & 0x7f) + 1;
+        assert!(done % width + count <= width, "a packet of {count} pixels at {done} crosses a row of {width}");
+        at += 1 + pixel * if tga[at] & 0x80 == 0 { count } else { 1 };
+        done += count;
+    }
+    assert_eq!((done, at), (width * height, tga.len()));
+}
+
+#[test]
+fn atlas_packets_end_with_their_row_and_keep_every_pixel() {
+    // Solid, half transparent and fully transparent areas, and an emissive texture for the three channel atlas.
+    let paint = |x: u32, y: u32| match (x / 3 + y / 3) % 3 {
+        0 => [40, 125, 230, 255],
+        1 => [x as u8 * 9, 0, y as u8 * 9, 128],
+        _ => [0, 0, 0, 0],
+    };
+    let glow = |x: u32, _: u32| if x < 5 { [250, 200, 10, 255] } else { [0, 0, 0, 255] };
+    let (mut model, mut textures) = fixture();
+    textures[0] = png(20, 20, paint);
+    textures[1] = png(20, 20, glow);
+    model["nodes"]["children"][0]["textures"] = json!([0, 1, u32::MAX]);
+    let options = InpExportOptions { atlas_resolution: 64, padding: 1, ..InpExportOptions::default() };
+    let parsed = parse(&export_inp(&model, &textures, &options).unwrap());
+
+    let part = find(&parsed.model["nodes"], 2).unwrap();
+    let uvs = flat(&part["mesh"]["uvs"]);
+    let (left, top) = ((uvs[0] * 64.0) as u32, (uvs[1] * 64.0) as u32);
+    let slots: Vec<usize> = flat(&part["textures"]).iter().map(|slot| *slot as usize).collect();
+    let (albedo, emissive) = (&parsed.textures[slots[0]], &parsed.textures[slots[1]]);
+    assert_eq!((albedo.1[16], emissive.1[16]), (32, 24));
+    for texture in [albedo, emissive] {
+        assert_eq!(texture.0, 1);
+        assert_packets_end_with_their_row(&texture.1);
+        assert_eq!(decode(texture).dimensions(), (64, 64));
+    }
+    for (x, y) in (0..20).flat_map(|y| (0..20).map(move |x| (x, y))) {
+        assert_eq!(px(&decode(albedo), left + x, top + y), paint(x, y), "albedo at {x}, {y}");
+        assert_eq!(px(&decode(emissive), left + x, top + y), glow(x, y), "emissive at {x}, {y}");
+    }
+}
+
+#[test]
+fn an_edited_texture_of_an_exported_file_keeps_packets_in_their_row() {
+    let (model, mut textures) = fixture();
+    // Straight alpha, so that premultiplying changes the atlas.
+    textures[0] = png(20, 20, |_, _| [200, 100, 50, 128]);
+    let options = InpExportOptions { atlas_resolution: 64, padding: 1, ..InpExportOptions::default() };
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("edited-inp-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("source.inp");
+    fs::write(&source, export_inp(&model, &textures, &options).unwrap()).unwrap();
+    let new = |shade: u8| png(64, 64, move |x, y| if x < 9 && y < 9 { [shade; 4] } else { [0, 0, 0, 0] }).data;
+    fs::write(dir.join("set.png"), new(90)).unwrap();
+    fs::write(dir.join("slot-0.png"), new(70)).unwrap();
+    for (request, first) in [
+        (json!({"op": "tool.premultiply_textures"}), None),
+        (json!({"op": "texture.set", "slot": 0, "path": dir.join("set.png"), "premultiplied": true}), Some([90; 4])),
+        (json!({"op": "texture.replace", "directory": dir}), Some([70; 4])),
+    ] {
+        let mut session = Session::new();
+        let saved = dir.join("saved.inp");
+        for step in [json!({"op": "open", "path": source}), request, json!({"op": "save", "path": saved})] {
+            let answer = session.handle_request(&step);
+            assert_eq!(answer["succeeded"], true, "{step}: {answer}");
+        }
+        let atlas = &parse(&fs::read(&saved).unwrap()).textures[0];
+        assert_ne!(atlas.1, parse(&fs::read(&source).unwrap()).textures[0].1, "the operation changed the atlas");
+        assert_eq!(atlas.0, 1);
+        assert_packets_end_with_their_row(&atlas.1);
+        let pixels = decode(atlas);
+        if let Some(first) = first {
+            assert_eq!((px(&pixels, 0, 0), px(&pixels, 8, 8), px(&pixels, 9, 8)), (first, first, [0; 4]));
+        }
+        fs::remove_file(saved).unwrap();
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn the_file_opens_in_a_session_and_matches_export_inp() {
     let (model, textures) = fixture();
