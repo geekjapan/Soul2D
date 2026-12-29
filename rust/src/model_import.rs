@@ -523,7 +523,7 @@ fn mesh_json(half: [f32; 2]) -> Value {
     })
 }
 
-fn node_json(id: u32, name: &str, kind: &str, enabled: bool, zsort: f32, trans: [f64; 3]) -> Map<String, Value> {
+pub(crate) fn node_json(id: u32, name: &str, kind: &str, enabled: bool, zsort: f32, trans: [f64; 3]) -> Map<String, Value> {
     let Value::Object(map) = json!({
         "uuid": id,
         "name": name,
@@ -554,7 +554,7 @@ struct PartFields<'a> {
 }
 
 /// Bindings in the shape `node.mask.edit` writes. Not written for an empty list, as an unmasked node has none.
-fn insert_masks(node: &mut Map<String, Value>, sources: &[u32]) {
+pub(crate) fn insert_masks(node: &mut Map<String, Value>, sources: &[u32]) {
     if !sources.is_empty() {
         let masks: Vec<Value> = sources.iter().map(|source| json!({"source": source, "mode": "Mask"})).collect();
         node.insert("masks".into(), Value::Array(masks));

@@ -37,6 +37,7 @@ pub mod gif;
 pub mod geometry;
 pub mod mesh_edit;
 pub mod i18n;
+pub mod iki;
 pub mod jpeg;
 pub mod manifest;
 mod manifest_edit_ops;
