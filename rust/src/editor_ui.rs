@@ -3454,6 +3454,14 @@ impl EditorApp {
                     self.notice = tr("INX copy written").into();
                 }
             }
+            if request["op"] == "export.iki" {
+                let report = &response["result"];
+                self.notice = format!("{} {}", tr("Iki model written"), report["path"].as_str().unwrap_or_default());
+                if let Some(omitted) = report["notConverted"].as_object() {
+                    let items = omitted.iter().map(|(key, count)| format!("{key} ({count})")).collect::<Vec<_>>();
+                    self.notice.push_str(&format!(" {} {}", tr("Not exported"), items.join(", ")));
+                }
+            }
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
                 self.file_path = self.controller.project_path().map(|path| path.display().to_string()).unwrap_or_default();
@@ -3481,7 +3489,7 @@ impl EditorApp {
                 let document = browser_document(&self.controller);
                 editor_view!(self, &egui::Context::default(), execution.as_deref_mut()).observe_browser_document(&document);
             }
-        } else if replaces || request["op"] == "live2d.convert.inx" {
+        } else if replaces || request["op"] == "live2d.convert.inx" || request["op"] == "export.iki" {
             self.notice = response["message"].as_str().unwrap_or("request failed").to_owned();
         }
         self.viewport.reconcile_views(self.controller.snapshot());
@@ -14691,6 +14699,7 @@ impl EditorApp {
                 self.tools.inp.path = path;
                 run_inp_export(&mut self.controller, &mut self.tools.inp)
             }
+            ExportKind::Iki => return self.command(json!({"op":"export.iki","path":path})),
             ExportKind::Video => {
                 self.controller.pause();
                 self.tools.video.video_path = path;
@@ -17119,6 +17128,27 @@ mod shell_flow_tests {
         assert!(app.file_path.is_empty());
         assert!(app.controller.project_path().is_none());
         assert!(app.notice.contains("INX"));
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn iki_menu_exports_a_copy_and_reports_the_effective_path_and_conflicts() {
+        let (mut app, dir) = app("flow-iki-out");
+        let file = dir.join("eye.iki");
+        let bytes = include_bytes!("../tests/fixtures/eye.iki");
+        std::fs::write(&file, bytes).unwrap();
+        app.request_open(file.to_str().unwrap());
+        let before = app.controller.snapshot().clone();
+        let export = |app: &mut EditorApp, name: &str| {
+            app.run_export(crate::editor_windows::ExportKind::Iki, dir.join(name).to_str().unwrap());
+        };
+        export(&mut app, "copy");
+        assert!(app.notice.contains("copy.iki"), "{}", app.notice);
+        let copy = std::fs::read(dir.join("copy.iki")).unwrap();
+        assert!(soul2d_core::iki::import_iki(&copy).is_ok());
+        export(&mut app, "eye.inx");
+        assert!(app.notice.contains("already exists"), "{}", app.notice);
+        assert_eq!(app.controller.snapshot(), &before);
         assert_eq!(std::fs::read(file).unwrap(), bytes);
     }
 

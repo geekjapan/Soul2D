@@ -5485,6 +5485,18 @@ msgstr "Live2Dモデルをインポート"
 msgid "Import Iki model"
 msgstr "Ikiモデルをインポート"
 
+#: rust/src/editor_windows.rs
+msgid "Export Iki model"
+msgstr "Ikiモデルをエクスポート"
+
+#: rust/src/editor_ui.rs
+msgid "Iki model written"
+msgstr "Ikiモデルを書き出しました"
+
+#: rust/src/editor_ui.rs
+msgid "Not exported"
+msgstr "書き出さなかった項目"
+
 #: rust/src/editor_ui.rs
 msgid "Not imported"
 msgstr "読み込まなかった項目"

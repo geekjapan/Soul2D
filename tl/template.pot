@@ -1319,6 +1319,18 @@ msgstr ""
 msgid "Import Iki model"
 msgstr ""
 
+#: rust/src/editor_windows.rs
+msgid "Export Iki model"
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Iki model written"
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Not exported"
+msgstr ""
+
 #: rust/src/editor_ui.rs
 msgid "Not imported"
 msgstr ""
