@@ -5937,8 +5937,8 @@ flip-pair partners. The clipboard is used up.",
         ));
     }
     tools.extend([
-        tool("import_inp", "Open an INP/INX file as a new unsaved project (no project path).",
-            schema(&[("path", string_schema())], &["path"])),
+        tool("import_inp", "Open INP/INX as a new unsaved project. With local Iki enabled, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD.",
+            schema(&[("path", string_schema()), ("iki", json!({"type":"string","enum":["portrait","layers"]}))], &["path"])),
         tool("merge_inp", "Merge another INP/INX file's nodes, parameters and animations into the open project in one undo step.",
             schema(&[("path", string_schema()), ("mergeParameters", json!({ "type": "boolean" })),
                 ("mergeAnimations", json!({ "type": "boolean" }))], &["path"])),

@@ -403,6 +403,234 @@ fn lift_eye(base: &mut RgbaImage, eye: &Eye, area: Area, outward: f64) -> RgbaIm
     cut
 }
 
+/// Vision may return the inner lid or an ink box including hair. Grow from the
+/// iris through contrasting pixels, not through the strip of skin beside it.
+pub(super) fn landmark_eye(
+    base: &mut RgbaImage,
+    [x, y]: Point,
+    gap: f64,
+    side: f64,
+) -> Result<(RgbaImage, Point), String> {
+    let area = Area::around([base.width(), base.height()], &[[x, y]], gap * 0.5, gap * 0.52);
+    let cheek = skin_sample(base, [x - side * gap * 0.09, y + gap * 0.42], gap * 0.55)
+        .ok_or("Cannot sample skin below the eye")?;
+    let contrast = |a: Rgba<u8>, b: Rgba<u8>| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap();
+    let pixel = |i, j| *base.get_pixel(area.left + i, area.top + j);
+    let mut mass = 0.;
+    let (mut cx, mut cy) = (0., 0.);
+    for j in 0..area.height {
+        for i in 0..area.width {
+            let [px, py] = area.point(i, j);
+            if (px - x).abs() > 0.19 * gap || !(y - gap * 0.14..y + gap * 0.29).contains(&py) {
+                continue;
+            }
+            let p = pixel(i, j);
+            let weight = f64::from(cheek[0].saturating_sub(p[0]).saturating_sub(30));
+            if p[3] >= 128 {
+                mass += weight;
+                cx += px * weight;
+                cy += py * weight;
+            }
+        }
+    }
+    if mass == 0. {
+        return Err("No visible iris at Vision eye landmarks".into());
+    }
+    let (cx, cy) = (cx / mass, cy / mass);
+    let temple = skin_sample(base, [cx - side * 0.14 * gap, cy - 0.24 * gap], gap * 0.32)
+        .filter(|&p| contrast(p, cheek) < 55)
+        .unwrap_or(cheek);
+    let skin_distance = |p| contrast(p, cheek).min(contrast(p, temple));
+    let ink = |p: Rgba<u8>| u16::from(p[0]) * 3 < u16::from(cheek[0]) * 2;
+    // A side lock can touch the lashes. Stop at the first column of paint
+    // continuing above and below the eye, even when the two have the same colour.
+    let row = |v: f64| ((cy + gap * v) as u32).saturating_sub(area.top).min(area.height);
+    let (mut outer, mut lower) = (0.43_f64, 0.43_f64);
+    for i in 0..area.width {
+        let u = side * (area.point(i, 0)[0] - cx) / gap;
+        if !(0.19..0.44).contains(&u) {
+            continue;
+        }
+        let skin = |j| j < area.height && skin_distance(pixel(i, j)) < 35;
+        if (-6..=6).filter(|&k| skin(row(k as f64 * 0.045))).count() <= 1 {
+            // A long lash may leave a narrow gap above it while hair still borders the cheek.
+            if !(row(-0.35)..row(-0.11)).any(skin) {
+                outer = outer.min(u);
+            }
+            if !(row(0.11)..row(0.35)).any(skin) {
+                lower = lower.min(u);
+            }
+        }
+    }
+    let lower = lower.min(outer);
+    const LASH: u8 = 2;
+    let mut seeds = Vec::new();
+    let mut mask = GrayImage::from_fn(area.width, area.height, |i, j| {
+        let [px, py] = area.point(i, j);
+        let (u, v) = ((px - cx) / gap, (py - cy) / gap);
+        let p = pixel(i, j);
+        if side * u >= outer || u.abs() >= 0.43 || p[3] < 128 || (v >= 0. && side * u >= lower) {
+            return Luma([0]);
+        }
+        // Beyond the lid, follow dark lash tips only upwards from connected eye ink.
+        let ry = if v < 0. { 0.225 } else { 0.35 };
+        if (u / 0.43).powi(4) + (v / ry).powi(4) > 1. {
+            return Luma([if v < 0. && ink(p) { LASH } else { 0 }]);
+        }
+        let core = u * u + v * v < 0.13 * 0.13;
+        if core {
+            seeds.push((i, j));
+            Luma([255])
+        } else {
+            Luma([u8::from(skin_distance(p) >= 26)])
+        }
+    });
+    while let Some((i, j)) = seeds.pop() {
+        for b in j.saturating_sub(1)..=(j + 1).min(area.height - 1) {
+            for a in i.saturating_sub(1)..=(i + 1).min(area.width - 1) {
+                let candidate = mask.get_pixel(a, b)[0];
+                if candidate == 1 || (candidate == LASH && b < j && ink(pixel(i, j))) {
+                    mask.put_pixel(a, b, Luma([255]));
+                    seeds.push((a, b));
+                }
+            }
+        }
+    }
+    let edge = imageops::fast_blur(&mask, (gap as f32 * 0.018).max(0.8));
+    let mut canvas = RgbaImage::new(base.width(), base.height());
+    for i in 0..area.width {
+        let px = area.point(i, 0)[0];
+        let outward = side * (px - cx) / gap;
+        if outward >= outer {
+            // A horizontal lash can cross a vertical lock. Restore the lock
+            // from its own colour above and below the short stroke.
+            if outward < outer + 0.06 {
+                let radius = (gap * 0.08).ceil() as u32;
+                let inside = (i as f64 - side * f64::from(radius)) as u32;
+                for j in radius..area.height.saturating_sub(radius) {
+                    if (area.point(i, j)[1] - cy).abs() > 0.1 * gap
+                        || !mask.get_pixel_checked(inside, j).is_some_and(|p| p[0] == 255)
+                    {
+                        continue;
+                    }
+                    let (x, y) = (area.left + i, area.top + j);
+                    let a = *base.get_pixel(x, y - radius);
+                    let b = *base.get_pixel(x, y + radius);
+                    let p = base.get_pixel_mut(x, y);
+                    if a[0].min(b[0]).saturating_sub(p[0]) > 50 && contrast(a, b) < 55 {
+                        canvas.put_pixel(x, y, *p);
+                        *p = blend(a, b, 0.5);
+                    }
+                }
+            }
+            continue;
+        }
+        // At a lock below the outer corner, stop at the lightest gap under the lash.
+        let end = if outward >= lower {
+            (row(-0.11)..=row(0.).min(area.height - 1))
+                .max_by_key(|&j| base.get_pixel(area.left + i, area.top + j)[0])
+                .unwrap_or(row(0.))
+        } else {
+            area.height
+        };
+        let mut rows = (0..end).filter(|&j| mask.get_pixel(i, j)[0] == 255 || edge.get_pixel(i, j)[0] > 8);
+        let Some(top) = rows.next() else { continue };
+        let bottom = rows.last().unwrap_or(top);
+        let sample = |row: f64| {
+            let patch = skin_sample(base, [px, row], gap * 0.18).unwrap_or(cheek);
+            blend(
+                cheek,
+                patch,
+                1. / (1. + (f64::from(contrast(patch, cheek)) / 45.).powi(4)),
+            )
+        };
+        let above = sample(area.point(i, top)[1] - gap * 0.055);
+        let below = sample(area.point(i, bottom)[1] + gap * 0.055);
+        for j in top..=bottom {
+            let py = area.point(i, j)[1];
+            // A thin lock along the cheek can meet a lash and then curve inward.
+            if lower < 0.4 && outward > 0.17 && py > cy && outward + 0.48 * (py - cy) / gap >= lower + 0.045 {
+                continue;
+            }
+            let p = base.get_pixel_mut(area.left + i, area.top + j);
+            let mut fill = blend(above, below, f64::from(j - top + 1) / f64::from(bottom - top + 2));
+            fill[3] = p[3];
+            if mask.get_pixel(i, j)[0] != 255 && skin_distance(*p) > 55 {
+                continue;
+            }
+            let delta = contrast(*p, fill);
+            if delta > 3 {
+                let mut moved = *p;
+                moved[3] = (u16::from(moved[3]) * u16::from(delta.min(18)) / 18) as u8;
+                canvas.put_pixel(area.left + i, area.top + j, moved);
+                *p = fill;
+            }
+        }
+    }
+    Ok((canvas, [cx, cy]))
+}
+
+/// Find the lip stroke within the face. A landmark box extending down to the
+/// neck must not turn the chin and its surrounding skin into a mouth texture.
+pub(super) fn landmark_mouth(base: &mut RgbaImage, [x, y]: Point, eye_y: f64, gap: f64) -> Result<RgbaImage, String> {
+    let area = Area::around([base.width(), base.height()], &[[x, y]], gap * 0.4, gap * 0.46);
+    let radius = (gap * 0.13).ceil() as u32;
+    let stroke = |i, j| {
+        let px = area.left + i;
+        let py = area.top + j;
+        let p = base.get_pixel(px, py);
+        let above = base.get_pixel(px, py.saturating_sub(radius));
+        let below = base.get_pixel(px, (py + radius).min(base.height() - 1));
+        if p[3].min(above[3]).min(below[3]) < 128 {
+            return 0;
+        }
+        above[1].min(below[1]).saturating_sub(p[1])
+    };
+    let mut best = None;
+    for j in 0..area.height {
+        let py = area.point(0, j)[1];
+        if !(eye_y + 0.42 * gap..=eye_y + 0.92 * gap + 0.5).contains(&py) {
+            continue;
+        }
+        let score: u32 = (0..area.width)
+            .filter(|&i| (area.point(i, j)[0] - x).abs() < gap * 0.24)
+            .map(|i| u32::from(stroke(i, j).saturating_sub(12)))
+            .sum();
+        let rank = score as f64 / (1. + ((py - y) / (gap * 0.18)).powi(2));
+        if rank > best.map_or(0., |(r, _)| r) {
+            best = Some((rank, py));
+        }
+    }
+    let (_, row) = best.ok_or("No visible lips inside the face")?;
+    let sample = skin_sample(base, [x, row - gap * 0.16], gap * 0.4).ok_or("No skin above the lips")?;
+    let mask = GrayImage::from_fn(area.width, area.height, |i, j| {
+        let [px, py] = area.point(i, j);
+        let inside = ((px - x) / (gap * 0.37)).powi(2) + ((py - row) / (gap * 0.17)).powi(2) <= 1.;
+        let dark = sample[1].saturating_sub(base.get_pixel(area.left + i, area.top + j)[1]);
+        Luma([if inside && (stroke(i, j) > 8 || dark > 30) {
+            255
+        } else {
+            0
+        }])
+    });
+    // Include antialiased lip edges so they cannot seed the inpainting.
+    let edge = imageops::fast_blur(&mask, (gap as f32 * 0.01).max(0.8));
+    let mut mask = mask;
+    let mut canvas = RgbaImage::new(base.width(), base.height());
+    for (i, j, p) in mask.enumerate_pixels_mut() {
+        if p[0] > 0 || edge.get_pixel(i, j)[0] > 12 {
+            p[0] = 255;
+            canvas.put_pixel(
+                area.left + i,
+                area.top + j,
+                *base.get_pixel(area.left + i, area.top + j),
+            );
+        }
+    }
+    inpaint(base, &mask, area.left, area.top, None);
+    Ok(canvas)
+}
+
 fn eye_parts(base: &mut RgbaImage, eye: &Eye, suffix: &str, parts: &mut Vec<Layer>) -> Result<(), String> {
     let [l, t, r, b] = eye.rim;
     let [ix, iy, rx, ry] = eye.iris;

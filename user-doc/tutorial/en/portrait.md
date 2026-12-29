@@ -2,6 +2,67 @@
 
 # Turn one PNG into an editable portrait
 
+## Automatic rigging with Iki
+
+For a source build, install Python 3, curl, Bun and Node 26 or later on your PATH. The bridge
+requires Node's permission mode with network access denied. The tested platform is macOS with
+Bun 1.3.12 and Node 26.15.1. PNG folders and PSD use no Swift and can also be built on Linux
+and Windows (untested). Only macOS with Swift and Vision supports the single-image option.
+If the Vision build fails or Swift is unavailable, setup installs the layer bridge and disables
+any previous Vision helper in that output folder.
+Run these commands from the repository root. Setup downloads the [pinned Iki sources](../../../THIRD_PARTY.md#optional-iki-auto-rig)
+once and checks their digest. The editor runs both helpers locally without uploading artwork.
+
+```sh
+python3 -I tools/iki/setup.py
+./tools/build-rust-core.sh --locked --features gui
+SOUL2D_IKI_DIR="$PWD/out/iki" ./out/rust/debug/soul2d-editor
+```
+
+Open **Tools → Iki auto-rig** and paste an absolute path into **Iki input path**.
+
+- **AI split + rig one PNG (macOS Vision)** reads an upright portrait with one face. Vision estimates the
+  eye and lip outlines. Soul2D lifts the visible features, fills the gaps from nearby skin and uses
+  the eye spacing and mouth position to estimate the head and jaw. The remaining image stays on
+  one mesh. Motion fades across the neck and toward the edges. Use a transparent background, since
+  nearby background pixels can move with the head. If the face detector misses
+  a character, Vision also tries centered face boxes. It checks for dark eyes and a mouth against
+  a lighter face. Off-center subjects, bangs or unusual proportions can cause missed or misplaced
+  parts. Fully closed eyes expose the filled skin. This mode does not draw new eyelid lines.
+  The mouth stretches within the estimated jaw. Check the closed eyes, open mouth and both turn
+  directions before saving. If a lash touches a lock or a contour moves with the wrong part, use named layers.
+- **Rig PNG folder or PSD** uses existing parts without AI. Supply equal-size transparent PNG canvases
+  or an 8-bit RGB PSD with flat, visible Normal layers, without groups or clipping. Hidden pixel
+  layers are skipped. Name the layers
+  `face`, `eye_L`, `eye_R`, `mouth` (add `.png` for files). The character's left is on screen right.
+  Paint the skin under the eyes and mouth. Optional roles include `nose`, `hair_front` and `hair_back`.
+  Use regular PNG files. A symbolic link to the folder is allowed, but a linked PNG inside it stops import.
+  Keep unrelated PNGs outside this folder. Limits are 48 layers, 8192 px per side and 64 million
+  pixels across canvases (four canvases for one portrait).
+
+Choose **Cancel Iki** to discard the result or **Import Iki rig** to replace the current document.
+Canceling the unsaved-changes prompt keeps the prepared result available for another import attempt.
+If a draft blocks import, apply or discard the draft and choose **Import Iki rig** again.
+In **Parameters**, move `ParamEyeLOpen` and `ParamEyeROpen` from
+1 to 0, `ParamMouthOpenY` from 0 to 1 and `ParamAngleX/Y/Z` through their ranges. Sliders preview.
+Use **Arm** to edit keypoints. Save as a new INX. Reopening and editing need no helper.
+The INX contains six independent axes with five samples each. Combined poses add the deformation
+deltas, so they can differ from Iki. Other controls such as cheek opacity stay at their defaults.
+Physics, motion clips and two-axis interactions are outside this import. It does not open Iki projects.
+
+For the same import via the existing `import_inp` tool, set `path` and `iki` (`portrait` or `layers`).
+The host must have `SOUL2D_IKI_DIR` set to the absolute path of a trusted build. Omitting `iki` keeps
+the regular INP/INX import. To check the editor with the real helpers, run the following after setup.
+The second test needs a locally owned portrait that Vision can detect.
+
+```sh
+export SOUL2D_IKI_DIR="$PWD/out/iki"
+cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --bin soul2d-editor iki_editor_layers -- --ignored
+SOUL2D_IKI_PORTRAIT=/absolute/path/portrait.png cargo test --locked --offline --manifest-path rust/Cargo.toml --target-dir out/rust --features gui --bin soul2d-editor iki_editor_vision -- --ignored
+```
+
+## Guided portrait workflow
+
 Start with an illustration on transparency, with both eyes visible and the mouth closed.
 Keep a copy of the original. Each side must be at least 256 px and the longer side must be
 512–4096 px. Leave room for the head to turn. The guide starts with approximate positions.

@@ -429,6 +429,10 @@ impl Session {
     }
 
     pub(crate) fn handle_prepared_request(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>) -> Value {
+        self.handle_ready_request(request, prepared, None)
+    }
+
+    fn handle_ready_request(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>, rig: Option<portrait::iki::Rig>) -> Value {
         self.failure = None;
         let mode = match reply::mode(&self.caller, request) {
             Ok(mode) => mode,
@@ -436,7 +440,7 @@ impl Session {
         };
         let caller_mode = std::mem::replace(&mut self.caller.reply, mode);
         let (revision, pose_revision) = (self.revision, self.pose_revision);
-        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_inner(request, prepared)))
+        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle_inner(request, prepared, rig)))
             .unwrap_or_else(|_| error(api_error::PANICKED));
         self.caller.reply = caller_mode;
         let effect = request["op"].as_str().and_then(operation_effect);
@@ -954,7 +958,7 @@ impl Session {
         }
     }
 
-    fn handle_inner(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>) -> Value {
+    fn handle_inner(&mut self, request: &Value, prepared: Option<export_ops::PreparedExport>, rig: Option<portrait::iki::Rig>) -> Value {
         let _gpu_scope = gpu_deform::activate_probe(self.gpu_probe);
         let Some(object) = request.as_object() else {
             return error("request must be a JSON object");
@@ -1126,7 +1130,10 @@ impl Session {
             "animation.motionsync.status" => self.op_motionsync_status(request),
             "animation.motionsync.cancel" => self.op_motionsync_cancel(request),
             "animation.motionsync.bake" => self.op_motionsync_bake(request),
-            "import.inp" => self.op_import_inp(request),
+            "import.inp" => match rig {
+                Some(rig) => self.import_iki(rig),
+                None => self.op_import_inp(request),
+            },
             "merge.inp" => self.op_merge_inp(request),
             "import.folder" => self.op_import_folder(request),
             "merge.images" => self.op_merge_images(request),

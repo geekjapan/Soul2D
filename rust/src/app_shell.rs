@@ -432,13 +432,32 @@ impl Session {
 
     /// `import.inp`: the INP/INX file becomes a new, unsaved project (D `incImportINP`).
     pub(crate) fn op_import_inp(&mut self, request: &Value) -> Result<Value, String> {
-        let bytes = read_bounded_file(required_string(request, "path")?, MAX_INP_BYTES, "INP")?;
+        let path = required_string(request, "path")?;
+        if let Some(mode) = request.get("iki") {
+            let single = match mode.as_str() {
+                Some("portrait") => true,
+                Some("layers") => false,
+                _ => return Err("iki must be portrait or layers".into()),
+            };
+            let rig = crate::portrait::iki::generate(path, single, &self.caller.cancel)?;
+            return self.import_iki(rig);
+        }
+        let bytes = read_bounded_file(path, MAX_INP_BYTES, "INP")?;
         let mut document = Document::parse(&bytes)?;
         if !document.is_inx() {
             return Err("import.inp needs an INP/INX file".into());
         }
         prepare_model(&mut document.model)?;
         Ok(self.adopt_unsaved(document))
+    }
+
+    pub(crate) fn import_iki(&mut self, rig: crate::portrait::iki::Rig) -> Result<Value, String> {
+        if self.caller.cancel.is_cancelled() {
+            return Err("Iki cancelled".into());
+        }
+        self.replace_import(rig.0, None)?;
+        self.saved_model = crate::empty_model();
+        Ok(self.reply_snapshot())
     }
 
     /// `merge.inp`: children, parameters and animations of another INP/INX join the open project.

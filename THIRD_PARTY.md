@@ -13,6 +13,15 @@ Adding Soul2D copyright does not replace the rights of earlier contributors.
 | Inochi2D code inherited through nijigenerate | Root LICENSE and [CONTRIBUTORS.md](CONTRIBUTORS.md) retain Inochi2D attribution. The inherited D sources were removed from the working tree in the Rust migration. |
 | nijigenerate code | Root LICENSE and [CONTRIBUTORS.md](CONTRIBUTORS.md) retain upstream attribution. The D sources were removed likewise. |
 
+## Optional Iki auto-rig
+
+[Iki at 6f620623076b0cd351f7f1e128f42ab1fbcd23e2](https://github.com/zeikar/iki/tree/6f620623076b0cd351f7f1e128f42ab1fbcd23e2)
+is copyright (c) 2026 Zeikar. The root and the editor 0.61.0, engine 0.17.2 and format 0.18.0 packages
+share the [MIT license](tools/iki/LICENSE). Keep the complete notice alongside any copy of the bundle.
+[setup.py](tools/iki/setup.py) pins the source files and their combined SHA-256, then bundles the TypeScript
+with Bun without installing packages. No example artwork, corpus, third-party models or weights are included.
+The optional macOS helper calls the system Vision framework. Apple supplies its models with the OS.
+
 ## Bundled fonts
 
 Notices were checked against the copyright and license records embedded in the

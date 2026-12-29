@@ -7448,3 +7448,33 @@ msgstr ""
 #: source/soul2d/windows/psddepthmap.d:3464
 msgid "PSD Depth Map Import"
 msgstr ""
+
+msgid "Iki auto-rig"
+msgstr "Iki 自動リギング"
+
+msgid "Local only. Use face, eye_L, eye_R and mouth layers, or one upright portrait on macOS."
+msgstr "端末内で処理します。face、eye_L、eye_R、mouth の各レイヤーか、macOS では正面向きの一枚絵を指定します。"
+
+msgid "Iki input path"
+msgstr "Iki 入力パス"
+
+msgid "AI split + rig one PNG (macOS Vision)"
+msgstr "一枚絵 PNG を AI 分割してリグ化（macOS Vision）"
+
+msgid "Rig PNG folder or PSD"
+msgstr "PNG フォルダーまたは PSD をリグ化"
+
+msgid "parts ready. Import replaces the open document."
+msgstr "パーツを生成しました。読み込むと現在のモデルを置き換えます。"
+
+msgid "Import Iki rig"
+msgstr "Iki リグを読み込む"
+
+msgid "Cancel Iki"
+msgstr "Iki をキャンセル"
+
+msgid "Iki cancelled"
+msgstr "Iki をキャンセルしました"
+
+msgid "Iki rig imported. Adjust the parameters and save as INX."
+msgstr "Iki リグを読み込みました。パラメーターを調整し、INX 形式で保存してください。"

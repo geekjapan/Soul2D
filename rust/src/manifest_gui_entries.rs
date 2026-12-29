@@ -397,6 +397,7 @@ pub const GUI_ENTRIES: &[(&str, &[&str])] = &[
     ("import_inp", &[
         "File > Import > Import soul2d_live puppet",
         "File > Import > Import soul2d_live puppet...",
+        "Tools > Iki auto-rig > Import Iki rig",
     ]),
     ("import_kra", &[
         "File > Import > Import KRA...",

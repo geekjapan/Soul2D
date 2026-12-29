@@ -653,6 +653,9 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
         "Path that the document takes over instead of its own, as when a backup is opened. It then counts as \
         modified."),
     ("open", "untitled", "true opens the file as a document without a path, which counts as modified."),
+    ("import_inp", "iki",
+        "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG \
+        folder or layered PSD. Omit for ordinary INP/INX import."),
     ("save", "mark_saved", "false writes a copy and leaves the document modified. Default true."),
     ("save", "path", "File to write, as an absolute path. It becomes the file of the document."),
     ("open import_* merge_inp merge_kra_* motion3_import live2d_expression_import live2d_*_attach \

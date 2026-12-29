@@ -2,6 +2,7 @@
 //! identifies a copied portrait by all its INX bytes, including the last digit of each key.
 
 mod gloves;
+pub mod iki;
 mod paint;
 mod psd;
 mod rig;
