@@ -5482,6 +5482,14 @@ msgid "Import Live2D model"
 msgstr "Live2Dモデルをインポート"
 
 #: rust/src/editor_windows.rs
+msgid "Import Iki model"
+msgstr "Ikiモデルをインポート"
+
+#: rust/src/editor_ui.rs
+msgid "Not imported"
+msgstr "読み込まなかった項目"
+
+#: rust/src/editor_windows.rs
 msgid "Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."
 msgstr "編集用のINXプロジェクトを作るには .model3.json を選択します。モデルとPNGは同じフォルダかその下に置いてください。"
 

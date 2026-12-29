@@ -3456,6 +3456,13 @@ impl EditorApp {
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
                 self.file_path = self.controller.project_path().map(|path| path.display().to_string()).unwrap_or_default();
+                if request["op"] == "import.iki" {
+                    self.notice = tr("Save the editable model as a new INX project.").to_owned();
+                    if let Some(omitted) = response["result"]["imported"]["notConverted"].as_object() {
+                        let items = omitted.iter().map(|(key, count)| format!("{key} ({count})")).collect::<Vec<_>>();
+                        self.notice.push_str(&format!(" {} {}", tr("Not imported"), items.join(", ")));
+                    }
+                }
                 if request["op"] == "import.model3" {
                     let report = &response["result"]["imported"]["runtime"];
                     self.notice = format!("{} {}  •  {} {}  •  {}",
@@ -14101,7 +14108,11 @@ fn draw_restore_prompt(ctx: &egui::Context, prompt: &RestorePrompt) -> Option<Pr
 impl EditorApp {
     /// Open `path`, asking about unsaved changes first.
     fn request_open(&mut self, path: &str) {
-        self.guard_replace(PendingAction::Open(path.to_owned()));
+        if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iki")) {
+            self.command(json!({"op":"import.iki","path":path}));
+        } else {
+            self.guard_replace(PendingAction::Open(path.to_owned()));
+        }
     }
 
     /// Open from the path field, asking first when a crash left autosave data for that project.
@@ -17087,6 +17098,27 @@ mod shell_flow_tests {
             input.dropped_files = files.into_iter().map(|path| egui::DroppedFile { path: Some(path), ..Default::default() }).collect();
         }));
         harness.frame(Vec::new(), |ctx| app.window_chrome(ctx));
+    }
+
+    #[test]
+    fn iki_open_and_drop_import_an_untitled_document_after_confirmation() {
+        let (mut app, dir) = app("flow-iki");
+        let file = dir.join("eye.IKI");
+        let bytes = include_bytes!("../tests/fixtures/eye.iki");
+        std::fs::write(&file, bytes).unwrap();
+        edit(&mut app, "Unsaved");
+        let mut harness = Harness::new();
+        drop_files(&mut harness, &mut app, &[file.clone(), dir.join("ignored.png")]);
+        assert!(app.unsaved.is_some());
+        answer(&mut app, &mut harness, "Cancel");
+        assert_eq!(names(&app), ["Unsaved"]);
+        app.request_open(file.to_str().unwrap());
+        answer(&mut app, &mut harness, "Don't Save");
+        assert_eq!(names(&app), ["ParamEyeLOpen"]);
+        assert!(app.file_path.is_empty());
+        assert!(app.controller.project_path().is_none());
+        assert!(app.notice.contains("INX"));
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
     }
 
     #[test]

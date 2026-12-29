@@ -2230,6 +2230,7 @@ pub(crate) enum PromptKind {
     SaveAs,
     ImportPsd,
     ImportKra,
+    ImportIki,
     ImportModel3,
     ImportInp,
     ImportFolder,
@@ -2254,6 +2255,7 @@ impl PromptKind {
             Self::SaveAs => ("saveAs", "Save As"),
             Self::ImportPsd => ("import", "Import PSD"),
             Self::ImportKra => ("import", "Import KRA"),
+            Self::ImportIki => ("import", "Import Iki model"),
             Self::ImportModel3 => ("import", "Import Live2D model"),
             Self::ImportInp => ("import", "Import soul2d_live puppet"),
             Self::ImportFolder => ("import", "Import Image Folder"),
@@ -2299,6 +2301,7 @@ impl PathPrompt {
             PromptKind::SaveAs => Request::SaveAs(path),
             PromptKind::ImportPsd => Request::Core(import_request(store, "import.psd", &path)),
             PromptKind::ImportKra => Request::Core(import_request(store, "import.kra", &path)),
+            PromptKind::ImportIki => Request::Core(json!({"op":"import.iki", "path":path})),
             PromptKind::ImportModel3 => {
                 let mut request = json!({"op":"import.model3", "path":path});
                 match self.model_subdivisions {
@@ -2341,6 +2344,7 @@ impl PathPrompt {
             PromptKind::SaveAs => (env.t("Save As..."), env.t("Save")),
             PromptKind::ImportPsd => ("Import PSD".to_owned(), env.t("Import")),
             PromptKind::ImportKra => (env.t("Import KRA...").trim_end_matches('.').to_owned(), env.t("Import")),
+            PromptKind::ImportIki => (env.t("Import Iki model"), env.t("Import")),
             PromptKind::ImportModel3 => (env.t("Import Live2D model"), env.t("Import")),
             PromptKind::Export(ExportKind::Image) => (env.t("Export Image...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::Export(ExportKind::Frames) => (env.t("Export Frames"), env.t("Export")),
@@ -2478,6 +2482,7 @@ fn browse(kind: PromptKind, typed: &str) -> Option<String> {
             .add_filter("Live2D animation", &["can3"]).save_file(),
         PromptKind::ImportPsd => dialog.add_filter("Photoshop document", &["psd"]).pick_file(),
         PromptKind::ImportKra => dialog.add_filter("Krita document", &["kra"]).pick_file(),
+        PromptKind::ImportIki => dialog.add_filter("Iki", &["iki"]).pick_file(),
         PromptKind::ImportModel3 => dialog.add_filter("Live2D model (.model3.json)", &["json"]).pick_file(),
         PromptKind::ImportInp => dialog.add_filter("soul2d_live puppet", &["inp"]).pick_file(),
         PromptKind::MergeInp => dialog.add_filter("Soul2D project", &["inx", "inp"]).pick_file(),
@@ -4328,6 +4333,7 @@ impl Windows {
                             action = Some(MenuAction::Prompt(PromptKind::ImportKra));
                         }
                         for (kind, label) in [
+                            (PromptKind::ImportIki, "Import Iki model"),
                             (PromptKind::ImportModel3, "Import Live2D model"),
                             (PromptKind::ImportInp, "Import soul2d_live puppet"),
                             (PromptKind::ImportFolder, "Import Image Folder"),
@@ -5602,6 +5608,7 @@ mod frame_tests {
             (PromptKind::ImportKra, "Import", json!({"op": "import.kra", "path": "/p/a|b.inp",
                 "keepStructure": true, "layerGroupNodeType": "Node"})),
             (PromptKind::ImportInp, "Import", json!({"op": "import.inp", "path": "/p/a|b.inp"})),
+            (PromptKind::ImportIki, "Import", json!({"op": "import.iki", "path": "/p/a|b.inp"})),
             (PromptKind::ImportModel3, "Import", json!({"op": "import.model3", "path": "/p/a|b.inp"})),
             (PromptKind::ImportFolder, "Import", json!({"op": "import.folder", "path": "/p/a|b.inp"})),
             (PromptKind::MergeInp, "Merge", json!({"op": "merge.inp", "path": "/p/a|b.inp"})),
@@ -5647,6 +5654,7 @@ mod frame_tests {
         rig.store.set("hasDoneQuickSetup", true).unwrap();
         for (path, kind) in [
             (["File", "Import", "Import KRA..."], Some(PromptKind::ImportKra)),
+            (["File", "Import", "Import Iki model..."], Some(PromptKind::ImportIki)),
             (["File", "Import", "Import Live2D model..."], Some(PromptKind::ImportModel3)),
             (["File", "Export", "Export Image..."], Some(PromptKind::Export(ExportKind::Image))),
             (["File", "Export", "Export Frames..."], Some(PromptKind::Export(ExportKind::Frames))),

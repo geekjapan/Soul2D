@@ -1315,6 +1315,14 @@ msgstr ""
 msgid "Import Live2D model"
 msgstr ""
 
+#: rust/src/editor_windows.rs
+msgid "Import Iki model"
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Not imported"
+msgstr ""
+
 #: rust/src/editor_windows.rs:2163 rust/src/editor_windows.rs:2164 rust/src/editor_windows.rs:2165 rust/src/editor_windows.rs:2166 rust/src/editor_windows.rs:2174 rust/src/editor_windows.rs:4102
 msgid "Export"
 msgstr ""
