@@ -341,7 +341,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         children.push(Value::Object(node));
     }
     root.insert("children".into(), Value::Array(children));
-    let mut report = Map::new();
+    let mut omitted = Map::new();
     for (key, count) in [
         ("physics", model.physics.len()),
         ("physicsChains", model.physics_chains.len()),
@@ -350,8 +350,12 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         ("loops", model.loops.len()),
     ] {
         if count != 0 {
-            report.insert(format!("{key}NotApplied"), json!(count));
+            omitted.insert(key.into(), json!(count));
         }
+    }
+    let mut report = Map::new();
+    if !omitted.is_empty() {
+        report.insert("notConverted".into(), Value::Object(omitted));
     }
     let textures = textures(&model)?;
     let mut result = json!({

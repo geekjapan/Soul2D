@@ -1701,7 +1701,7 @@ impl EditorView<'_> {
                     Ok(match call["op"].as_str() {
                         Some("editor.draft.resolve") => ApprovalTarget::Draft,
                         Some("new" | "live2d.animation.create") => ApprovalTarget::NewDocument,
-                        Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
+                        Some("open" | "import.psd" | "import.kra" | "import.iki" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
                             if call["op"] == "import.folder" {
@@ -26618,6 +26618,11 @@ mod editor_state_tests {
             "editor_recovery_restore" => json!({"id":SNAPSHOT_NEW}),
             "import_psd" => json!({"path":super::tools_tests::base_psd(dir)}),
             "import_kra" => json!({"path":super::tools_tests::base_kra(dir)}),
+            "import_iki" => {
+                let path = dir.join("incoming.iki");
+                std::fs::write(&path, include_bytes!("../tests/fixtures/eye.iki")).unwrap();
+                json!({"path":path})
+            }
             "import_model3" => {
                 let path = dir.join("incoming.model3.json");
                 std::fs::write(&path, b"{}").unwrap();
@@ -26641,7 +26646,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{texts, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "FileCommand_OpenFile", "import_psd", "import_kra", "import_inp", "FileCommand_ImportINP",
+        for tool in ["new", "open", "FileCommand_OpenFile", "import_psd", "import_kra", "import_iki", "import_inp", "FileCommand_ImportINP",
             "import_folder", "FileCommand_ImportImageFolder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-{tool}"));
             let message = replacement_message(&app, tool);
@@ -26711,7 +26716,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             for event in ["draft", "modified", "dialog", "closing"] {
                 let mut app = app_with_two_snapshots(&format!("acp-preflight-{tool}-{event}"));
                 let message = replacement_message(&app, tool);
@@ -26814,7 +26819,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["open", "import_psd", "import_kra", "import_model3", "import_inp", "editor_recovery_restore"] {
+        for tool in ["open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-invalid-{tool}"));
             let message = replacement_message(&app, tool);
             let path = if tool == "editor_recovery_restore" { recovery_dir_of(&app).join(SNAPSHOT_NEW) }
@@ -26840,7 +26845,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-denied-{tool}"));
             let message = replacement_message(&app, tool);
             let before = document(&app);

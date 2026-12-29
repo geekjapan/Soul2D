@@ -196,6 +196,7 @@ fn mcp(c: &mut EditorController, id: u64, name: &str, args: Value) -> Value {
     let p = file.to_str().unwrap();
     for (i, (name, args)) in [("new", json!({})), ("open", json!({"path": p})), ("save", json!({"path": p})),
         ("import_psd", json!({"path": p})), ("import_kra", json!({"path": p})),
+        ("import_iki", json!({"path": p})),
         ("import_inp", json!({"path": p})), ("import_folder", json!({"path": dir.to_str().unwrap()}))].into_iter().enumerate() {
         let r = mcp(&mut c, i as u64 + 1, name, args);
         assert_eq!(r["result"]["isError"], true, "{name}: {r}");

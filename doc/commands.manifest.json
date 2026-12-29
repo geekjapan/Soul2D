@@ -26145,6 +26145,53 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Import a self-contained Iki v1 model as a new unsaved INX project. Parts and pose controls are editable. Check imported.notConverted for omitted playback features.",
+      "effect": "import",
+      "headless_ok": true,
+      "id": "import_iki",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "discardUnsaved": {
+            "description": "true gives up unsaved changes. Without it the call is refused while there are any.",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "The revision you last read. Another one is a revision_conflict.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "File or folder to read, as an absolute path on the computer of this host.",
+            "type": "string"
+          },
+          "reply": {
+            "description": "full gives the whole result.",
+            "enum": [
+              "full",
+              "brief"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ],
+      "title": "Import iki"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Open an INP/INX file as a new unsaved project (no project path).",
       "effect": "import",
       "guiEntry": [

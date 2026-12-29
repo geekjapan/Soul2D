@@ -205,16 +205,17 @@ fn keyed_cmo3() -> Vec<u8> {
 }
 
 /// A folder with one file of every type IN can be. The CAN3 names `fixture.cmo3`, which moves with `ParamTest`.
-fn every_input() -> (PathBuf, [&'static str; 8]) {
+fn every_input() -> (PathBuf, [&'static str; 9]) {
     let dir = temp_dir();
     fs::create_dir(dir.join("layers")).unwrap();
     for (name, bytes) in [("puppet.inx", inx(false)), ("drawing.psd", psd()), ("drawing.kra", kra("")), ("layers/one.png", png(8, 8, BODY)),
+        ("eye.iki", include_bytes!("fixtures/eye.iki").to_vec()),
         ("runtime.model3.json", json!({"Version": 3, "FileReferences": {"Moc": "runtime.moc3", "Textures": ["layers/one.png"]}}).to_string().into()),
         ("runtime.moc3", moc3()), ("fixture.cmo3", keyed_cmo3()), ("motion.can3", with_xml(CAN3_XML))] {
         fs::write(dir.join(name), bytes).unwrap();
     }
     ok(&dir, &["convert", "puppet.inx", "puppet.inp"]);
-    (dir, ["puppet.inx", "puppet.inp", "drawing.psd", "drawing.kra", "layers", "runtime.model3.json", "fixture.cmo3", "motion.can3"])
+    (dir, ["puppet.inx", "puppet.inp", "drawing.psd", "drawing.kra", "eye.iki", "layers", "runtime.model3.json", "fixture.cmo3", "motion.can3"])
 }
 
 // ----------------------------------------------------------------------------------------------- pictures
@@ -244,6 +245,20 @@ fn meshes(gltf: &Value) -> usize {
 }
 
 // ------------------------------------------------------------------------------------------------- tests
+
+#[test]
+fn iki_parameters_and_loss_reports_survive_the_command_line() {
+    let (dir, _) = every_input();
+    let open = picture(&dir, "eye.iki", &[]);
+    let blink = picture(&dir, "eye.iki", &["--value", "ParamEyeLOpen=0.25"]);
+    assert!(drawn(&blink).len() < drawn(&open).len() / 2);
+    let mut model: Value = serde_json::from_slice(include_bytes!("fixtures/eye.iki")).unwrap();
+    model["expressions"] = json!([{"id":"blink","parameters":[{"parameter":"ParamEyeLOpen","value":0,"blend":"multiply"}]}]);
+    fs::write(dir.join("more.IKI"), model.to_string()).unwrap();
+    let done = ok(&dir, &["validate", "more.IKI", "--report"]);
+    assert_eq!(done["report"]["import.iki"]["notConverted"]["expressions"], 1, "{done}");
+    assert!(done["warnings"].as_array().unwrap().iter().any(|s| s.as_str().unwrap().contains("expressions")));
+}
 
 #[test]
 fn every_input_converts_to_every_output_that_opens_with_the_same_picture() {
@@ -391,7 +406,7 @@ fn an_existing_output_is_replaced_only_with_overwrite() {
 fn a_refused_job_leaves_nothing_behind() {
     let (dir, _) = every_input();
     fs::create_dir(dir.join("folder.inx")).unwrap();
-    for name in ["broken.inx", "broken.psd", "broken.kra", "broken.cmo3", "broken.model3.json"] {
+    for name in ["broken.inx", "broken.psd", "broken.kra", "broken.iki", "broken.cmo3", "broken.model3.json"] {
         fs::write(dir.join(name), b"not a model").unwrap();
         fails(&dir, 1, &["validate", name]);
         fails(&dir, 1, &["convert", name, "x.inx"]);

@@ -432,6 +432,7 @@ pub const SESSION_STATE: &[&str] = &[
     "history_clear",
     "history_limit_set",
     "import_folder",
+    "import_iki",
     "import_inp",
     "import_kra",
     "import_model3",

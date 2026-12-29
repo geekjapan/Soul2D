@@ -995,7 +995,7 @@ impl Session {
         if self.document.is_animation()
             && !(op == "live2d.authoring.read" && request.get("path").is_some())
             && !matches!(op,
-            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.iki" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process" | "portrait.generate"
@@ -1045,7 +1045,7 @@ impl Session {
             return error(api_error::NOT_FOR_CAN3);
         }
         if self.document.is_native() && !matches!(op,
-            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder"
+            "new" | "live2d.animation.create" | "open" | "import.psd" | "import.kra" | "import.iki" | "import.model3" | "import.inp" | "import.folder"
             | "snapshot" | "parameters" | "save" | "undo" | "redo"
             | "history.summary" | "history.goto" | "history.clear" | "history.limit.set"
             | "cv.analyze" | "image.process" | "portrait.generate"
@@ -1107,6 +1107,7 @@ impl Session {
             "merge.psd.plan" => self.op_merge_plan(request, LayerFile::Psd),
             "merge.psd.apply" => self.op_merge_apply(request, LayerFile::Psd),
             "import.kra" => self.op_import_model(request, LayerFile::Kra),
+            "import.iki" => self.op_import_iki(request),
             "import.model3" => required_string(request, "path")
                 .and_then(|path| moc3::import_model(path, native_convert::AxisSampling::parse(request, true)?))
                 .and_then(|model| self.replace_import(model, None)),
@@ -4057,6 +4058,12 @@ impl Session {
             LayerFile::Kra => model_import::import_kra(&bytes, &options, &limits),
         }?;
         self.replace_import(imported, (format == LayerFile::Psd).then_some(path))
+    }
+
+    fn op_import_iki(&mut self, request: &Value) -> Result<Value, String> {
+        let path = required_string(request, "path")?;
+        let bytes = read_bounded_file(path, iki::MAX_BYTES as u64, "Iki")?;
+        self.replace_import(iki::import_iki(&bytes)?, None)
     }
 
     fn replace_import(&mut self, imported: model_import::ImportedModel, psd: Option<&str>) -> Result<Value, String> {

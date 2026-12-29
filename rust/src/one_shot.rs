@@ -35,7 +35,7 @@ pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--mode
 
 /// What `convert` reads and writes.
 const PAIRS: &[(&[&str], &[&str])] = &[
-    (&["inx", "inp", "psd", "kra", "model3.json", "folder"], &["inx", "inp", "gltf", "glb"]),
+    (&["inx", "inp", "iki", "psd", "kra", "model3.json", "folder"], &["inx", "inp", "gltf", "glb"]),
     (&["cmo3"], &["inx", "inp", "gltf", "glb", "cmo3"]),
     (&["can3"], &["inx", "inp", "gltf", "glb"]),
 ];
@@ -354,6 +354,7 @@ fn open(
     let op = match kind {
         "psd" => "import.psd",
         "kra" => "import.kra",
+        "iki" => "import.iki",
         "model3.json" => "import.model3",
         "folder" => "import.folder",
         _ => "open",

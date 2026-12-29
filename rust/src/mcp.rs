@@ -1811,6 +1811,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "merge_psd_plan" => "merge.psd.plan",
         "merge_psd_apply" => "merge.psd.apply",
         "import_kra" => "import.kra",
+        "import_iki" => "import.iki",
         "import_model3" => "import.model3",
         "merge_kra_plan" => "merge.kra.plan",
         "merge_kra_apply" => "merge.kra.apply",
@@ -5938,6 +5939,9 @@ flip-pair partners. The clipboard is used up.",
     }
     tools.extend([
         tool("import_inp", "Open an INP/INX file as a new unsaved project (no project path).",
+            schema(&[("path", string_schema())], &["path"])),
+        tool("import_iki", "Import a self-contained Iki v1 model as a new unsaved INX project. \
+            Parts and pose controls are editable. Check imported.notConverted for omitted playback features.",
             schema(&[("path", string_schema())], &["path"])),
         tool("merge_inp", "Merge another INP/INX file's nodes, parameters and animations into the open project in one undo step.",
             schema(&[("path", string_schema()), ("mergeParameters", json!({ "type": "boolean" })),

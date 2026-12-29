@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 /// Operations that discard the open document.
 const REPLACING: &[&str] = &[
-    "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp",
+    "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.iki", "import.model3", "import.inp",
     "import.folder", "editor.recovery.restore", "recovery.restore", "editor.quit", "host.shutdown",
 ];
 

@@ -4229,7 +4229,7 @@ mod tests {
 
     #[test]
     fn parked_document_file_calls_expire_without_executing() {
-        for (tool, event) in ["save", "render", "depth.render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
+        for (tool, event) in ["save", "render", "depth.render", "new", "live2d.animation.create", "open", "import.psd", "import.kra", "import.iki", "import.model3", "import.inp", "import.folder", "editor.recovery.restore",
             "export.inp", "export.image", "export.frames", "export.video.start", "export.collect", "export.gltf", "depth.draw.export_png", "export.gif", "view.screenshot", "object.export_csv", "model.template.export", "motion3.export",
             "animation.onion", "live2d.cdi3.export", "live2d.physics3.export", "live2d.userdata3.export",
             "live2d.convert.inx", "texture.export", "portrait.generate"]
