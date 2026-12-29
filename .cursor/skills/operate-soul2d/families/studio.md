@@ -8,7 +8,7 @@ Everything you start ends by itself. Then the avatar idles with blinks, breath a
 
 ## Start
 
-Pick one way. The model must be a saved `.inx` or `.inp`.
+Pick one way. The model must be a saved `.inx`, `.inp` or self-contained `.iki`.
 
 - You already talk to `soul2d-core` or the editor: call `studio_start {models:["/abs/avatar.inx"]}`. The paths can also name an INP or self-contained Iki v1 file. The other sixteen tools then work on the same connection.
   In the editor and the core, `models` defaults to the open saved document. `headless: false` opens the desk in the person's browser instead of running without a window.

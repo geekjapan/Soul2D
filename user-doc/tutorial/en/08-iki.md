@@ -1,0 +1,84 @@
+English | [日本語](../ja/08-iki.md)
+
+# Edit an Iki model in Soul2D
+
+Start with a self-contained [Iki](https://github.com/zeikar/iki) v1 `.iki` model. Keep the
+original file and use INX for the editable project. The editor, core and Studio read the
+model locally. No Iki installation, browser extension or upload is needed for conversion.
+
+## Try the included example
+
+After a [GUI build](../../../BUILD.md), run these commands from the repository root.
+The example uses a solid rectangle with one control for the eyelid.
+
+```sh
+core=./out/rust/debug/soul2d-core
+sample=rust/tests/fixtures/eye.iki
+"$core" validate "$sample" --report
+"$core" render "$sample" eye.png --value ParamEyeLOpen=0.25
+"$core" convert "$sample" edit.inx --report
+"$core" convert edit.inx returned.iki --report
+"$core" validate returned.iki --report
+```
+
+Choose unused output names. The CLI replaces an existing file only with `--overwrite`.
+The report lists imported features, warnings and anything left out under `notConverted`.
+
+## Edit and return a copy
+
+1. Choose **File > Import > Import Iki model**, drop the file on the editor, or run
+   `./out/rust/debug/soul2d-editor --open rust/tests/fixtures/eye.iki`.
+2. In Parameters, move `ParamEyeLOpen` between 0 and 1. The eye changes height.
+   Other models expose their own parameter IDs. Paired warp controls may also have
+   an auxiliary two-axis parameter. Edit the source controls to pose the model.
+3. Save the untitled document as `edit.inx`. Reopen that file to keep working.
+4. Choose **File > Export > Export Iki model** and give the copy a new name. The
+   editor uses the `.iki` extension and keeps the current INX document open. Review
+   the notice for omitted items, then import the copy to check its appearance.
+
+On an MCP host use `import_iki` with a local `path` and `export_iki` with a different
+`path`. The JSON lines operations are `import.iki` and `export.iki`. Save unsaved work
+before replacing the document. A regular project save writes INX.
+
+## Preview motion
+
+An expression becomes a held clip named `Expression / <id>`. Each parameter has one
+key at frame zero. The lane can add, multiply or replace the current value. A motion
+uses its group name. A loop is named `Loop / <group>`. Additional variants have
+suffixes such as `[2]`. Use the timeline or pass the exact clip name to
+`render --animation` with `--frame`. Key times are in frames in the editor and
+seconds in Iki. The original seconds are retained for unmoved keys.
+
+A single motion preview fades against the current pose. A loop preview shows one pass
+at full weight. Expression and loop transition times are kept for playback in Iki.
+Use `physics.step` to advance spring and chain outputs, and `physics.reset` to return
+to the initial state. Seeking a clip resets physics. Head tracking, microphone input
+and procedural idle behavior are separate from the authored keys.
+
+[VTuber Studio](06-vtuber-studio.md) accepts the original `.iki` or the saved INX.
+When exporting a take, keep the same source files in the original performer order.
+The take creates a new INX project.
+
+## Check compatibility
+
+- The reader accepts JSON up to 64 MiB with solid parts or embedded base64 PNG or JPEG
+  textures. External files and URLs are never fetched. The writer embeds PNG textures.
+- The interchange includes textured triangle meshes, draw order, clips, animated
+  occlusion, transforms, one- and two-axis warps, rectangular grids and matrix
+  deformers. INX uses downward Y and radians. Iki uses upward Y and degrees.
+- Use normal blending and linear parameter bindings. Unsupported node types,
+  nonlinear transform bindings, unsupported links or protected rights metadata can
+  prevent export. Preserve the INX project with its original metadata.
+- Cameras, unrelated extension data and unsupported native animation tracks have no
+  general Iki representation. Check `--report` before using the exported file.
+  An INP conversion can also list unbaked deformers. Check the result in the intended
+  player before distributing it.
+
+## Verify interoperability offline
+
+The optional [comparison script](../../../tools/verify-iki.cjs) uses the MIT-licensed
+`@ikijs/editor@0.61.0`, `@ikijs/format@0.18.0` and `@ikijs/engine@0.17.2`. With those
+exact packages available in a local Node module directory, run
+`NODE_PATH=/path/to/node_modules node tools/verify-iki.cjs`. It builds a synthetic
+rig, saves and reopens INX, exports Iki and checks vertex positions, clip samples
+and physics against the reference packages. It requires no model assets or devices.

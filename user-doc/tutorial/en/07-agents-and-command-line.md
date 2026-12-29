@@ -89,7 +89,7 @@ For one job, no host is needed:
 ./out/rust/release/soul2d-core export model.inx clip.mp4
 ```
 
-`convert` reads INX, INP, PSD, KRA, `.model3.json`, CMO3, CAN3 and a folder of images. An output that exists is kept unless
+`convert` reads INX, INP, [Iki v1](08-iki.md), PSD, KRA, `.model3.json`, CMO3, CAN3 and a folder of images. An output that exists is kept unless
 you add `--overwrite`. Video needs FFmpeg. [Commands](../../../doc/commands.md) has every option.
 
 ## Use it over HTTP

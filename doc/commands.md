@@ -86,6 +86,8 @@ watch, pause the agent and allow devices. More is in
 soul2d-core validate model.inx
 soul2d-core convert model.inx model.glb
 soul2d-core convert layers/ new.inx
+soul2d-core convert avatar.iki edit.inx --report
+soul2d-core convert edit.inx copy.iki --report
 soul2d-core render model.inx face.png --width 800 --height 800 --value ParamAngleX=0.5
 soul2d-core render model.inx frame.png --animation Sway --frame 10
 soul2d-core export model.inx sway.mp4 --animation Sway
@@ -94,9 +96,13 @@ soul2d-core export model.inx frames/ --animation Sway --fps 10
 
 | From | `convert` writes |
 | --- | --- |
-| `.inx`, `.inp`, `.psd`, `.kra`, `.model3.json`, a folder of images | `.inx`, `.inp`, `.gltf`, `.glb` |
+| `.inx`, `.inp`, `.iki` | `.inx`, `.inp`, `.iki`, `.gltf`, `.glb` |
+| `.psd`, `.kra`, `.model3.json`, a folder of images | `.inx`, `.inp`, `.gltf`, `.glb` |
 | `.cmo3` | `.inx`, `.inp`, `.gltf`, `.glb`, `.cmo3` |
 | `.can3` | `.inx`, `.inp`, `.gltf`, `.glb` |
+
+The [Iki guide](../user-doc/tutorial/en/08-iki.md) covers embedded textures, supported rig
+features and loss reports. Use `import_iki` and `export_iki` on a running host.
 
 `export` writes `.mp4`, `.webm`, `.mov`, `.gif` or a folder of PNG frames. Video needs `ffmpeg`.
 

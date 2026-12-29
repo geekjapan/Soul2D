@@ -90,7 +90,7 @@ AI エージェント、スクリプト、端末のどれからでも、Soul2D �
 ./out/rust/release/soul2d-core export model.inx clip.mp4
 ```
 
-`convert` は INX、INP、PSD、KRA、`.model3.json`、CMO3、CAN3、画像のフォルダーを読み込みます。既存の出力ファイルは、
+`convert` は INX、INP、[Iki v1](08-iki.md)、PSD、KRA、`.model3.json`、CMO3、CAN3、画像のフォルダーを読み込みます。既存の出力ファイルは、
 `--overwrite` を付けない限り上書きしません。動画の書き出しには FFmpeg が必要です。すべてのオプションは
 [Commands](../../../doc/commands.md)（英語）にあります。
 

@@ -77,6 +77,7 @@ Use copies of your models for experiments.
 - [Build an editable portrait from one PNG](user-doc/tutorial/en/portrait.md) with separate eyes, lips and foreground layers.
 - [VTuber Studio](user-doc/tutorial/en/06-vtuber-studio.md) performs a saved model with local tracking and an OBS output.
 - [Work with an agent and the command line](user-doc/tutorial/en/07-agents-and-command-line.md).
+- [Edit an Iki v1 model, preview a pose and export an Iki copy](user-doc/tutorial/en/08-iki.md).
 - [Command Browser](user-doc/command-browser.md): run actions and tools inside the editor.
 - [CMO3 and CAN3 capacity](doc/authoring-capacity.md) lists tested editing workflows and file limits.
   If a render exceeds the 640 MiB working-memory limit, try smaller output dimensions.

@@ -13,6 +13,9 @@ Use **Stop Studio** to close that session. To start from a terminal in the repos
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
+The same command accepts a self-contained [Iki v1 file](08-iki.md). Use `--studio avatar.iki`
+to perform it directly. A recorded take opens as an editable INX copy.
+
 For one performer on a multicore machine, try `--studio --workers 4 --height 1080 model.inx`.
 Start at 384 px per model and 30 fps. Each worker loads a separate copy of the model. Choose 1 to 4 workers.
 The default is 1 and two performers require 1. More workers can improve throughput at the cost of

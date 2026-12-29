@@ -14,6 +14,9 @@ INX または INP を保存し、エディターのツールバーで **VTuber S
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
+同じコマンドで、テクスチャを埋め込んだ [Iki v1 ファイル](08-iki.md)も開けます。
+`--studio avatar.iki` で直接演じ、収録したテイクは編集用の INX として開けます。
+
 マルチコア環境で 1 人を動かす場合は `--studio --workers 4 --height 1080 model.inx` で起動し、
 モデルの描画サイズ 384 px、目標 30 fps で試します。各ワーカーがモデルを読み込みます。指定範囲は 1～4、
 既定値は 1 で、2 人同時の場合は 1 を使います。増やすと描画速度が上がる場合がありますが、
