@@ -59,10 +59,13 @@ impl Performer {
                 self.session.request_values(request)?,
                 layers,
             )?;
+            if let Some(request) = request.get("dynamics") {
+                reply["result"]["dynamics"] = pose.advance(&self.session.document.model, request)?;
+            }
             let scene =
                 self.session
                     .pose_scene_with_values(request, evaluate, cache, &pose.values, Some(&pose.forms))?;
-            // Render with all defaults, then journal only live controls and keyed clip targets.
+            // Journal live controls, keyed targets and simulated outputs without unrelated defaults.
             pose.targets
                 .extend(live.keys().filter_map(|key| key.parse::<u32>().ok()));
             pose.values.retain(|id, _| pose.targets.contains(id));
@@ -258,6 +261,32 @@ mod tests {
         assert_eq!(render(json!([half])), 0.5625);
         half["mode"] = json!("add");
         assert_eq!(render(json!([half])), 0.5);
+    }
+
+    #[test]
+    fn iki_dynamics_travel_with_the_frame_and_respect_keyed_take_outputs() {
+        let mut source: Value = serde_json::from_str(include_str!("../tests/fixtures/eye.iki")).unwrap();
+        source["parameters"].as_array_mut().unwrap().push(json!({"id":"Hair","min":-10,"max":10,"default":0}));
+        source["physics"] = json!([{"id":"hair", "input":{"parameter":"ParamEyeLOpen","weight":1,"mode":"lag"},
+            "output":{"parameter":"Hair","scale":10},"mass":1,"stiffness":60,"damping":4}]);
+        source["expressions"] = json!([{"id":"pin", "description":"Pin hair",
+            "parameters":[{"parameter":"Hair","value":-2,"blend":"overwrite"}]}]);
+        let model = crate::iki::import_iki(&serde_json::to_vec(&source).unwrap()).unwrap().model;
+        let pose = |open, layers| mix::sample(&model, [(3, [open, 0.0]), (4, [0.0, 0.0])].into(), &layers).unwrap();
+        let mut seed = pose(1.0, json!([]));
+        let state = seed.advance(&model, &json!({"dt":0.0})).unwrap();
+        assert_eq!(seed.values[&4][0], 0.0);
+        let request = json!({"dt":1.0/60.0,"state":state});
+        let mut moving = pose(0.0, json!([]));
+        let next = moving.advance(&model, &request).unwrap();
+        assert!((moving.values[&4][0] - 10.0 * 59.0 / 60.0).abs() < 1e-7);
+        assert!(moving.targets.contains(&4));
+        let mut pinned = pose(0.0, json!([{"clip":"Expression / pin","frame":0,
+            "weight":1,"mode":"replace","targets":["4:0"]}]));
+        assert_eq!(pinned.advance(&model, &request).unwrap(), next);
+        assert_eq!(pinned.values[&4][0], -2.0);
+        assert!(seed.advance(&model, &json!({"dt":-1})).is_err());
+        assert!(seed.advance(&model, &json!({"dt":0,"state":false})).is_err());
     }
 
     #[test]

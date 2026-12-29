@@ -11,6 +11,36 @@ pub(super) struct Pose {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dynamics {
+    dt: f64,
+    state: Option<crate::iki::physics::Runtime>,
+}
+
+impl Pose {
+    // The host carries state between render workers. Rendering a discarded frame has no side effects.
+    pub(super) fn advance(&mut self, model: &Value, request: &Value) -> Result<Value, String> {
+        let Dynamics { dt, state } = Dynamics::deserialize(request)
+            .map_err(|e| format!("invalid Studio dynamics: {e}"))?;
+        if !(0.0..=0.1).contains(&dt) {
+            return Err("Studio dynamics step must be between 0 and 0.1 seconds".into());
+        }
+        let mut runtime = state.unwrap_or_default();
+        let mut simulated = self.values.clone();
+        for id in runtime.step(model, &mut simulated, dt)? {
+            // An explicitly keyed output (for example, a recorded take) owns that control.
+            if self.targets.insert(id) {
+                let parameter = find_parameter(model, id).ok_or("missing Iki output")?;
+                let [min, max] = evaluation::parameter_axis_range(parameter, 0)?;
+                let value = self.values.get_mut(&id).ok_or("missing Iki output value")?;
+                value[0] = simulated[&id][0].clamp(min, max);
+            }
+        }
+        serde_json::to_value(runtime).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Replace,

@@ -164,13 +164,15 @@ pub(super) fn export(
     Ok(())
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Runtime {
     remainder: Option<f64>,
     states: BTreeMap<u32, State>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct State {
     position: f64,
     speed: f64,
@@ -221,11 +223,11 @@ impl Runtime {
         n
     }
 
-    pub(crate) fn step(&mut self, model: &Value, values: &mut Values, dt: f64) -> Result<(), String> {
+    pub(crate) fn step(&mut self, model: &Value, values: &mut Values, dt: f64) -> Result<HashSet<u32>, String> {
         let rigs = springs(model)?;
         let chains = chain::read(model)?;
         if rigs.is_empty() && chains.is_empty() {
-            return Ok(());
+            return Ok(HashSet::new());
         }
         let mut connections = Connections::default();
         connections.check(&rigs)?;
@@ -266,6 +268,6 @@ impl Runtime {
         if !chains.is_empty() {
             self.chains(model, values, &ranges, &chains, steps)?;
         }
-        Ok(())
+        Ok(connections.outputs)
     }
 }
