@@ -19907,6 +19907,7 @@ mod editor_state_tests {
         let body = request.to_string();
         write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             endpoint.token_for_test(), body.len(), body).unwrap();
+        endpoint.wait_for_connection_for_test(&stream);
         stream
     }
 
@@ -24365,6 +24366,7 @@ mod editor_state_tests {
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = request.to_string();
         write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.agent.mcp_endpoint_for_test().wait_for_connection_for_test(&stream);
         stream
     }
 
@@ -24882,7 +24884,6 @@ mod editor_state_tests {
             "params":{"name":"editor_coding_agent_set", "arguments":{"enabled":false}}});
         let original = lifecycle_http(&endpoint, &request);
         let second = lifecycle_http(&endpoint, &request);
-        let address = endpoint.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap().to_owned();
         let token = endpoint.token_for_test().to_owned();
         let mut peer = LifecyclePeer::attach(&mut app, Some(endpoint));
         lifecycle_prompt(&mut app, &peer);
@@ -24899,14 +24900,7 @@ mod editor_state_tests {
         let snapshot = app.controller.snapshot().clone();
         let path = app.tools.store_path.clone();
         harness.click(Role::Button, "Allow once", |ctx| app.agent.host_approval_window(ctx, path.as_deref()));
-        let late_duplicate = {
-            use std::io::Write;
-            let mut stream = std::net::TcpStream::connect(&address).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            stream
-        };
+        let late_duplicate = draft_http(&app, &token, &request);
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         let result = lifecycle_http_result(original, "same-stop-id");
         assert_eq!(result["isError"], false, "{result}");
@@ -25531,7 +25525,6 @@ mod editor_state_tests {
             "params":{"name":"editor_coding_agent_stop", "arguments":{}}});
         let original = lifecycle_http(&endpoint, &request);
         let second = lifecycle_http(&endpoint, &request);
-        let address = endpoint.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap().to_owned();
         let token = endpoint.token_for_test().to_owned();
         let mut peer = LifecyclePeer::attach(&mut app, Some(endpoint));
         lifecycle_prompt(&mut app, &peer);
@@ -25548,14 +25541,7 @@ mod editor_state_tests {
         let snapshot = app.controller.snapshot().clone();
         let path = app.tools.store_path.clone();
         harness.click(Role::Button, "Allow once", |ctx| app.agent.host_approval_window(ctx, path.as_deref()));
-        let late_duplicate = {
-            use std::io::Write;
-            let mut stream = std::net::TcpStream::connect(&address).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            stream
-        };
+        let late_duplicate = draft_http(&app, &token, &request);
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         let result = lifecycle_http_result(original, "same-stop-id");
         assert_eq!(result["isError"], false, "{result}");
