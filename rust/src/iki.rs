@@ -8,6 +8,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 mod controls;
+pub(crate) mod grid;
+mod hierarchy;
 use controls::{Controls, Joint, Warp};
 
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -26,7 +28,7 @@ struct Model {
     textures: Vec<Source>,
     parts: Vec<Part>,
     #[serde(default)]
-    deformers: Vec<Value>,
+    deformers: Vec<hierarchy::Deformer>,
     #[serde(default)]
     physics: Vec<Value>,
     #[serde(default)]
@@ -121,8 +123,7 @@ struct Transform {
     scale_x: f64,
     #[serde(default = "one")]
     scale_y: f64,
-    #[serde(default = "one")]
-    opacity: f64,
+    opacity: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -262,17 +263,15 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     if model.canvas.width <= 0.0 || model.canvas.height <= 0.0 {
         return Err("Iki canvas dimensions must be positive".into());
     }
-    if model.parts.len() + model.parameters.len() + model.textures.len() > MAX_ELEMENTS
+    if model.parts.len() + model.deformers.len() + model.parameters.len() + model.textures.len() > MAX_ELEMENTS
         || model.parts.iter().map(|p| p.mesh.as_ref().map_or(4, |m| m.vertices.len() / 2)).sum::<usize>() > MAX_VERTICES
         || model.parts.iter().map(|p| p.mesh.as_ref().map_or(6, |m| m.indices.len())).sum::<usize>() > 6 * MAX_VERTICES
         || model.parts.iter().map(|p| p.bindings.len()).sum::<usize>() > MAX_ELEMENTS
+        || model.deformers.iter().map(|d| d.bindings.len()).sum::<usize>() > MAX_ELEMENTS
         || model.parts.iter().filter_map(|p| p.clip.as_ref()).map(|c| c.masks.len()).sum::<usize>()
             > crate::render::MAX_PACKET_MASK_REFERENCES
     {
         return Err("Iki model exceeds import limits".into());
-    }
-    if !model.deformers.is_empty() {
-        return Err("Iki deformers are not supported".into());
     }
     let mut index = HashMap::new();
     for (i, p) in model.parts.iter().enumerate() {
@@ -280,15 +279,22 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
             return Err(format!("empty or duplicate Iki part id {:?}", p.id));
         }
     }
-    let mut controls = Controls::new(&model, model.parts.iter().flat_map(|p| &p.warps))?;
-    let mut root = model_import::node_json(1, "Root", "Node", true, 0.0, [0.0; 3]);
-    let mut children = Vec::new();
+    let warps = model.parts.iter().flat_map(|p| &p.warps).chain(model.deformers.iter().flat_map(|d| &d.warps));
+    let mut controls = Controls::new(&model, warps)?;
+    let mut tree = hierarchy::Hierarchy::new(&model, &index, &mut controls)?;
+    // Iki sorts globally and stably. Grouping parts by deformer would otherwise change equal-order ties.
+    let mut order: Vec<_> = (0..model.parts.len()).collect();
+    order.sort_by(|&i, &j| model.parts[i].order.partial_cmp(&model.parts[j].order).unwrap());
+    let mut ranks = vec![0.0; order.len()];
+    for (rank, i) in order.into_iter().enumerate() {
+        ranks[i] = -((rank + 1) as f32);
+    }
     for (i, p) in model.parts.iter().enumerate() {
         if p.width <= 0.0 || p.height <= 0.0 || !p.color.iter().all(|v| (0.0..=1.0).contains(v)) {
             return Err(format!("invalid dimensions or color on Iki part {:?}", p.id));
         }
-        if p.deformer.is_some() || p.occlusion.is_some() {
-            return Err(format!("unsupported Iki deformation or occlusion on {:?}", p.id));
+        if p.occlusion.is_some() {
+            return Err(format!("unsupported Iki occlusion on {:?}", p.id));
         }
         let slot = match &p.texture {
             None => model.textures.len(),
@@ -305,7 +311,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
             _ => return Err(format!("unknown texture on Iki part {:?}", p.id)),
         };
         let t = &p.transform;
-        let mut node = model_import::node_json(i as u32 + 2, &p.id, "Part", true, -p.order as f32, [t.x, -t.y, 0.0]);
+        let (parent, base) = tree.parent(p)?;
+        let mut node =
+            model_import::node_json(i as u32 + 2, &p.id, "Part", true, ranks[i], [t.x - base[0], base[1] - t.y, 0.0]);
         transform(&mut node, t, &p.bindings, &mut controls)?;
         model_import::insert_masks(&mut node, &masks(p, &model.parts, &index)?);
         node.insert("mesh".into(), mesh(p)?);
@@ -323,11 +331,10 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         node.insert("tint".into(), json!(p.color[..3]));
         node.insert("screenTint".into(), json!([0.0, 0.0, 0.0]));
         node.insert("emissionStrength".into(), json!(1.0));
-        node.insert("opacity".into(), json!(p.color[3] * t.opacity));
+        node.insert("opacity".into(), json!(p.color[3] * t.opacity.unwrap_or(1.0)));
         node.insert("mask_threshold".into(), json!(0.5));
-        children.push(Value::Object(node));
+        tree.push(parent, Value::Object(node));
     }
-    root.insert("children".into(), Value::Array(children));
     let mut omitted = Map::new();
     for (key, count) in [
         ("physics", model.physics.len()),
@@ -349,7 +356,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         "meta":{"name":model.name,"version":"1.0-alpha","ikiCanvas":{"width":model.canvas.width,"height":model.canvas.height}},
         "physics":{},"automation":[],"animations":{}
     });
-    result["nodes"] = Value::Object(root);
+    result["nodes"] = tree.finish();
     result["param"] = Value::Array(controls.params);
     crate::validate_model(&result)?;
     Ok(ImportedModel { model: result, textures, report })

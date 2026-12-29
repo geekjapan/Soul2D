@@ -344,8 +344,17 @@ fn walk_pre_filters(
     }
     let baseline_offsets = offsets.clone();
     let mut touched = input.contains_key(&id);
-    let base_local = render::node_matrix(node, u64::from(id))?;
-    let base_rotation_z = local_rotation_z(node, id)?;
+    let mut base_local = render::node_matrix(node, u64::from(id))?;
+    let mut base_rotation_z = local_rotation_z(node, id)?;
+    if let Some(pivot) = node.get("ikiRigidPivot") {
+        if let Some(FilterGeometry::Grid { axis_x, axis_y, deformed, iki: true, .. }) = incoming_filters.iter()
+            .find(|filter| Some(filter.id) == parent_id).map(|filter| &filter.geometry)
+        {
+            let (frame, angle) = crate::iki::grid::frame(pivot, axis_x, axis_y, deformed)?;
+            base_local = bone_deform::mul_mat(frame, base_local);
+            base_rotation_z += angle;
+        }
+    }
     let parent_world = parent_world.unwrap_or_else(identity);
     let root_local = index.root_local;
     let locked = node
@@ -921,6 +930,7 @@ struct SceneFilter {
 
 enum FilterGeometry {
     Grid {
+        iki: bool,
         axis_x: Vec<f64>,
         axis_y: Vec<f64>,
         rest: Vec<Vec2>,
@@ -981,10 +991,12 @@ fn make_filter(
     let geometry = match node_type(node) {
         "GridDeformer" => {
             let (axis_x, axis_y, rest) = grid_geometry(node, id)?;
-            if !has_displacement(&rest, &deformed) {
+            let iki = node.get("ikiGrid").and_then(Value::as_bool).unwrap_or(false);
+            if !iki && !has_displacement(&rest, &deformed) {
                 return Ok(None);
             }
             FilterGeometry::Grid {
+                iki,
                 axis_x,
                 axis_y,
                 rest,
@@ -1222,12 +1234,14 @@ fn apply_filter_with_target_world(
     };
     match &filter.geometry {
         FilterGeometry::Grid {
+            iki,
             axis_x,
             axis_y,
             rest,
             deformed,
         } => apply_grid(
             filter_id,
+            *iki,
             center,
             inverse_center,
             axis_x,
@@ -1274,6 +1288,7 @@ fn apply_filter_with_target_world(
 
 fn apply_grid(
     id: u32,
+    iki: bool,
     center: Mat4,
     inverse_center: Mat4,
     axis_x: &[f64],
@@ -1292,8 +1307,12 @@ fn apply_grid(
             sample[0] += current[0];
             sample[1] += current[1];
         }
-        let (base, target) = sample_grid(axis_x, axis_y, rest, deformed, [sample[0], sample[1]])
-            .ok_or_else(|| format!("GridDeformer node {id} has an invalid grid"))?;
+        let (base, target) = if iki {
+            (sample, crate::iki::grid::Cell::at(axis_x, axis_y, deformed, sample).position())
+        } else {
+            sample_grid(axis_x, axis_y, rest, deformed, sample)
+                .ok_or_else(|| format!("GridDeformer node {id} has an invalid grid"))?
+        };
         let local = transform_vector(inverse_center, [target[0] - base[0], target[1] - base[1]]);
         if !local.iter().all(|value| value.is_finite()) {
             return Err(format!("GridDeformer node {id} deformation is not finite"));
@@ -1402,7 +1421,7 @@ fn grid_geometry(node: &Value, id: u32) -> Result<(Vec<f64>, Vec<f64>, Vec<Vec2>
     Ok((axis_x, axis_y, points))
 }
 
-fn close_axis(left: f64, right: f64) -> bool {
+pub(crate) fn close_axis(left: f64, right: f64) -> bool {
     let difference = (left - right).abs();
     difference <= AXIS_TOLERANCE || (right != 0.0 && difference / right.abs() <= AXIS_TOLERANCE)
 }

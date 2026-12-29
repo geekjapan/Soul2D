@@ -75,6 +75,61 @@ fn joint_warps_add_and_follow_the_two_source_parameters_in_row_major_order() {
 }
 
 #[test]
+fn nested_deformers_move_a_rigid_child_without_stretching_it() {
+    let mut source = input();
+    let p = &mut source["parts"][0];
+    p["transform"] = json!({"x":1,"y":0});
+    p["deformer"] = json!("head");
+    p["bindings"] = json!([]);
+    source["deformers"] = json!([
+        {"id":"head","parent":"body","pivot":{"x":0,"y":0}},
+        {"id":"body","kind":"warp","grid":{"cols":1,"rows":1,"points":[-1,1,1,1,-1,-1,1,-1]},
+            "warps":[{"parameter":"ParamEyeLOpen","keyforms":[
+                {"value":0,"offsets":[0,0,0,0,0,0,0,0]},
+                {"value":1,"offsets":[2,1,0,5,6,3,4,7]}
+            ]}]}
+    ]);
+    let model = import(&source).unwrap().model;
+    let values = [(5, [1.0, 0.0])].into();
+    let posed = crate::evaluation::evaluate(&model, &values).unwrap();
+    let offsets = crate::evaluation::raster_deformations(&model, &values).unwrap();
+    let scene = crate::scene_deform::evaluate(&posed, &offsets).unwrap();
+    let matrix = scene.world_matrices[&2];
+    // The grid doubles, rotates 90 degrees and translates by (3,4). The head keeps its own scale.
+    for (x, expected_y) in [(0.0, -5.0), (1.0, -6.0)] {
+        let [px, py, _] = crate::bone_deform::transform_point(matrix, [x, 0.0, 0.0]).unwrap();
+        assert!((px - 3.0).abs() < 1e-9 && (py - expected_y).abs() < 1e-9, "{px}, {py}");
+    }
+    let mut bad = source.clone();
+    bad["deformers"][1]["parent"] = json!("head");
+    assert!(import(&bad).unwrap_err().contains("cyclic"));
+    bad["deformers"][1]["parent"] = json!("dangling");
+    assert!(import(&bad).unwrap_err().contains("unknown"));
+    source["deformers"][1]["grid"]["points"][2] = json!(-1);
+    assert!(import(&source).unwrap_err().contains("grid axes"));
+}
+
+#[test]
+fn grid_samples_the_moving_mesh_and_clamps_outside_vertices_even_at_rest() {
+    let mut source = input();
+    let p = &mut source["parts"][0];
+    p["transform"] = json!({"x":0,"y":0});
+    p["bindings"] = json!([]);
+    p["mesh"] = triangle();
+    p["deformer"] = json!("lattice");
+    p["warps"] = json!([{"parameter":"ParamEyeLOpen","keyforms":[
+        {"value":0,"offsets":[0.5,0,0,0,0,0]}
+    ]}]);
+    source["deformers"] = json!([
+        {"id":"lattice","kind":"warp","grid":{"cols":1,"rows":1,"points":[-10,10,10,10,-10,-10,10,-10]}}
+    ]);
+    let model = import(&source).unwrap().model;
+    let offsets = crate::evaluation::raster_deformations(&model, &Default::default()).unwrap();
+    let scene = crate::scene_deform::evaluate(&model, &offsets).unwrap();
+    assert_eq!(scene.local_offsets[&2], [[20.0, 0.0], [-10.0, 0.0], [0.0, 0.0]]);
+}
+
+#[test]
 fn pose_controls_are_editable_in_inx_units() {
     let puppet = import(&input()).unwrap();
     assert_eq!(puppet.textures.len(), 1);

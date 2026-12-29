@@ -10,7 +10,7 @@ const MAX_CELLS: usize = 1_000_000;
 
 #[derive(Deserialize)]
 pub(super) struct Warp {
-    parameter: String,
+    pub(super) parameter: String,
     keyforms: Vec<Keyform>,
 }
 
