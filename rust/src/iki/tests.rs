@@ -592,11 +592,31 @@ fn atlas_uvs_and_alpha_are_converted_once_and_clips_resolve_forward() {
 }
 
 #[test]
+fn scaled_mesh_and_binding_coordinates_must_remain_finite_after_conversion() {
+    let mut source = input();
+    let part = &mut source["parts"][0];
+    part["mesh"] = triangle();
+    part["width"] = json!(1e200);
+    part["mesh"]["vertices"][0] = json!(1e130);
+    assert!(import(&source).unwrap_err().contains("numeric range"));
+    let part = &mut source["parts"][0];
+    part["width"] = json!(40);
+    part["mesh"] = triangle();
+    part["warps"] = json!([{"parameter":"ParamEyeLOpen","keyforms":[{"value":0,
+        "offsets":[1e308,0,0,0,0,0]}]}]);
+    assert!(import(&source).unwrap_err().contains("numeric range"));
+    source["parts"][0]["warps"][0]["keyforms"][0]["offsets"][0] = json!(0.25);
+    assert!(import(&source).is_ok());
+}
+
+#[test]
 fn rejects_bad_references_meshes_and_external_texture_sources() {
     for (pointer, bad) in [
         ("/version", json!(2)),
         ("/name", json!("")),
         ("/canvas/width", json!(0)),
+        ("/canvas/height", json!(1e60)),
+        ("/parts/0/transform/x", json!(1e42)),
         ("/parameters/0/max", json!(-1)),
         ("/parts/0/bindings/0/parameter", json!("missing")),
         ("/parts/0/bindings/0/channel", json!("typo")),

@@ -296,6 +296,18 @@ fn masks(part: &Part, parts: &[Part], index: &HashMap<&str, usize>) -> Result<Ve
     Ok(ids)
 }
 
+// Converted nodes and binding grids have no nullable fields. serde_json turns an
+// overflow in coordinate arithmetic into null, and the renderer needs finite f32s.
+fn representable(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n.as_f64().is_some_and(|n| (n as f32).is_finite()),
+        Value::Array(items) => items.iter().all(representable),
+        Value::Object(fields) => fields.values().all(representable),
+        Value::Null => false,
+        _ => true,
+    }
+}
+
 /// Convert an embedded Iki v1 model into editable INX nodes, parameter bindings and premultiplied textures.
 pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     if bytes.len() > MAX_BYTES {
@@ -308,8 +320,8 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     if model.name.is_empty() {
         return Err("Iki model name must not be empty".into());
     }
-    if model.canvas.width <= 0.0 || model.canvas.height <= 0.0 {
-        return Err("Iki canvas dimensions must be positive".into());
+    if [model.canvas.width, model.canvas.height].into_iter().any(|v| v <= 0.0 || !(v as f32).is_finite()) {
+        return Err("Iki canvas dimensions must be positive and fit the renderer".into());
     }
     if model.parts.len() + model.deformers.len() + model.parameters.len() + model.textures.len() > MAX_ELEMENTS
         || model.parts.iter().map(|p| p.mesh.as_ref().map_or(4, |m| m.vertices.len() / 2)).sum::<usize>() > MAX_VERTICES
@@ -402,6 +414,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     result["nodes"] = tree.finish();
     result["animations"] = animation::import(&model, &controls, &mut report)?;
     result["param"] = Value::Array(controls.params);
+    if !representable(&result["nodes"]) || !representable(&result["param"]) {
+        return Err("Iki geometry or parameter data exceeds the renderer's numeric range".into());
+    }
     crate::validate_model(&result)?;
     Ok(ImportedModel { model: result, textures, report })
 }
