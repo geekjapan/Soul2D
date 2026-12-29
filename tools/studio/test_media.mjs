@@ -60,6 +60,21 @@ function fixture(mixer={inputs:0},response=()=>({})) {
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 
+test('exporting an Iki copy blocks a second click and leaves INX and WebM available afterwards',async ()=>{
+    const {recorder,requests,states}=fixture(undefined,()=>({files:['take.iki'],count:1}))
+    const copy=recorder.export({iki:true})
+    await recorder.export()
+    await copy
+    assert.deepEqual(recorder.result.files,['take.iki'])
+    assert.deepEqual(states,['exporting','saved'])
+    assert.equal(recorder.state,'idle')
+    await recorder.export()
+    await recorder.export({minutes:5})
+    assert.deepEqual(requests.map(([url,body])=>[url,body]),[
+        ['/record/iki',{}],['/record/export',{}],['/record/clips',{minutes:5}],
+    ])
+})
+
 test('starting a recording on air uses one high quality encode and keeps the live stream running',async t=>{
     let now=4000
     t.mock.method(performance,'now',()=>now)

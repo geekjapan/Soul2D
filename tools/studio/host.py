@@ -62,7 +62,7 @@ UNATTENDED = 600  # Seconds without anybody after which a Studio that nobody can
 SAVE_WAIT = 12  # Seconds the desk has to finish a recording when the Studio ends.
 EXPORT_WAIT = 30  # Seconds a running export has then as well, except after a signal. What it wrote is removed at last.
 LEAVE_WAIT = 5  # Seconds after which the Studio leaves without closing what still hangs.
-NEW_WORK = ("/record/start", "/record/export", "/record/clips", "/live/start", "/live/retry")
+NEW_WORK = ("/record/start", "/record/export", "/record/iki", "/record/clips", "/live/start", "/live/retry")
 
 
 def number(value, low, high):
@@ -1323,6 +1323,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return recording.append(body)
         if self.path == "/record/export":
             return recording.export()
+        if self.path == "/record/iki":
+            return recording.export(iki=True)
         if self.path == "/record/clips":
             minutes = json.loads(body)["minutes"]
             if type(minutes) is not int:

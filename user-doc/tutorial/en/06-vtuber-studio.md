@@ -246,6 +246,11 @@ the meter responds before starting a take that needs sound.
 5. Change the mouth keys. Export the animation to video with the linked audio. Keep the WAV next
    to the project at its original path. If you move it, relink the audio before export.
 
+To send the movement to [Iki](08-iki.md), choose **Make INX and Iki** in step 4.
+This writes the editable projects and a separate `.iki` model for each performer and segment.
+Recorded keys replace conflicting physics throughout each Iki copy. The INX keeps the rig and
+any linked audio. See the adjacent `.iki.report.json` for the motion name and any omissions.
+
 Studio records visible parameter values at presentation time. It makes separate projects for each
 performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera
 changes, backgrounds, and stage effects. Mixed parameter values become editable keys. Per-vertex

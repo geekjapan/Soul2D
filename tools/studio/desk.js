@@ -518,7 +518,9 @@ async function perform(info,claim) {
         $('capture').textContent=state==='recording'?'Stop recording':'Record WebM'
         $('capture').classList.toggle('live',state==='recording')
         // The host keeps the last finished take, whatever became of the next one.
-        $('download').disabled=$('editable').disabled=$('split').disabled=!taken || recordBusy || state==='exporting'
+        for (const id of ['download','editable','ikiExport','split']) {
+            $(id).disabled=!taken || recordBusy || state==='exporting'
+        }
         $('quit').disabled=state==='exporting'
         lockOutput()
     })
@@ -530,7 +532,8 @@ async function perform(info,claim) {
     }
     $('download').onclick=()=>recorder.download().catch(e=>notice(e.message))
     $('editable').onclick=()=>recorder.export()
-    $('split').onclick=()=>recorder.export(Number($('clipLength').value))
+    $('ikiExport').onclick=()=>recorder.export({iki:true})
+    $('split').onclick=()=>recorder.export({minutes:Number($('clipLength').value)})
     const guest=guestPanel(slots,setSource,info.ice)
     let woken=false,poke=()=>{},halted
     const wake=()=>{

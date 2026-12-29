@@ -222,13 +222,16 @@ export class Recorder {
             this.resolve()
         }
     }
-    async export(minutes) {
+    async export({minutes,iki=false}={}) {
         if (this.state!=='idle') return
-        this.status('exporting',minutes?'Saving WebM clips…':'Writing new INX projects and audio…')
+        const action=minutes?'clips':iki?'iki':'export'
+        const progress=minutes?'Saving WebM clips…':iki?'Writing INX and Iki copies…':'Writing new INX projects and audio…'
+        this.status('exporting',progress)
         try {
-            const result=await control(minutes?'clips':'export',{minutes},3600000)
+            const result=await control(action,{minutes},3600000)
             this.result=result
-            const output=minutes?result.count+' WebM clip(s)':result.files.length+' INX project(s)'
+            const output=minutes?result.count+' WebM clip(s)':result.files.length+
+                (iki?' Iki model(s) with INX and .iki.report.json':' INX project(s)')
             this.status('saved',output+' · '+result.directory)
         } catch (error) {
             this.status('saved','Could not export. '+error.message,error.message)

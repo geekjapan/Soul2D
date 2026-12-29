@@ -72,7 +72,8 @@ forced lanes. `Idle` becomes an Iki loop and cannot key blinks, breathing or amb
 sway. The report names skipped clips under `skippedAnimations`. Linked audio stays
 with the project and is counted under `notConverted.audioTracks`.
 
-For a finished recording you can also run
+After **Stop recording**, choose **Make INX and Iki** in the Studio's **Recording**
+section to export the last take. For a finished recording you can also run
 `python3 -I tools/studio/takes.py --core out/rust/debug/soul2d-core --recording /path/to/Studio-take --iki model.iki`.
 Append the second model path for a duet. Each actor and segment gets its own INX,
 an Iki copy that prefers recorded keys and an `.iki.report.json` file. Read `motion`

@@ -1435,6 +1435,17 @@ class TestAgent(AgentCase):
         takes = self.tool("studio_status", include=["takes"])["takes"]
         self.assertEqual(takes, [dict(name=name, seconds=.001, frames=1, exports=[])])
 
+    def test_desk_iki_export_uses_the_last_finished_recording(self):
+        self.poll()
+        session = self.record()
+        self.assertEqual(self.desk("/record/iki")[0], 400)
+        self.app.recording.stop_any()
+        expected = dict(directory="takes", files=["take.iki"])
+        with patch("recording.export_take", return_value=expected) as copy:
+            self.assertEqual(self.desk("/record/iki"), (200, expected))
+            copy.assert_called_once_with(self.app.recording.core, self.app.recording.models,
+                                         Path(session["directory"]), iki=True)
+
     def test_status_names_what_only_the_host_knows(self):
         self.poll()
         self.app.supervisor = Mock(restarts=2)
@@ -1536,6 +1547,7 @@ class TestAgent(AgentCase):
             self.assertTrue(list(folder.glob("clips-*")))
             self.app.stop()
             self.assertEqual(self.desk("/record/clips", dict(minutes=5))[1], dict(error="The Studio is closing."))
+            self.assertEqual(self.desk("/record/iki")[1], dict(error="The Studio is closing."))
             self.assertTrue(self.app.ended.wait(3))
         export.join(3)
         self.assertFalse(export.is_alive())
