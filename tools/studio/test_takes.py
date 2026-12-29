@@ -51,6 +51,16 @@ for line in sys.stdin:
     elif op == "save":
         with Path(request["path"]).open("x") as output:
             json.dump(model, output)
+    elif op == "export.iki":
+        assert request["preferKeys"] is True
+        if model.get("rejectIki"):
+            print(json.dumps(dict(succeeded=False, message="private path")), flush=True)
+            continue
+        with Path(request["path"]).open("x") as output:
+            json.dump(dict(version=1), output)
+        result = dict(motions=1, preferredKeys=["Sway"], path=request["path"])
+        if model.get("skip"):
+            result["skippedAnimations"] = [dict(name=model["skip"], reason="no lanes")]
     else:
         raise AssertionError(op)
     print(json.dumps(dict(succeeded=True, result=result)), flush=True)
@@ -112,8 +122,8 @@ class TestTakes(unittest.TestCase):
             for ms, *actors in rows:
                 print(json.dumps(dict(ms=ms, actors=actors)), file=output)
 
-    def export(self):
-        result = takes.export_take(Path("mock-core"), self.models, self.folder)
+    def export(self, **options):
+        result = takes.export_take(Path("mock-core"), self.models, self.folder, **options)
         files = [Path(p) for p in result["files"]]
         for p in files:
             self.assertTrue(p.is_absolute() and p.is_file())
@@ -168,6 +178,44 @@ class TestTakes(unittest.TestCase):
         self.assertEqual(first.read_bytes(), again[0].read_bytes())
         self.assertEqual(original, [p.read_bytes() for p in self.models])
         self.assertFalse(list(self.folder.rglob("*.wav")))
+
+    def test_iki_takes_keep_audio_projects_and_relative_reports_for_each_actor_and_segment(self):
+        other = self.folder / "other.iki"
+        other.write_text(json.dumps(self.model | {"animations": {}, "skip": "Other clip"}))
+        self.models.append(other)
+        pose = actor({"1": [0.8, 0]})
+        self.recording(60100, [(0, pose, pose)], audio=True)
+        audio = contextlib.nullcontext(SimpleNamespace(stdout=io.BytesIO(bytes(60100 * 96))))
+        with patch.object(takes, "audio_reader", return_value=audio):
+            paths = self.export(iki=True)
+        self.assertEqual([p.name for p in paths], [f"take-{n:04d}-actor-{i}.iki" for n in (1, 2) for i in (1, 2)])
+        for i, path in enumerate(paths):
+            report = json.loads(path.with_suffix(".iki.report.json").read_bytes())
+            self.assertEqual(report["path"], path.name)
+            self.assertEqual(report["preferredKeys"], ["Sway"])
+            self.assertEqual(report["motion"], "Studio Take" if i % 2 else "Studio Take 2")
+            project = json.loads((path.parent / report["project"]).read_bytes())
+            track, = project["animations"][report["motion"]]["audio"]
+            self.assertEqual(Path(track["path"]), path.with_suffix(".wav"))
+            self.assertTrue(Path(track["path"]).is_file())
+            if i % 2:
+                self.assertEqual(report["skippedAnimations"][0]["name"], "Other clip")
+
+    def test_failed_or_skipped_second_iki_actor_removes_only_the_new_export(self):
+        other = self.folder / "second.iki"
+        self.models.append(other)
+        for bad in ({"skip": "Studio Take 2"}, {"rejectIki": True}):
+            other.write_text(json.dumps(self.model | bad))
+            pose = actor({"1": [0.9, 0]})
+            self.recording(100, [(0, pose, pose)])
+            previous = self.export()
+            before = set(self.folder.iterdir())
+            with self.assertRaises(takes.TakeError) as failure:
+                self.export(iki=True)
+            self.assertIn("editable INX", str(failure.exception))
+            self.assertNotIn("private path", str(failure.exception))
+            self.assertEqual(before, set(self.folder.iterdir()))
+            self.assertTrue(all(p.exists() for p in previous))
 
     def test_minute_split_holds_the_last_pose_and_accepts_static_segments(self):
         self.recording(120001, [(0, actor({"1": [0.4, 0]})), (120001, actor(effect="away"))])

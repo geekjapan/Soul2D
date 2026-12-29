@@ -87,7 +87,15 @@ def check(core, source, expression=None, dynamics=False):
             report = json.loads(result.stdout)["report"]["export.iki"]
             assert report["preferredKeys"] == ["Sway", "Swing"]
             assert report["physics"] == report["physicsChains"] == 0
-        for path in (project, returned):
+        direct = Path(export_take(core, [source], folder, iki=True)["files"][0])
+        assert direct.suffix == ".iki" and direct.parent != project.parent
+        note = json.loads(direct.with_suffix(".iki.report.json").read_bytes())
+        assert note["motion"] == "Studio Take" and note["path"] == direct.name
+        assert note["project"] == direct.with_suffix(".inx").name and direct.with_suffix(".inx").is_file()
+        assert direct.read_bytes() == returned.read_bytes()
+        if dynamics:
+            assert note["preferredKeys"] == ["Sway", "Swing"]
+        for path in (project, direct):
             with closing(Actor(core, path)) as actor:
                 clip = actor.clips["Studio Take"]
                 for i, expected in enumerate(frames):

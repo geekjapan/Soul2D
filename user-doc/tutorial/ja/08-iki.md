@@ -72,6 +72,13 @@ JSON Lines の操作名は `import.iki` と `export.iki` です。開いてい�
 書き出せなかったクリップ名と理由はレポートの `skippedAnimations` に表示されます。
 リンクした音声はプロジェクトに残り、件数が `notConverted.audioTracks` に表示されます。
 
+収録済みのフォルダーからは
+`python3 -I tools/studio/takes.py --core out/rust/debug/soul2d-core --recording /path/to/Studio-take --iki model.iki`
+でも書き出せます。2 人で収録した場合は 2 人目のモデルのパスを末尾に加えます。出演者と区間ごとに
+INX、収録したキーを優先する Iki のコピー、`.iki.report.json` が作成されます。`motion` でクリップ名を、
+`preferredKeys` で物理演算の変更を確認できます。テイクを収められない区間があると、処理を止めて
+今回作成したフォルダーだけを削除します。`--iki` を外すと編集用プロジェクトと音声だけを作成できます。
+
 ### Iki プレイヤーで収録時の動きを優先する
 
 Iki はモーションとループのキーを適用した後で物理演算を行います。通常の書き出しではリグを維持し、
