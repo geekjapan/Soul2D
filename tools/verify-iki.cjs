@@ -33,7 +33,8 @@ function rig() {
         role, fileName: role + '.png', canvasW: 256, canvasH: 256, bbox: {x,y,w,h}, cropW: w, cropH: h,
         rowHalfWidths: Array(h).fill(w/2), rowRuns: Array.from({length:h}, () => [x,x+w]),
     }));
-    return generateIkiFromLayerSet(layers, {width:256, height:256});
+    const model = generateIkiFromLayerSet(layers, {width:256, height:256});
+    return {...model, generator:{tool:'verify-iki.cjs', rigger:'@ikijs/editor@0.61.0'}};
 }
 
 function run(requests) {
@@ -222,6 +223,7 @@ try {
     const output = path.join(dir, 'export.iki');
     run([reopen, {op:'export.iki',path:output}]);
     const exported = loadIkiModel(fs.readFileSync(output, 'utf8'));
+    assert.deepEqual(exported.generator, model.generator);
     assert.deepEqual(exported.parts.map(p => p.id).sort(), model.parts.map(p => p.id).sort());
     assert.deepEqual(exported.parameters.map(p => p.id).sort(), model.parameters.map(p => p.id).sort());
     for (const parameter of model.parameters) {

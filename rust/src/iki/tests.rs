@@ -26,6 +26,32 @@ fn open(source: &Value) -> crate::Session {
 }
 
 #[test]
+fn generator_labels_survive_edits_without_forwarding_unknown_metadata() {
+    let mut source = input();
+    let generator = json!({"tool":"Example@1","rigger":"Rig@1.1","plugin":"🖌".repeat(64)});
+    source["generator"] = generator.clone();
+    let mut session = open(&source);
+    let meta = &mut session.document.model["meta"];
+    meta["name"] = json!("New title");
+    meta["ikiGenerator"]["projectPath"] = json!("ignored");
+    let back: Value = serde_json::from_slice(&session.export_iki().unwrap().bytes).unwrap();
+    assert_eq!(back["name"], "New title");
+    assert_eq!(back["generator"], generator);
+    for bad in [
+        json!(null),
+        json!({}),
+        json!({"tool":" "}),
+        json!({"tool":"ok","plugin":null}),
+        json!({"tool":"ok","rigger":"x\n"}),
+        json!({"tool":"🖌".repeat(65)}),
+        json!({"tool":"x\u{202e}y"}),
+    ] {
+        source["generator"] = bad;
+        assert!(import(&source).is_err());
+    }
+}
+
+#[test]
 fn expression_blends_use_the_current_pose_and_export_the_edited_keys_and_names() {
     let mut source = input();
     source["parameters"] = json!([

@@ -72,6 +72,7 @@ with the project and is counted under `notConverted.audioTracks`.
 
 - The reader accepts JSON up to 64 MiB with solid parts or embedded base64 PNG or JPEG
   textures. External files and URLs are never fetched. The writer embeds PNG textures.
+- The original `generator` labels for the tool, rigger and plugin survive editing and export.
 - The interchange includes textured triangle meshes, draw order, clips, animated
   occlusion, transforms, one- and two-axis warps, rectangular grids and matrix
   deformers. INX uses downward Y and radians. Iki uses upward Y and degrees.

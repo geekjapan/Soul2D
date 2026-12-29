@@ -3,6 +3,7 @@
 
 use crate::{deformers, document::TextureBlob, evaluation, finite_number, gltf_export, gltf_rig, render, Session};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -343,6 +344,12 @@ impl Session {
         out.unwrap_root();
         let name = model["meta"]["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Soul2D");
         let mut root = json!({"version":1,"name":name,"canvas":canvas(model,textures)?});
+        if let Some(generator) = model["meta"].get("ikiGenerator") {
+            // Edits retain the original generator. Only forward the three public Iki labels.
+            root["generator"] = super::Generator::deserialize(generator)
+                .map_err(|e| format!("invalid Iki generator: {e}"))?
+                .labels()?;
+        }
         let mut report = json!({"parts":out.parts.len(),"textures":out.textures.len(),
             "deformers":out.groups.len(),"parameters":parameters.len()});
         super::physics::export(model, &out.controls, &out.ids, &mut root, &mut report)?;

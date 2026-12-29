@@ -3,7 +3,7 @@
 
 use crate::model_import::{self, ImportedModel, Texture};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -28,6 +28,8 @@ const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 struct Model {
     version: u32,
     name: String,
+    #[serde(default, deserialize_with = "present")]
+    generator: Option<Generator>,
     canvas: Canvas,
     parameters: Vec<Parameter>,
     #[serde(default)]
@@ -45,6 +47,35 @@ struct Model {
     motions: animation::Groups,
     #[serde(default)]
     loops: animation::Groups,
+}
+
+// An omitted generator or label is valid, but an explicit null is not an Iki label.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize, Serialize)]
+struct Generator {
+    tool: String,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    rigger: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    plugin: Option<String>,
+}
+
+impl Generator {
+    fn labels(&self) -> Result<Value, String> {
+        for s in [Some(&self.tool), self.rigger.as_ref(), self.plugin.as_ref()].into_iter().flatten() {
+            // The reference format measures label length in UTF-16 code units.
+            if s.encode_utf16().count() > 128
+                || s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}').is_empty()
+                || s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            {
+                return Err("invalid Iki generator label".into());
+            }
+        }
+        Ok(json!(self))
+    }
 }
 
 #[derive(Deserialize)]
@@ -354,6 +385,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     });
     if model.parts.iter().any(|p| p.occlusion.is_some()) {
         result["meta"]["ikiOcclusion"] = json!(true);
+    }
+    if let Some(generator) = &model.generator {
+        result["meta"]["ikiGenerator"] = generator.labels()?;
     }
     result["nodes"] = tree.finish();
     result["animations"] = animation::import(&model, &controls, &mut report)?;
