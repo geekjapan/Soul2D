@@ -92,6 +92,8 @@ keys, the export stops. The original INX retains every driver.
 - The interchange includes textured triangle meshes, draw order, clips, animated
   occlusion, transforms, one- and two-axis warps, rectangular grids and matrix
   deformers. INX uses downward Y and radians. Iki uses upward Y and degrees.
+- Several Iki parameters can add to one scale axis. Keep the editable INX or Iki
+  copy for these rigs. A different INP player may multiply those factors instead.
 - Use normal blending and linear parameter bindings. Unsupported node types,
   nonlinear transform bindings, unsupported links or protected rights metadata can
   prevent export. Preserve the INX project with its original metadata.

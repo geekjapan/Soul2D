@@ -185,6 +185,25 @@ function comparePhysics(model, open) {
     console.log({springs:model.physics.length, segments:chains.drivenParameterIds.length, samples, maxError});
 }
 
+function checkSharedScale(dir) {
+    const input = rig();
+    const body = input.parts.find(p => p.id === 'body');
+    const head = input.deformers.find(d => d.id === 'headDeformer');
+    for (const [node,channel] of [[body,'scaleX'], [head,'scaleY']]) {
+        (node.bindings ??= []).push({parameter:'ParamBreath',channel,from:-0.12,to:0.23},
+            {parameter:'ParamAngleX',channel,from:-0.2,to:0.11});
+    }
+    const file = path.join(dir, 'scale.iki');
+    const project = path.join(dir, 'scale.inx');
+    const copy = path.join(dir, 'scale-copy.iki');
+    const source = JSON.stringify(input);
+    fs.writeFileSync(file, source);
+    run([{op:'import.iki', path:file}, {op:'save', path:project}]);
+    const reopen = {op:'open', path:project};
+    run([reopen, {op:'export.iki', path:copy}]);
+    compare(loadIkiModel(source), reopen, loadIkiModel(fs.readFileSync(copy, 'utf8')));
+}
+
 function checkKeyPriority(dir) {
     const input = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../rust/tests/fixtures/eye.iki'), 'utf8'));
     input.parameters.push(...['Drive', 'Sway'].map(id => ({id,min:-1,max:1,default:0})));
@@ -260,6 +279,7 @@ try {
     assert.deepEqual(exported.motions, model.motions);
     assert.deepEqual(exported.loops, model.loops);
     assert.deepEqual(exported.physics, model.physics);
+    checkSharedScale(dir);
     checkKeyPriority(dir);
     checkChain(dir);
     comparePlayback(model, reopen);

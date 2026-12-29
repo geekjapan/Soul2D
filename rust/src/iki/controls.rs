@@ -130,11 +130,13 @@ impl<'a> Controls<'a> {
         self.indices.get(name).copied().ok_or_else(|| format!("unknown Iki parameter {name:?}"))
     }
 
-    fn bind(&mut self, i: usize, target: usize, channel: &str, values: Vec<Vec<Value>>) {
+    fn bind(&mut self, i: usize, target: usize, channel: &str, values: Vec<Vec<Value>>) -> &mut Value {
         let mut binding = json!({"node":target, "param_name":channel, "interpolate_mode":"Linear",
             "isSet":vec![vec![true;values[0].len()];values.len()]});
         binding["values"] = Value::Array(values.into_iter().map(Value::Array).collect());
-        self.params[i]["bindings"].as_array_mut().unwrap().push(binding);
+        let bindings = self.params[i]["bindings"].as_array_mut().unwrap();
+        bindings.push(binding);
+        bindings.last_mut().unwrap()
     }
 
     pub(super) fn linear(
@@ -143,7 +145,7 @@ impl<'a> Controls<'a> {
         target: usize,
         channel: &str,
         from_to: [f64; 2],
-    ) -> Result<(), String> {
+    ) -> Result<&mut Value, String> {
         let i = self.index(parameter)?;
         self.reserve(self.keys[i].len())?;
         let p = &self.source[i];
@@ -154,8 +156,7 @@ impl<'a> Controls<'a> {
                 vec![json!(from_to[0] * (1.0 - t) + from_to[1] * t)]
             })
             .collect();
-        self.bind(i, target, channel, values);
-        Ok(())
+        Ok(self.bind(i, target, channel, values))
     }
 
     pub(super) fn warp(&mut self, target: usize, w: &Warp, components: usize, factor: [f64; 2]) -> Result<(), String> {

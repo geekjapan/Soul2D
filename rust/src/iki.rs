@@ -238,9 +238,10 @@ fn transform(
     controls: &mut Controls<'_>,
 ) -> Result<(), String> {
     let mut scale = [t.scale_x, t.scale_y];
-    let mut scaled = [false; 2];
+    let shared = ["scaleX", "scaleY"].map(|name| bindings.iter().filter(|b| b.channel == name).nth(1).is_some());
     for b in bindings {
         let mut values = [b.from, b.to];
+        let mut add_scale = false;
         let channel = match b.channel.as_str() {
             "translateX" => "transform.t.x",
             "translateY" => {
@@ -252,20 +253,26 @@ fn transform(
                 "transform.r.z"
             }
             "scaleX" | "scaleY" => {
-                // Iki adds to the base scale. INX multiplies, so bind the complete factor at unit scale.
                 let axis = usize::from(b.channel == "scaleY");
-                if scaled[axis] {
-                    return Err(format!("multiple additive Iki {} bindings on {}", b.channel, node["name"]));
+                if shared[axis] {
+                    // INX edits use 1 as the neutral scale key. Sum the deviations from 1
+                    // to preserve independent Iki contributions, including when the base is zero.
+                    values = values.map(|v| 1.0 + v);
+                    add_scale = true;
+                } else {
+                    // A single driver fits an ordinary multiplicative binding at unit scale.
+                    values = values.map(|v| scale[axis] + v);
+                    scale[axis] = 1.0;
                 }
-                values = values.map(|v| scale[axis] + v);
-                scale[axis] = 1.0;
-                scaled[axis] = true;
                 ["transform.s.x", "transform.s.y"][axis]
             }
             "opacity" => "opacity",
             other => return Err(format!("unknown Iki transform channel {other:?}")),
         };
-        controls.linear(&b.parameter, node["uuid"].as_u64().unwrap() as usize, channel, values)?;
+        let binding = controls.linear(&b.parameter, node["uuid"].as_u64().unwrap() as usize, channel, values)?;
+        if add_scale {
+            binding["ikiAddScale"] = json!(true);
+        }
     }
     node["transform"]["rot"][2] = json!(-t.rotation.to_radians());
     node["transform"]["scale"] = json!(scale);

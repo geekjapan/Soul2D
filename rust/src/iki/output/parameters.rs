@@ -81,6 +81,13 @@ impl<'a> Control<'a> {
             {
                 return Err(format!("Iki requires linear, unweighted bindings on {x_name:?}"));
             }
+            let add_scale = raw["ikiAddScale"] == true;
+            if matches!(channel, "transform.s.x" | "transform.s.y") {
+                let key = (binding.node, usize::from(channel.ends_with(".y")));
+                if output.scale_modes.insert(key, add_scale).is_some_and(|previous| !previous || !add_scale) {
+                    return Err(format!("Iki cannot multiply multiple scale bindings on node {}", binding.node));
+                }
+            }
             let node = match output.targets.get(&binding.node) {
                 Some(Target::Part(i)) => &mut output.parts[*i],
                 Some(Target::Group(i)) => &mut output.groups[*i],
@@ -90,13 +97,19 @@ impl<'a> Control<'a> {
                 binding.reinterpolate(&self.axes)?;
                 self.deform(node, &binding, names)?;
             } else {
-                self.scalar(node, &binding, names)?;
+                self.scalar(node, &binding, names, add_scale)?;
             }
         }
         Ok(())
     }
 
-    fn scalar(&self, node: &mut Value, b: &Binding, names: &HashMap<(u32, usize), String>) -> Result<(), String> {
+    fn scalar(
+        &self,
+        node: &mut Value,
+        b: &Binding,
+        names: &HashMap<(u32, usize), String>,
+        add_scale: bool,
+    ) -> Result<(), String> {
         // A vector control can still drive a linear scalar channel on just one of its axes.
         let from = b.value([0, 0])[0];
         let matches = |axis: usize, to: f64| {
@@ -126,7 +139,7 @@ impl<'a> Control<'a> {
             "transform.r.z" => ("rotate", -from.to_degrees(), -to.to_degrees()),
             "transform.s.x" | "transform.s.y" => {
                 let channel = if b.channel.ends_with(".x") { "scaleX" } else { "scaleY" };
-                let base = number(&node["transform"][channel], 1.0)?;
+                let base = if add_scale { 1.0 } else { number(&node["transform"][channel], 1.0)? };
                 (channel, base * (from - 1.0), base * (to - 1.0))
             }
             "opacity" if node.get("mesh").is_some() => ("opacity", from, to),

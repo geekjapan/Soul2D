@@ -25,6 +25,7 @@ struct Output {
     names: HashSet<String>,
     targets: HashMap<u32, Target>,
     controls: HashMap<(u32, usize), String>,
+    scale_modes: HashMap<(u32, usize), bool>,
     omitted: Map<String, Value>,
 }
 

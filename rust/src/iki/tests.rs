@@ -448,6 +448,29 @@ fn grid_samples_the_moving_mesh_and_clamps_outside_vertices_even_at_rest() {
 }
 
 #[test]
+fn shared_scale_axes_sum_independent_offsets_and_reject_mixed_native_products() {
+    let mut source = input();
+    source["parameters"].as_array_mut().unwrap().push(json!({"id":"Squint","min":0,"max":1,"default":0}));
+    source["parts"][0]["bindings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"parameter":"Squint","channel":"scaleY","from":0,"to":-1}));
+    let mut session = open(&source);
+    let check = |model: &Value| {
+        for (eye, squint, expected) in [(-1.0, 0.0, 0.0), (0.0, 0.5, 1.0), (-1.0, 0.5, -0.5), (1.0, 0.25, 2.75)] {
+            let values = [(3, [eye, 0.0]), (4, [squint, 0.0])].into();
+            let result = crate::evaluation::evaluate(model, &values).unwrap();
+            assert_eq!(result["nodes"]["children"][0]["transform"]["scale"][1], expected);
+        }
+    };
+    check(&session.document.model);
+    let copy = import_iki(&session.export_iki().unwrap().bytes).unwrap();
+    check(&copy.model);
+    session.document.model["param"][1]["bindings"][0]["ikiAddScale"] = json!(false);
+    assert!(session.export_iki().err().unwrap().contains("multiply multiple"));
+}
+
+#[test]
 fn pose_controls_are_editable_in_inx_units() {
     let puppet = import(&input()).unwrap();
     assert_eq!(puppet.textures.len(), 1);
