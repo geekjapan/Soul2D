@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+mod motion;
+pub(crate) use motion::sample_motion;
+pub(super) use motion::Groups;
+
 const EXPRESSION: &str = "Expression / ";
 
 #[derive(Deserialize, Serialize)]
@@ -89,6 +93,7 @@ pub(super) fn import(model: &Model, controls: &Controls, report: &mut Map<String
     if !clips.is_empty() {
         report.insert("expressions".into(), json!(clips.len()));
     }
+    motion::import(model, controls, report, &mut clips)?;
     Ok(Value::Object(clips))
 }
 
@@ -129,14 +134,14 @@ pub(super) fn export(
     root: &mut Value,
     report: &mut Value,
 ) -> Result<usize, String> {
-    let mut skipped = 0;
+    let mut groups = motion::Output::default();
     let mut expressions = Vec::new();
     for (name, clip) in clips.as_object().into_iter().flatten() {
         if clip.get("ikiExpression").is_some() {
             let index = clip["ikiIndex"].as_u64().unwrap_or(u64::MAX);
             expressions.push((index, expression(name, clip, controls)?));
         } else {
-            skipped += 1;
+            groups.push(name, clip, controls)?;
         }
     }
     if !expressions.is_empty() {
@@ -144,5 +149,5 @@ pub(super) fn export(
         report["expressions"] = json!(expressions.len());
         root["expressions"] = Value::Array(expressions.into_iter().map(|(_, v)| v).collect());
     }
-    Ok(skipped)
+    Ok(groups.finish(root, report))
 }

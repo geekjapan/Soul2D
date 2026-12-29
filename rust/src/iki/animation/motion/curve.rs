@@ -1,0 +1,95 @@
+//! Iki keeps key times in seconds and uses monotone Hermite curves with flat endpoints.
+//! The integer INX frame is authoritative after moving a key or retiming a clip.
+
+use crate::finite_number;
+use serde_json::Value;
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-10 * a.abs().max(b.abs())
+}
+
+pub(super) fn duration(clip: &Value) -> Result<f64, String> {
+    let length = crate::animation::validate_animation_header(clip)?;
+    let dt = finite_number(&clip["timestep"], "animation timestep")?;
+    let seconds = dt * length.saturating_sub(1).max(1) as f64;
+    Ok(clip["ikiMotion"]["duration"].as_f64().filter(|&d| near(d, seconds)).unwrap_or(seconds))
+}
+
+pub(super) fn point(key: &Value, dt: f64) -> Result<[f64; 2], String> {
+    let frame = finite_number(&key["frame"], "animation frame")?;
+    let t = key["ikiTime"].as_f64().filter(|&s| (s / dt).round() == frame).unwrap_or(frame * dt);
+    Ok([t, finite_number(&key["value"], "animation value")?])
+}
+
+fn slope(keys: &[Value], i: usize, dt: f64) -> Result<f64, String> {
+    if i == 0 || i + 1 == keys.len() {
+        return Ok(0.0);
+    }
+    let [a, x] = point(&keys[i - 1], dt)?;
+    let [b, y] = point(&keys[i], dt)?;
+    let [c, z] = point(&keys[i + 1], dt)?;
+    let left = (y - x) / (b - a);
+    let right = (z - y) / (c - b);
+    if left * right <= 0.0 {
+        return Ok(0.0);
+    }
+    let tangent = (left * (c - b) + right * (b - a)) / (c - a);
+    Ok(tangent.signum() * tangent.abs().min(2.0 * left.abs().min(right.abs())))
+}
+
+fn smooth(t: f64) -> f64 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn value(keys: &[Value], t: f64, dt: f64, cubic: bool) -> Result<f64, String> {
+    // The caller has checked strict frame order. Only neighboring keys affect a segment.
+    let mut lo = 0;
+    let mut hi = keys.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if point(&keys[mid], dt)?[0] <= t {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo == 0 || lo == keys.len() {
+        return Ok(point(&keys[lo.saturating_sub(1)], dt)?[1]);
+    }
+    let [a, x] = point(&keys[lo - 1], dt)?;
+    let [b, y] = point(&keys[lo], dt)?;
+    let f = (t - a) / (b - a);
+    if !cubic {
+        return Ok(x + f * (y - x));
+    }
+    let tangent = slope(keys, lo - 1, dt)? * (1.0 - f) - slope(keys, lo, dt)? * f;
+    Ok(x + smooth(f) * (y - x) + (b - a) * f * (1.0 - f) * tangent)
+}
+
+/// A one-shot fades against the incoming pose. A loop preview is one pass at full weight.
+pub(crate) fn sample_motion(clip: &Value, keys: &[Value], frame: f32, base: f64, cubic: bool) -> Result<f32, String> {
+    if keys.is_empty() {
+        return Ok(base as f32);
+    }
+    let duration = duration(clip)?;
+    let dt = finite_number(&clip["timestep"], "animation timestep")?;
+    let t = (f64::from(frame) * dt).clamp(0.0, duration);
+    let sample = value(keys, t, dt, cubic)?;
+    let playback = &clip["ikiMotion"];
+    if playback["loop"] == true {
+        return Ok(sample as f32);
+    }
+    if t >= duration || near(t, duration) {
+        return Ok(base as f32);
+    }
+    let weight = |name: &str, elapsed: f64| {
+        let fade = playback[name].as_f64().unwrap_or(0.4_f64.min(duration * 0.5));
+        if fade > 0.0 {
+            smooth(elapsed / fade)
+        } else {
+            1.0
+        }
+    };
+    Ok((base + (sample - base) * weight("fadeIn", t) * weight("fadeOut", duration - t)) as f32)
+}

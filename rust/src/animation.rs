@@ -1962,7 +1962,18 @@ pub(crate) fn sample(
         let key_frames = validate_keyframes(keys, length, &format!("{path}.keyframes"), true)?;
         let raw_at = held.map(f64::from).filter(|_| lane.get("frozen") == Some(&json!(true))).unwrap_or(raw_frame);
         let at = crate::frame_step::parameter_frame(model, animation, parameter_id, length, raw_at)? as f32;
-        let sampled = interpolate(keys, &key_frames, at, interpolation)?;
+        let sampled = if animation.get("ikiMotion").is_some()
+            && matches!(interpolation, Interpolation::Linear | Interpolation::Cubic)
+            && !loop_editing
+        {
+            let rest = match base.get(&parameter_id) {
+                Some(pair) => pair[axis],
+                None => f64::from(parameter_defaults(parameter)?[axis]),
+            };
+            crate::iki::sample_motion(animation, keys, at, rest, matches!(interpolation, Interpolation::Cubic))?
+        } else {
+            interpolate(keys, &key_frames, at, interpolation)?
+        };
         let state = if let Some(state) = states.get_mut(&parameter_id) {
             state
         } else {

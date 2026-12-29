@@ -18,7 +18,7 @@ function official(name, version) {
 
 const {loadIkiModel} = official('format', '0.18.0');
 const {generateIkiFromLayerSet} = official('editor', '0.61.0');
-const {landParts} = official('engine', '0.17.2');
+const {IkiMotion, landParts} = official('engine', '0.17.2');
 const core = process.argv[2] || path.resolve(__dirname, '../out/rust/debug/soul2d-core');
 
 function rig() {
@@ -97,6 +97,55 @@ function compare(model, open, exported) {
     console.log({source:path.basename(open.path), poses:cases.length, vertices, maxError});
 }
 
+function comparePlayback(model, open) {
+    const [snapshot] = run([open]);
+    const ids = new Map(snapshot.model.param.map(p => [p.name, p.uuid]));
+    // Isolate each authored clip from idle blinks, gaze, breathing and spring outputs. A loop
+    // preview starts at full weight and an isolated one-shot fades against the rest pose.
+    const label = id => 'Test_' + id;
+    const parameters = model.parameters.map(p => ({...p, id:label(p.id)}));
+    const tests = [];
+    for (const kind of ['motions', 'loops']) {
+        const loop = kind === 'loops';
+        for (const [group, variants] of Object.entries(model[kind])) {
+            for (const [index, source] of variants.entries()) {
+                const name = (loop ? 'Loop / ' : '') + group + (index ? ' [' + (index+1) + ']' : '');
+                const clip = snapshot.model.animations[name];
+                assert.ok(clip, name);
+                const curves = source.curves.map(c => ({...c, parameter:label(c.parameter)}));
+                const playback = loop ? {loops:{Idle:[{...source, curves, fadeIn:0}]}}
+                    : {motions:{Test:[{...source, curves}]}};
+                const values = new Map(parameters.map(p => [p.id, p.default]));
+                const engine = new IkiMotion({...model, physics:[], physicsChains:[], expressions:[],
+                    loops:{}, motions:{}, ...playback, parameters}, id => values.get(id), (id,v) => values.set(id,v));
+                if (!loop) assert.equal(engine.playMotion('Test', 0), true);
+                let ms = 0;
+                for (let i = 0; i < 19; i++) {
+                    const end = source.duration * 1000 * i / 19;
+                    while (ms + 10 < end) engine.update(ms += 10);
+                    engine.update(ms = end);
+                    const request = {op:'animation.seek', name, frame:end/1000/clip.timestep, compact:true};
+                    const expected = source.curves.map(c => [ids.get(c.parameter), values.get(label(c.parameter))]);
+                    tests.push({request, expected});
+                }
+            }
+        }
+    }
+    const replies = run([open, ...tests.map(t => t.request)]).slice(1);
+    let samples = 0, maxError = 0;
+    for (const [i, {request,expected}] of tests.entries()) {
+        for (const [id, reference] of expected) {
+            const value = replies[i].values[id][0];
+            const delta = Math.abs(value - reference);
+            assert.ok(delta < 0.0001, JSON.stringify({request,id,value,reference}));
+            maxError = Math.max(delta, maxError);
+            samples++;
+        }
+    }
+    assert.ok(samples > 0);
+    console.log({clips:tests.length/19, samples, maxError});
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soul2d-iki-'));
 try {
     const file = path.join(dir, 'auto.iki');
@@ -118,6 +167,9 @@ try {
         assert.deepEqual(exported.parameters.find(p => p.id === parameter.id), parameter);
     }
     assert.deepEqual(exported.expressions, model.expressions);
+    assert.deepEqual(exported.motions, model.motions);
+    assert.deepEqual(exported.loops, model.loops);
+    comparePlayback(model, reopen);
     compare(model, {op:'import.iki', path:output}, exported);
     assert.equal(fs.readFileSync(file,'utf8'), source);
 } finally {

@@ -59,6 +59,56 @@ fn expression_blends_use_the_current_pose_and_export_the_edited_keys_and_names()
 }
 
 #[test]
+fn motion_variants_keep_original_seconds_and_export_edits_by_uuid() {
+    let mut source = input();
+    let first = json!({"description":"Close","duration":1.0,"fadeIn":0.1,"fadeOut":0.0,
+        "curves":[{"parameter":"ParamEyeLOpen","interpolation":"linear","keys":[[0.0,1.0],[0.37,0.0],[1.0,1.0]]}]});
+    let second = json!({"description":"Open","duration":0.9,
+        "curves":[{"parameter":"ParamEyeLOpen","keys":[[0.0,0.0],[0.1234567,0.8],[0.9,1.0]]}]});
+    source["motions"] = json!({"Blink":[first,second]});
+    let mut session = open(&source);
+    let clip = &session.document.model["animations"]["Blink"];
+    let dt = clip["timestep"].as_f64().unwrap();
+    let value = |t| {
+        crate::animation::sample(&session.document.model, "Blink", t / dt, &Default::default(), false).unwrap()[&3][0]
+    };
+    assert!((value(0.185) - 0.5).abs() < 1e-6);
+    assert!((value(0.05) - 0.5 * (1.0 - 0.05 / 0.37)).abs() < 1e-6);
+    let edited = session.handle_request(&json!({"op":"animation.key.set","name":"Blink",
+        "parameter":3,"axis":0,"frame":37,"value":0.25}));
+    assert_eq!(edited["succeeded"], true, "{edited}");
+    let export = session.export_iki().unwrap();
+    let back: Value = serde_json::from_slice(&export.bytes).unwrap();
+    assert_eq!(export.report["motions"], 2);
+    assert_eq!(back["motions"]["Blink"][0]["curves"][0]["keys"][1], json!([0.37, 0.25]));
+    assert_eq!(back["motions"]["Blink"][1], second);
+    assert!(import(&back).unwrap().model["animations"]["Blink [2]"].is_object());
+}
+
+#[test]
+fn loops_enforce_procedural_channels_and_matching_curves_in_every_variant() {
+    let mut source = input();
+    source["parameters"] = json!([
+        {"id":"ParamEyeLOpen","min":-1,"max":1,"default":0},
+        {"id":"A","min":-1,"max":1,"default":0},
+        {"id":"B","min":-1,"max":1,"default":0}
+    ]);
+    let clip = |id| json!({"description":"Sway","duration":1,"curves":[{"parameter":id,"keys":[[0,0],[0.5,1],[1,0]]}]});
+    source["loops"] = json!({"Idle":[clip("ParamEyeLOpen")]});
+    assert!(import(&source).is_err());
+    source["loops"] = json!({"Idle":[clip("A"),clip("B")]});
+    assert!(import(&source).is_err());
+    source["loops"] = json!({"Idle":[clip("A"),clip("A")]});
+    let session = open(&source);
+    assert_eq!(session.export_iki().unwrap().report["loops"], 2);
+    let sample =
+        crate::animation::sample(&session.document.model, "Loop / Idle", 7.5, &Default::default(), false).unwrap();
+    assert_eq!(sample[&4][0], 0.15625);
+    source["motions"] = source.as_object_mut().unwrap().remove("loops").unwrap();
+    assert!(import(&source).is_err());
+}
+
+#[test]
 fn output_reflects_edits_and_does_not_grow_extra_containers() {
     let mut session = open(&input());
     let edit = session.handle_request(&json!({"op":"node.transform","id":2,"translation":[18,-11,0]}));

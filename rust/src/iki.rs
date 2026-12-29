@@ -12,6 +12,7 @@ mod controls;
 pub(crate) mod grid;
 mod hierarchy;
 mod output;
+pub(crate) use animation::sample_motion;
 use controls::{Controls, Joint, Warp};
 pub use output::Export;
 
@@ -39,9 +40,9 @@ struct Model {
     #[serde(default)]
     expressions: Vec<animation::Expression>,
     #[serde(default)]
-    motions: Map<String, Value>,
+    motions: animation::Groups,
     #[serde(default)]
-    loops: Map<String, Value>,
+    loops: animation::Groups,
 }
 
 #[derive(Deserialize)]
@@ -340,12 +341,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         tree.push(parent, Value::Object(node));
     }
     let mut omitted = Map::new();
-    for (key, count) in [
-        ("physics", model.physics.len()),
-        ("physicsChains", model.physics_chains.len()),
-        ("motions", model.motions.len()),
-        ("loops", model.loops.len()),
-    ] {
+    for (key, count) in [("physics", model.physics.len()), ("physicsChains", model.physics_chains.len())] {
         if count != 0 {
             omitted.insert(key.into(), json!(count));
         }
