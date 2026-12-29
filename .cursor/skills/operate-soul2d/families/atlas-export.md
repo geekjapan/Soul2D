@@ -20,6 +20,7 @@ Native Live2D documents also allow video status/cancel and codec probe/status; r
 | `atlas_build` | `{resolution?, padding?, scale?, nonLinearScaling?, parts?, preview?}` plan only. Pages up to 8192 (Soul2D itself does not draw textures over 16M pixels); `preview: n` adds page n's albedo as a base64 PNG (at most 512 px). Manual places are kept. |
 | `atlas_layout_set` / `atlas_layout_clear` | `{parts:[{id, atlas, x, y, scale?}]}` / `{parts?}`. Manual atlas places (model `atlasLayout.parts`), one undo; `atlas_build` and `export_inp` keep them and pack the rest around; overlapping or off-page places are refused at build time. |
 | `atlas_pack` | `{size:[w,h], rectangles:[[w,h],...]}` plan only; answers `{placements:[[x,y,w,h]...], occupancy}`. |
+| `export_iki` | `{path, overwrite?}` write an editable Iki v1 model with embedded textures. Forces `.iki`. Check `notConverted` for omissions. |
 | `export_inp` | `{path, atlasResolution?, padding?, scale?, nonLinearScaling?, optimizePruneUnused?, overwrite?}` the `.inp` extension is forced. Answers `{atlases, bytes, prunedNodes, skippedParts, unbakedDeformers}`. |
 | `export_image` | `{path, format?: png\|tga\|jpeg, camera?, transparency?, background?:[r,g,b], overwrite?}` answers `{path, width, height}` (the camera viewport). |
 | `export_frames` | `{path: *.png\|*.tga, animation?, camera?, loops?, framerate?, overwrite?}` writes `<stem>-N.<ext>`, N from 1, with the clip's image tracks drawn; answers `{frames, first, last, imagesLeftOut?}`. |

@@ -1816,6 +1816,7 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "merge_kra_plan" => "merge.kra.plan",
         "merge_kra_apply" => "merge.kra.apply",
         "export_inp" => "export.inp",
+        "export_iki" => "export.iki",
         "export_image" => "export.image",
         "export_frames" => "export.frames",
         "export_gif" => "export.gif",
@@ -2456,6 +2457,13 @@ fn define_tools() -> Vec<Value> {
                 ],
                 &["path"],
             ),
+        ),
+        tool(
+            "export_iki",
+            "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. \
+             Check notConverted for omissions. Refuses unsupported bindings, blending or rights metadata. \
+             Existing files require overwrite.",
+            schema(&[("path", string_schema()), ("overwrite", json!({"type":"boolean"}))], &["path"]),
         ),
         tool(
             "export_inp",

@@ -25063,6 +25063,48 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. Check notConverted for omissions. Refuses unsupported bindings, blending or rights metadata. Existing files require overwrite.",
+      "effect": "file-write",
+      "headless_ok": true,
+      "id": "export_iki",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "overwrite": {
+            "description": "true replaces what already has that name. Default false: the call is refused.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "File to write, as an absolute path on the computer of this host.",
+            "type": "string"
+          },
+          "reply": {
+            "description": "full gives the whole result.",
+            "enum": [
+              "full",
+              "brief"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ],
+      "title": "Export iki"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Render one camera of the open INP/INX document to an image file without changing the session. The extension is forced to the format's (png, tga or jpeg). An existing file is only replaced with overwrite. Not available for native Live2D documents (use render).",
       "effect": "file-write",
       "guiEntry": [

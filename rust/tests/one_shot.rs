@@ -268,7 +268,11 @@ fn every_input_converts_to_every_output_that_opens_with_the_same_picture() {
         let covered = drawn(&source).len();
         assert!((200..64 * 48).contains(&covered), "{input} draws {covered} pixels");
         let kind = ok(&dir, &["validate", input])["format"].as_str().unwrap().to_owned();
-        let outputs: &[&str] = if kind == "cmo3" { &["inx", "inp", "gltf", "glb", "cmo3"] } else { &["inx", "inp", "gltf", "glb"] };
+        let outputs: &[&str] = match kind.as_str() {
+            "cmo3" => &["inx", "inp", "gltf", "glb", "cmo3"],
+            "iki" | "inp" | "inx" => &["inx", "inp", "iki", "gltf", "glb"],
+            _ => &["inx", "inp", "gltf", "glb"],
+        };
         for to in outputs {
             let out = format!("{}.out.{to}", input.replace('.', "-"));
             let reply = ok(&dir, &["convert", input, &out]);

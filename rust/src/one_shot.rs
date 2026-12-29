@@ -35,7 +35,8 @@ pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--mode
 
 /// What `convert` reads and writes.
 const PAIRS: &[(&[&str], &[&str])] = &[
-    (&["inx", "inp", "iki", "psd", "kra", "model3.json", "folder"], &["inx", "inp", "gltf", "glb"]),
+    (&["inx", "inp", "iki"], &["inx", "inp", "iki", "gltf", "glb"]),
+    (&["psd", "kra", "model3.json", "folder"], &["inx", "inp", "gltf", "glb"]),
     (&["cmo3"], &["inx", "inp", "gltf", "glb", "cmo3"]),
     (&["can3"], &["inx", "inp", "gltf", "glb"]),
 ];
@@ -441,10 +442,11 @@ fn convert(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Resu
         }
     }
     match to.as_str() {
-        "inp" => {
-            let mut done = call(session, json!({"op": "export.inp", "path": made}))?;
+        "inp" | "iki" => {
+            let operation = format!("export.{to}");
+            let mut done = call(session, json!({"op": operation, "path": made}))?;
             done.as_object_mut().map(|done| (done.remove("path"), done.remove("bytes")));
-            report.insert("export.inp".into(), done);
+            report.insert(operation, done);
         }
         "gltf" | "glb" => {
             let mut done = call(session, json!({"op": "export.gltf", "path": made, "lossy": true,

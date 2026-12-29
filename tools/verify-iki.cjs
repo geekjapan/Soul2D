@@ -50,7 +50,7 @@ function run(requests) {
     });
 }
 
-function compare(model, open) {
+function compare(model, open, exported) {
     const [snapshot] = run([open]);
     const ids = new Map(snapshot.model.param.map(p => [p.name,p.uuid]));
     const names = model.parts.map(p => p.id);
@@ -76,20 +76,25 @@ function compare(model, open) {
     let vertices = 0, maxError = 0;
     for (const [i,scene] of scenes.entries()) {
         const reference = landParts(model, cases[i], names);
+        const returned = exported && landParts(exported, cases[i], names);
         assert.deepEqual(scene.parts.map(p => parts.get(p.id)), order, 'draw order at pose ' + i);
         for (const part of scene.parts) {
             const name = parts.get(part.id);
             const expected = reference.get(name);
+            const actual = returned && returned.get(name);
+            if (returned) assert.equal(actual?.length, expected.length, name);
             assert.equal(2*part.vertices.length, expected.length, name);
             for (const [j,[x,y]] of part.vertices.entries()) {
-                const delta = Math.max(Math.abs(x-expected[j*2]), Math.abs(-y-expected[j*2+1]));
+                const delta = Math.max(Math.abs(x-expected[j*2]), Math.abs(-y-expected[j*2+1]),
+                    actual ? Math.abs(actual[j*2]-expected[j*2]) : 0,
+                    actual ? Math.abs(actual[j*2+1]-expected[j*2+1]) : 0);
                 assert.ok(delta <= 0.001, name + ' pose ' + i + ' vertex ' + j + ' error ' + delta);
                 maxError = Math.max(maxError, delta);
                 vertices++;
             }
         }
     }
-    console.log({source:path.extname(open.path), poses:cases.length, vertices, maxError});
+    console.log({source:path.basename(open.path), poses:cases.length, vertices, maxError});
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soul2d-iki-'));
@@ -102,7 +107,14 @@ try {
     const open = {op:'import.iki', path:file};
     compare(model, open);
     run([open, {op:'save', path:project}]);
-    compare(model, {op:'open', path:project});
+    const reopen = {op:'open', path:project};
+    compare(model, reopen);
+    const output = path.join(dir, 'export.iki');
+    run([reopen, {op:'export.iki',path:output}]);
+    const exported = loadIkiModel(fs.readFileSync(output, 'utf8'));
+    assert.deepEqual(exported.parts.map(p => p.id).sort(), model.parts.map(p => p.id).sort());
+    assert.deepEqual(exported.parameters.map(p => p.id).sort(), model.parameters.map(p => p.id).sort());
+    compare(model, {op:'import.iki', path:output}, exported);
     assert.equal(fs.readFileSync(file,'utf8'), source);
 } finally {
     fs.rmSync(dir, {recursive:true, force:true});

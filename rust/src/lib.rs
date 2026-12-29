@@ -1114,6 +1114,7 @@ impl Session {
             "merge.kra.plan" => self.op_merge_plan(request, LayerFile::Kra),
             "merge.kra.apply" => self.op_merge_apply(request, LayerFile::Kra),
             "export.inp" => self.op_export_inp(request),
+            "export.iki" => self.op_export_iki(request),
             "export.image" => self.op_export_image(request),
             "export.frames" => self.op_export_frames(request),
             "export.gif" => self.op_export_gif(request),
@@ -6514,6 +6515,9 @@ impl Session {
 
     fn op_save(&mut self, request: &Value) -> Result<Value, String> {
         let path = required_string(request, "path")?;
+        if Path::new(path).extension().is_some_and(|suffix| suffix.eq_ignore_ascii_case("iki")) {
+            return Err("use export.iki for an Iki model or save the project as .inx".into());
+        }
         let native_extension = if self.document.is_animation() { "can3" } else { "cmo3" };
         if !self.document.is_inx() && !Path::new(path).extension()
             .and_then(|extension| extension.to_str())
@@ -6589,6 +6593,25 @@ impl Session {
             return Err("deform refresh did not finish".into());
         }
         Ok(Some(flush))
+    }
+
+    /// Export a copy without changing the open project, its history or its modified state.
+    fn op_export_iki(&self, request: &Value) -> Result<Value, String> {
+        let path = required_string(request, "path")?;
+        let overwrite = match request.get("overwrite") {
+            None | Some(Value::Null) => false,
+            Some(value) => value.as_bool().ok_or("overwrite must be a boolean")?,
+        };
+        let named = Path::new(path).with_extension("iki");
+        let target = normalized_export_target(path, &named, self.file_path.as_deref(), "export.iki")?;
+        if !overwrite && target.exists() {
+            return Err("export destination already exists".into());
+        }
+        let mut export = self.export_iki()?;
+        write_atomic(&target, &export.bytes, overwrite)?;
+        export.report["path"] = json!(named.to_string_lossy());
+        export.report["bytes"] = json!(export.bytes.len());
+        Ok(export.report)
     }
 
     /// `export.inp`: D's INP export of the open INX document to `<path>` with the `.inp` extension. The
@@ -8530,6 +8553,7 @@ fn allows_pending_deform(op: &str) -> bool {
             | "merge.psd.plan"
             | "merge.kra.plan"
             | "export.inp"
+            | "export.iki"
             | "export.video.status"
             | "export.video.probe"
             | "export.video.probe.status"

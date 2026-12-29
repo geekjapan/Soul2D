@@ -285,7 +285,7 @@ pub enum NodeAction<'a> {
 pub fn file_op_gate(dirty_draft: bool, modified: bool, request: &Value) -> Result<(), String> {
     let replaces = replaces_document(request) || matches!(request["op"].as_str(), Some("editor.recovery.restore" | "editor.autosave.restore"));
     let writes_inx = request["op"] == "live2d.convert.inx" && request.get("path").is_some();
-    if !replaces && !writes_inx && !matches!(request["op"].as_str(), Some("save" | "export.inp")) {
+    if !replaces && !writes_inx && !matches!(request["op"].as_str(), Some("save" | "export.inp" | "export.iki")) {
         return Ok(());
     }
     if dirty_draft {

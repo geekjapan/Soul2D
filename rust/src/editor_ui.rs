@@ -1784,7 +1784,7 @@ impl EditorView<'_> {
                             };
                             ApprovalTarget::AnimatedInx { output, animation, attachment }
                         }
-                        Some(op @ ("render" | "depth.render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
+                        Some(op @ ("render" | "depth.render" | "export.inp" | "export.iki" | "export.image" | "export.gif" | "view.screenshot" |
                             "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" |
                             "live2d.cdi3.export" |
                             "live2d.physics3.export" | "live2d.userdata3.export")) => {
@@ -1792,6 +1792,7 @@ impl EditorView<'_> {
                             let path = Path::new(raw);
                             let named = match op {
                                 "export.inp" => path.with_extension("inp"),
+                                "export.iki" => path.with_extension("iki"),
                                 "export.gif" => path.with_extension("gif"),
                                 "view.screenshot" => path.with_extension("png"),
                                 "export.image" => {
@@ -27031,6 +27032,7 @@ mod editor_state_tests {
         use egui::accesskit::Role;
         for (index, (tool, mut arguments, extension)) in [
             ("export_inp", json!({"overwrite":true}), Some("inp")),
+            ("export_iki", json!({"overwrite":true}), Some("iki")),
             ("export_image", json!({"format":"png","overwrite":true}), Some("png")),
             ("export_image", json!({"format":"tga","overwrite":true}), Some("tga")),
             ("export_image", json!({"format":"jpeg","overwrite":true}), Some("jpeg")),
@@ -27084,6 +27086,7 @@ mod editor_state_tests {
                     let reply = soul2d_core::Session::new().handle_request(&json!({"op":"open","path":target}));
                     assert_eq!(reply["succeeded"], true, "{reply}");assert_eq!(reply["result"]["documentFormat"], "inx");
                 }
+                "export_iki" => assert!(soul2d_core::iki::import_iki(&bytes).is_ok()),
                 "object_export_csv" => assert!(String::from_utf8(bytes.clone()).unwrap().contains("2,Part,Face")),
                 "motion3_export" | "Motion3Command_Export" => {
                     let reply = soul2d_core::Session::new().handle_request(&json!({"op":"motion3.import","name":"Roundtrip","path":target}));

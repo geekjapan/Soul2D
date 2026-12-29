@@ -90,19 +90,36 @@ impl<'a> Control<'a> {
                 binding.reinterpolate(&self.axes)?;
                 self.deform(node, &binding, names)?;
             } else {
-                self.scalar(node, &binding, x_name)?;
+                self.scalar(node, &binding, names)?;
             }
         }
         Ok(())
     }
 
-    fn scalar(&self, node: &mut Value, b: &Binding, name: &str) -> Result<(), String> {
-        let [from, to] = [0, self.axes.x.len() - 1].map(|i| b.value([i, 0])[0]);
-        if self.axes.is_vec2
-            || self.axes.x.iter().enumerate().any(|(i, &u)| !equal(b.value([i, 0])[0], from * (1.0 - u) + to * u))
-        {
-            return Err(format!("Iki cannot represent a nonlinear {} binding on {name:?}", b.channel));
+    fn scalar(&self, node: &mut Value, b: &Binding, names: &HashMap<(u32, usize), String>) -> Result<(), String> {
+        // A vector control can still drive a linear scalar channel on just one of its axes.
+        let from = b.value([0, 0])[0];
+        let matches = |axis: usize, to: f64| {
+            self.axes.x.iter().enumerate().all(|(x, &u)| {
+                self.axes.y.iter().enumerate().all(|(y, &v)| {
+                    let t = if axis == 0 { u } else { v };
+                    equal(b.value([x, y])[0], from * (1.0 - t) + to * t)
+                })
+            })
+        };
+        let mut axis = 0;
+        let mut to = b.value([self.axes.x.len() - 1, 0])[0];
+        if !matches(0, to) {
+            axis = 1;
+            to = b.value([0, self.axes.y.len() - 1])[0];
+            if !self.axes.is_vec2 || !matches(1, to) {
+                return Err(format!(
+                    "Iki cannot represent a nonlinear {} binding on {}",
+                    b.channel, self.input["name"]
+                ));
+            }
         }
+        let name = &names[&(self.uuid, axis)];
         let (channel, from, to) = match b.channel.as_str() {
             "transform.t.x" => ("translateX", from, to),
             "transform.t.y" => ("translateY", -from, -to),

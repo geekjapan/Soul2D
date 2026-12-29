@@ -128,7 +128,7 @@ folder and a listed recovery snapshot. Dirty drafts, unsaved changes, a pending 
 replacement before prompting. The exact call, resolved input path and current document stamp are checked
 again when allowed. Input contents are read at execution time; consent binds the path, not a byte snapshot.
 Recovery IDs use the same regular-file listing as Restore and exclude this session's own snapshot.
-Single-file ACP output also requires consent for `export_inp`, `export_image`, `export_gif`, `view_screenshot` /
+Single-file ACP output also requires consent for `export_inp`, `export_iki`, `export_image`, `export_gif`, `view_screenshot` /
 `ViewCommand_SaveScreenshot`, `object_export_csv`, `model_template_export`, `motion3_export` / `Motion3Command_Export`, and pathful
 `animation_onion` or Live2D CDI3/physics3/userdata3 export. The prompt names the effective resolved output,
 with the writer's forced extension; JPEG always uses `.jpeg`. Export targets refuse the open document.

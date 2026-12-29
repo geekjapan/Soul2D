@@ -109,7 +109,7 @@ from the manifest and source descriptions and not executed. A "Not run" line ins
 | [physics](families/physics.md) | SimplePhysics (INX) | 18 | run for `physics_set`, `physics_step`, `physics_reset`; two `Inspector_Apply_SimplePhysics*` names run, the rest inferred |
 | [import-merge](families/import-merge.md) | `import_*`, `merge_*`, PSD and Krita plans, runtime models, model templates | 20 | run for images and INP; see the map for other formats |
 | [split](families/split.md) | `portrait_generate`, `illustration_providers` and `split_*` | 13 | run |
-| [atlas-export](families/atlas-export.md) | atlas planning, INP/image/frame/GIF/video/glTF export, codec probe, command preview, collect | 19 | run except video; shared reads have focused tests |
+| [atlas-export](families/atlas-export.md) | atlas planning, INP/Iki/image/frame/GIF/video/glTF export, codec probe, command preview, collect | 20 | run except video; shared reads have focused tests |
 | [textures](families/textures.md) | `texture_get`, `texture_set`, `texture_export`, `texture_replace`, texture clean-up, `image_process` | 9 | run except premultiply, `texture_set`, `texture_export` and `texture_replace` |
 | [history](families/history.md) | undo, redo, goto, limit, clear | 8 | run |
 | [session](families/session.md) | `new`, `open`, `save`, `snapshot`, `edit_batch`, `wait_for_change`, finding tools, recovery, ending the host, metadata, extension data, retained Flip Session Save, repair | 25 | run except repair and fake layer names; retained Flip checks use owned App/HTTP/stdio/ACP fixtures |

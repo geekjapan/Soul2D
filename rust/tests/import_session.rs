@@ -240,7 +240,7 @@ fn part_names(snapshot: &Value) -> Vec<String> {
     names
 }
 
-// ---------------------------------------------------------------------------- import.psd
+// ---------------------------------------------------------------------------- Iki
 
 #[test]
 fn iki_host_import_guards_unsaved_work_and_keeps_the_source_untitled() {
@@ -275,6 +275,40 @@ fn iki_host_import_guards_unsaved_work_and_keeps_the_source_untitled() {
     fail(&mut session, json!({"op":"save"}));
     assert_eq!(fs::read(&path).unwrap(), bytes);
 }
+
+#[test]
+fn iki_export_uses_its_own_extension_and_never_replaces_the_project() {
+    let dir = temp_dir();
+    let source = write(&dir, "eye.iki", include_bytes!("fixtures/eye.iki"));
+    let mut session = Session::new();
+    run(&mut session, json!({"op":"import.iki","path":source}));
+    let project = dir.join("edit.inx");
+    run(&mut session, json!({"op":"save","path":project}));
+    let before = run(&mut session, json!({"op":"snapshot"}));
+    let target = dir.join("copy.iki");
+    fail(&mut session, json!({"op":"save","path":target}));
+    assert!(!target.exists());
+    let call = |session: &mut Session, arguments: Value| {
+        session.handle_host_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"export_iki","arguments":arguments}})).unwrap()["result"].clone()
+    };
+    let done = call(&mut session, json!({"path":dir.join("copy.inx")}));
+    assert_eq!(done["isError"], false, "{done}");
+    assert_eq!(done["structuredContent"]["path"], json!(target));
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(done["structuredContent"]["bytes"], bytes.len());
+    assert!(!dir.join("copy.inx").exists());
+    fs::write(&target, b"keep").unwrap();
+    assert_eq!(call(&mut session, json!({"path":target}))["isError"], true);
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    assert_eq!(call(&mut session, json!({"path":target,"overwrite":true}))["isError"], false);
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(run(&mut session, json!({"op":"snapshot"})), before);
+    let reopened = run(&mut session, json!({"op":"import.iki","path":target}));
+    assert_eq!(part_names(&reopened), ["eye_L"]);
+}
+
+// ---------------------------------------------------------------------------- import.psd
 
 #[test]
 fn importing_a_psd_replaces_the_session_like_new() {
