@@ -54,6 +54,67 @@
       "rgbSha256": "3a4b66fcb1244b94745729fe33035cb7046d62dd26b26abdba525f64116d97f4",
       "compressedSha256": "a22e35ef520ca76e20059961f66234f7171582ea81e9064ec5b0ddcb5fc31353",
       "compressedBytes": 4287
+    },
+    {
+      "file": "unchecked-iki.rgb.zlib",
+      "sourceCommit": "37945e9965ff859967afad8ba26fca8cd05d5454",
+      "artifactId": 18149033650,
+      "artifactZipSha256": "46af2093df76c550e2448ae66e7c3d2aae7a0f328a4c5d7663ba6ea6f4ee2924",
+      "sourceImage": "005-source-anchor.png",
+      "sourcePngSha256": "3b712c1aaccd66f5b5cc84f516817ede8f23f513997e68759fb0e343e858b7a7",
+      "crop": [
+        0,
+        404,
+        250,
+        524
+      ],
+      "width": 250,
+      "height": 120,
+      "sourceTop": 10,
+      "rgbSha256": "3b83af5bc18a5dd7e21d381588d563296e50f18ff1fc3e3d9c7db0d5ee217bc1",
+      "compressedSha256": "4a7ce26ed97102e458dcde40e397bbdb20a494e5948f1672775c29c70e67d087",
+      "compressedBytes": 4180
+    },
+    {
+      "file": "checked-scrolled-iki.rgb.zlib",
+      "sourceCommit": "6c7c0a18e203678a232caa0d08a43a50c3181980",
+      "artifactId": 18157056435,
+      "artifactZipSha256": "b142667f27e77e24b3c1d5d06775406297c8c8e1dae8234a385addcd9906e208",
+      "sourceImage": "014-source-anchor.png",
+      "sourcePngSha256": "1f7fa393d2aeb6457f098de02009ab30d7cd9f92abade4b9f70e6aae42bf40ec",
+      "crop": [
+        0,
+        365,
+        250,
+        485
+      ],
+      "width": 250,
+      "height": 120,
+      "sourceTop": 10,
+      "rgbSha256": "b4c550ea9a59c6fd9c44e062c9a2eea1f6fb313980652b3dedd7a4d1a39f159c",
+      "compressedSha256": "33df2929a27ec1da7f60654ac381b19bf1b604126bdbb6e732b9baa6b2a01e0b",
+      "compressedBytes": 4331
+    },
+    {
+      "file": "expander.rgb.zlib",
+      "sourceCommit": "7ae72daadb24c48e6d403662b91c783ffe1f219a",
+      "artifactId": 18146984948,
+      "artifactZipSha256": "bd019ed302fa178c586645d0b4a7d89c1b3c3edb06a3897ca918665326b70d6a",
+      "sourceImage": "001-production.png",
+      "sourcePngSha256": "62d5a725fdde160961828cc0b43ecca3635828c471d281fb28f92d25088da821",
+      "crop": [
+        0,
+        420,
+        250,
+        460
+      ],
+      "width": 250,
+      "height": 40,
+      "sourceTop": 10,
+      "rgbSha256": "bc2bfabf4aaf2efff66450878590b363805ee985ae5ac56f479731d851d3d513",
+      "compressedSha256": "06e8f3d589d200f230cc18f95418d3e70c365c3ab6edb7c48b3e87a74e2a326c",
+      "compressedBytes": 1988,
+      "anchor": "expander"
     }
   ]
 }

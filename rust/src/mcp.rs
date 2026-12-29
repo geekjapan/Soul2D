@@ -5952,8 +5952,9 @@ flip-pair partners. The clipboard is used up.",
         ));
     }
     tools.extend([
-        tool("import_inp", "Open an INP/INX file as a new unsaved project (no project path).",
-            schema(&[("path", string_schema())], &["path"])),
+        tool("import_inp", "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to \
+            portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
+            schema(&[("path", string_schema()), ("iki", json!({"type":"string","enum":["portrait","layers"]}))], &["path"])),
         tool("import_iki", "Import a self-contained Iki v1 model as a new unsaved INX project. \
             Parts and pose controls are editable. Check imported.notConverted for omitted playback features.",
             schema(&[("path", string_schema())], &["path"])),

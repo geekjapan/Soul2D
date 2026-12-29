@@ -342,6 +342,7 @@ enum PendingAction {
     Open(String),
     /// Import the layered file in the tools import draft.
     ImportLayers,
+    ImportIki,
     /// Close the window.
     Close,
 }
@@ -380,7 +381,7 @@ fn pending_action_kind(action: &PendingAction) -> &'static str {
             _ => "replace",
         },
         PendingAction::Open(_) => "open",
-        PendingAction::ImportLayers => "import",
+        PendingAction::ImportLayers | PendingAction::ImportIki => "import",
         PendingAction::Close => "close",
     }
 }
@@ -1704,7 +1705,7 @@ impl EditorView<'_> {
                         Some("open" | "import.psd" | "import.kra" | "import.iki" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
-                            if call["op"] == "import.folder" {
+                            if call["op"] == "import.folder" || (call["op"] == "import.inp" && call["iki"] == "layers" && path.is_dir()) {
                                 if !path.is_dir() { return Err("The input path must be a directory".into()) }
                                 ApprovalTarget::SourceDirectory(path)
                             } else {
@@ -13641,6 +13642,10 @@ struct ToolsState {
     ffmpeg_line: String,
     automesh: AutomeshDraft,
     import: ImportDraft,
+    iki_path: String,
+    iki_cancel: soul2d_core::caller::CancelToken,
+    iki_job: Option<std::thread::JoinHandle<Result<soul2d_core::portrait::iki::Rig, String>>>,
+    iki_ready: Option<soul2d_core::portrait::iki::Rig>,
     merge: MergeDraft,
     inp: InpDraft,
     /// Encoders found by "Probe codecs"; empty until then, and the codec is typed by hand.
@@ -13740,6 +13745,10 @@ impl ToolsState {
             ffmpeg_line: String::new(),
             automesh: AutomeshDraft::default(),
             import,
+            iki_path: String::new(),
+            iki_cancel: Default::default(),
+            iki_job: None,
+            iki_ready: None,
             merge: MergeDraft::default(),
             inp: InpDraft::default(),
             codecs: Vec::new(),
@@ -13825,6 +13834,8 @@ struct ToolsOutput {
     reload_presets: bool,
     autosave_changed: bool,
     import_psd: bool,
+    apply_iki: bool,
+    cancel_iki: bool,
     export_inp: bool,
     plan_merge: bool,
     apply_merge: bool,
@@ -13877,6 +13888,33 @@ fn draw_language(ui: &mut egui::Ui, state: &ToolsState, out: &mut ToolsOutput, o
 }
 
 fn draw_import(ui: &mut egui::Ui, state: &mut ToolsState, out: &mut ToolsOutput, open: bool) {
+    egui::CollapsingHeader::new(tr("Iki auto-rig")).default_open(open).show(ui, |ui| {
+        ui.weak(tr("Generate locally from face, eye_L, eye_R and mouth layers or one upright PNG on macOS. For .iki files use File > Import > Import Iki model."));
+        if state.iki_job.is_none() && state.iki_ready.is_none() {
+            labelled_text(ui, &tr("Iki input path"), &mut state.iki_path);
+            let single = ui.button(tr("AI split + rig one PNG (macOS Vision)")).clicked();
+            if ui.button(tr("Rig PNG folder or PSD")).clicked() || single {
+                let path = state.iki_path.trim().to_owned();
+                state.iki_cancel = Default::default();
+                let cancel = state.iki_cancel.clone();
+                state.iki_job = Some(std::thread::spawn(move || soul2d_core::portrait::iki::generate(&path, single, &cancel)));
+            }
+        } else {
+            ui.label(&state.iki_path);
+            if let Some(rig) = &state.iki_ready {
+                ui.label(format!("{} · {}", rig.parts(), tr("parts ready. Import replaces the open document.")));
+                out.apply_iki = ui.button(tr("Import Iki rig")).clicked();
+            } else {
+                ui.spinner();
+            }
+            if ui.button(tr("Cancel Iki")).clicked() {
+                state.iki_cancel.cancel();
+                state.iki_job = None;
+                state.iki_ready = None;
+                out.cancel_iki = true;
+            }
+        }
+    });
     egui::CollapsingHeader::new("Import PSD/KRA").default_open(open).show(ui, |ui| {
         let draft = &mut state.import;
         labelled_text(ui, "PSD/KRA path", &mut draft.path);
@@ -14215,6 +14253,18 @@ impl EditorApp {
             PendingAction::Request(request) => self.run_command(request, execution),
             PendingAction::Open(path) => self.begin_open(&path, execution),
             PendingAction::ImportLayers => self.import_layers(execution),
+            PendingAction::ImportIki => match self.tools.iki_ready.take()
+                .ok_or_else(|| tr("Iki cancelled"))
+                .and_then(|rig| self.controller.import_iki(rig, discard)) {
+                Ok(()) => {
+                    self.after_document_replaced_in(execution);
+                    self.file_path.clear();
+                    self.parameters.filter.clear();
+                    self.tools.info = tr("Iki rig imported. Adjust the parameters and save as INX.");
+                    BrowserActionResult::Succeeded
+                }
+                Err(message) => { self.notice = message; BrowserActionResult::TargetFailed }
+            },
             PendingAction::Close => { self.begin_closing(); BrowserActionResult::Succeeded }
         };
         if self.tools.prompt.is_none() {
@@ -14569,6 +14619,12 @@ impl EditorApp {
     /// while something runs, since egui otherwise sleeps until the next input.
     fn poll_background(&mut self, ctx: &egui::Context) {
         let tools = &mut self.tools;
+        if tools.iki_job.as_ref().is_some_and(|job| job.is_finished()) {
+            match tools.iki_job.take().unwrap().join().unwrap_or_else(|_| Err("Iki worker failed".into())) {
+                Ok(rig) => { tools.iki_ready = Some(rig); self.notice.clear(); }
+                Err(message) => self.notice = message,
+            }
+        }
         let ended = tools.video_job.as_mut().and_then(|job| job.poll(&mut self.controller));
         if let Some(outcome) = ended {
             tools.video_job = None;
@@ -14586,7 +14642,7 @@ impl EditorApp {
                 Err(error) => self.notice = format!("Codec probe failed: {error}"),
             }
         }
-        if tools.video_job.is_some() || tools.probe["state"] == "running" {
+        if tools.iki_job.is_some() || tools.video_job.is_some() || tools.probe["state"] == "running" {
             ctx.request_repaint_after(BACKGROUND_POLL);
         }
     }
@@ -14651,6 +14707,11 @@ impl EditorApp {
                 self.tools.video_job = Some(job);
                 "Video export started".to_owned()
             }))
+        } else if out.cancel_iki {
+            Some(Ok(tr("Iki cancelled")))
+        } else if out.apply_iki {
+            self.guard_replace(PendingAction::ImportIki);
+            None
         } else if out.import_psd {
             self.guard_replace(PendingAction::ImportLayers);
             None
@@ -15439,7 +15500,7 @@ mod tools_tests {
     // -------------------------------------------------------------- PSD import and merge
 
     /// A layered PSD with solid layers; `layers` are in file order (bottom to top).
-    mod psd_fixture {
+    pub(super) mod psd_fixture {
         pub struct Layer {
             pub name: &'static str,
             pub rect: [i32; 4], // top, left, bottom, right
@@ -16537,7 +16598,8 @@ mod tools_tests {
             }
         }
         let has = |role: Role, name: &str| roles.iter().any(|(r, n)| *r == role && n == name);
-        for button in ["Import PSD/KRA", "Export INP", "Plan", "Apply", "Run ffmpeg", "Cancel export", "Probe codecs", "Show ffmpeg command"] {
+        for button in ["Rig PNG folder or PSD", "AI split + rig one PNG (macOS Vision)", "Import PSD/KRA",
+            "Export INP", "Plan", "Apply", "Run ffmpeg", "Cancel export", "Probe codecs", "Show ffmpeg command"] {
             assert!(has(Role::Button, button), "button {button:?} in {roles:?}");
         }
         for combo in ["Language", "Layer group node type", "Body", "Body part", "Extra", "Image format"] {
@@ -16546,7 +16608,7 @@ mod tools_tests {
         for check in ["Keep layer structure", "Auto-rename", "Re-translate"] {
             assert!(has(Role::CheckBox, check), "checkbox {check:?}");
         }
-        for text in ["PSD/KRA path", "Merge PSD/KRA path", "INP path"] {
+        for text in ["Iki input path", "PSD/KRA path", "Merge PSD/KRA path", "INP path"] {
             assert!(has(Role::TextInput, text), "text field {text:?}");
         }
         assert!(roles.iter().any(|(_, name)| name == "Exporting video: 2 / 4 frames"), "{roles:?}");
@@ -16860,6 +16922,216 @@ mod shell_flow_tests {
     fn app(name: &str) -> (EditorApp, PathBuf) {
         let dir = temp_dir(name);
         (EditorApp::build(None, None, Ok(dir.clone())), dir)
+    }
+
+    fn iki_run(app: &mut EditorApp, harness: &mut Harness, path: &Path, single: bool) {
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut draw = |ctx: &egui::Context| app.update(ctx, &mut frame);
+        harness.text("Iki input path", path.to_str().unwrap(), &mut draw);
+        let label = if single { "AI split + rig one PNG (macOS Vision)" } else { "Rig PNG folder or PSD" };
+        harness.click(Role::Button, label, &mut draw);
+        let started = Instant::now();
+        while app.tools.iki_job.is_some() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            harness.frame(vec![], |ctx| app.update(ctx, &mut frame));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires tools/iki/setup.py and SOUL2D_IKI_DIR"]
+    fn iki_editor_layers() {
+        use super::tools_tests::psd_fixture::{psd, solid};
+        let (mut app, dir) = app("iki-layers");
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 3200.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        let click = |app: &mut EditorApp, h: &mut Harness, label| {
+            let mut frame = eframe::Frame::_new_kittest();
+            h.click(Role::Button, label, |ctx| app.update(ctx, &mut frame));
+        };
+        edit(&mut app, "Keep");
+        click(&mut app, &mut harness, "Iki auto-rig");
+        let folder = dir.join("layers");
+        std::fs::create_dir(&folder).unwrap();
+        let dark = [38, 28, 55, 255];
+        let layers = [
+            solid("face", [4, 22, 248, 234], [248, 202, 151, 255]),
+            solid("eye_L", [87, 150, 111, 206], dark),
+            solid("eye_R", [87, 50, 111, 106], dark),
+            solid("mouth", [171, 98, 177, 158], dark),
+            solid("blush_L", [122, 160, 142, 202], [255, 64, 64, 255]),
+            solid("blush_R", [122, 54, 142, 96], [255, 64, 64, 255]),
+        ];
+        let psd_path = dir.join("layers.psd");
+        let mut psd_layers = vec![solid("hidden", [0,0,10,10], dark)];
+        psd_layers.extend(layers);
+        let mut bytes = psd(256, 256, &psd_layers);
+        let hidden = bytes.windows(8).position(|w| w == b"8BIMnorm").unwrap();
+        bytes[hidden+4..hidden+8].copy_from_slice(b"mul ");
+        bytes[hidden+10] = 2;
+        std::fs::write(&psd_path, &bytes).unwrap();
+        for layer in &psd_layers[1..] {
+            let [t,l,b,r] = layer.rect;
+            let image = image::RgbaImage::from_fn(256,256, |x,y| {
+                image::Rgba(if (l..r).contains(&(x as i32)) && (t..b).contains(&(y as i32)) {layer.rgba} else {[0;4]})
+            });
+            image.save(folder.join(format!("{}.png", layer.name))).unwrap();
+        }
+        let source = std::fs::read(folder.join("face.png")).unwrap();
+        app.file_path = dir.join("previous.inx").display().to_string();
+        let before = app.controller.snapshot().clone();
+        iki_run(&mut app, &mut harness, &folder.join("face.png"), false);
+        assert!(app.notice.contains("PNG folder"), "{}", app.notice);
+        assert_eq!(app.controller.snapshot(), &before);
+        iki_run(&mut app, &mut harness, &folder, false);
+        assert!(app.tools.iki_ready.is_some(), "{}", app.notice);
+        click(&mut app, &mut harness, "Cancel Iki");
+        assert!(app.tools.iki_ready.is_none());
+        assert_eq!(app.controller.snapshot(), &before);
+        iki_run(&mut app, &mut harness, &psd_path, false);
+        assert!(app.tools.iki_ready.is_some(), "{}", app.notice);
+        app.select_node_draft(1);
+        app.controller.set_draft_name("Unapplied".into());
+        click(&mut app, &mut harness, "Import Iki rig");
+        assert_eq!(app.notice, DRAFT_BLOCKS_MESSAGE);
+        assert!(app.tools.iki_ready.is_some() && app.unsaved.is_none());
+        app.controller.discard_draft();
+        click(&mut app, &mut harness, "Import Iki rig");
+        answer(&mut app, &mut harness, "Cancel");
+        assert_eq!(app.controller.snapshot(), &before);
+        assert!(app.file_path.ends_with("previous.inx"));
+        assert!(app.tools.iki_ready.is_some());
+        let check_blush = |app: &EditorApp| {
+            let parts = app.controller.snapshot()["model"]["nodes"]["children"].as_array().unwrap();
+            for name in ["blush_L", "blush_R"] {
+                let part = parts.iter().find(|p| p["name"] == name).unwrap();
+                assert_eq!(part["opacity"], 0.4);
+            }
+        };
+        for path in [&psd_path, &folder] {
+            if path.is_dir() {
+                iki_run(&mut app, &mut harness, path, false);
+            }
+            assert!(app.tools.iki_ready.is_some(), "{}", app.notice);
+            click(&mut app, &mut harness, "Import Iki rig");
+            answer(&mut app, &mut harness, "Don't Save");
+            assert!(modified(&app) && app.controller.project_path().is_none(), "{}", app.notice);
+            assert!(app.file_path.is_empty());
+            assert_eq!(names(&app).len(), 6);
+            check_blush(&app);
+            let mut render = |name: &str, values: Value| {
+                let file = dir.join(format!("{name}.png"));
+                let result = app.controller.core_request(&json!({"op":"render","width":256,"height":256,
+                    "bounds":[-128,-128,128,128],"values":values,"path":file,"overwrite":true}));
+                assert_eq!(result["succeeded"], true, "{result}");
+                image::open(file).unwrap().to_rgba8()
+            };
+            let rest = render("rest", json!({}));
+            assert_eq!(rest.get_pixel(180,99).0, dark);
+            assert!((105..180).contains(&rest.get_pixel(180,132)[1]));
+            let blink = render("blink", json!({"100":[0,0]}));
+            assert_ne!(blink.get_pixel(180,99).0, dark);
+            assert_eq!(blink.get_pixel(75,99).0, dark);
+            let mouth = render("mouth", json!({"102":[1,0]}));
+            assert!(mouth.pixels().filter(|p| p.0 == dark).count() > rest.pixels().filter(|p| p.0 == dark).count());
+            assert!(render("turn", json!({"103":[30,0]})) != rest);
+            let saved = dir.join(if path.is_dir() { "folder.inx" } else { "psd.inx" });
+            app.command(json!({"op":"save","path":saved}));
+            assert!(!modified(&app), "{}", app.notice);
+            app.command(json!({"op":"new"}));
+            assert!(names(&app).is_empty());
+            app.command(json!({"op":"open","path":saved}));
+            assert_eq!(app.controller.project_path(), Some(saved.as_path()));
+            check_blush(&app);
+            harness.text("Parameter filter", "ParamEyeLOpen", |ctx| app.update(ctx, &mut frame));
+            let output = harness.frame(vec![], |ctx| app.update(ctx, &mut frame));
+            assert_eq!(app.parameters.filter, "ParamEyeLOpen");
+            let pos = crate::editor_test_support::center(&output, Role::Slider, "X");
+            for pressed in [true, false] {
+                let event = egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                };
+                harness.frame(vec![egui::Event::PointerMoved(pos), event], |ctx| app.update(ctx, &mut frame));
+            }
+            let eye = app.controller.snapshot()["values"]["100"][0].as_f64().unwrap();
+            assert!(eye > 0.0 && eye < 1.0 && !modified(&app), "eye slider = {eye}");
+            assert!(app.preview_error.is_none(), "{:?}", app.preview_error);
+            app.command(json!({"op":"parameter.rename","id":103,"name":"Turn"}));
+            assert!(modified(&app) && names(&app).contains(&"Turn".to_owned()));
+        }
+        assert_eq!(std::fs::read(psd_path).unwrap(), bytes);
+        assert_eq!(std::fs::read(folder.join("face.png")).unwrap(), source);
+    }
+
+    #[test]
+    #[ignore = "requires macOS Vision, SOUL2D_IKI_DIR and SOUL2D_IKI_PORTRAIT"]
+    fn iki_editor_vision() {
+        let (mut app, dir) = app("iki-vision");
+        let mut harness = Harness::new();
+        harness.screen = egui::vec2(1600.0, 3200.0);
+        let mut frame = eframe::Frame::_new_kittest();
+        harness.click(Role::Button, "Iki auto-rig", |ctx| app.update(ctx, &mut frame));
+        let path = PathBuf::from(std::env::var_os("SOUL2D_IKI_PORTRAIT").unwrap());
+        let source = std::fs::read(&path).unwrap();
+        iki_run(&mut app, &mut harness, &path, true);
+        assert!(app.tools.iki_ready.is_some(), "{}", app.notice);
+        harness.click(Role::Button, "Import Iki rig", |ctx| app.update(ctx, &mut frame));
+        assert_eq!(names(&app).len(), 6, "{}", app.notice);
+        assert_eq!(app.controller.snapshot()["model"]["nodes"]["children"].as_array().unwrap().len(), 4);
+        assert!(app.preview_error.is_none(), "{:?}", app.preview_error);
+        let (w,h) = image::image_dimensions(&path).unwrap();
+        let model = &app.controller.snapshot()["model"];
+        let parts = model["nodes"]["children"].as_array().unwrap();
+        let part = |name: &str| parts.iter().find(|p| p["name"] == name).unwrap();
+        let vertices = |p: &Value| serde_json::from_value::<Vec<f64>>(p["mesh"]["verts"].clone()).unwrap();
+        let face = vertices(part("face"));
+        let center = |eye: &str| {
+            let v = vertices(part(eye));
+            [0,1].map(|axis| v.iter().skip(axis).step_by(2).sum::<f64>() * 2. / v.len() as f64)
+        };
+        let gap = center("eye_L")[0] - center("eye_R")[0];
+        let yaw = model["param"].as_array().unwrap().iter().find(|p| p["name"] == "ParamAngleX").unwrap();
+        for (eye, key, sign) in [("eye_R", 4, 1.), ("eye_L", 0, -1.)] {
+            let offsets = |name: &str| {
+                let node = &part(name)["uuid"];
+                let b = yaw["bindings"].as_array().unwrap().iter()
+                    .find(|b| b["node"] == *node && b["param_name"] == "deform").unwrap();
+                serde_json::from_value::<Vec<[f64;2]>>(b["values"][key][0].clone()).unwrap()
+            };
+            let [cx,cy] = center(eye);
+            let distance = |v: &[f64]| (v[0]-cx).hypot(v[1]-cy);
+            let i = face.chunks_exact(2).enumerate()
+                .min_by(|(_,a),(_,b)| distance(a).total_cmp(&distance(b))).unwrap().0;
+            let head = offsets("face");
+            let motion = offsets(eye);
+            let dx = motion.iter().map(|v| v[0]).sum::<f64>() / motion.len() as f64;
+            let slip = sign * (dx - head[i][0]) / gap;
+            assert!((0.10..0.35).contains(&slip), "{eye} yaw travel / eye spacing = {slip}");
+            assert!(face.chunks_exact(2).zip(head).all(|(v,d)| v[1] < cy + gap * 1.75 || d == [0.,0.]));
+        }
+        let (x,y) = (w as f64 / 2.0, h as f64 / 2.0);
+        let mut render = |values: Value, solo: Value| {
+            let mut result = app.controller.core_request(&json!({"op":"render","width":384,"height":384,
+                "bounds":[-x,-y,x,y],"values":values,"solo":solo}));
+            assert_eq!(result["succeeded"], true, "{}", result["message"]);
+            result["result"]["png"].take()
+        };
+        let rest = render(json!({}), Value::Null);
+        let closed = json!({"100":[0,0],"101":[0,0]});
+        let blink = render(closed.clone(), Value::Null);
+        assert!(blink != rest);
+        assert!(blink == render(closed, json!([2,3])), "closed eyes still draw over the face and mouth");
+        for pose in [json!({"102":[1,0]}),json!({"103":[30,0]})] {
+            assert!(render(pose.clone(), Value::Null) != rest, "no rendered change at {pose}");
+        }
+        assert_eq!(std::fs::read(path).unwrap(), source);
+        let before = app.controller.snapshot().clone();
+        let blank = dir.join("blank.png");
+        image::RgbaImage::new(256, 256).save(&blank).unwrap();
+        iki_run(&mut app, &mut harness, &blank, true);
+        assert!(!app.notice.is_empty() && app.tools.iki_ready.is_none());
+        assert_eq!(app.controller.snapshot(), &before);
     }
 
     #[test]
@@ -19635,6 +19907,7 @@ mod editor_state_tests {
         let body = request.to_string();
         write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             endpoint.token_for_test(), body.len(), body).unwrap();
+        endpoint.wait_for_connection_for_test(&stream);
         stream
     }
 
@@ -24093,6 +24366,7 @@ mod editor_state_tests {
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let body = request.to_string();
         write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        app.agent.mcp_endpoint_for_test().wait_for_connection_for_test(&stream);
         stream
     }
 
@@ -24610,7 +24884,6 @@ mod editor_state_tests {
             "params":{"name":"editor_coding_agent_set", "arguments":{"enabled":false}}});
         let original = lifecycle_http(&endpoint, &request);
         let second = lifecycle_http(&endpoint, &request);
-        let address = endpoint.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap().to_owned();
         let token = endpoint.token_for_test().to_owned();
         let mut peer = LifecyclePeer::attach(&mut app, Some(endpoint));
         lifecycle_prompt(&mut app, &peer);
@@ -24627,14 +24900,7 @@ mod editor_state_tests {
         let snapshot = app.controller.snapshot().clone();
         let path = app.tools.store_path.clone();
         harness.click(Role::Button, "Allow once", |ctx| app.agent.host_approval_window(ctx, path.as_deref()));
-        let late_duplicate = {
-            use std::io::Write;
-            let mut stream = std::net::TcpStream::connect(&address).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            stream
-        };
+        let late_duplicate = draft_http(&app, &token, &request);
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         let result = lifecycle_http_result(original, "same-stop-id");
         assert_eq!(result["isError"], false, "{result}");
@@ -25259,7 +25525,6 @@ mod editor_state_tests {
             "params":{"name":"editor_coding_agent_stop", "arguments":{}}});
         let original = lifecycle_http(&endpoint, &request);
         let second = lifecycle_http(&endpoint, &request);
-        let address = endpoint.url().strip_prefix("http://").unwrap().strip_suffix("/mcp").unwrap().to_owned();
         let token = endpoint.token_for_test().to_owned();
         let mut peer = LifecyclePeer::attach(&mut app, Some(endpoint));
         lifecycle_prompt(&mut app, &peer);
@@ -25276,14 +25541,7 @@ mod editor_state_tests {
         let snapshot = app.controller.snapshot().clone();
         let path = app.tools.store_path.clone();
         harness.click(Role::Button, "Allow once", |ctx| app.agent.host_approval_window(ctx, path.as_deref()));
-        let late_duplicate = {
-            use std::io::Write;
-            let mut stream = std::net::TcpStream::connect(&address).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            let body = request.to_string();
-            write!(stream, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            stream
-        };
+        let late_duplicate = draft_http(&app, &token, &request);
         harness.frame(Vec::new(), |ctx| app.update(ctx, &mut frame));
         let result = lifecycle_http_result(original, "same-stop-id");
         assert_eq!(result["isError"], false, "{result}");
@@ -26747,6 +27005,33 @@ mod editor_state_tests {
             }
         };
         json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}})
+    }
+
+    #[test]
+    fn acp_iki_imports_show_the_artwork_or_model_path_before_replacement() {
+        use crate::editor_agent::HostApproval;
+        use crate::editor_test_support::{texts, Harness};
+        let mut app = app_with_two_snapshots("acp-iki-inputs");
+        let before = document(&app);
+        let folder = replacement_message(&app, "import_folder")["params"]["arguments"]["path"].clone();
+        let directory = Path::new(folder.as_str().unwrap());
+        let model = replacement_message(&app, "import_iki")["params"]["arguments"].clone();
+        for (tool, arguments, label) in [
+            ("import_iki", model, "Input file"),
+            ("import_inp", json!({"path":directory.join("part.png"),"iki":"portrait"}), "Input file"),
+            ("import_inp", json!({"path":directory,"iki":"layers"}), "Input folder"),
+        ] {
+            let path = Path::new(arguments["path"].as_str().unwrap()).canonicalize().unwrap();
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+            let mut approval = HostApproval::default();
+            approval.set_active(true);
+            assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], true);
+            let output = Harness::new().frame(Vec::new(), |ctx| approval.show(ctx, app.tools.store_path.as_deref()));
+            let labels = texts(&output).join("\n");
+            assert!(labels.contains(&format!("Tool: {tool}")), "{labels}");
+            assert!(labels.contains(&format!("{label}: {}", path.display())), "{labels}");
+            assert_eq!(document(&app), before);
+        }
     }
 
     #[test]

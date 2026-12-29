@@ -340,6 +340,8 @@ pub struct McpEndpoint {
     listener: TcpListener,
     token: String,
     url: String,
+    #[cfg(test)]
+    arrived: std::cell::RefCell<Vec<TcpStream>>,
 }
 
 impl McpEndpoint {
@@ -350,7 +352,13 @@ impl McpEndpoint {
             .map_err(|error| format!("cannot bind the MCP listener: {error}"))?;
         listener.set_nonblocking(true).map_err(|error| format!("cannot configure the MCP listener: {error}"))?;
         let addr = listener.local_addr().map_err(|error| format!("cannot read the MCP address: {error}"))?;
-        Ok(Self { listener, token: random_token()?, url: mcp_url(addr) })
+        Ok(Self {
+            listener,
+            token: random_token()?,
+            url: mcp_url(addr),
+            #[cfg(test)]
+            arrived: Default::default(),
+        })
     }
 
     pub fn url(&self) -> &str {
@@ -362,9 +370,31 @@ impl McpEndpoint {
         &self.token
     }
 
+    /// A client can finish `connect` before `accept` shows its connection, most often on a busy computer. The editor
+    /// serves it on a later frame; a test that serves only once waits here first. Nothing is read or answered.
+    #[cfg(test)]
+    pub(crate) fn wait_for_connection_for_test(&self, client: &TcpStream) {
+        let client = client.local_addr().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let waiting = self.accept_pending(usize::MAX);
+            let arrived = waiting.iter().any(|stream| stream.peer_addr().is_ok_and(|peer| peer == client));
+            self.arrived.replace(waiting);
+            if arrived { return; }
+            assert!(Instant::now() < deadline, "the connection from {client} did not reach the MCP listener");
+            std::thread::yield_now();
+        }
+    }
+
     /// Connections that are waiting right now; never blocks.
     fn accept_pending(&self, max: usize) -> Vec<TcpStream> {
         let mut streams = Vec::new();
+        #[cfg(test)]
+        {
+            let mut arrived = self.arrived.borrow_mut();
+            let ready = arrived.len().min(max);
+            streams.extend(arrived.drain(..ready));
+        }
         while streams.len() < max {
             match self.listener.accept() {
                 // Some platforms hand out accepted sockets in the listener's non-blocking mode.
@@ -1675,6 +1705,11 @@ impl<W: Write> AgentPanel<W> {
     pub(crate) fn retains_draft_review_text_for_test(&self) -> bool {
         self.run.as_ref().and_then(|run| run.host_approval.request.as_ref())
             .is_some_and(|request| matches!(request.target, ApprovalTarget::CodingAgentDraft(_)) && request.call.get("text").is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mcp_endpoint_for_test(&self) -> &McpEndpoint {
+        self.run.as_ref().unwrap().endpoint.as_ref().unwrap()
     }
 
     #[cfg(test)]

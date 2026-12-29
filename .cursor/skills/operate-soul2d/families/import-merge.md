@@ -10,7 +10,7 @@ INX document as one undo step. Save with `save` afterwards (session.md).
 1. Explore: look at the source before importing. `merge_psd_plan {path}` / `merge_kra_plan {path}` match layers to existing Parts and change nothing;
    for images, list the folder yourself.
 2. Act, importing: `import_folder {path}` (every PNG or TGA in the folder becomes a Part named after the file without extension),
-   `import_inp {path}`, `import_iki {path}`, `import_psd {path}`, `import_kra {path}` (options `keepStructure`, `layerGroupNodeType: Node|Composite|DynamicComposite`).
+   `import_inp {path, iki?}`, `import_iki {path}`, `import_psd {path}`, `import_kra {path}` (options `keepStructure`, `layerGroupNodeType: Node|Composite|DynamicComposite`).
    For a runtime model inspect the manifest with `live2d_runtime_inspect {path}` first, then use `import_model3 {path}`.
    These operations replace the current document. Check unsaved work first.
 3. Act, merging into the open INX: `merge_images {paths:[...], parent?}`, `merge_inp {path, mergeParameters?, mergeAnimations?}`,
@@ -23,7 +23,7 @@ INX document as one undo step. Save with `save` afterwards (session.md).
 | Tool | Purpose and minimum arguments |
 | --- | --- |
 | `import_folder` / `FileCommand_ImportImageFolder` | `{path}` folder of PNG/TGA files to a new project. |
-| `import_inp` / `FileCommand_ImportINP` | `{path}` open an INP/INX as a new unsaved project. |
+| `import_inp` / `FileCommand_ImportINP` | `{path}` opens an INP/INX as a new unsaved project. With the local Iki bridge installed and `SOUL2D_IKI_DIR` set on the host, `import_inp` also takes `iki:"portrait"` for one upright PNG (macOS Vision) or `iki:"layers"` for a named PNG folder or layered PSD. |
 | `import_iki` | `{path}` read a self-contained Iki v1 model into a new INX project. Check `imported.notConverted` for omitted playback features before saving. |
 | `import_model3` | `{path, combineAxes?, gridSubdivisions?}` selects a .model3.json with its .moc3 and PNGs inside the same directory tree. With linked axes (default), request 1, 2 (default) or 4 intervals per key span. Check `imported.runtime` for baked deformers, linked two-axis grids, omitted references and warnings. Set `combineAxes:false` to bake the parameters separately. Verify a key and a combined pose with `render`, then save a new INX. |
 | `import_psd` | `{path, keepStructure?, layerGroupNodeType?}` layered PSD to a new project; a clipped layer gets a Mask binding. `imported.blendModesNotApplied` as for `import_kra`. |

@@ -1285,13 +1285,17 @@ impl EditorController {
     }
 
     pub fn core_request(&mut self, request: &Value) -> Value {
+        self.core_prepared(request, None)
+    }
+
+    fn core_prepared(&mut self, request: &Value, rig: Option<crate::portrait::iki::Rig>) -> Value {
         let discard = replaces_document(request) && std::mem::take(&mut self.discard_unsaved);
         if let Err(message) = file_op_gate(self.draft_dirty(), self.modified() && !discard, request) {
             self.status = message.clone();
             return failure(&message);
         }
         let replaced = replaces_document(request);
-        let response = self.session.handle_request(request);
+        let response = self.session.handle_ready_request(request, None, rig);
         self.reconcile_playback(request, response["succeeded"].as_bool() == Some(true));
         if replaced && response["succeeded"].as_bool() == Some(true) {
             // The old target is gone; only clean drafts can reach this point.
@@ -1301,6 +1305,14 @@ impl EditorController {
         self.refresh_after(request);
         self.note(&response);
         response
+    }
+
+    /// Use the exact result the user approved, even if the source changed during confirmation.
+    pub fn import_iki(&mut self, rig: crate::portrait::iki::Rig, discard: bool) -> Result<(), String> {
+        self.allow_replace_unsaved(discard);
+        let result = self.core_prepared(&json!({"op":"import.inp"}), Some(rig));
+        if result["succeeded"] == true { Ok(()) }
+        else { Err(result["message"].as_str().unwrap_or("Iki import failed").to_owned()) }
     }
 
     /// Runs `run` for `caller`, as `Session::with_caller` does.

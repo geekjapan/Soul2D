@@ -2956,7 +2956,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open an INP/INX file as a new unsaved project (no project path).",
+      "description": "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
       "effect": "import",
       "guiEntry": [
         "File > Import > Import soul2d_live puppet..."
@@ -2974,6 +2974,14 @@
             "description": "The revision you last read. Another one is a revision_conflict.",
             "minimum": 0,
             "type": "integer"
+          },
+          "iki": {
+            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import. Use import_iki for existing .iki models.",
+            "enum": [
+              "portrait",
+              "layers"
+            ],
+            "type": "string"
           },
           "path": {
             "description": "File or folder to read, as an absolute path on the computer of this host.",
@@ -26238,11 +26246,12 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open an INP/INX file as a new unsaved project (no project path).",
+      "description": "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
       "effect": "import",
       "guiEntry": [
         "File > Import > Import soul2d_live puppet",
-        "File > Import > Import soul2d_live puppet..."
+        "File > Import > Import soul2d_live puppet...",
+        "Tools > Iki auto-rig > Import Iki rig"
       ],
       "headless_ok": true,
       "id": "import_inp",
@@ -26257,6 +26266,14 @@
             "description": "The revision you last read. Another one is a revision_conflict.",
             "minimum": 0,
             "type": "integer"
+          },
+          "iki": {
+            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import. Use import_iki for existing .iki models.",
+            "enum": [
+              "portrait",
+              "layers"
+            ],
+            "type": "string"
           },
           "path": {
             "description": "File or folder to read, as an absolute path on the computer of this host.",
