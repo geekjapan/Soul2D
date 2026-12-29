@@ -36,22 +36,15 @@ PEER = NATIVE.PEER
 CMO = load('forms_container_oracle', 'tools/verify-cmo-source.py')
 DONOR_SHA = 'c439042a960aa05fb009d92e90c469e668ac604fed4e260792f4a58fec72a4c3'
 STATE = 'resource://soul2d/editor/state'
-# Glow dithers glyphs at screen coordinates. The Iki header moves the bottom-scrolled labels up 23 px.
-ANCHORS = (
-    (26, 130, 16, 22, ('67f58c56ab0ee91f1fdf47a56642a641d2edd5877e5bc4547123cc24c3c000d7',
-                       '7b5f130b52a78594d7e25fb82f629d9c44025bdb3f513f91eb16cd5f8a6735a1',
-                       '9f322b9779284a98ad66c53760c9cc3cd43d57bdc1df93f44b83bde9c3630ee9')),
-    (44, 100, 16, 63, ('1381d6e3f86e0ef6a83933e671a45c8ad72b857798273c576c33397adaffd7df',
-                      'cc02942f10c51779d10d0e0327d266ea6d440a5459a6c947dec469c196feb66c',
-                      '0eda0582bc3f3c711dfb4c19346d95516f9364e4fe96690e4b104430c2345135')),
-    (44, 100, 16, 84, ('56aaef1447e82dde20602aa8bdcc9c0320f56b12aed7593b5a56e49b96824534',
-                      'de72cffcf64f4eb870238527bba2751a869b35efe7611270546324f4dc01e76c',
-                      '48a92674e4b044767201c41cf1d1d84d39f26e85affe83af64f47af1cc16eab3')),
-)
+FIXTURES = ROOT / 'tools/fixtures/editor-forms'
 
-# Collapsed "Live2D source forms" triangle and label from two hosted X11 captures.
-EXPANDER = ((8, 230, 20, 0, ('d83d13a25f8fd266f2e8d7b08a6b9b3ebc1851f65f11bfe82a6700ba4926be63',
-                              'f77df5c916c322a4053d0a120b8ef2ddc1e1706213b8be32612a088bbf5ca71a')),)
+
+def reference(name, *rects):
+    """Label pixels from a recorded capture as (x0, x1, rows, offset from the control's top, RGB)."""
+    case = next(c for c in json.loads((FIXTURES / 'manifest.json').read_text())['cases'] if c['file'] == name)
+    rgb, width, top = zlib.decompress((FIXTURES / name).read_bytes()), case['width'], case['sourceTop']
+    return tuple((x0, x1, rows, offset, crop(rgb, width, (x0, top + offset, x1, top + offset + rows)))
+                 for x0, x1, rows, offset in rects)
 
 
 class Fixture(NamedTuple):
@@ -63,6 +56,7 @@ class Fixture(NamedTuple):
 class Anchor(NamedTuple):
     top: int
     screenshot: dict
+    rgb: bytes
 
 
 class KeyStroke(NamedTuple):
@@ -133,18 +127,52 @@ def has_path_selection(rgb):
     return True
 
 
+# "Clipping masks", "mesh2" and "mesh3" below Invert clipping mask, and the collapsed "Live2D source forms" header.
+ANCHORS = reference('unchecked.rgb.zlib', (26, 130, 16, 22), (44, 100, 16, 63), (44, 100, 16, 84))
+EXPANDER = reference('expander.rgb.zlib', (8, 230, 20, 0))
+
+
+def same_label(found, expected):
+    # Glow dithers the panel and then the glyphs on it by screen position. Each step moves a level by at most one, so
+    # the same label differs by at most two wherever the panel stops. Any other text differs by far more.
+    return all(-3 < a - b < 3 for a, b in zip(found, expected))
+
+
 def source_top(rgb, width=1600, height=1000, anchors=ANCHORS):
     assert len(rgb) == width * height * 3
     tops = []
-    for x0, x1, rows, offset, digests in anchors:
+    for x0, x1, rows, offset, expected in anchors:
+        size = (x1 - x0) * 3
+        lines = [expected[i * size:(i + 1) * size] for i in range(rows)]
+        # Most rows of the screen already differ in the line with the most contrast.
+        first = max(range(rows), key=lambda i: max(lines[i]) - min(lines[i]))
         matches = [y for y in range(height - rows + 1)
-                   if hashlib.sha256(crop(rgb, width, (x0, y, x1, y + rows))).hexdigest() in digests]
+                   if same_label(crop(rgb, width, (x0, y + first, x1, y + first + 1)), lines[first])
+                   and same_label(crop(rgb, width, (x0, y, x1, y + rows)), expected)]
         assert len(matches) <= 1, 'ambiguous production text anchor'
         if not matches:
             return None
         tops.append(matches[0] - offset)
     assert len(set(tops)) == 1, 'production source controls changed relative positions'
     return tops[0]
+
+
+def press_control(driver, capture, before, x, y, top=None):
+    """Press a panel control once the editor has drawn the pointer on it; `before` shows the control without it.
+
+    egui drags a scroll area by all pointer movement in the frame of the press, also the movement before it. A press
+    that shares a frame with the movement to the control, but not with its release, scrolls the panel.
+    """
+    rect = (x - 7, y - 7, x + 8, y + 8)
+    driver.move(x, y)
+    deadline = time.monotonic() + 10
+    while True:
+        rgb = capture()
+        if crop(rgb, 1600, rect) != crop(before, 1600, rect) and (top is None or source_top(rgb) == top):
+            break
+        assert time.monotonic() < deadline, 'the editor did not show the pointer on the control; refusing to press'
+        time.sleep(.05)
+    driver.click(x, y)
 
 
 def settled_source_anchor(capture, observe, deadline):
@@ -159,7 +187,7 @@ def settled_source_anchor(capture, observe, deadline):
             return None
         repeats = repeats + 1 if top == previous else 1
         if repeats == 3:
-            return Anchor(top, image)
+            return Anchor(top, image, rgb)
         previous = top
         time.sleep(.2)
     raise TimeoutError('production source controls did not settle')
@@ -566,7 +594,7 @@ def verify(editor, example, out):
     driver = None
     try:
         driver = OwnedXTest(run, result)
-        sources = set((ROOT / 'rust/src').rglob('*.rs')) | set((ROOT / 'tools/fixtures/editor-forms').iterdir()) | {
+        sources = set((ROOT / 'rust/src').rglob('*.rs')) | set(FIXTURES.iterdir()) | {
             Path(__file__).resolve(), ROOT / '.github/workflows/rust-core.yml', ROOT / 'rust/Cargo.toml',
             ROOT / 'rust/Cargo.lock', ROOT / 'rust/examples/four-color-cmo3.rs',
             ROOT / 'rust/tests/common/authoring_fixture.rs', ROOT / 'tools/verify-editor-native-preview.py',
@@ -578,15 +606,14 @@ def verify(editor, example, out):
         fixture = prepare_fixture(example, run)
         path_plan = driver.path_plan(fixture.saved)
         result['fixtureHashes'] = dict(original=NATIVE.FIXTURE_SHA, donor=DONOR_SHA)
-        calibration = json.loads((ROOT / 'tools/fixtures/editor-forms/manifest.json').read_text())
-        result['anchorProvenance'] = dict(expander=['4e695978632ccf063daba1eded309754a67b7cb2/artifact13655707389',
-                                                    '96c9ef713791411d45ed51607b7973c5bbdcaf25/artifact15513937040'],
-                                         sourceText=f"{calibration['sourceCommit']}/artifact{calibration['artifactId']}",
-                                         additionalSourceText=[f"{case['sourceCommit']}/artifact{case['artifactId']}"
-                                                               for case in calibration['cases'] if 'artifactId' in case])
+        calibration = json.loads((FIXTURES / 'manifest.json').read_text())
+        result['anchorProvenance'] = {
+            case['file']: '{sourceCommit}/artifact{artifactId}'.format_map({**calibration, **case})
+            for case in calibration['cases']}
 
-        def screenshot(name):
-            driver.move(800, 500)
+        def screenshot(name, park=True):
+            if park:
+                driver.move(800, 500)
             rgb, meta = NATIVE.capture(run, f'{len(result["screenshots"]):03}-{name}', time.monotonic() + 10)
             result['screenshots'].append(meta)
             return rgb, meta
@@ -633,6 +660,9 @@ def verify(editor, example, out):
                     driver.click(350, 200, button=5)
             raise AssertionError('production source controls were not found')
 
+        def press(before, x, y, top=None):
+            press_control(driver, lambda: screenshot('pointer-on-control', park=False)[0], before, x, y, top)
+
         def toolbar(peer, expected, name, x):
             assert_document(peer.document(), expected)
             rgb, _ = screenshot(name + '-before')
@@ -660,15 +690,15 @@ def verify(editor, example, out):
                 time.sleep(.1)
             else:
                 raise AssertionError('production Forms expander did not appear in the visible panel')
-            driver.click(100, top + 10)
+            press(rgb, 100, top + 10)
             anchor = source_anchor(peer, baseline, False)
             result['formsEditing'] = 'ATTEMPTED'
-            driver.click(33, anchor.top + 50)
+            press(anchor.rgb, 33, anchor.top + 50, anchor.top)
             anchor = source_anchor(peer, baseline, True)
-            driver.click(33, anchor.top + 8)
+            press(anchor.rgb, 33, anchor.top + 8, anchor.top)
             readback(peer, baseline, 'pending-source-draft')
             anchor = source_anchor(peer, baseline, True)
-            driver.click(95, anchor.top + 113)
+            press(anchor.rgb, 95, anchor.top + 113, anchor.top)
             applied = expected_document(baseline, True, 2, 1, 1, True)
             readback(peer, applied, 'applied')
             toolbar(peer, applied, 'undo', 680)
@@ -759,6 +789,7 @@ def verify(editor, example, out):
 
 
 def self_test():
+    from types import SimpleNamespace
     from unittest.mock import patch
 
     def refuses(call):
@@ -778,18 +809,29 @@ def self_test():
         peer = ObservationPeer(None, None)
         refuses(lambda: peer.rpc(method, params))
 
-    recorded = ROOT / 'tools/fixtures/editor-forms'
-    for case in json.loads((recorded / 'manifest.json').read_text())['cases']:
-        compressed = (recorded / case['file']).read_bytes()
+    for case in json.loads((FIXTURES / 'manifest.json').read_text())['cases']:
+        compressed = (FIXTURES / case['file']).read_bytes()
         assert hashlib.sha256(compressed).hexdigest() == case['compressedSha256']
         rgb = zlib.decompress(compressed)
         assert hashlib.sha256(rgb).hexdigest() == case['rgbSha256']
-        actual = source_top(rgb, case['width'], case['height'])
+        width, height, top = case['width'], case['height'], case['sourceTop']
+        anchors = EXPANDER if case.get('anchor') == 'expander' else ANCHORS
+        actual = source_top(rgb, width, height, anchors)
         assert actual == case['sourceTop'], f"recorded source anchor mismatch for {case['file']}: expected {case['sourceTop']}, got {actual}"
+        assert source_top(rgb[width * 3:] + rgb[:width * 3], width, height, anchors) == top - 1
+        refuses(lambda: source_top(rgb * 2, width, height * 2, anchors))
+        for x0, x1, rows, offset, expected in anchors:
+            for i in (0, len(expected) // 2, len(expected) - 1):
+                row, column = divmod(i, (x1 - x0) * 3)
+                at = ((top + offset + row) * width + x0) * 3 + column
+                for change, found in ((-3, None), (-2, top), (2, top), (3, None)):
+                    changed = bytearray(rgb)
+                    changed[at] = expected[i] + change
+                    assert source_top(changed, width, height, anchors) == found, 'only dithering may change a label'
 
     image = bytearray(3 * 6 * 3)
     image[(4 * 3 + 1) * 3:(4 * 3 + 2) * 3] = b'\x12\x34\x56'
-    specs = ((1, 2, 1, 0, (hashlib.sha256(b'\x12\x34\x56').hexdigest(),)),)
+    specs = ((1, 2, 1, 0, b'\x12\x34\x56'),)
     assert source_top(bytes(image), 3, 6, specs) == 4
     assert source_top(bytes(54), 3, 6, specs) is None
     image[(2 * 3 + 1) * 3:(2 * 3 + 2) * 3] = b'\x12\x34\x56'
@@ -806,6 +848,34 @@ def self_test():
             assert 'did not settle' in str(error)
         else:
             raise AssertionError('moving source controls were accepted')
+
+    plain = bytes(1600 * 20 * 3)
+    hovered = bytearray(plain)
+    hovered[(10 * 1600 + 10) * 3] = 1
+
+    def pressed(frames, top=None, tops=()):
+        events, frames, tops = [], iter(frames), iter(tops)
+        driver = SimpleNamespace(move=lambda x, y: events.append(('move', x, y)),
+                                 click=lambda x, y: events.append(('click', x, y)))
+
+        def capture():
+            events.append('capture')
+            return next(frames)
+
+        # The deadline is reached after the third capture.
+        with patch.object(time, 'monotonic', side_effect=(0, 4, 8, 12)), \
+                patch.dict(press_control.__globals__, source_top=lambda _: next(tops)):
+            try:
+                press_control(driver, capture, plain, 10, 10, top)
+            except AssertionError as error:
+                assert 'refusing to press' in str(error)
+        return events
+
+    move, click = ('move', 10, 10), ('click', 10, 10)
+    assert pressed([plain, plain, hovered]) == [move, 'capture', 'capture', 'capture', click]
+    assert pressed([plain] * 3) == [move] + ['capture'] * 3
+    assert pressed([hovered] * 2, 100, [None, 100]) == [move, 'capture', 'capture', click]
+    assert pressed([hovered] * 3, 100, [61] * 3) == [move] + ['capture'] * 3
 
     def lookup(symbol):
         return {ord('a'): (38, (ord('a'), ord('A'))), ord('A'): (38, (ord('a'), ord('A'))),
@@ -834,8 +904,6 @@ def self_test():
         start = (30 * 1600 + x) * 3
         selected[start:start + 3] = bytes((0, 92, 128))
     assert has_path_selection(selected)
-
-    from types import SimpleNamespace
 
     class FocusServer:
         def __init__(self):
