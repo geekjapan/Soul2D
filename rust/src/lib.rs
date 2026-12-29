@@ -7619,13 +7619,41 @@ mod gpu_host_tests {
         _: usize, _: *mut c_char, _: usize,
     ) -> i32 { 1 }
 
-    fn ffi_request(session: *mut Session, request: Value) -> Value {
-        let input = CString::new(request.to_string()).unwrap();
-        let output = vsoul_session_request(session, input.as_ptr());
+    // The caller transfers ownership of a fresh vsoul_session_request result.
+    unsafe fn take_response(output: *mut c_char) -> Value {
         assert!(!output.is_null());
-        let parsed = serde_json::from_slice(unsafe { CStr::from_ptr(output) }.to_bytes()).unwrap();
-        vsoul_string_free(output);
-        parsed
+        let parsed = serde_json::from_slice(unsafe { CStr::from_ptr(output) }.to_bytes());
+        unsafe { vsoul_string_free(output) };
+        parsed.unwrap()
+    }
+
+    // The caller must meet the session access requirements of vsoul_session_request.
+    unsafe fn ffi_request(session: *mut Session, request: Value) -> Value {
+        let input = CString::new(request.to_string()).unwrap();
+        // SAFETY: The input lives through the call and we consume the response once.
+        unsafe { take_response(vsoul_session_request(session, input.as_ptr())) }
+    }
+
+    #[test]
+    fn invalid_ffi_inputs_return_owned_error_responses() {
+        let mut session = Session::new();
+        let handle = &raw mut session;
+        for (ptr, input, message) in [
+            (std::ptr::null_mut(), c"{}".as_ptr(), "session and request pointers must be non-null"),
+            (handle, std::ptr::null(), "session and request pointers must be non-null"),
+            (handle, c"\xff".as_ptr(), "request is not UTF-8"),
+            (handle, c"{".as_ptr(), "invalid JSON"),
+        ] {
+            // SAFETY: Each non-null input is a static C string and the session is used exclusively.
+            let response = unsafe { take_response(vsoul_session_request(ptr, input)) };
+            assert_eq!(response["succeeded"], false);
+            assert!(response["message"].as_str().unwrap().starts_with(message), "{response}");
+        }
+        // SAFETY: Both release functions accept null.
+        unsafe {
+            vsoul_session_free(std::ptr::null_mut());
+            vsoul_string_free(std::ptr::null_mut());
+        }
     }
 
     struct ReentrantProbe {
@@ -7637,11 +7665,13 @@ mod gpu_host_tests {
         user: *mut c_void, _: *const gpu_deform::GpuProbePacket, _: *mut f32,
         _: usize, _: *mut c_char, _: usize,
     ) -> i32 {
-        let context = &mut *user.cast::<ReentrantProbe>();
-        let read = ffi_request(context.session, json!({"op":"snapshot"}));
-        let replace = ffi_request(context.session, json!({"op":"new"}));
-        let setter = vsoul_session_set_gpu_probe(context.session, std::ptr::null_mut(), None);
-        vsoul_session_free(context.session);
+        // SAFETY: The test lends this context exclusively to the synchronous callback.
+        let context = unsafe { &mut *user.cast::<ReentrantProbe>() };
+        // SAFETY: During a callback all three entry points reject access before touching the session.
+        let read = unsafe { ffi_request(context.session, json!({"op":"snapshot"})) };
+        let replace = unsafe { ffi_request(context.session, json!({"op":"new"})) };
+        let setter = unsafe { vsoul_session_set_gpu_probe(context.session, std::ptr::null_mut(), None) };
+        unsafe { vsoul_session_free(context.session) };
         context.rejected = read["succeeded"] == false && replace["succeeded"] == false && setter == -2;
         1
     }
@@ -7649,8 +7679,11 @@ mod gpu_host_tests {
     #[test]
     fn callback_cannot_reenter_replace_or_free_the_active_session() {
         let session = vsoul_session_new();
-        let create = |request| {
-            let response = ffi_request(session, request);
+        assert!(!session.is_null());
+        // SAFETY: This test owns the session until after the last request.
+        let request = |input| unsafe { ffi_request(session, input) };
+        let create = |input| {
+            let response = request(input);
             assert_eq!(response["succeeded"], true, "{response}");
             response["result"]["created"][0]["uuid"].as_u64().unwrap()
         };
@@ -7659,27 +7692,29 @@ mod gpu_host_tests {
             "boneId":"Test","restHead":[0,0,0],"restTail":[0,10,0]}),
         );
         let grid = create(json!({"op":"node.create","className":"GridDeformer"}));
-        let added = ffi_request(session, json!({"op":"rig.add_source","root":rig,"target":grid,"bone":bone}),
-        );
+        let added = request(json!({"op":"rig.add_source","root":rig,"target":grid,"bone":bone}));
         assert_eq!(added["succeeded"], true, "{added}");
-        let before = ffi_request(session, json!({"op":"snapshot"}));
-        let mut context = ReentrantProbe { session, rejected: false,
-        };
-        assert_eq!(vsoul_session_set_gpu_probe(session,
-            (&mut context as *mut ReentrantProbe).cast(), Some(reenter_probe)), 0);
-        let compared = ffi_request(session, json!({"op":"rig.gpu_offsets","root":rig}));
+        let before = request(json!({"op":"snapshot"}));
+        let mut context = ReentrantProbe { session, rejected: false };
+        // SAFETY: The context outlives the registration and is only accessed between calls here.
+        let status = unsafe { vsoul_session_set_gpu_probe(session, (&raw mut context).cast(), Some(reenter_probe)) };
+        assert_eq!(status, 0);
+        let compared = request(json!({"op":"rig.gpu_offsets","root":rig}));
         assert!(context.rejected);
         assert_eq!(compared["succeeded"], true, "{compared}");
         assert_eq!(compared["result"]["matched"], false);
-        assert_eq!(ffi_request(session, json!({"op":"snapshot"})), before);
-        vsoul_session_free(session);
+        assert_eq!(request(json!({"op":"snapshot"})), before);
+        // SAFETY: The callback's free was rejected, so the original session is still ours.
+        unsafe { vsoul_session_free(session) };
     }
 
     #[test]
     fn host_registration_survives_document_replacement_and_stays_session_local() {
         let mut session = Session::new();
         let other = Session::new();
-        assert_eq!(vsoul_session_set_gpu_probe(&mut session, std::ptr::null_mut(), Some(reject_probe)), 0);
+        // SAFETY: The session is exclusively borrowed and reject_probe ignores its user pointer.
+        let status = unsafe { vsoul_session_set_gpu_probe(&mut session, std::ptr::null_mut(), Some(reject_probe)) };
+        assert_eq!(status, 0);
         assert_eq!(session.handle_request(&json!({"op":"new"}))["succeeded"], true);
         assert!(session.gpu_probe.is_some());
         assert!(other.gpu_probe.is_none());
@@ -7690,9 +7725,10 @@ mod gpu_host_tests {
         fs::remove_file(path).unwrap();
         assert_eq!(opened["succeeded"], true, "{opened}");
         assert!(session.gpu_probe.is_some());
-        assert_eq!(vsoul_session_set_gpu_probe(&mut session, std::ptr::null_mut(), None), 0);
+        // SAFETY: Clearing the probe takes an exclusive session or a null pointer.
+        assert_eq!(unsafe { vsoul_session_set_gpu_probe(&mut session, std::ptr::null_mut(), None) }, 0);
         assert!(session.gpu_probe.is_none());
-        assert_eq!(vsoul_session_set_gpu_probe(std::ptr::null_mut(), std::ptr::null_mut(), None), -1);
+        assert_eq!(unsafe { vsoul_session_set_gpu_probe(std::ptr::null_mut(), std::ptr::null_mut(), None) }, -1);
     }
 }
 
@@ -7777,14 +7813,24 @@ mod rig_runtime_override_tests {
     }
 }
 
+/// Creates a session on the calling thread. Release a non-null result with [`vsoul_session_free`].
 #[no_mangle]
 pub extern "C" fn vsoul_session_new() -> *mut Session {
     std::panic::catch_unwind(|| Box::into_raw(Box::new(Session::new())))
         .unwrap_or(std::ptr::null_mut())
 }
 
+/// Installs a synchronous GPU probe, or clears it when `callback` is `None`.
+/// Returns -1 for a null session and -2 during a GPU callback, leaving the probe unchanged.
+///
+/// # Safety
+/// Outside a GPU callback, a non-null `session` must point to a live, exclusively accessible
+/// [`Session`] on its owning thread. The callback and any data it uses through `user` must
+/// remain valid until the probe is replaced, cleared or the session is dropped. The callback
+/// must not unwind, modify the input packet, exceed the output buffer lengths or retain
+/// pointers into the packet or buffers after returning.
 #[no_mangle]
-pub extern "C" fn vsoul_session_set_gpu_probe(
+pub unsafe extern "C" fn vsoul_session_set_gpu_probe(
     session: *mut Session,
     user: *mut c_void,
     callback: Option<gpu_deform::GpuProbeCallback>,
@@ -7801,8 +7847,14 @@ pub extern "C" fn vsoul_session_set_gpu_probe(
     0
 }
 
+/// Destroys a session. A null pointer or a call from a GPU callback has no effect.
+///
+/// # Safety
+/// Outside a GPU callback, a non-null `session` must be the live, unborrowed pointer
+/// returned by [`vsoul_session_new`]. Free it exactly once on its owning thread and
+/// do not use it afterwards.
 #[no_mangle]
-pub extern "C" fn vsoul_session_free(session: *mut Session) {
+pub unsafe extern "C" fn vsoul_session_free(session: *mut Session) {
     if gpu_deform::callback_is_active() {
         return;
     }
@@ -7815,8 +7867,15 @@ pub extern "C" fn vsoul_session_free(session: *mut Session) {
     }));
 }
 
+/// Executes a JSON request and returns an owned JSON string. Null inputs and calls from
+/// GPU callbacks produce error responses. Release every response with [`vsoul_string_free`].
+///
+/// # Safety
+/// Outside a GPU callback, a non-null `session` must point to a live, exclusively accessible
+/// [`Session`] on its owning thread. A non-null `request` must be a readable, NUL-terminated
+/// C string that remains valid and unmodified for the duration of the call.
 #[no_mangle]
-pub extern "C" fn vsoul_session_request(
+pub unsafe extern "C" fn vsoul_session_request(
     session: *mut Session,
     request: *const c_char,
 ) -> *mut c_char {
@@ -7851,8 +7910,13 @@ pub extern "C" fn vsoul_session_request(
         .into_raw()
 }
 
+/// Releases a response string. A null pointer has no effect.
+///
+/// # Safety
+/// A non-null `value` must be an unmodified, unborrowed pointer returned by
+/// [`vsoul_session_request`]. Free it exactly once and do not use it afterwards.
 #[no_mangle]
-pub extern "C" fn vsoul_string_free(value: *mut c_char) {
+pub unsafe extern "C" fn vsoul_string_free(value: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if !value.is_null() {
             unsafe {
