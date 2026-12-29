@@ -178,7 +178,7 @@ pub struct InpExport {
     pub output_scale: f32,
     /// Nodes removed because they were disabled.
     pub pruned_nodes: usize,
-    /// Parts left on their original textures because they have no usable UV area or use a stroke brush.
+    /// Parts left on their original textures due to UV area, brush or edge padding requirements.
     pub skipped_parts: Vec<u32>,
     /// Grid/Path/MeshGroup deformers whose own deform bindings D bakes into their children and this
     /// port leaves as authored.
@@ -263,13 +263,21 @@ pub fn export_inp_report(
         build_atlases(&parts, &settings, &mut budget)?
     };
     drop(parts);
-    for (part, place) in candidates.iter().zip(&build.parts) {
+    let mut placements = HashMap::new();
+    for (index, (part, place)) in candidates.iter().zip(&build.parts).enumerate() {
         if part.iki {
+            // A narrow UV region or a reduced scale can round down to just padding.
+            // Leave its original UVs and texture in the file instead of mapping to an empty area.
+            if place.mapping[2..].contains(&0) {
+                skipped_parts.push(part.id);
+                continue;
+            }
             let page = &mut build.atlases[place.atlas];
             if let Some(image) = &mut page.slots[0] {
                 extend_iki_edges(image, place.mapping, &mut budget)?;
             }
         }
+        placements.insert(part.id, index);
     }
 
     // Atlas textures follow the originals in the slot list; compaction renumbers them like
@@ -299,8 +307,6 @@ pub fn export_inp_report(
     flatten(&mut out, &mut removed);
     prune_bindings(&mut out, &removed);
 
-    let placements: HashMap<u32, usize> =
-        candidates.iter().enumerate().map(|(index, candidate)| (candidate.id, index)).collect();
     rewrite_parts(&mut out["nodes"], &placements, &build.parts, &atlas_slot);
     let kept = compact_slots(&mut out, slots)?;
     let unbaked_deformers = unbaked_deformers(&out);
