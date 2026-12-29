@@ -1,0 +1,109 @@
+// Offline interoperability check. Point NODE_PATH at a directory with the three pinned
+// packages below, build soul2d-core, then run node tools/verify-iki.cjs [path-to-core].
+'use strict';
+const assert = require('node:assert/strict');
+const {spawnSync} = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+function official(name, version) {
+    const id = '@ikijs/' + name;
+    const manifest = path.resolve(path.dirname(require.resolve(id)), '..', 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    assert.equal(pkg.name, id);
+    assert.equal(pkg.version, version, 'expected ' + id + '@' + version);
+    return require(id);
+}
+
+const {loadIkiModel} = official('format', '0.18.0');
+const {generateIkiFromLayerSet} = official('editor', '0.61.0');
+const {landParts} = official('engine', '0.17.2');
+const core = process.argv[2] || path.resolve(__dirname, '../out/rust/debug/soul2d-core');
+
+function rig() {
+    // Synthetic layer rectangles. No sample art, files, browser or network required.
+    const boxes = {
+        body: [40, 120, 176, 136], face: [48, 30, 160, 140],
+        eye_L: [72, 82, 40, 23], eye_R: [144, 82, 40, 23], iris_L: [88, 82, 13, 21], iris_R: [157, 82, 13, 21],
+        brow_L: [74, 70, 38, 5], brow_R: [146, 70, 38, 5], mouth: [110, 135, 36, 10],
+        hair_front: [40, 12, 176, 60], hair_back: [36, 12, 184, 164],
+    };
+    const layers = Object.entries(boxes).map(([role, [x,y,w,h]]) => ({
+        role, fileName: role + '.png', canvasW: 256, canvasH: 256, bbox: {x,y,w,h}, cropW: w, cropH: h,
+        rowHalfWidths: Array(h).fill(w/2), rowRuns: Array.from({length:h}, () => [x,x+w]),
+    }));
+    return generateIkiFromLayerSet(layers, {width:256, height:256});
+}
+
+function run(requests) {
+    const input = requests.map(req => JSON.stringify(req) + '\n').join('');
+    const result = spawnSync(core, [], {input, encoding:'utf8', maxBuffer: 32*1024*1024});
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    const lines = result.stdout.trim().split('\n');
+    assert.equal(lines.length, requests.length);
+    return lines.map(line => {
+        const reply = JSON.parse(line);
+        assert.equal(reply.succeeded, true, reply.message);
+        return reply.result;
+    });
+}
+
+function compare(model, open) {
+    const [snapshot] = run([open]);
+    const ids = new Map(snapshot.model.param.map(p => [p.name,p.uuid]));
+    const names = model.parts.map(p => p.id);
+    const order = [...model.parts].sort((a,b) => a.order-b.order).map(p => p.id);
+    const parts = new Map();
+    function visit(node) {
+        if (node.type === 'Part') parts.set(node.uuid,node.name);
+        node.children.forEach(visit);
+    }
+    visit(snapshot.model.nodes);
+    const cases = [
+        {},
+        {ParamAngleX:20, ParamAngleY:-10, ParamAngleZ:15, ParamBreath:0.4, ParamEyeLOpen:0.7, ParamMouthOpenY:0.3},
+        {ParamAngleX:-12.5, ParamAngleY:18, ParamEyeLOpen:0, ParamEyeROpen:0.15, ParamMouthOpenY:0.8,
+            ParamMouthForm:-0.4, ParamBodyAngleZ:7.5, ParamBrowLY:0.8, ParamEyeBallY:0.6},
+        ...Array.from({length:6}, (_,i) => Object.fromEntries(model.parameters.map(({id,min,max},j) =>
+            [id, min + (max-min)*((j*31+i*7)%23)/22]))),
+    ];
+    const scenes = run([open, ...cases.map(pose => ({
+        op:'scene.geometry',
+        values: Object.fromEntries(Object.entries(pose).map(([k,v]) => [ids.get(k),[v,0]])),
+    }))]).slice(1);
+    let vertices = 0, maxError = 0;
+    for (const [i,scene] of scenes.entries()) {
+        const reference = landParts(model, cases[i], names);
+        assert.deepEqual(scene.parts.map(p => parts.get(p.id)), order, 'draw order at pose ' + i);
+        for (const part of scene.parts) {
+            const name = parts.get(part.id);
+            const expected = reference.get(name);
+            assert.equal(2*part.vertices.length, expected.length, name);
+            for (const [j,[x,y]] of part.vertices.entries()) {
+                const delta = Math.max(Math.abs(x-expected[j*2]), Math.abs(-y-expected[j*2+1]));
+                assert.ok(delta <= 0.001, name + ' pose ' + i + ' vertex ' + j + ' error ' + delta);
+                maxError = Math.max(maxError, delta);
+                vertices++;
+            }
+        }
+    }
+    console.log({source:path.extname(open.path), poses:cases.length, vertices, maxError});
+}
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soul2d-iki-'));
+try {
+    const file = path.join(dir, 'auto.iki');
+    const project = path.join(dir, 'edit.inx');
+    const source = JSON.stringify(rig());
+    const model = loadIkiModel(source);
+    fs.writeFileSync(file, source);
+    const open = {op:'import.iki', path:file};
+    compare(model, open);
+    run([open, {op:'save', path:project}]);
+    compare(model, {op:'open', path:project});
+    assert.equal(fs.readFileSync(file,'utf8'), source);
+} finally {
+    fs.rmSync(dir, {recursive:true, force:true});
+}
