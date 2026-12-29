@@ -299,7 +299,7 @@ impl Session {
         let mut root = json!({"version":1,"name":name,"canvas":canvas(model,textures)?});
         let mut report = json!({"parts":out.parts.len(),"textures":out.textures.len(),
             "deformers":out.groups.len(),"parameters":parameters.len()});
-        super::physics::export(model, &out.controls, &mut root, &mut report)?;
+        super::physics::export(model, &out.controls, &out.ids, &mut root, &mut report)?;
         let skipped = super::animation::export(&model["animations"], &out.controls, &mut root, &mut report)?;
         if skipped > 0 {
             out.omitted.insert("animations".into(), json!(skipped));

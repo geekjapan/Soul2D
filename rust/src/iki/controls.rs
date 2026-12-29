@@ -23,8 +23,8 @@ struct Keyform {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Joint {
-    parameter: String,
-    parameter_y: String,
+    pub(super) parameter: String,
+    pub(super) parameter_y: String,
     values_x: Vec<f64>,
     values_y: Vec<f64>,
     keyforms2d: Vec<Offsets>,

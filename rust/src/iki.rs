@@ -37,7 +37,7 @@ struct Model {
     #[serde(default)]
     physics: Vec<physics::Spring<String>>,
     #[serde(default)]
-    physics_chains: Vec<Value>,
+    physics_chains: Vec<physics::Chain<String>>,
     #[serde(default)]
     expressions: Vec<animation::Expression>,
     #[serde(default)]
@@ -342,16 +342,13 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         tree.push(parent, Value::Object(node));
     }
     let mut report = Map::new();
-    if !model.physics_chains.is_empty() {
-        report.insert("notConverted".into(), json!({"physicsChains":model.physics_chains.len()}));
-    }
     let textures = textures(&model)?;
     let mut result = json!({
         "meta":{"name":model.name,"version":"1.0-alpha","ikiCanvas":{"width":model.canvas.width,"height":model.canvas.height}},
         "physics":{},"automation":[],"animations":{}
     });
+    physics::import(&model, &controls, &tree, &mut result["physics"], &mut report)?;
     result["nodes"] = tree.finish();
-    physics::import(&model, &controls, &mut result["physics"], &mut report)?;
     result["animations"] = animation::import(&model, &controls, &mut report)?;
     result["param"] = Value::Array(controls.params);
     crate::validate_model(&result)?;

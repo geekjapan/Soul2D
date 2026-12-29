@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod chain;
+pub(super) use chain::Chain;
+
 const STEP: f64 = 1.0 / 60.0;
 type Names = HashMap<(u32, usize), String>;
 type Values = BTreeMap<u32, [f64; 2]>;
@@ -113,6 +116,7 @@ impl Connections {
 pub(super) fn import(
     model: &Model,
     controls: &Controls,
+    tree: &super::hierarchy::Hierarchy,
     physics: &mut Value,
     report: &mut Map<String, Value>,
 ) -> Result<(), String> {
@@ -120,7 +124,9 @@ pub(super) fn import(
     for rig in &model.physics {
         springs.push(rig.convert(|name| Ok(controls.uuid(name)? as u32))?);
     }
-    Connections::default().check(&springs)?;
+    let mut connections = Connections::default();
+    connections.check(&springs)?;
+    chain::import(model, controls, tree, physics, report, &mut connections)?;
     if !springs.is_empty() {
         report.insert("physics".into(), json!(springs.len()));
         physics["ikiSprings"] = json!(springs);
@@ -139,7 +145,14 @@ fn name(controls: &Names, id: &u32) -> Result<String, String> {
     controls.get(&(*id, 0)).cloned().ok_or_else(|| format!("unknown Iki physics parameter {id}"))
 }
 
-pub(super) fn export(model: &Value, controls: &Names, root: &mut Value, report: &mut Value) -> Result<(), String> {
+pub(super) fn export(
+    model: &Value,
+    controls: &Names,
+    nodes: &HashMap<u32, String>,
+    root: &mut Value,
+    report: &mut Value,
+) -> Result<(), String> {
+    chain::export(model, controls, nodes, root, report)?;
     let mut rigs = Vec::new();
     for spring in springs(model)? {
         rigs.push(spring.convert(|id| name(controls, id))?);
@@ -210,10 +223,13 @@ impl Runtime {
 
     pub(crate) fn step(&mut self, model: &Value, values: &mut Values, dt: f64) -> Result<(), String> {
         let rigs = springs(model)?;
-        if rigs.is_empty() {
+        let chains = chain::read(model)?;
+        if rigs.is_empty() && chains.is_empty() {
             return Ok(());
         }
-        Connections::default().check(&rigs)?;
+        let mut connections = Connections::default();
+        connections.check(&rigs)?;
+        connections.chains(&chains)?;
         let steps = self.steps(dt);
         let remainder = self.remainder.unwrap_or_default();
         let ranges = ranges(model)?;
@@ -246,6 +262,9 @@ impl Runtime {
                 return Err(format!("non-finite Iki spring output on {id}"));
             }
             values.get_mut(&id).ok_or("missing Iki physics output")?[0] = output;
+        }
+        if !chains.is_empty() {
+            self.chains(model, values, &ranges, &chains, steps)?;
         }
         Ok(())
     }

@@ -197,6 +197,28 @@ impl<'a> Hierarchy<'a> {
         Ok(Self { index, groups })
     }
 
+    pub(super) fn anchor(&self, model: &Model, name: &str, outputs: &HashSet<&str>) -> Result<u32, String> {
+        let index = *self.index.get(name).ok_or_else(|| format!("unknown Iki chain anchor {name:?}"))?;
+        if self.groups[index].grid {
+            return Err("an Iki chain needs a matrix anchor".into());
+        }
+        let mut current = index;
+        while current != 0 {
+            let group = &model.deformers[current - 1];
+            if group.bindings.iter().any(|b| outputs.contains(b.parameter.as_str()))
+                || group.warps.iter().any(|w| outputs.contains(w.parameter.as_str()))
+                || group
+                    .warp2d
+                    .as_ref()
+                    .is_some_and(|w| outputs.contains(w.parameter.as_str()) || outputs.contains(w.parameter_y.as_str()))
+            {
+                return Err(format!("Iki chain output feeds back into its anchor {name:?}"));
+            }
+            current = self.groups[current].parent;
+        }
+        Ok((1 + model.parts.len() + index) as u32)
+    }
+
     pub(super) fn parent(&self, part: &Part) -> Result<(usize, [f64; 2]), String> {
         let group = match part.deformer.as_deref() {
             None => 0,

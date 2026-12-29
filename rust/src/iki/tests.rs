@@ -59,6 +59,33 @@ fn expression_blends_use_the_current_pose_and_export_the_edited_keys_and_names()
 }
 
 #[test]
+fn chains_follow_the_matrix_anchor_and_reject_feedback_through_ancestors() {
+    let mut source = input();
+    source["deformers"] = json!([
+        {"id":"head","pivot":{"x":0,"y":0},"transform":{"x":0,"y":0,"rotation":90}},
+        {"id":"pin","parent":"head","pivot":{"x":0,"y":0}}
+    ]);
+    source["physicsChains"] = json!([{
+        "id":"earring","anchorDeformer":"pin","gravity":{"angle":0,"strength":10},
+        "segments":[{"mass":1.0,"stiffness":0.0,"damping":0.0,"output":{"parameter":"ParamEyeLOpen","scale":1.0}}]
+    }]);
+    let mut session = open(&source);
+    let step = json!({"op":"physics.step","dt":1.0/60.0});
+    assert_eq!(session.handle_request(&step)["result"]["values"]["5"][0], 0.0);
+    let delta = session.handle_request(&step)["result"]["values"]["5"][0].as_f64().unwrap();
+    assert!((delta + (10_f64 / 3600.0).to_degrees()).abs() < 1e-7);
+    session.document.model["nodes"]["children"][1]["children"][0]["name"] = json!("hook");
+    let file = session.export_iki().unwrap();
+    let back: Value = serde_json::from_slice(&file.bytes).unwrap();
+    assert_eq!(back["physicsChains"][0]["anchorDeformer"], "hook");
+    source["deformers"][0]["bindings"] = json!([{"parameter":"ParamEyeLOpen","channel":"rotate","from":0,"to":90}]);
+    let reason = import(&source).err().unwrap();
+    assert!(reason.contains("feeds back into its anchor"), "{reason}");
+    source["physicsChains"][0]["anchorDeformer"] = json!("lid");
+    assert!(import(&source).is_err());
+}
+
+#[test]
 fn springs_seed_reset_and_keep_connections_across_renames() {
     let mut source = input();
     source["parameters"].as_array_mut().unwrap().push(json!({"id":"Sway","min":-20,"max":20,"default":1}));
