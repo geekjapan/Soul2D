@@ -36,13 +36,17 @@ PEER = NATIVE.PEER
 CMO = load('forms_container_oracle', 'tools/verify-cmo-source.py')
 DONOR_SHA = 'c439042a960aa05fb009d92e90c469e668ac604fed4e260792f4a58fec72a4c3'
 STATE = 'resource://soul2d/editor/state'
+# Glow dithers glyphs at screen coordinates. The Iki header moves the bottom-scrolled labels up 23 px.
 ANCHORS = (
     (26, 130, 16, 22, ('67f58c56ab0ee91f1fdf47a56642a641d2edd5877e5bc4547123cc24c3c000d7',
-                       '7b5f130b52a78594d7e25fb82f629d9c44025bdb3f513f91eb16cd5f8a6735a1')),
+                       '7b5f130b52a78594d7e25fb82f629d9c44025bdb3f513f91eb16cd5f8a6735a1',
+                       '9f322b9779284a98ad66c53760c9cc3cd43d57bdc1df93f44b83bde9c3630ee9')),
     (44, 100, 16, 63, ('1381d6e3f86e0ef6a83933e671a45c8ad72b857798273c576c33397adaffd7df',
-                      'cc02942f10c51779d10d0e0327d266ea6d440a5459a6c947dec469c196feb66c')),
+                      'cc02942f10c51779d10d0e0327d266ea6d440a5459a6c947dec469c196feb66c',
+                      '0eda0582bc3f3c711dfb4c19346d95516f9364e4fe96690e4b104430c2345135')),
     (44, 100, 16, 84, ('56aaef1447e82dde20602aa8bdcc9c0320f56b12aed7593b5a56e49b96824534',
-                      'de72cffcf64f4eb870238527bba2751a869b35efe7611270546324f4dc01e76c')),
+                      'de72cffcf64f4eb870238527bba2751a869b35efe7611270546324f4dc01e76c',
+                      '48a92674e4b044767201c41cf1d1d84d39f26e85affe83af64f47af1cc16eab3')),
 )
 
 # Collapsed "Live2D source forms" triangle and label from two hosted X11 captures.
@@ -577,7 +581,9 @@ def verify(editor, example, out):
         calibration = json.loads((ROOT / 'tools/fixtures/editor-forms/manifest.json').read_text())
         result['anchorProvenance'] = dict(expander=['4e695978632ccf063daba1eded309754a67b7cb2/artifact13655707389',
                                                     '96c9ef713791411d45ed51607b7973c5bbdcaf25/artifact15513937040'],
-                                         sourceText=f"{calibration['sourceCommit']}/artifact{calibration['artifactId']}")
+                                         sourceText=f"{calibration['sourceCommit']}/artifact{calibration['artifactId']}",
+                                         additionalSourceText=[f"{case['sourceCommit']}/artifact{case['artifactId']}"
+                                                               for case in calibration['cases'] if 'artifactId' in case])
 
         def screenshot(name):
             driver.move(800, 500)

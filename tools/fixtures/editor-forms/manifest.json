@@ -54,6 +54,26 @@
       "rgbSha256": "3a4b66fcb1244b94745729fe33035cb7046d62dd26b26abdba525f64116d97f4",
       "compressedSha256": "a22e35ef520ca76e20059961f66234f7171582ea81e9064ec5b0ddcb5fc31353",
       "compressedBytes": 4287
+    },
+    {
+      "file": "unchecked-iki.rgb.zlib",
+      "sourceCommit": "37945e9965ff859967afad8ba26fca8cd05d5454",
+      "artifactId": 18149033650,
+      "artifactZipSha256": "46af2093df76c550e2448ae66e7c3d2aae7a0f328a4c5d7663ba6ea6f4ee2924",
+      "sourceImage": "005-source-anchor.png",
+      "sourcePngSha256": "3b712c1aaccd66f5b5cc84f516817ede8f23f513997e68759fb0e343e858b7a7",
+      "crop": [
+        0,
+        404,
+        250,
+        524
+      ],
+      "width": 250,
+      "height": 120,
+      "sourceTop": 10,
+      "rgbSha256": "3b83af5bc18a5dd7e21d381588d563296e50f18ff1fc3e3d9c7db0d5ee217bc1",
+      "compressedSha256": "4a7ce26ed97102e458dcde40e397bbdb20a494e5948f1672775c29c70e67d087",
+      "compressedBytes": 4180
     }
   ]
 }
