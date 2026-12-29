@@ -25063,7 +25063,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. Check notConverted for omissions. Refuses unsupported bindings, blending or rights metadata. Existing files require overwrite.",
+      "description": "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. Check notConverted for omissions and physicsOverrides for keys that Iki physics will override. Set preferKeys to omit conflicting springs or fully keyed chains throughout the copy. Refuses unsupported bindings, blending or rights metadata. Existing files require overwrite.",
       "effect": "file-write",
       "headless_ok": true,
       "id": "export_iki",
@@ -25077,6 +25077,9 @@
           "path": {
             "description": "File to write, as an absolute path on the computer of this host.",
             "type": "string"
+          },
+          "preferKeys": {
+            "type": "boolean"
           },
           "reply": {
             "description": "full gives the whole result.",

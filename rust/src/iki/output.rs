@@ -5,7 +5,7 @@ use crate::{deformers, document::TextureBlob, evaluation, finite_number, gltf_ex
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The file and the conversion report. Producing them does not save or modify the project.
 pub struct Export {
@@ -307,9 +307,67 @@ fn canvas(model: &Value, textures: &[TextureBlob]) -> Result<Value, String> {
     Ok(json!({"width":size[0].ceil(),"height":size[1].ceil()}))
 }
 
+// Iki applies physics after authored curves. Keep the rig by default and make any
+// overlap visible. Only an explicit request can remove a driver from the exported copy.
+fn motion_priority(
+    root: &mut Value,
+    report: &mut Value,
+    omitted: &mut Map<String, Value>,
+    prefer_keys: bool,
+) -> Result<(), String> {
+    if root.get("physics").is_none() && root.get("physicsChains").is_none() {
+        return Ok(());
+    }
+    let keyed: HashSet<_> = ["motions", "loops"]
+        .iter()
+        .flat_map(|field| root[*field].as_object().into_iter().flat_map(Map::values))
+        .flat_map(|clips| clips.as_array().into_iter().flatten())
+        .flat_map(|clip| clip["curves"].as_array().into_iter().flatten())
+        .filter_map(|curve| curve["parameter"].as_str().map(str::to_owned))
+        .collect();
+    let mut overlap = BTreeSet::new();
+    for field in ["physics", "physicsChains"] {
+        let Some(rigs) = root.get_mut(field).and_then(Value::as_array_mut) else { continue };
+        let count = rigs.len();
+        for rig in std::mem::take(rigs) {
+            let outputs = rig["segments"].as_array().map_or_else(|| std::slice::from_ref(&rig), Vec::as_slice);
+            let mut hits = 0;
+            for output in outputs {
+                let id = output["output"]["parameter"].as_str().ok_or("missing Iki physics output")?;
+                if keyed.contains(id) {
+                    overlap.insert(id.to_owned());
+                    hits += 1;
+                }
+            }
+            if !prefer_keys || hits == 0 {
+                rigs.push(rig);
+            } else if hits != outputs.len() {
+                return Err(format!("cannot remove Iki chain {} with unkeyed outputs", rig["id"]));
+            }
+        }
+        if rigs.len() != count {
+            omitted.insert(field.into(), json!(count - rigs.len()));
+            report[field] = json!(rigs.len());
+        }
+    }
+    if !overlap.is_empty() {
+        if prefer_keys {
+            report["preferredKeys"] = json!(overlap);
+        } else {
+            report["physicsOverrides"] = json!(overlap);
+            report["warnings"] = json!(["Iki physics overrides keyed motion outputs. See physicsOverrides."]);
+        }
+    }
+    Ok(())
+}
+
 impl Session {
     /// Encode an editable puppet as Iki v1. Refuse an unsupported rig before opening an output file.
     pub fn export_iki(&self) -> Result<Export, String> {
+        self.export_iki_model(false)
+    }
+
+    pub(crate) fn export_iki_model(&self, prefer_keys: bool) -> Result<Export, String> {
         if !self.document.is_inx() {
             return Err("Iki export needs an INP/INX document".into());
         }
@@ -368,6 +426,7 @@ impl Session {
         if skipped > 0 {
             out.omitted.insert("animations".into(), json!(skipped));
         }
+        motion_priority(&mut root, &mut report, &mut out.omitted, prefer_keys)?;
         if !out.omitted.is_empty() {
             report["notConverted"] = Value::Object(out.omitted);
         }

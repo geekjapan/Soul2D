@@ -6607,7 +6607,11 @@ impl Session {
         if !overwrite && target.exists() {
             return Err("export destination already exists".into());
         }
-        let mut export = self.export_iki()?;
+        let prefer_keys = match request.get("preferKeys") {
+            None => false,
+            Some(value) => value.as_bool().ok_or("preferKeys must be a boolean")?,
+        };
+        let mut export = self.export_iki_model(prefer_keys)?;
         write_atomic(&target, &export.bytes, overwrite)?;
         export.report["path"] = json!(named.to_string_lossy());
         export.report["bytes"] = json!(export.bytes.len());

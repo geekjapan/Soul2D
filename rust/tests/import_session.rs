@@ -292,7 +292,9 @@ fn iki_export_uses_its_own_extension_and_never_replaces_the_project() {
         session.handle_host_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"export_iki","arguments":arguments}})).unwrap()["result"].clone()
     };
-    let done = call(&mut session, json!({"path":dir.join("copy.inx")}));
+    fail(&mut session, json!({"op":"export.iki","path":target,"preferKeys":"no"}));
+    assert!(!target.exists());
+    let done = call(&mut session, json!({"path":dir.join("copy.inx"),"preferKeys":true}));
     assert_eq!(done["isError"], false, "{done}");
     assert_eq!(done["structuredContent"]["path"], json!(target));
     let bytes = fs::read(&target).unwrap();

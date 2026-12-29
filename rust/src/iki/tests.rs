@@ -112,6 +112,41 @@ fn chains_follow_the_matrix_anchor_and_reject_feedback_through_ancestors() {
 }
 
 #[test]
+fn keyed_outputs_report_conflicts_and_only_opt_in_removes_complete_drivers() {
+    let mut source = input();
+    for id in ["Hair", "Tip", "Brow", "Lock"] {
+        source["parameters"].as_array_mut().unwrap().push(json!({"id":id,"min":-20,"max":20,"default":0}));
+    }
+    let spring = |id| {
+        json!({"id":id,"input":{"parameter":"ParamEyeLOpen","weight":1},
+        "output":{"parameter":id,"scale":10},"mass":1,"stiffness":30,"damping":4})
+    };
+    let segment = |id| json!({"output":{"parameter":id,"scale":1},"mass":1,"stiffness":15,"damping":3});
+    source["physics"] = json!([spring("Hair"), spring("Brow")]);
+    source["deformers"] = json!([{"id":"Pin","pivot":{"x":0,"y":0}}]);
+    source["physicsChains"] = json!([{"id":"Braid","anchorDeformer":"Pin","gravity":{"angle":-90,"strength":10},
+        "segments":[segment("Lock"),segment("Tip")]}]);
+    let curve = |id| json!({"parameter":id,"keys":[[0,0],[1,1]]});
+    source["motions"] = json!({"Take":[{"description":"Take","duration":1,"curves":[curve("Hair"),curve("Tip")]}]});
+    let session = open(&source);
+    let normal = session.export_iki().unwrap();
+    assert_eq!(normal.report["physicsOverrides"], json!(["Hair", "Tip"]));
+    assert_eq!(normal.report["physics"], 2);
+    assert!(session.export_iki_model(true).err().unwrap().contains("unkeyed outputs"));
+    source["motions"]["Take"][0]["curves"].as_array_mut().unwrap().push(curve("Lock"));
+    let session = open(&source);
+    let preferred = session.export_iki_model(true).unwrap();
+    assert_eq!(preferred.report["preferredKeys"], json!(["Hair", "Lock", "Tip"]));
+    assert_eq!(preferred.report["notConverted"], json!({"physics":1,"physicsChains":1}));
+    let back: Value = serde_json::from_slice(&preferred.bytes).unwrap();
+    assert_eq!(back["physics"].as_array().unwrap().len(), 1);
+    assert_eq!(back["physics"][0]["id"], "Brow");
+    assert_eq!(back["physicsChains"], json!([]));
+    assert_eq!(back["motions"]["Take"][0]["curves"].as_array().unwrap().len(), 3);
+    assert_eq!(session.export_iki().unwrap().report["physicsChains"], 1);
+}
+
+#[test]
 fn springs_seed_reset_and_keep_connections_across_renames() {
     let mut source = input();
     source["parameters"].as_array_mut().unwrap().push(json!({"id":"Sway","min":-20,"max":20,"default":1}));

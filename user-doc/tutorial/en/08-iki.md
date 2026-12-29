@@ -72,6 +72,17 @@ forced lanes. `Idle` becomes an Iki loop and cannot key blinks, breathing or amb
 sway. The report names skipped clips under `skippedAnimations`. Linked audio stays
 with the project and is counted under `notConverted.audioTracks`.
 
+### Keep recorded motion in an Iki player
+
+An Iki player applies physics after motion and loop keys. By default the export
+keeps the rig and lists affected parameter IDs under `physicsOverrides`. To play
+the recorded values instead, write a separate copy with
+`soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report` or set
+`preferKeys` to `true` in `export_iki`. This removes conflicting springs and fully
+keyed chains from the entire copy, including when other clips play. Check
+`preferredKeys` and `notConverted`. If any output on a conflicting chain has no
+keys, the export stops. The original INX retains every driver.
+
 ## Check compatibility
 
 - The reader accepts JSON up to 64 MiB with solid parts or embedded base64 PNG or JPEG

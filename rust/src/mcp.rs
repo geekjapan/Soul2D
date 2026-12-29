@@ -2461,9 +2461,15 @@ fn define_tools() -> Vec<Value> {
         tool(
             "export_iki",
             "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. \
-             Check notConverted for omissions. Refuses unsupported bindings, blending or rights metadata. \
+             Check notConverted for omissions and physicsOverrides for keys that Iki physics will override. \
+             Set preferKeys to omit conflicting springs or fully keyed chains throughout the copy. \
+             Refuses unsupported bindings, blending or rights metadata. \
              Existing files require overwrite.",
-            schema(&[("path", string_schema()), ("overwrite", json!({"type":"boolean"}))], &["path"]),
+            schema(&[
+                ("path", string_schema()),
+                ("overwrite", json!({"type":"boolean"})),
+                ("preferKeys", json!({"type":"boolean"})),
+            ], &["path"]),
         ),
         tool(
             "export_inp",

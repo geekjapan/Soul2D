@@ -79,6 +79,14 @@ def check(core, source, expression=None, dynamics=False):
                                 stdout=subprocess.PIPE, check=True)
         report = json.loads(result.stdout)["report"]["export.iki"]
         assert "skippedAnimations" not in report, report
+        if dynamics:
+            assert report["physicsOverrides"] == ["Sway", "Swing"]
+            returned = folder / "keyed.iki"
+            result = subprocess.run([core, "convert", project, returned, "--iki-prefer-keys", "--report"],
+                                    stdout=subprocess.PIPE, check=True)
+            report = json.loads(result.stdout)["report"]["export.iki"]
+            assert report["preferredKeys"] == ["Sway", "Swing"]
+            assert report["physics"] == report["physicsChains"] == 0
         for path in (project, returned):
             with closing(Actor(core, path)) as actor:
                 clip = actor.clips["Studio Take"]

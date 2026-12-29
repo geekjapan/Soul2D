@@ -280,6 +280,28 @@ fn iki_occlusion_scales_only_the_covered_pixels_of_a_part_and_tracks_the_mask_al
 }
 
 #[test]
+fn iki_key_priority_requires_an_explicit_iki_copy_and_warns_by_default() {
+    let (dir, _) = every_input();
+    let mut model: Value = serde_json::from_slice(include_bytes!("fixtures/eye.iki")).unwrap();
+    model["parameters"].as_array_mut().unwrap().push(json!({"id":"Move","min":-1,"max":1,"default":0}));
+    model["physics"] = json!([{"id":"Spring","mass":1,"stiffness":10,"damping":3,
+        "input":{"parameter":"ParamEyeLOpen","weight":1},"output":{"parameter":"Move","scale":1}}]);
+    model["motions"] = json!({"Pose":[{"description":"Pose","duration":1,
+        "curves":[{"parameter":"Move","keys":[[0,0],[1,1]]}]}]});
+    fs::write(dir.join("keys.iki"), model.to_string()).unwrap();
+    fails(&dir, 2, &["convert", "keys.iki", "edit.inx", "--iki-prefer-keys"]);
+    let normal = ok(&dir, &["convert", "keys.iki", "normal.iki", "--report"]);
+    assert_eq!(normal["report"]["export.iki"]["physicsOverrides"], json!(["Move"]));
+    assert!(normal["warnings"][0].as_str().unwrap().contains("physics"));
+    let preferred = ok(&dir, &["convert", "keys.iki", "copy.iki", "--iki-prefer-keys", "--report"]);
+    assert_eq!(preferred["report"]["export.iki"]["notConverted"]["physics"], 1);
+    let copy: Value = serde_json::from_slice(&fs::read(dir.join("copy.iki")).unwrap()).unwrap();
+    assert_eq!(copy["physics"], json!([]));
+    assert_eq!(copy["motions"]["Pose"][0]["curves"][0]["parameter"], "Move");
+    assert_eq!(fs::read_to_string(dir.join("keys.iki")).unwrap(), model.to_string());
+}
+
+#[test]
 fn iki_parameters_and_expressions_survive_the_command_line() {
     let (dir, _) = every_input();
     let open = picture(&dir, "eye.iki", &[]);

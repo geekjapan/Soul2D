@@ -185,6 +185,33 @@ function comparePhysics(model, open) {
     console.log({springs:model.physics.length, segments:chains.drivenParameterIds.length, samples, maxError});
 }
 
+function checkKeyPriority(dir) {
+    const input = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../rust/tests/fixtures/eye.iki'), 'utf8'));
+    input.parameters.push(...['Drive', 'Sway'].map(id => ({id,min:-1,max:1,default:0})));
+    input.physics = [{id:'Swing', mass:1, stiffness:60, damping:4,
+        input:{parameter:'Drive',weight:1}, output:{parameter:'Sway',scale:1}}];
+    input.motions = {Take:[{description:'Recorded swing', duration:1, fadeIn:0, fadeOut:0,
+        curves:[{parameter:'Sway', interpolation:'linear', keys:[[0,1],[1,1]]}]}]};
+    const source = path.join(dir, 'recorded.iki');
+    const rig = path.join(dir, 'rig.iki');
+    const keyed = path.join(dir, 'keyed.iki');
+    fs.writeFileSync(source, JSON.stringify(input));
+    const [, normal, preferred] = run([{op:'import.iki', path:source}, {op:'export.iki', path:rig},
+        {op:'export.iki', path:keyed, preferKeys:true}]);
+    assert.deepEqual(normal.physicsOverrides, ['Sway']);
+    assert.deepEqual(preferred.preferredKeys, ['Sway']);
+    for (const [file, expected] of [[rig,0], [keyed,1]]) {
+        const model = loadIkiModel(fs.readFileSync(file, 'utf8'));
+        const values = new Map(model.parameters.map(p => [p.id, p.default]));
+        const engine = new IkiMotion(model, id => values.get(id), (id,v) => values.set(id,v));
+        assert.equal(engine.playMotion('Take', 0), true);
+        engine.update(0);
+        engine.update(20);
+        assert.equal(values.get('Sway'), expected);
+    }
+    console.log('IkiMotion applied the spring by default and the recorded output with preferKeys');
+}
+
 function checkChain(dir) {
     const input = rig();
     const outputs = ['Lock', 'Tip'];
@@ -233,6 +260,7 @@ try {
     assert.deepEqual(exported.motions, model.motions);
     assert.deepEqual(exported.loops, model.loops);
     assert.deepEqual(exported.physics, model.physics);
+    checkKeyPriority(dir);
     checkChain(dir);
     comparePlayback(model, reopen);
     compare(model, {op:'import.iki', path:output}, exported);

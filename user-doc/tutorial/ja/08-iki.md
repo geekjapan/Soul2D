@@ -72,6 +72,16 @@ JSON Lines の操作名は `import.iki` と `export.iki` です。開いてい�
 書き出せなかったクリップ名と理由はレポートの `skippedAnimations` に表示されます。
 リンクした音声はプロジェクトに残り、件数が `notConverted.audioTracks` に表示されます。
 
+### Iki プレイヤーで収録時の動きを優先する
+
+Iki はモーションとループのキーを適用した後で物理演算を行います。通常の書き出しではリグを維持し、
+値が上書きされるパラメータ ID を `physicsOverrides` に表示します。収録した値を再生するには、
+`soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report` で別のコピーを作成するか、
+`export_iki` の `preferKeys` を `true` にします。競合するばねと全出力にキーがあるチェーンが
+コピー全体から外れ、ほかのクリップを再生するときにも影響します。`preferredKeys` と
+`notConverted` を確認してください。競合するチェーンにキーのない出力が含まれる場合は
+書き出しを中止します。元の INX に物理設定はすべて残ります。
+
 ## 互換性を確認する
 
 - 読み込める JSON は 64 MiB までです。単色のパーツと、Base64 で埋め込んだ PNG または JPEG に対応します。

@@ -113,6 +113,7 @@ features and loss reports. Use `import_iki` and `export_iki` on a running host.
 | `--model FILE` | The `.cmo3` or `.model3.json` of a `.can3`. Default: the file it names, in the same folder. |
 | `--units-per-metre N` | Canvas units in one metre of a `.gltf` or `.glb`. Default 1000. |
 | `--acknowledge-rights` | Write a `.gltf` or `.glb` although the model carries rights data. |
+| `--iki-prefer-keys` | When writing an `.iki` copy, omit springs and fully keyed chains that override motion or loop keys. The setting affects the whole copy. A partly keyed chain stops export. |
 | `--width`, `--height` | Default 1024. `export` takes the size of the model's camera when it has one, and always even numbers. |
 | `--value NAME=N[,N]` | A parameter by name, UUID or Live2D ID. |
 

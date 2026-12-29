@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub const COMMANDS: [&str; 4] = ["convert", "render", "export", "validate"];
 
 pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--model FILE]
-                           [--units-per-metre N] [--acknowledge-rights] [--report]
+                           [--units-per-metre N] [--acknowledge-rights] [--iki-prefer-keys] [--report]
        soul2d-core render IN OUT.png [--width N] [--height N] [--value NAME=N[,N]]...
                           [--animation NAME [--frame N]] [--overwrite] [--model FILE]
        soul2d-core export IN OUT.(mp4|webm|mov|gif)|FOLDER/ [--animation NAME] [--fps N]
@@ -28,6 +28,7 @@ pub const USAGE: &str = "usage: soul2d-core convert IN OUT [--overwrite] [--mode
   --model FILE          the .cmo3 or .model3.json of a .can3; default: the file it names, in the same folder
   --units-per-metre N   canvas units in one metre of a .gltf or .glb, default 1000
   --acknowledge-rights  write a .gltf or .glb although the model carries rights data
+  --iki-prefer-keys     omit Iki springs and complete chains that override keyed motion outputs
   --width, --height     default 1024; for export, the size of the model's camera when it has one, and always even
   --value NAME=N[,N]    a parameter by name, UUID or Live2D id
   --report              add to the result all that the import and the conversion say, not only the warnings
@@ -62,7 +63,7 @@ impl From<String> for Failure {
 pub fn run(session: &mut Session, args: &[String], progress: &mut dyn Write) -> Result<Value, Failure> {
     let (command, rest) = args.split_first().map_or(("", args), |(command, rest)| (command.as_str(), rest));
     match command {
-        "convert" => convert(session, &Args::parse(rest, 2, &["--overwrite", "--acknowledge-rights", "--report"],
+        "convert" => convert(session, &Args::parse(rest, 2, &["--overwrite", "--acknowledge-rights", "--iki-prefer-keys", "--report"],
             &["--model", "--units-per-metre"])?, progress),
         "render" => render(session, &Args::parse(rest, 2, &["--overwrite"],
             &["--width", "--height", "--value", "--animation", "--frame", "--model"])?, progress),
@@ -418,6 +419,9 @@ fn convert(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Resu
     }
     let (_, kind) = args.input()?;
     let gltf = matches!(to.as_str(), "gltf" | "glb");
+    if to != "iki" && args.has("--iki-prefer-keys") {
+        return Err(usage("--iki-prefer-keys requires .iki output".into()));
+    }
     if !gltf && (args.has("--units-per-metre") || args.has("--acknowledge-rights")) {
         return Err(usage("--units-per-metre and --acknowledge-rights are for .gltf and .glb".into()));
     }
@@ -444,7 +448,11 @@ fn convert(session: &mut Session, args: &Args, progress: &mut dyn Write) -> Resu
     match to.as_str() {
         "inp" | "iki" => {
             let operation = format!("export.{to}");
-            let mut done = call(session, json!({"op": operation, "path": made}))?;
+            let mut request = json!({"op":operation,"path":made});
+            if args.has("--iki-prefer-keys") {
+                request["preferKeys"] = json!(true);
+            }
+            let mut done = call(session, request)?;
             done.as_object_mut().map(|done| (done.remove("path"), done.remove("bytes")));
             report.insert(operation, done);
         }
