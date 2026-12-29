@@ -12,6 +12,7 @@ mod controls;
 pub(crate) mod grid;
 mod hierarchy;
 mod output;
+pub(crate) mod physics;
 pub(crate) use animation::sample_motion;
 use controls::{Controls, Joint, Warp};
 pub use output::Export;
@@ -34,7 +35,7 @@ struct Model {
     #[serde(default)]
     deformers: Vec<hierarchy::Deformer>,
     #[serde(default)]
-    physics: Vec<Value>,
+    physics: Vec<physics::Spring<String>>,
     #[serde(default)]
     physics_chains: Vec<Value>,
     #[serde(default)]
@@ -340,15 +341,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         node.insert("mask_threshold".into(), json!(0.5));
         tree.push(parent, Value::Object(node));
     }
-    let mut omitted = Map::new();
-    for (key, count) in [("physics", model.physics.len()), ("physicsChains", model.physics_chains.len())] {
-        if count != 0 {
-            omitted.insert(key.into(), json!(count));
-        }
-    }
     let mut report = Map::new();
-    if !omitted.is_empty() {
-        report.insert("notConverted".into(), Value::Object(omitted));
+    if !model.physics_chains.is_empty() {
+        report.insert("notConverted".into(), json!({"physicsChains":model.physics_chains.len()}));
     }
     let textures = textures(&model)?;
     let mut result = json!({
@@ -356,6 +351,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         "physics":{},"automation":[],"animations":{}
     });
     result["nodes"] = tree.finish();
+    physics::import(&model, &controls, &mut result["physics"], &mut report)?;
     result["animations"] = animation::import(&model, &controls, &mut report)?;
     result["param"] = Value::Array(controls.params);
     crate::validate_model(&result)?;

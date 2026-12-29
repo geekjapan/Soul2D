@@ -19,6 +19,7 @@ const EPSILON: f32 = f32::EPSILON;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Runtime {
     states: BTreeMap<u32, State>,
+    iki: crate::iki::physics::Runtime,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,7 +122,7 @@ impl Runtime {
             model,
             values,
             deformations,
-            dt.min(f64::from(DT_CAP)) as f32,
+            dt.min(f64::from(DT_CAP)),
         )?;
         *self = staged;
         Ok(result)
@@ -132,9 +133,11 @@ impl Runtime {
         model: &Value,
         values: &BTreeMap<u32, [f64; 2]>,
         deformations: &BTreeMap<u32, Vec<[f64; 2]>>,
-        dt: f32,
+        dt: f64,
     ) -> Result<Step, String> {
         let mut parameter_values = effective_values(model, values)?;
+        self.iki.step(model, &mut parameter_values, dt)?;
+        let dt = dt as f32;
         let drivers = driver_nodes(model)?;
         let active: BTreeSet<u32> = drivers.iter().map(|(id, _)| *id).collect();
         self.states.retain(|id, _| active.contains(id));

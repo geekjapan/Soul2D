@@ -18,7 +18,7 @@ function official(name, version) {
 
 const {loadIkiModel} = official('format', '0.18.0');
 const {generateIkiFromLayerSet} = official('editor', '0.61.0');
-const {IkiMotion, landParts} = official('engine', '0.17.2');
+const {IkiMotion, landParts, PhysicsMotion} = official('engine', '0.17.2');
 const core = process.argv[2] || path.resolve(__dirname, '../out/rust/debug/soul2d-core');
 
 function rig() {
@@ -146,6 +146,39 @@ function comparePlayback(model, open) {
     console.log({clips:tests.length/19, samples, maxError});
 }
 
+function compareSprings(model, open) {
+    const [snapshot] = run([open]);
+    const ids = new Map(snapshot.model.param.map(p => [p.name, p.uuid]));
+    const inputs = new Set(model.physics.flatMap(r => (r.inputs || [r.input]).map(p => p.parameter)));
+    const values = new Map(model.parameters.map(p => [p.id, p.default]));
+    const engine = new PhysicsMotion(model.physics, model.parameters, id => values.get(id), (id,v) => values.set(id,v));
+    const requests = [open], tests = [];
+    let ms = 0;
+    for (const [i,dt] of [0,8,8,1,17,31,0,23,59,121,13,33,7,8,17,55,50,0,20].entries()) {
+        for (const [j, p] of model.parameters.filter(p => inputs.has(p.id)).entries()) {
+            const x = p.min + (p.max - p.min) * ((i*5+j*13)%17)/16;
+            values.set(p.id, x);
+            requests.push({op:'value.set',id:ids.get(p.id),value:[x,0]});
+        }
+        engine.update(ms += dt);
+        tests.push({index:requests.length, values:engine.drivenParameterIds.map(name => [name,values.get(name)])});
+        requests.push({op:'physics.step',dt:dt/1000});
+    }
+    const replies = run(requests);
+    let samples = 0, maxError = 0;
+    for (const test of tests) {
+        for (const [name, reference] of test.values) {
+            const value = replies[test.index].values[ids.get(name)][0];
+            const delta = Math.abs(value-reference);
+            assert.ok(delta <= 0.00001, JSON.stringify({index:test.index,name,value,reference}));
+            maxError = Math.max(delta,maxError);
+            samples++;
+        }
+    }
+    assert.ok(samples > 0);
+    console.log({springs:model.physics.length, samples, maxError});
+}
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'soul2d-iki-'));
 try {
     const file = path.join(dir, 'auto.iki');
@@ -169,6 +202,8 @@ try {
     assert.deepEqual(exported.expressions, model.expressions);
     assert.deepEqual(exported.motions, model.motions);
     assert.deepEqual(exported.loops, model.loops);
+    assert.deepEqual(exported.physics, model.physics);
+    compareSprings(model, reopen);
     comparePlayback(model, reopen);
     compare(model, {op:'import.iki', path:output}, exported);
     assert.equal(fs.readFileSync(file,'utf8'), source);

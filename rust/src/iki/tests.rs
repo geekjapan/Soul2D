@@ -59,6 +59,42 @@ fn expression_blends_use_the_current_pose_and_export_the_edited_keys_and_names()
 }
 
 #[test]
+fn springs_seed_reset_and_keep_connections_across_renames() {
+    let mut source = input();
+    source["parameters"].as_array_mut().unwrap().push(json!({"id":"Sway","min":-20,"max":20,"default":1}));
+    let rig = json!({"id":"hair","input":{"parameter":"ParamEyeLOpen","weight":1.0,"mode":"lag"},
+        "output":{"parameter":"Sway","scale":10.0},"mass":1.0,"stiffness":60.0,"damping":4.0});
+    source["physics"] = json!([rig]);
+    let mut session = open(&source);
+    let mut run = |req: Value| {
+        let reply = session.handle_request(&req);
+        assert_eq!(reply["succeeded"], true, "{reply}");
+        reply["result"].clone()
+    };
+    let step = || json!({"op":"physics.step","dt":1.0/60.0});
+    run(json!({"op":"value.set","id":3,"value":[-0.5,0]}));
+    assert_eq!(run(step())["values"]["4"][0], 1.0);
+    run(json!({"op":"value.set","id":3,"value":[0.5,0]}));
+    let after = run(step())["values"]["4"][0].as_f64().unwrap();
+    assert!((after - (1.0 - 10.0 * 59.0 / 60.0)).abs() < 1e-7);
+    run(json!({"op":"physics.reset"}));
+    assert_eq!(run(step())["values"]["4"][0], 1.0);
+    session.document.model["param"][1]["name"] = json!("NewSway");
+    let export = session.export_iki().unwrap();
+    let back: Value = serde_json::from_slice(&export.bytes).unwrap();
+    assert_eq!(back["physics"][0]["output"]["parameter"], "NewSway");
+    assert_eq!(back["physics"][0]["input"], rig["input"]);
+    assert_eq!(export.report["physics"], 1);
+    source["physics"][0]["input"]["parameter"] = json!("Sway");
+    assert!(import(&source).is_err());
+    source["physics"] = json!([rig, rig]);
+    assert!(import(&source).is_err());
+    source["physics"] = json!([rig]);
+    source["physics"][0]["mass"] = json!(0);
+    assert!(import(&source).is_err());
+}
+
+#[test]
 fn motion_variants_keep_original_seconds_and_export_edits_by_uuid() {
     let mut source = input();
     let first = json!({"description":"Close","duration":1.0,"fadeIn":0.1,"fadeOut":0.0,
