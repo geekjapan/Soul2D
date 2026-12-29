@@ -13,6 +13,39 @@ Adding Soul2D copyright does not replace the rights of earlier contributors.
 | Inochi2D code inherited through nijigenerate | Root LICENSE and [CONTRIBUTORS.md](CONTRIBUTORS.md) retain Inochi2D attribution. The inherited D sources were removed from the working tree in the Rust migration. |
 | nijigenerate code | Root LICENSE and [CONTRIBUTORS.md](CONTRIBUTORS.md) retain upstream attribution. The D sources were removed likewise. |
 
+## Iki model interchange
+
+The Rust reader, writer and playback code in `rust/src/iki/` follow
+[Iki](https://github.com/zeikar/iki) v1. The curve, deformer and spring calculations
+adapt the behavior of `@ikijs/engine` 0.17.2. The optional interoperability test
+`tools/verify-iki.cjs` uses that engine, `@ikijs/format` 0.18.0 and
+`@ikijs/editor` 0.61.0. These npm packages are development inputs. The Rust
+binaries run independently of them. All three packages carry the following notice.
+
+```text
+MIT License
+
+Copyright (c) 2026 Zeikar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## Bundled fonts
 
 Notices were checked against the copyright and license records embedded in the
