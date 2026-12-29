@@ -15,6 +15,7 @@ import wave
 
 
 FPS = 30
+MODEL_OPERATIONS = {".inx": "open", ".inp": "open", ".iki": "import.iki"}
 MAX_KEYS = 250_000
 RATE = 48_000
 MAX_POSE = 128 * 1024
@@ -91,8 +92,8 @@ def read_session(folder, models):
     if not 1 <= len(models) <= 2 or len(info["models"]) != len(models):
         raise TakeError("Select the same models in recording order")
     for path, recorded in zip(models, info["models"]):
-        if path.suffix.lower() not in (".inx", ".inp") or not path.is_file() or digest(path) != recorded["sha256"]:
-            raise TakeError("Source model changed. Select the original INX or INP files in recording order.")
+        if path.suffix.lower() not in MODEL_OPERATIONS or not path.is_file() or digest(path) != recorded["sha256"]:
+            raise TakeError("Source model changed. Select the original INX, INP or Iki files in recording order.")
     return info
 
 
@@ -105,7 +106,7 @@ def parameters(items):
 
 
 def rig(child, path):
-    model = call(child, "open", path=str(path))["model"]
+    model = call(child, MODEL_OPERATIONS[path.suffix.lower()], path=str(path))["model"]
     defaults = {}
     vectors = set()
     for p in parameters(model.get("param", [])):
@@ -246,7 +247,7 @@ def convert(core, models, folder, info, directory):
                 samples = [dict(ms=(frame * 1000 + FPS // 2) // FPS, values=neutral | row[i])
                            for frame, row in enumerate(chunk)]
                 if number > 1 or len(models) > 1:
-                    call(child, "open", path=str(src))
+                    call(child, MODEL_OPERATIONS[src.suffix.lower()], path=str(src))
                 if model.bounds:
                     add_camera(child, model.bounds, info["height"], initial[i])
                 call(child, "animation.take.import", name=model.name, fps=FPS, durationMs=duration, samples=samples)

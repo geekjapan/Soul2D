@@ -324,7 +324,7 @@ Previews (values_set, animation_seek) never change the document, and values_rese
 
 const PERFORM_AVATAR: &str = "Perform an avatar live
 
-1. studio_start with models, the paths of one or two saved .inx or .inp files. Without models it takes the open document, \
+1. studio_start with models, the paths of one or two .inx, .inp or self-contained .iki files. Without models it takes the open document, \
 which has to be saved. If the answer is starting, call studio_status until connected is true.
 2. studio_status names what this model can do: gestures, expressions, clips, outfits and the grants a person gave. Use \
 only those names.

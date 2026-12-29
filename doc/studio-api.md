@@ -554,7 +554,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `models` | list of string |  | One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved. |
+| `models` | list of string |  | One or two absolute paths of .inx, .inp or self-contained .iki files, performer 1 first. The editor defaults to the saved INX or INP document. |
 | `headless` | boolean |  | true (default) runs without a window. false opens the desk in the person's browser. |
 | `height` | one of `540`, `1080` |  | Program height in pixels. Default 540. |
 | `workers` | integer, 1 to 4 |  | Render processes, 1 to 4. Default without a window and with one model: half the processors, at most 4. Otherwise 1. More than 1 needs one model. |

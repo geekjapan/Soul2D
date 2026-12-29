@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {Motion,channels,demo,springDefaults} from './motion.js'
+import {Motion,bindings,channels,demo,mapPose,springDefaults} from './motion.js'
 import {AgentLayer} from './agent_motion.js'
 
 const base={gain:1,smoothing:.06,prediction:.015,blink:true,spring:true}
+
+test('Iki auto-rig channels use the brow and hair controls when the standard names are absent',()=>{
+    const params=['ParamBrowLY','ParamBrowRY','ParamHairSwayX','ParamHairSwayZ'].map((name,i)=>({
+        uuid:i+1,name,min:[-2,0],max:[2,0],defaults:[0,0],
+    }))
+    const map=bindings(params)
+    assert.deepEqual(mapPose({browL:1,browR:-1,hair1:.5,hair2:-.25},map,params),
+        {1:[2,0],2:[-2,0],3:[1,0],4:[-.5,0]})
+    assert.equal(bindings([...params,{name:'ParamBrowLForm',uuid:99}]).browL,'99:0')
+})
 const speech=t=>({mouth:.5+.4*Math.sin(9*t),width:Math.sin(5*t),roundness:.5+.5*Math.cos(6*t),smile:.6*Math.sin(5*t),
     weights:{A:.5+.5*Math.sin(3*t),O:.5-.5*Math.sin(3*t)}})
 const everything=t=>Object.fromEntries(Object.keys(channels).map((key,i)=>[key,1.2*Math.sin(t*(1+i%7)+i)]))

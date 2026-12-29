@@ -43289,12 +43289,12 @@
             "type": "integer"
           },
           "models": {
-            "description": "One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved.",
+            "description": "One or two absolute paths of .inx, .inp or self-contained .iki files, performer 1 first. The editor defaults to the saved INX or INP document.",
             "items": {
-              "description": "Absolute path ending in .inx or .inp.",
+              "description": "Absolute path ending in .inx, .inp or .iki.",
               "maxLength": 4096,
               "minLength": 5,
-              "pattern": "\\.[iI][nN][xXpP]$",
+              "pattern": "\\.[iI](?:[nN][xXpP]|[kK][iI])$",
               "type": "string"
             },
             "maxItems": 2,

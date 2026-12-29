@@ -24,7 +24,8 @@ for line in sys.stdin:
     request = json.loads(line)
     op = request.pop("op")
     result = {}
-    if op == "open":
+    if op in ("open", "import.iki"):
+        assert (op == "import.iki") == (Path(request["path"]).suffix.lower() == ".iki")
         model = json.loads(Path(request["path"]).read_bytes())
         result["model"] = model
     elif op == "bounds":
@@ -129,6 +130,17 @@ class TestTakes(unittest.TestCase):
         camera, = json.loads(generated.read_bytes())["nodes"]["children"]
         self.assertEqual(camera["type"], "Camera")
         self.assertIs(camera["lockToRoot"], True)
+
+    def test_iki_sources_are_imported_for_both_the_rig_and_the_take(self):
+        other = self.folder / "second.IKI"
+        original = json.dumps(self.model)
+        other.write_text(original)
+        self.models.append(other)
+        self.recording(100, [(0, actor(), actor({"1": [0.8, 0]}))])
+        _, take = self.export()
+        self.assertEqual(take.suffix, ".inx")
+        self.assertEqual(json.loads(take.read_bytes())["animations"]["Studio Take 2"]["samples"][0]["values"]["1"], [0.8, 0])
+        self.assertEqual(other.read_text(), original)
 
     def test_last_pose_wins_and_each_actor_keeps_its_clips_and_defaults(self):
         other = self.folder / "second.inp"

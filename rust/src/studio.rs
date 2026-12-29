@@ -90,7 +90,7 @@ impl Performer {
                 Ok(rendered) => return rendered,
                 Err(reason) => error(&reason),
             },
-            Some("open") => {
+            Some("open" | "import.iki") => {
                 self.cache = evaluation::DeformCache::default();
                 self.posed = None;
                 self.props = props::Assets::default();
@@ -212,6 +212,28 @@ mod tests {
         let draw = json!({"op":"render","width":48,"height":48,"bounds":[0,0,6,6],
                           "values":{"17":[0.5,-0.5],"18":[0.75,0.0]}});
         (actor, draw)
+    }
+
+    #[test]
+    fn iki_performer_replaces_cached_geometry_and_obeys_live_values() {
+        let (mut actor, draw) = animated_actor();
+        actor.render(&draw).unwrap();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/eye.iki");
+        let (opened, _) = actor.run(&json!({"op":"import.iki","path":path}));
+        assert_eq!(opened["succeeded"], true, "{opened}");
+        assert!(actor.posed.is_none());
+        let param = &opened["result"]["model"]["param"][0];
+        assert_eq!(param["name"], "ParamEyeLOpen");
+        let id = param["uuid"].to_string();
+        let mut coverage = |value| {
+            let request = json!({"op":"render","width":128,"height":128,"bounds":[-64,-64,64,64],
+                "values":{(id.clone()):[value,0]}});
+            actor.render(&request).unwrap().1.chunks_exact(4).filter(|p|p[3]>127).count()
+        };
+        let open = coverage(1.0);
+        assert!(open > 1000);
+        assert!(coverage(0.25) < open/2);
+        assert_eq!(coverage(1.0),open);
     }
 
     #[test]

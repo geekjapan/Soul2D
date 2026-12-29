@@ -10,7 +10,7 @@ Everything you start ends by itself. Then the avatar idles with blinks, breath a
 
 Pick one way. The model must be a saved `.inx` or `.inp`.
 
-- You already talk to `soul2d-core` or the editor: call `studio_start {models:["/abs/avatar.inx"]}`. The other sixteen tools then work on the same connection.
+- You already talk to `soul2d-core` or the editor: call `studio_start {models:["/abs/avatar.inx"]}`. The paths can also name an INP or self-contained Iki v1 file. The other sixteen tools then work on the same connection.
   In the editor and the core, `models` defaults to the open saved document. `headless: false` opens the desk in the person's browser instead of running without a window.
 - A Studio already runs on this computer: `studio_start {attach: PORT}`, or talk to it directly. `njc hosts` shows it.
 - Shell only: `njc start studio -- --headless /abs/avatar.inx`, then `njc --kind studio call studio_status`.

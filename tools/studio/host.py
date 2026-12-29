@@ -31,6 +31,7 @@ if __name__ == "__main__" and "__file__" in globals():
 import crew
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
+from takes import MODEL_OPERATIONS
 from broadcast import MAX_MEDIA, Broadcast, available_cpus
 from browser import Browser, BrowserError, Supervisor, find
 from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, client_name, rpc_error
@@ -125,11 +126,12 @@ def model_id(path):
 
 class Actor:
     def __init__(self, core, path):
-        if path.suffix.lower() not in (".inx", ".inp") or not path.is_file():
-            raise ValueError("Select a saved INX or INP file")
+        operation = MODEL_OPERATIONS.get(path.suffix.lower())
+        if not operation or not path.is_file():
+            raise ValueError("Select a saved INX, INP or Iki file")
         self.proc = subprocess.Popen([core, "--studio-pipe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **OWN_GROUP)
         try:
-            opened = self.call("open", path=str(path.resolve()))
+            opened = self.call(operation, path=str(path.resolve()))
             model = opened["model"]
             params = list(parameters(model.get("param", [])))
             self.bounds = self.call("bounds")["bounds"]
@@ -145,6 +147,8 @@ class Actor:
             profile = hashlib.sha256(os.fsencode(path.resolve()) + json.dumps(controls).encode()).hexdigest()
             self.info = dict(name=path.name, profile=profile, clips=self.clips, params=controls,
                              parts=dict(node_names(model.get("nodes"))))
+            if "imported" in opened:
+                self.info["imported"] = opened["imported"]
         except BaseException:
             self.close()
             raise
