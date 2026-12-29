@@ -114,6 +114,10 @@ try {
     const exported = loadIkiModel(fs.readFileSync(output, 'utf8'));
     assert.deepEqual(exported.parts.map(p => p.id).sort(), model.parts.map(p => p.id).sort());
     assert.deepEqual(exported.parameters.map(p => p.id).sort(), model.parameters.map(p => p.id).sort());
+    for (const parameter of model.parameters) {
+        assert.deepEqual(exported.parameters.find(p => p.id === parameter.id), parameter);
+    }
+    assert.deepEqual(exported.expressions, model.expressions);
     compare(model, {op:'import.iki', path:output}, exported);
     assert.equal(fs.readFileSync(file,'utf8'), source);
 } finally {

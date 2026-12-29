@@ -22,6 +22,7 @@ struct Output {
     ids: HashMap<u32, String>,
     names: HashSet<String>,
     targets: HashMap<u32, Target>,
+    controls: HashMap<(u32, usize), String>,
     omitted: Map<String, Value>,
 }
 
@@ -294,13 +295,14 @@ impl Session {
         }
         let parameters = out.parameters(&model["param"])?;
         out.unwrap_root();
-        if let Some(animations) = model["animations"].as_object().filter(|a| !a.is_empty()) {
-            out.omitted.insert("animations".into(), json!(animations.len()));
-        }
         let name = model["meta"]["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Soul2D");
         let mut root = json!({"version":1,"name":name,"canvas":canvas(model,textures)?});
         let mut report = json!({"parts":out.parts.len(),"textures":out.textures.len(),
             "deformers":out.groups.len(),"parameters":parameters.len()});
+        let skipped = super::animation::export(&model["animations"], &out.controls, &mut root, &mut report)?;
+        if skipped > 0 {
+            out.omitted.insert("animations".into(), json!(skipped));
+        }
         if !out.omitted.is_empty() {
             report["notConverted"] = Value::Object(out.omitted);
         }

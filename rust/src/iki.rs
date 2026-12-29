@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+mod animation;
 mod controls;
 pub(crate) mod grid;
 mod hierarchy;
@@ -36,7 +37,7 @@ struct Model {
     #[serde(default)]
     physics_chains: Vec<Value>,
     #[serde(default)]
-    expressions: Vec<Value>,
+    expressions: Vec<animation::Expression>,
     #[serde(default)]
     motions: Map<String, Value>,
     #[serde(default)]
@@ -52,6 +53,7 @@ struct Canvas {
 #[derive(Deserialize)]
 struct Parameter {
     id: String,
+    name: Option<String>,
     min: f64,
     max: f64,
     default: f64,
@@ -341,7 +343,6 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     for (key, count) in [
         ("physics", model.physics.len()),
         ("physicsChains", model.physics_chains.len()),
-        ("expressions", model.expressions.len()),
         ("motions", model.motions.len()),
         ("loops", model.loops.len()),
     ] {
@@ -359,6 +360,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         "physics":{},"automation":[],"animations":{}
     });
     result["nodes"] = tree.finish();
+    result["animations"] = animation::import(&model, &controls, &mut report)?;
     result["param"] = Value::Array(controls.params);
     crate::validate_model(&result)?;
     Ok(ImportedModel { model: result, textures, report })

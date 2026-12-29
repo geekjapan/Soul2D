@@ -26,6 +26,39 @@ fn open(source: &Value) -> crate::Session {
 }
 
 #[test]
+fn expression_blends_use_the_current_pose_and_export_the_edited_keys_and_names() {
+    let mut source = input();
+    source["parameters"] = json!([
+        {"id":"ParamEyeLOpen","name":"Left lid","min":-1,"max":1,"default":0},
+        {"id":"Lip","min":-1,"max":1,"default":0},
+        {"id":"Brow","min":-1,"max":1,"default":0}
+    ]);
+    source["expressions"] = json!([{"id":"hello","description":"Greet","fadeIn":0.2,"fadeOut":0.4,
+        "parameters":[{"parameter":"ParamEyeLOpen","value":0.5,"blend":"multiply"},
+            {"parameter":"Lip","value":0.5},{"parameter":"Brow","value":0.125,"blend":"overwrite"}]}]);
+    let mut session = open(&source);
+    let name = "Expression / hello";
+    let base = [(3, [0.75, 0.0]), (4, [-0.125, 0.0]), (5, [-1.0, 0.0])].into();
+    let sample = crate::animation::sample(&session.document.model, name, 0.0, &base, false).unwrap();
+    assert_eq!([3, 4, 5].map(|id| sample[&id][0]), [0.375, 0.375, 0.125]);
+    let edited = session.handle_request(&json!({"op":"animation.key.set","name":name,
+        "parameter":3,"axis":0,"frame":0,"value":0.875}));
+    assert_eq!(edited["succeeded"], true, "{edited}");
+    session.document.model["param"][0]["name"] = json!("Lid");
+    let export = session.export_iki().unwrap();
+    let back: Value = serde_json::from_slice(&export.bytes).unwrap();
+    assert_eq!(export.report["expressions"], 1);
+    assert!(export.report.get("notConverted").is_none());
+    assert_eq!(back["parameters"][0]["name"], "Left lid");
+    assert_eq!(back["expressions"][0]["fadeIn"], 0.2);
+    assert_eq!(back["expressions"][0]["parameters"][0], json!({"parameter":"Lid","blend":"multiply","value":0.875}));
+    source["expressions"][0]["parameters"][1]["parameter"] = json!("Brow");
+    assert!(import(&source).is_err());
+    source["expressions"][0]["parameters"][1]["parameter"] = json!("missing");
+    assert!(import(&source).is_err());
+}
+
+#[test]
 fn output_reflects_edits_and_does_not_grow_extra_containers() {
     let mut session = open(&input());
     let edit = session.handle_request(&json!({"op":"node.transform","id":2,"translation":[18,-11,0]}));

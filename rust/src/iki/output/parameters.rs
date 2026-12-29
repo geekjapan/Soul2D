@@ -197,7 +197,11 @@ impl Output {
                 }
                 let [min, max] = evaluation::parameter_axis_range(p.input, axis)?;
                 let default = component(&p.input["defaults"], axis, 0.0)?;
-                params.push(json!({"id":name,"min":min,"max":max,"default":default.clamp(min,max)}));
+                let mut descriptor = json!({"id":name,"min":min,"max":max,"default":default.clamp(min,max)});
+                if let Some(label) = p.input["ikiLabel"].as_str().filter(|s| !s.is_empty()) {
+                    descriptor["name"] = json!(label);
+                }
+                params.push(descriptor);
                 names.insert((p.uuid, axis), name);
             }
         }
@@ -208,6 +212,7 @@ impl Output {
         for p in controls {
             p.write(&names, self)?;
         }
+        self.controls = names;
         Ok(params)
     }
 }

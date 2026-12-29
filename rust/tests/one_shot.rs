@@ -247,17 +247,23 @@ fn meshes(gltf: &Value) -> usize {
 // ------------------------------------------------------------------------------------------------- tests
 
 #[test]
-fn iki_parameters_and_loss_reports_survive_the_command_line() {
+fn iki_parameters_and_expressions_survive_the_command_line() {
     let (dir, _) = every_input();
     let open = picture(&dir, "eye.iki", &[]);
     let blink = picture(&dir, "eye.iki", &["--value", "ParamEyeLOpen=0.25"]);
     assert!(drawn(&blink).len() < drawn(&open).len() / 2);
     let mut model: Value = serde_json::from_slice(include_bytes!("fixtures/eye.iki")).unwrap();
-    model["expressions"] = json!([{"id":"blink","parameters":[{"parameter":"ParamEyeLOpen","value":0,"blend":"multiply"}]}]);
+    model["expressions"] = json!([{"id":"blink","description":"Close the eye",
+        "parameters":[{"parameter":"ParamEyeLOpen","value":0.25,"blend":"multiply"}]}]);
     fs::write(dir.join("more.IKI"), model.to_string()).unwrap();
     let done = ok(&dir, &["validate", "more.IKI", "--report"]);
-    assert_eq!(done["report"]["import.iki"]["notConverted"]["expressions"], 1, "{done}");
-    assert!(done["warnings"].as_array().unwrap().iter().any(|s| s.as_str().unwrap().contains("expressions")));
+    assert_eq!(done["report"]["import.iki"]["expressions"], 1, "{done}");
+    assert_eq!(done["counts"]["animations"], 1);
+    assert_eq!(done["warnings"], json!([]));
+    ok(&dir, &["convert", "more.IKI", "edit.inx"]);
+    ok(&dir, &["convert", "edit.inx", "returned.iki"]);
+    let pose = picture(&dir, "returned.iki", &["--animation", "Expression / blink", "--frame", "0"]);
+    assert_eq!(pose, blink);
 }
 
 #[test]

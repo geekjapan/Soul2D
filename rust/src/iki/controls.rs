@@ -76,7 +76,11 @@ impl<'a> Controls<'a> {
         let mut indices = HashMap::new();
         let mut keys = Vec::new();
         for (i, p) in model.parameters.iter().enumerate() {
-            if p.id.is_empty() || indices.insert(p.id.as_str(), i).is_some() || p.min >= p.max {
+            if p.id.is_empty()
+                || p.name.as_deref() == Some("")
+                || indices.insert(p.id.as_str(), i).is_some()
+                || p.min >= p.max
+            {
                 return Err(format!("invalid or duplicate Iki parameter {:?}", p.id));
             }
             keys.push(vec![p.min, p.max]);
@@ -98,6 +102,9 @@ impl<'a> Controls<'a> {
             params.push(json!({"uuid":first+i,"name":p.id,"min":[p.min,0],"max":[p.max,1],
                 "defaults":[p.default.clamp(p.min, p.max),0],"is_vec2":false,"merge_mode":"Additive",
                 "axis_points":[normalized(&keys[i])?,[0]],"bindings":[]}));
+            if let Some(name) = &p.name {
+                params[i]["ikiLabel"] = json!(name);
+            }
         }
         Ok(Self {
             source: &model.parameters,
@@ -113,6 +120,10 @@ impl<'a> Controls<'a> {
     fn reserve(&mut self, count: usize) -> Result<(), String> {
         self.remaining = self.remaining.checked_sub(count).ok_or("Iki binding grids exceed the import budget")?;
         Ok(())
+    }
+
+    pub(super) fn uuid(&self, name: &str) -> Result<usize, String> {
+        Ok(self.first + self.index(name)?)
     }
 
     fn index(&self, name: &str) -> Result<usize, String> {
