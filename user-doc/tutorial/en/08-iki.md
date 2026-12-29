@@ -80,6 +80,10 @@ for the exact clip name and `preferredKeys` for physics changes. If any segment
 cannot carry the take, the export stops and removes its new folder. Omit `--iki`
 to keep just the editable projects and any audio.
 
+From a Studio client, call `studio_record` with `{"operation":"export_iki","wait":"ended"}`
+after the recording finishes. This exports the last take. Use `take` for a named
+recording. Check `data.files` for the Iki paths once the command ends.
+
 ### Keep recorded motion in an Iki player
 
 An Iki player applies physics after motion and loop keys. By default the export

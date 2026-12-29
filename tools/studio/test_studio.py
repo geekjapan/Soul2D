@@ -1402,6 +1402,7 @@ class TestAgent(AgentCase):
     def test_exports_run_in_the_host_and_name_their_take(self):
         self.poll()
         self.assertEqual(self.tool("studio_record", operation="export_inx")["code"], "not_ready")
+        self.assertEqual(self.tool("studio_record", operation="export_iki")["code"], "not_ready")
         session = self.record()
         self.assertEqual(self.tool("studio_record", operation="export_clips")["code"], "not_ready")
         self.app.recording.stop_any()
@@ -1413,9 +1414,18 @@ class TestAgent(AgentCase):
         self.assertEqual(record["data"], dict(directory="clips", count=2))
         self.assertEqual([call.args for call in split.call_args_list], [(Path(session["directory"]), 5),
                                                                         (Path(session["directory"]), 15)])
-        def busy(*_):
+        with patch("recording.export_take", return_value=dict(directory="takes", files=["take.iki"])) as copy:
+            args = dict(operation="export_iki", take=name, id="recorded", wait="ended")
+            result = self.tool("studio_record", **args)
+            self.assertEqual(self.tool("studio_record", **args), result)
+            self.assertEqual((result["state"], result["data"]["files"]), ("ended", ["take.iki"]))
+            copy.assert_called_once_with(self.app.recording.core, self.app.recording.models,
+                                         Path(session["directory"]), iki=True)
+        def busy(*_, iki):
+            self.assertFalse(iki)
             self.assertEqual(self.tool("studio_status")["record"]["state"], "exporting")
             self.assertEqual(self.tool("studio_record", operation="export_clips")["code"], "not_ready")
+            self.assertEqual(self.tool("studio_record", operation="export_iki")["code"], "not_ready")
             return dict(directory="takes", files=[])
         with patch("recording.export_take", side_effect=busy):
             record = self.tool("studio_record", operation="export_inx", wait="ended")

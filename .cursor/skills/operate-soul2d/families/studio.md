@@ -114,7 +114,7 @@ There is no text to speech in Soul2D. Make a WAV with a tool of your choice and 
 | `studio_set` | `{actor?, program?, audio?, framing?, motion?, source?, ...}` settings. Only what you name changes; if one part is wrong, nothing changes. |
 | `studio_library` | `{actor, kind, operation, name, item?, rename?}` save or delete an expression, mix, outfit, prop or trigger. Values of an expression use the parameter's own units: `{"values":{"13:0":1}}`. |
 | `studio_profile` | `{actor, operation, path}` keep a performer's settings and looks in a new `.json` file, or load one for the same model. |
-| `studio_record` | `{operation, audio?, minutes?, take?}` `start`, `stop`, `export_inx`, `export_clips`. Call `stop` with `wait:"settled"`; then `data.directory` holds the finished files. |
+| `studio_record` | `{operation, audio?, minutes?, take?}` `start`, `stop`, `export_inx`, `export_iki`, `export_clips`. Call `stop` with `wait:"settled"` to get the recording folder. `export_iki` returns `data.files` with the Iki paths. Recorded keys replace conflicting physics throughout each copy. Keep the adjacent INX, audio and `.iki.report.json`. |
 | `studio_broadcast` | `{operation, destination?, bitrateKbps?, rateControl?, audio?}` go live at a destination a person prepared, or stop. |
 | `studio_devices` | `{operation, actor?, camera?, microphone?, body?}` camera and microphone. They capture the person at that computer. You do not need them to perform. |
 | `studio_guest` | `{operation, code?}` connect two Studios. Codes show network addresses: pass them on privately. If `guest.state` stays `connecting`, the system may block the local network for the app that started a headless Studio: tell the person. |

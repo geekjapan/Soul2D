@@ -42417,7 +42417,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Record the program with sound and an editable copy of the movement. Files go only into new folders under the recordings folder. start is settled at the first recorded frame. stop is settled when the file is safe; its data has directory, frames, bytes and seconds, so call it with wait settled. export_inx writes editable INX projects from a finished take, export_clips cuts its WebM into pieces; both can take minutes, so follow them with studio_wait. start and the exports need the record grant, which is on unless a person removed it. stop is always allowed, and not_active if nothing is recording.",
+      "description": "Record the program with sound and editable motion. Files go only into new folders under the recordings folder. start settles on the first frame. Call stop with wait settled to get directory, frames, bytes and seconds once saved. export_inx writes editable projects. export_iki also writes Iki copies and .iki.report.json files, returning the .iki paths in files. Recorded keys replace conflicting physics throughout each copy. Audio stays with INX. export_clips splits the WebM. Follow long exports with studio_wait. start and exports need the record grant. stop is always allowed and returns not_active if nothing is recording.",
       "effect": "file-write",
       "headless_ok": true,
       "id": "studio_record",
@@ -42449,6 +42449,7 @@
               "start",
               "stop",
               "export_inx",
+              "export_iki",
               "export_clips"
             ],
             "type": "string"

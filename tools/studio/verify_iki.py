@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import host
 from host import Actor
+from portrait import Client
 from takes import digest, export_take
 
 
@@ -66,9 +67,34 @@ def capture(core, model, folder, expression, dynamics):
     return frames
 
 
+def studio_export(core, source, folder):
+    """Use the Studio embedded in the binary, without a browser, a device or a running desk."""
+    root = folder.parent
+    command = [core, "--studio", "--mcp", "--exit-with-client", "--no-browser", "--workers", "1",
+               "--config-dir", root / "config", "--desk-file", root / "desk", "--recordings", root,
+               "--agent-allow", "none,record", source]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8") as process:
+        try:
+            client = Client(process)
+            request = dict(operation="export_iki", take=folder.name, id="copy", wait="ended")
+            result = client("studio_record", **request)
+            assert result["state"] == "ended", result["state"]
+            assert client("studio_record", **request) == result
+            path, = result["data"]["files"]
+            output = Path(path)
+            assert output.parent.parent == folder and output.is_file()
+        finally:
+            process.stdin.close()
+            if process.wait(timeout=30):
+                raise RuntimeError("The Studio process did not close cleanly")
+    print(f"{source.name} -> studio_record exported one Iki copy, including on retry")
+    return output
+
+
 def check(core, source, expression=None, dynamics=False):
     with TemporaryDirectory() as temp:
-        folder = Path(temp)
+        folder = Path(temp).resolve() / "Studio-test"
+        folder.mkdir()
         before = digest(source)
         frames = capture(core, source, folder, expression, dynamics)
         take = export_take(core, [source], folder)
@@ -87,7 +113,7 @@ def check(core, source, expression=None, dynamics=False):
             report = json.loads(result.stdout)["report"]["export.iki"]
             assert report["preferredKeys"] == ["Sway", "Swing"]
             assert report["physics"] == report["physicsChains"] == 0
-        direct = Path(export_take(core, [source], folder, iki=True)["files"][0])
+        direct = studio_export(core, source, folder)
         assert direct.suffix == ".iki" and direct.parent != project.parent
         note = json.loads(direct.with_suffix(".iki.report.json").read_bytes())
         assert note["motion"] == "Studio Take" and note["path"] == direct.name

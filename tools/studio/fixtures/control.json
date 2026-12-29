@@ -347,12 +347,14 @@
     {"operation": "start"},
     {"operation": "stop", "wait": "settled", "id": "take1-stop"},
     {"operation": "export_clips", "minutes": 15},
+    {"operation": "export_iki", "take": "Studio-20261223-101500-k3x9a_2b"},
     {"operation": "export_inx", "take": "Studio-20261223-101500-k3x9a_2b"}
    ],
    "bad": [
     {"args": {}, "by": "schema", "why": "operation is required"},
     {"args": {"operation": "stop", "audio": true}, "by": "rule", "why": "audio belongs to start"},
     {"args": {"operation": "start", "minutes": 5}, "by": "rule", "why": "minutes belongs to export_clips"},
+    {"args": {"operation": "export_iki", "minutes": 1}, "by": "rule", "why": "minutes belongs to export_clips"},
     {"args": {"operation": "start", "take": "Studio-1"}, "by": "rule", "why": "take belongs to the exports"},
     {
      "args": {"operation": "export_inx", "take": "../secret"},
@@ -2600,6 +2602,7 @@
    "expect": "grant_required"
   },
   {"tool": "studio_record", "args": {"operation": "stop"}, "state": {"paused": true, "grants": []}, "expect": null},
+  {"tool": "studio_record", "args": {"operation": "export_iki"}, "state": {"grants": []}, "expect": "grant_required"},
   {"tool": "studio_broadcast", "args": {"operation": "start"}, "state": {}, "expect": "grant_required"},
   {"tool": "studio_broadcast", "args": {"operation": "start"}, "state": {"grants": ["broadcast"]}, "expect": null},
   {"tool": "studio_broadcast", "args": {"operation": "stop"}, "state": {"paused": true}, "expect": null},

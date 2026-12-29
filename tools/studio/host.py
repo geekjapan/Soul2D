@@ -489,7 +489,8 @@ class Hooks:
     def export(self, args):
         minutes = args.get("minutes", 5) if args["operation"] == "export_clips" else None
         try:
-            result = self.app.recording.export(args.get("take"), clip_minutes=minutes)
+            result = self.app.recording.export(args.get("take"), clip_minutes=minutes,
+                                               iki=args["operation"] == "export_iki")
         except ValueError as error:
             raise Refused("operation_failed", str(error)) from None
         self.app.remote.event("record", "exported", result["directory"])
