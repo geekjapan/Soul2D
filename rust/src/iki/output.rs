@@ -1,0 +1,319 @@
+//! Rebuild a self-contained Iki model from the edited document, including the current texture slots.
+//! No source file, project path, undo state or unused texture is needed by the result.
+
+use crate::{deformers, document::TextureBlob, evaluation, finite_number, gltf_export, gltf_rig, render, Session};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+
+/// The file and the conversion report. Producing them does not save or modify the project.
+pub struct Export {
+    pub bytes: Vec<u8>,
+    pub report: Value,
+}
+
+#[derive(Default)]
+struct Output {
+    parts: Vec<Value>,
+    groups: Vec<Value>,
+    textures: Vec<Value>,
+    slots: HashMap<u64, usize>,
+    texture_bytes: usize,
+    ids: HashMap<u32, String>,
+    names: HashSet<String>,
+    targets: HashMap<u32, Target>,
+    omitted: Map<String, Value>,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Part(usize),
+    Group(usize),
+}
+
+fn id(node: &Value) -> Result<u32, String> {
+    node["uuid"].as_u64().and_then(crate::valid_id).ok_or_else(|| "missing Iki export target UUID".into())
+}
+
+fn number(value: &Value, fallback: f64) -> Result<f64, String> {
+    if value.is_null() {
+        Ok(fallback)
+    } else {
+        finite_number(value, "Iki export value")
+    }
+}
+
+fn component(value: &Value, index: usize, fallback: f64) -> Result<f64, String> {
+    number(&value[index], fallback)
+}
+
+fn children(node: &Value) -> &[Value] {
+    node["children"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn label(node: &Value, used: &mut HashSet<String>) -> Result<String, String> {
+    let base = node["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Node");
+    if used.insert(base.to_owned()) {
+        return Ok(base.to_owned());
+    }
+    let mut unique = format!("{base} #{}", id(node)?);
+    while !used.insert(unique.clone()) {
+        unique.push('_');
+    }
+    Ok(unique)
+}
+
+impl Output {
+    // Imported projects have an extra structural root. Omit it only while it has no effect.
+    fn unwrap_root(&mut self) {
+        let Some(root) = self.groups.first() else { return };
+        if root["kind"] != "matrix"
+            || root.get("bindings").is_some()
+            || root["pivot"]["x"] != 0.0
+            || root["pivot"]["y"] != 0.0
+            || root["transform"]["rotation"] != 0.0
+            || root["transform"]["scaleX"] != 1.0
+            || root["transform"]["scaleY"] != 1.0
+        {
+            return;
+        }
+        let root = self.groups.remove(0);
+        for item in self.parts.iter_mut().chain(&mut self.groups) {
+            let key = if item.get("mesh").is_some() { "deformer" } else { "parent" };
+            if item[key] == root["id"] {
+                item.as_object_mut().unwrap().remove(key);
+            }
+        }
+    }
+
+    fn index(&mut self, node: &Value) -> Result<(), String> {
+        self.ids.insert(id(node)?, label(node, &mut self.names)?);
+        for child in children(node) {
+            self.index(child)?;
+        }
+        Ok(())
+    }
+
+    fn texture(&mut self, node: &Value, textures: &[TextureBlob]) -> Result<usize, String> {
+        let slot = node["textures"][0].as_u64().ok_or("Iki requires a Part albedo texture")?;
+        if let Some(&at) = self.slots.get(&slot) {
+            return Ok(at);
+        }
+        let png = gltf_export::straight_png(textures, slot)?;
+        self.texture_bytes += png.len().div_ceil(3) * 4;
+        if self.texture_bytes > super::MAX_BYTES {
+            return Err("Iki texture data exceeds 64 MiB".into());
+        }
+        let at = self.textures.len();
+        self.textures.push(json!({"source":format!("data:image/png;base64,{}",STANDARD.encode(png))}));
+        self.slots.insert(slot, at);
+        Ok(at)
+    }
+
+    fn part(
+        &mut self,
+        node: &Value,
+        textures: &[TextureBlob],
+        mut out: Value,
+        order: f64,
+        enabled: bool,
+    ) -> Result<(), String> {
+        if !children(node).is_empty()
+            || node["blend_mode"].as_str().is_some_and(|mode| mode != "Normal")
+            || evaluation::rgb(node, "screenTint")? != [0.0; 3]
+        {
+            return Err(format!("Iki needs a leaf Part with Normal blending and no screen tint: {}", node["name"]));
+        }
+        let mesh = deformers::parse_part_mesh(node)?;
+        let origin = mesh.origin;
+        let [width, height] =
+            [0, 1].map(|i| mesh.vertices.iter().map(|p| 2.0 * (p[i] - origin[i]).abs()).fold(1.0, f64::max));
+        let vertices: Vec<_> =
+            mesh.vertices.iter().flat_map(|p| [(p[0] - origin[0]) / width, (origin[1] - p[1]) / height]).collect();
+        let uvs: Vec<_> = mesh.uvs.into_iter().flatten().collect();
+        let slot = self.texture(node, textures)?;
+        let [red, green, blue] = evaluation::rgb(node, "tint")?;
+        let alpha = if enabled { number(&node["opacity"], 1.0)? } else { 0.0 };
+        out["color"] = json!([red, green, blue, alpha]);
+        out["order"] = json!(-order);
+        out["width"] = json!(width);
+        out["height"] = json!(height);
+        out["texture"] = json!({"index":slot,"uv":{"x":0,"y":0,"width":1,"height":1}});
+        out["mesh"] = json!({"vertices":vertices,"uvs":uvs,"indices":mesh.indices});
+        let mut masks = Vec::new();
+        for mask in node["masks"].as_array().into_iter().flatten() {
+            if mask["mode"] != "Mask" {
+                return Err(format!("unsupported Iki mask mode on {}", node["name"]));
+            }
+            let src = mask["source"].as_u64().and_then(crate::valid_id).ok_or("invalid mask source")?;
+            masks.push(self.ids.get(&src).ok_or("missing Iki mask source")?);
+        }
+        if !masks.is_empty() {
+            out["clip"] = json!({"masks":masks});
+        }
+        self.targets.insert(id(node)?, Target::Part(self.parts.len()));
+        self.parts.push(out);
+        Ok(())
+    }
+
+    fn walk(
+        &mut self,
+        node: &Value,
+        textures: &[TextureBlob],
+        parent: Option<&str>,
+        origin: [f64; 2],
+        inherited_order: f64,
+        visible: bool,
+    ) -> Result<(), String> {
+        let key = id(node)?;
+        let name = self.ids[&key].clone();
+        let kind = node["type"].as_str().unwrap_or("Node");
+        let t = &node["transform"];
+        let pos = [origin[0] + component(&t["trans"], 0, 0.0)?, origin[1] - component(&t["trans"], 1, 0.0)?];
+        let sx = component(&t["scale"], 0, 1.0)?;
+        let sy = component(&t["scale"], 1, 1.0)?;
+        let angle = -component(&t["rot"], 2, 0.0)?.to_degrees();
+        let order = inherited_order + number(&node["zsort"], 0.0)?;
+        let enabled = visible && node["enabled"] != false;
+        let mut out = json!({"id":name});
+        if let Some(parent) = parent {
+            out[if kind == "Part" { "deformer" } else { "parent" }] = json!(parent);
+        }
+        if kind == "Camera" && children(node).is_empty() {
+            let n = self.omitted.get("cameras").and_then(Value::as_u64).unwrap_or(0);
+            self.omitted.insert("cameras".into(), json!(n + 1));
+            return Ok(());
+        }
+        if node["pinToMesh"] == true
+            || (node["lockToRoot"] == true && parent.is_some())
+            || component(&t["rot"], 0, 0.0)? != 0.0
+            || component(&t["rot"], 1, 0.0)? != 0.0
+            || component(&t["trans"], 2, 0.0)? != 0.0
+        {
+            return Err(format!("Iki cannot preserve the 3D or pinned transform of {name:?}"));
+        }
+        let transform = |pivot: [f64; 2]| {
+            json!({"x":pos[0]-pivot[0],"y":pos[1]-pivot[1],
+            "rotation":angle,"scaleX":sx,"scaleY":sy})
+        };
+        let base = match kind {
+            "Part" => {
+                out["transform"] = transform([0.0; 2]);
+                return self.part(node, textures, out, order, enabled);
+            }
+            "Node" => {
+                let pivot = if let Some(rigid) = node.get("ikiRigidPivot") {
+                    [origin[0] + finite_number(&rigid[0], "pivot x")?, origin[1] - finite_number(&rigid[1], "pivot y")?]
+                } else {
+                    pos
+                };
+                out["kind"] = json!("matrix");
+                out["pivot"] = json!({"x":pivot[0],"y":pivot[1]});
+                out["transform"] = transform(pivot);
+                pivot
+            }
+            "GridDeformer"
+                if node["ikiGrid"] == true
+                    && node["dynamic"] == true
+                    && pos == origin
+                    && angle == 0.0
+                    && sx == 1.0
+                    && sy == 1.0 =>
+            {
+                let x = node["grid_axis_x"].as_array().ok_or("missing Iki grid X axis")?;
+                let y = node["grid_axis_y"].as_array().ok_or("missing Iki grid Y axis")?;
+                if !(2..=256).contains(&x.len()) || !(2..=256).contains(&y.len()) {
+                    return Err("invalid Iki grid dimensions".into());
+                }
+                let mut points = Vec::new();
+                for row in y {
+                    for col in x {
+                        points.extend([
+                            origin[0] + finite_number(col, "grid x")?,
+                            origin[1] - finite_number(row, "grid y")?,
+                        ]);
+                    }
+                }
+                out["kind"] = json!("warp");
+                out["grid"] = json!({"cols":x.len()-1,"rows":y.len()-1,"points":points});
+                origin
+            }
+            _ => return Err(format!("Iki cannot preserve {kind} {name:?}")),
+        };
+        self.targets.insert(key, Target::Group(self.groups.len()));
+        self.groups.push(out);
+        for child in children(node) {
+            self.walk(child, textures, Some(&name), base, order, enabled)?;
+        }
+        Ok(())
+    }
+}
+
+fn canvas(model: &Value, textures: &[TextureBlob]) -> Result<Value, String> {
+    if let Some(canvas) = model["meta"].get("ikiCanvas") {
+        return Ok(json!({"width":finite_number(&canvas["width"],"canvas width")?,
+            "height":finite_number(&canvas["height"],"canvas height")?}));
+    }
+    let mut size = [1_f64; 2];
+    for draw in gltf_export::draws(model, textures, &Default::default())? {
+        for vertex in draw["vertices"].as_array().into_iter().flatten() {
+            for axis in 0..2 {
+                size[axis] = size[axis].max(2.0 * finite_number(&vertex[axis], "vertex")?.abs());
+            }
+        }
+    }
+    Ok(json!({"width":size[0].ceil(),"height":size[1].ceil()}))
+}
+
+impl Session {
+    /// Encode an editable puppet as Iki v1. Refuse an unsupported rig before opening an output file.
+    pub fn export_iki(&self) -> Result<Export, String> {
+        if !self.document.is_inx() {
+            return Err("Iki export needs an INP/INX document".into());
+        }
+        let staged = self.staged_flush()?;
+        let model = staged.as_ref().map_or(&self.document.model, |flush| &flush.model);
+        render::packet_scene_limits(&model["nodes"])?;
+        let textures = self.document.textures();
+        let mut out = Output::default();
+        let entries = self.document.extension_entries()?;
+        if entries
+            .iter()
+            .any(|(key, _)| key == gltf_rig::VRM_META_KEY.as_bytes() || key == gltf_rig::GLTF_ASSET_KEY.as_bytes())
+            || ["copyright", "licenseURL"].iter().any(|key| model["meta"][*key].as_str().is_some_and(|s| !s.is_empty()))
+        {
+            return Err("Iki cannot carry the project's rights metadata".into());
+        }
+        if !entries.is_empty() {
+            out.omitted.insert("extensions".into(), json!(entries.len()));
+        }
+        out.index(&model["nodes"])?;
+        out.walk(&model["nodes"], textures, None, [0.0; 2], 0.0, true)?;
+        if out.parts.is_empty() {
+            return Err("Iki export needs at least one Part".into());
+        }
+        let parameters = out.parameters(&model["param"])?;
+        out.unwrap_root();
+        if let Some(animations) = model["animations"].as_object().filter(|a| !a.is_empty()) {
+            out.omitted.insert("animations".into(), json!(animations.len()));
+        }
+        let name = model["meta"]["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Soul2D");
+        let mut root = json!({"version":1,"name":name,"canvas":canvas(model,textures)?});
+        let mut report = json!({"parts":out.parts.len(),"textures":out.textures.len(),
+            "deformers":out.groups.len(),"parameters":parameters.len()});
+        if !out.omitted.is_empty() {
+            report["notConverted"] = Value::Object(out.omitted);
+        }
+        root["parts"] = Value::Array(out.parts);
+        root["textures"] = Value::Array(out.textures);
+        root["deformers"] = Value::Array(out.groups);
+        root["parameters"] = Value::Array(parameters);
+        let bytes = serde_json::to_vec(&root).map_err(|e| e.to_string())?;
+        drop(root);
+        // This also checks references and the texture, key and part budgets of the reader.
+        super::import_iki(&bytes)?;
+        Ok(Export { bytes, report })
+    }
+}
+
+mod parameters;

@@ -146,6 +146,13 @@ impl<'a> Hierarchy<'a> {
                     let mut node = make("Node", [pivot[0] + t.x, pivot[1] - t.y, 0.0]);
                     transform(&mut node, t, &d.bindings, controls)?;
                     if groups[parent].grid {
+                        let grid = model.deformers[parent - 1].grid.as_ref().unwrap();
+                        let points = &grid.points;
+                        if !(points[0]..=points[2 * grid.cols]).contains(&p.x)
+                            || !(points[points.len() - 1]..=points[1]).contains(&p.y)
+                        {
+                            return Err(format!("Iki pivot {:?} lies outside the parent grid", d.id));
+                        }
                         node.insert("ikiRigidPivot".into(), json!(pivot));
                     }
                     groups[i].origin = [p.x, p.y];

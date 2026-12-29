@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 mod controls;
 pub(crate) mod grid;
 mod hierarchy;
+mod output;
 use controls::{Controls, Joint, Warp};
+pub use output::Export;
 
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ELEMENTS: usize = 16_384;

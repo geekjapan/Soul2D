@@ -19,6 +19,46 @@ fn import(value: &Value) -> Result<ImportedModel, String> {
     import_iki(&serde_json::to_vec(value).unwrap())
 }
 
+fn open(source: &Value) -> crate::Session {
+    let mut session = crate::Session::new();
+    session.replace_import(import(source).unwrap(), None).unwrap();
+    session
+}
+
+#[test]
+fn output_reflects_edits_and_does_not_grow_extra_containers() {
+    let mut session = open(&input());
+    let edit = session.handle_request(&json!({"op":"node.transform","id":2,"translation":[18,-11,0]}));
+    assert_eq!(edit["succeeded"], true, "{edit}");
+    for _ in 0..3 {
+        let before = session.snapshot();
+        let exported = session.export_iki().unwrap();
+        assert_eq!(session.snapshot(), before);
+        let model: Value = serde_json::from_slice(&exported.bytes).unwrap();
+        assert_eq!(model["parts"][0]["transform"]["x"], 18.0);
+        assert_eq!(model["parts"][0]["transform"]["y"], 11.0);
+        assert_eq!(model["parts"][0]["transform"]["rotation"], 90.0);
+        assert_eq!(model["canvas"]["height"], 128.0);
+        assert_eq!(model["parameters"].as_array().unwrap().len(), 1);
+        assert_eq!(model["deformers"], json!([]));
+        assert!(model["textures"][0]["source"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        session = open(&model);
+    }
+}
+
+#[test]
+fn output_refuses_unrepresentable_edits_and_protected_metadata() {
+    let mut session = open(&input());
+    session.document.model["meta"]["licenseURL"] = json!("local-license");
+    assert!(session.export_iki().err().unwrap().contains("rights"));
+    session.document.model["meta"]["licenseURL"] = Value::Null;
+    session.document.model["nodes"]["children"][0]["blend_mode"] = json!("Multiply");
+    assert!(session.export_iki().err().unwrap().contains("Normal"));
+    session.document.model["nodes"]["children"][0]["blend_mode"] = json!("Normal");
+    session.document.model["param"][0]["bindings"][0]["interpolate_mode"] = json!("Cubic");
+    assert!(session.export_iki().err().unwrap().contains("linear"));
+}
+
 fn triangle() -> Value {
     json!({"vertices":[-0.5,-0.25, 0.5,0, 0,0.5],"uvs":[0.0,0.75, 1.0,0.5, 0.5,0.0],"indices":[0,1,2]})
 }
@@ -68,6 +108,12 @@ fn joint_warps_add_and_follow_the_two_source_parameters_in_row_major_order() {
     assert_eq!(sample(1.0, 0.0), [80.0, -40.0]);
     assert_eq!(sample(-1.0, 4.0), [160.0, -80.0]);
     assert_eq!(sample(0.0, 1.0), [140.0, -70.0]);
+    let file = open(&source).export_iki().unwrap();
+    assert_eq!(file.report["parameters"], 2);
+    let roundtrip = import_iki(&file.bytes).unwrap();
+    let offsets =
+        crate::evaluation::raster_deformations(&roundtrip.model, &[(3, [0.0, 0.0]), (4, [1.0, 0.0])].into()).unwrap();
+    assert_eq!(offsets[&2][0], sample(0.0, 1.0));
     source["parts"][0]["warp2d"]["keyforms2d"][2]["offsets"] = json!([]);
     assert!(import(&source).unwrap_err().contains("offsets"));
     source["parts"][0]["warp2d"]["parameterY"] = json!("ParamEyeLOpen");
@@ -101,10 +147,18 @@ fn nested_deformers_move_a_rigid_child_without_stretching_it() {
         assert!((px - 3.0).abs() < 1e-9 && (py - expected_y).abs() < 1e-9, "{px}, {py}");
     }
     let mut bad = source.clone();
+    bad["deformers"][0]["pivot"]["x"] = json!(2);
+    assert!(import(&bad).unwrap_err().contains("outside"));
     bad["deformers"][1]["parent"] = json!("head");
     assert!(import(&bad).unwrap_err().contains("cyclic"));
     bad["deformers"][1]["parent"] = json!("dangling");
     assert!(import(&bad).unwrap_err().contains("unknown"));
+    let file = open(&source).export_iki().unwrap();
+    assert_eq!(file.report["deformers"], 2);
+    let roundtrip = import_iki(&file.bytes).unwrap();
+    let posed = crate::evaluation::evaluate(&roundtrip.model, &values).unwrap();
+    let offsets = crate::evaluation::raster_deformations(&roundtrip.model, &values).unwrap();
+    assert_eq!(crate::scene_deform::evaluate(&posed, &offsets).unwrap().world_matrices[&2], matrix);
     source["deformers"][1]["grid"]["points"][2] = json!(-1);
     assert!(import(&source).unwrap_err().contains("grid axes"));
 }

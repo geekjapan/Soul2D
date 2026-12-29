@@ -814,7 +814,7 @@ pub(crate) fn deform_key_forms(model: &Value) -> Result<BTreeMap<u32, Vec<Vec<[f
     Ok(forms)
 }
 
-fn collect_parameters<'a>(value: &'a Value, output: &mut Vec<&'a Value>) -> Result<(), String> {
+pub(crate) fn collect_parameters<'a>(value: &'a Value, output: &mut Vec<&'a Value>) -> Result<(), String> {
     if value.get("groupUUID").is_some() {
         let children = value
             .get("children")

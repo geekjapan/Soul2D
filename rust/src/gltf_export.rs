@@ -106,7 +106,7 @@ fn leaves<'a>(items: &'a Value, out: &mut Vec<&'a Value>) {
 }
 
 /// The Part draws of the model at the parameter `values`, in painter order, with vertices in canvas units.
-fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u32, [f64; 2]>) -> Result<Vec<Value>, String> {
+pub(crate) fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u32, [f64; 2]>) -> Result<Vec<Value>, String> {
     let evaluated = evaluation::evaluate(model, values)?;
     let deformations = evaluation::raster_deformations(model, values)?;
     let root = model.get("nodes").ok_or("model.nodes is missing")?;
@@ -117,7 +117,7 @@ fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u32, [f64; 2
 
 /// The texture in `slot` as a PNG with straight alpha. Soul2D stores colour multiplied by alpha, and glTF does not.
 /// A fully transparent texel keeps the colour it is stored with, which a reader filters toward.
-fn straight_png(textures: &[TextureBlob], slot: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn straight_png(textures: &[TextureBlob], slot: u64) -> Result<Vec<u8>, String> {
     let at = usize::try_from(slot).map_err(|_| format!("texture slot {slot} is missing"))?;
     let blob = textures.get(at).ok_or_else(|| format!("texture slot {slot} is missing"))?;
     let mut texture = render::decode_stored_texture(blob, at)?;
