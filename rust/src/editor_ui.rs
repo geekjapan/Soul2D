@@ -3457,6 +3457,9 @@ impl EditorApp {
             if request["op"] == "export.iki" {
                 let report = &response["result"];
                 self.notice = format!("{} {}", tr("Iki model written"), report["path"].as_str().unwrap_or_default());
+                if let Some(ids) = report["physicsOverrides"].as_array() {
+                    self.notice.push_str(&format!(" {} ({})", tr("Iki physics overrides motion keys"), ids.len()));
+                }
                 if let Some(omitted) = report["notConverted"].as_object() {
                     let items = omitted.iter().map(|(key, count)| format!("{key} ({count})")).collect::<Vec<_>>();
                     self.notice.push_str(&format!(" {} {}", tr("Not exported"), items.join(", ")));
@@ -14699,7 +14702,9 @@ impl EditorApp {
                 self.tools.inp.path = path;
                 run_inp_export(&mut self.controller, &mut self.tools.inp)
             }
-            ExportKind::Iki => return self.command(json!({"op":"export.iki","path":path})),
+            ExportKind::Iki { prefer_keys } => {
+                return self.command(json!({"op":"export.iki","path":path,"preferKeys":prefer_keys}));
+            }
             ExportKind::Video => {
                 self.controller.pause();
                 self.tools.video.video_path = path;
@@ -17140,7 +17145,8 @@ mod shell_flow_tests {
         app.request_open(file.to_str().unwrap());
         let before = app.controller.snapshot().clone();
         let export = |app: &mut EditorApp, name: &str| {
-            app.run_export(crate::editor_windows::ExportKind::Iki, dir.join(name).to_str().unwrap());
+            let kind = crate::editor_windows::ExportKind::Iki { prefer_keys: false };
+            app.run_export(kind, dir.join(name).to_str().unwrap());
         };
         export(&mut app, "copy");
         assert!(app.notice.contains("copy.iki"), "{}", app.notice);
@@ -17150,6 +17156,32 @@ mod shell_flow_tests {
         assert!(app.notice.contains("already exists"), "{}", app.notice);
         assert_eq!(app.controller.snapshot(), &before);
         assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn iki_menu_reports_conflicting_keys_and_keeps_the_rig_in_the_original() {
+        use crate::editor_windows::ExportKind;
+        let (mut app, dir) = app("flow-iki-physics");
+        let file = dir.join("spring.iki");
+        let mut model: Value = serde_json::from_slice(include_bytes!("../tests/fixtures/eye.iki")).unwrap();
+        model["parameters"].as_array_mut().unwrap().push(json!({"id":"Fly","min":-1,"max":1,"default":0}));
+        model["physics"] = json!([{"id":"hair","input":{"parameter":"ParamEyeLOpen","weight":1},
+            "output":{"parameter":"Fly","scale":1},"mass":1,"stiffness":15,"damping":3}]);
+        model["motions"] = json!({"Wave":[{"description":"Wave","duration":1,
+            "curves":[{"parameter":"Fly","keys":[[0,0],[1,1]]}]}]});
+        std::fs::write(&file, model.to_string()).unwrap();
+        app.request_open(file.to_str().unwrap());
+        let before = app.controller.snapshot().clone();
+        for (prefer_keys, name) in [(false, "rig.iki"), (true, "take.iki")] {
+            let target = dir.join(name);
+            app.run_export(ExportKind::Iki { prefer_keys }, target.to_str().unwrap());
+            let copy: Value = serde_json::from_slice(&std::fs::read(target).unwrap()).unwrap();
+            assert_eq!(copy["physics"].as_array().unwrap().is_empty(), prefer_keys);
+            assert_eq!(app.notice.contains("Iki physics overrides motion keys"), !prefer_keys);
+            assert_eq!(app.notice.contains("Not exported"), prefer_keys);
+        }
+        assert_eq!(app.controller.snapshot(), &before);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), model.to_string());
     }
 
     #[test]

@@ -278,7 +278,7 @@ pub enum ExportKind {
     Image,
     Frames,
     Inp,
-    Iki,
+    Iki { prefer_keys: bool },
     /// Starts the Tools panel's background ffmpeg job with its codec and extra options.
     Video,
 }
@@ -2267,7 +2267,7 @@ impl PromptKind {
             Self::Export(ExportKind::Image) => ("export", "Export Image"),
             Self::Export(ExportKind::Frames) => ("export", "Export Frames"),
             Self::Export(ExportKind::Inp) => ("export", "Export soul2d_live puppet"),
-            Self::Export(ExportKind::Iki) => ("export", "Export Iki model"),
+            Self::Export(ExportKind::Iki { .. }) => ("export", "Export Iki model"),
             Self::Export(ExportKind::Video) => ("export", "Export Video"),
             Self::Screenshot => ("export", "Save Screenshot"),
             Self::TextureExport => ("export", "Export textures; the path is a directory"),
@@ -2351,7 +2351,7 @@ impl PathPrompt {
             PromptKind::Export(ExportKind::Image) => (env.t("Export Image...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::Export(ExportKind::Frames) => (env.t("Export Frames"), env.t("Export")),
             PromptKind::Export(ExportKind::Inp) => (env.t("Export soul2d_live puppet"), env.t("Export")),
-            PromptKind::Export(ExportKind::Iki) => (env.t("Export Iki model"), env.t("Export")),
+            PromptKind::Export(ExportKind::Iki { .. }) => (env.t("Export Iki model"), env.t("Export")),
             PromptKind::Export(ExportKind::Video) => (env.t("Export Video...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::ImportInp => (env.t("Import soul2d_live puppet"), env.t("Import")),
             PromptKind::ImportFolder => (env.t("Import Image Folder"), env.t("Import")),
@@ -2380,6 +2380,12 @@ impl PathPrompt {
                         ui.radio_value(&mut self.model_subdivisions, 4, env.t("Add quarter steps"));
                     });
                     ui.label(env.t("More samples can improve intermediate poses and increase the INX file size."));
+                }
+                if let PromptKind::Export(ExportKind::Iki { prefer_keys }) = &mut self.kind {
+                    ui.checkbox(prefer_keys, env.t("Prefer motion keys over Iki physics"));
+                    if *prefer_keys {
+                        ui.label(env.t("Conflicting springs and chains will be removed from the whole copy."));
+                    }
                 }
                 let caption = ui.label(match self.kind {
                     PromptKind::Workspace => "Name",
@@ -2490,7 +2496,7 @@ fn browse(kind: PromptKind, typed: &str) -> Option<String> {
         PromptKind::ImportInp => dialog.add_filter("soul2d_live puppet", &["inp"]).pick_file(),
         PromptKind::MergeInp => dialog.add_filter("Soul2D project", &["inx", "inp"]).pick_file(),
         PromptKind::Export(ExportKind::Inp) => dialog.add_filter("soul2d_live puppet", &["inp"]).save_file(),
-        PromptKind::Export(ExportKind::Iki) => dialog.add_filter("Iki", &["iki"]).save_file(),
+        PromptKind::Export(ExportKind::Iki { .. }) => dialog.add_filter("Iki", &["iki"]).save_file(),
         PromptKind::Export(ExportKind::Image) => dialog.add_filter("Image", &["png", "tga", "jpg", "jpeg"]).save_file(),
         PromptKind::Export(ExportKind::Frames) => dialog.add_filter("Image", &["png", "tga"]).save_file(),
         PromptKind::Export(ExportKind::Video) => dialog.add_filter("Video", &["mp4", "webm", "mov"]).save_file(),
@@ -4361,7 +4367,7 @@ impl Windows {
                                 (ExportKind::Image, env.t("Export Image...")),
                                 (ExportKind::Frames, format!("{}...", env.t("Export Frames"))),
                                 (ExportKind::Inp, format!("{}...", env.t("Export soul2d_live puppet"))),
-                                (ExportKind::Iki, format!("{}...", env.t("Export Iki model"))),
+                                (ExportKind::Iki { prefer_keys: false }, format!("{}...", env.t("Export Iki model"))),
                                 (ExportKind::Video, env.t("Export Video...")),
                             ] {
                                 if plain_item(ui, label) {
@@ -5635,13 +5641,20 @@ mod frame_tests {
     fn export_prompts_send_the_typed_path_with_their_kind() {
         let ctx = context();
         let mut rig = Rig::new();
-        for kind in [ExportKind::Image, ExportKind::Frames, ExportKind::Inp, ExportKind::Iki, ExportKind::Video] {
+        let iki = ExportKind::Iki { prefer_keys: false };
+        for kind in [ExportKind::Image, ExportKind::Frames, ExportKind::Inp, iki, ExportKind::Video] {
             let mut windows = Windows::new();
             windows.started = true;
             windows.prompt = Some(PathPrompt::new(PromptKind::Export(kind), " /p/out ".to_owned()));
             let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Export");
             assert_eq!(only(requests), Request::Export(kind, "/p/out".to_owned()), "{kind:?}");
         }
+        let mut windows = Windows::new();
+        windows.started = true;
+        windows.prompt = Some(PathPrompt::new(PromptKind::Export(iki), " take.iki ".to_owned()));
+        click(&ctx, &mut windows, &mut rig, Role::CheckBox, "Prefer motion keys over Iki physics");
+        let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Export");
+        assert_eq!(only(requests), Request::Export(ExportKind::Iki { prefer_keys: true }, "take.iki".to_owned()));
     }
 
     /// Opens `menu`, then the submenu `sub`, and clicks `entry`.
@@ -5664,7 +5677,7 @@ mod frame_tests {
             (["File", "Export", "Export Image..."], Some(PromptKind::Export(ExportKind::Image))),
             (["File", "Export", "Export Frames..."], Some(PromptKind::Export(ExportKind::Frames))),
             (["File", "Export", "Export soul2d_live puppet..."], Some(PromptKind::Export(ExportKind::Inp))),
-            (["File", "Export", "Export Iki model..."], Some(PromptKind::Export(ExportKind::Iki))),
+            (["File", "Export", "Export Iki model..."], Some(PromptKind::Export(ExportKind::Iki { prefer_keys: false }))),
             (["File", "Export", "Export Video..."], Some(PromptKind::Export(ExportKind::Video))),
             (["File", "Import", "Import Depth Map..."], None),
         ] {

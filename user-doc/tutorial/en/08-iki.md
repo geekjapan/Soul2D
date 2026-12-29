@@ -76,7 +76,8 @@ with the project and is counted under `notConverted.audioTracks`.
 
 An Iki player applies physics after motion and loop keys. By default the export
 keeps the rig and lists affected parameter IDs under `physicsOverrides`. To play
-the recorded values instead, write a separate copy with
+the recorded values, check **Prefer motion keys over Iki physics** in the export
+dialog and choose a new file. On the command line, write a separate copy with
 `soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report` or set
 `preferKeys` to `true` in `export_iki`. This removes conflicting springs and fully
 keyed chains from the entire copy, including when other clips play. Check

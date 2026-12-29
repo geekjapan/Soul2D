@@ -76,7 +76,8 @@ JSON Lines の操作名は `import.iki` と `export.iki` です。開いてい�
 
 Iki はモーションとループのキーを適用した後で物理演算を行います。通常の書き出しではリグを維持し、
 値が上書きされるパラメータ ID を `physicsOverrides` に表示します。収録した値を再生するには、
-`soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report` で別のコピーを作成するか、
+書き出し画面で **Ikiの物理演算よりモーションのキーを優先する** をオンにし、新しいファイル名を指定します。
+CLI では `soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report` でコピーを作成するか、
 `export_iki` の `preferKeys` を `true` にします。競合するばねと全出力にキーがあるチェーンが
 コピー全体から外れ、ほかのクリップを再生するときにも影響します。`preferredKeys` と
 `notConverted` を確認してください。競合するチェーンにキーのない出力が含まれる場合は

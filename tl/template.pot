@@ -1323,6 +1323,18 @@ msgstr ""
 msgid "Export Iki model"
 msgstr ""
 
+#: rust/src/editor_windows.rs
+msgid "Prefer motion keys over Iki physics"
+msgstr ""
+
+#: rust/src/editor_windows.rs
+msgid "Conflicting springs and chains will be removed from the whole copy."
+msgstr ""
+
+#: rust/src/editor_ui.rs
+msgid "Iki physics overrides motion keys"
+msgstr ""
+
 #: rust/src/editor_ui.rs
 msgid "Iki model written"
 msgstr ""
