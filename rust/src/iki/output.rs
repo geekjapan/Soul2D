@@ -346,6 +346,17 @@ impl Session {
         let mut report = json!({"parts":out.parts.len(),"textures":out.textures.len(),
             "deformers":out.groups.len(),"parameters":parameters.len()});
         super::physics::export(model, &out.controls, &out.ids, &mut root, &mut report)?;
+        // Linked audio is project-local. Keep the parameter motion without opening or embedding audio.
+        let audio: usize = model["animations"]
+            .as_object()
+            .into_iter()
+            .flat_map(|clips| clips.values())
+            .filter_map(|clip| clip["audio"].as_array())
+            .map(Vec::len)
+            .sum();
+        if audio > 0 {
+            out.omitted.insert("audioTracks".into(), json!(audio));
+        }
         let skipped = super::animation::export(&model["animations"], &out.controls, &mut root, &mut report)?;
         if skipped > 0 {
             out.omitted.insert("animations".into(), json!(skipped));

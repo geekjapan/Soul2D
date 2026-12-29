@@ -122,6 +122,42 @@ fn springs_seed_reset_and_keep_connections_across_renames() {
 }
 
 #[test]
+fn native_linear_clips_keep_the_last_frame_and_report_only_incompatible_tracks() {
+    let mut session = open(&input());
+    let take = json!({"length":5,"timestep":1.0/30.0,"lanes":[{"uuid":3,"target":0,
+        "interpolation":"Linear","merge_mode":"Forced","keyframes":[
+            {"frame":0,"value":-1.0},{"frame":4,"value":1.0}]}]});
+    let mut audio = take.clone();
+    audio["audio"] = json!([{"path":"/private/speech.wav"}]);
+    let mut other = take.clone();
+    other["lanes"][0]["interpolation"] = json!("Bezier");
+    session.document.model["animations"] = json!({"Studio Take":audio,"Unrelated":other,"Idle":take});
+    let reserved = session.export_iki().unwrap().report;
+    assert_eq!(reserved["notConverted"]["animations"], 2);
+    assert!(reserved["skippedAnimations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["name"] == "Idle" && s["reason"].as_str().unwrap().contains("reserved parameter")));
+    session.document.model["param"][0]["name"] = json!("Lid");
+    let file = session.export_iki().unwrap();
+    assert_eq!(file.report["motions"], 1);
+    assert_eq!(file.report["loops"], 1);
+    assert_eq!(file.report["notConverted"], json!({"animations":1,"audioTracks":1}));
+    assert_eq!(file.report["skippedAnimations"][0]["name"], "Unrelated");
+    assert!(!String::from_utf8_lossy(&file.bytes).contains("private"));
+    let back = import_iki(&file.bytes).unwrap().model;
+    for title in ["Studio Take", "Loop / Idle"] {
+        let dt = back["animations"][title]["timestep"].as_f64().unwrap();
+        for i in 0..5 {
+            let frame = f64::from(i) / 30.0 / dt;
+            let sample = crate::animation::sample(&back, title, frame, &Default::default(), false).unwrap();
+            assert!((sample[&3][0] - (f64::from(i) * 0.5 - 1.0)).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
 fn motion_variants_keep_original_seconds_and_export_edits_by_uuid() {
     let mut source = input();
     let first = json!({"description":"Close","duration":1.0,"fadeIn":0.1,"fadeOut":0.0,

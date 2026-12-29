@@ -155,40 +155,103 @@ pub(super) fn import(
 #[derive(Default)]
 pub(super) struct Output {
     groups: BTreeMap<(&'static str, String), Vec<(u64, Value)>>,
-    skipped: usize,
+    skipped: Vec<Value>,
 }
 
 impl Output {
     pub(super) fn push(&mut self, name: &str, clip: &Value, controls: &ControlsByAxis) -> Result<(), String> {
-        let Some(meta) = clip.get("ikiMotion") else {
-            self.skipped += 1;
-            return Ok(());
-        };
-        let title = if meta["title"] == name { meta["group"].as_str().ok_or("missing Iki group")? } else { name };
-        let field = if meta["loop"] == true { "loops" } else { "motions" };
-        let index = meta["index"].as_u64().unwrap_or(u64::MAX);
-        let mut result = json!(Playback::deserialize(meta).map_err(|e| format!("invalid Iki motion: {e}"))?);
+        // Preserve unsupported native clips in the project and report precisely which ones
+        // were omitted. An incompatible edit of an imported Iki clip must stop the export.
+        match self.encode(name, clip, controls) {
+            Err(reason) if clip.get("ikiMotion").is_none() => {
+                self.skipped.push(json!({"name":name,"reason":reason}));
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn encode(&mut self, name: &str, clip: &Value, controls: &ControlsByAxis) -> Result<(), String> {
         let dt = crate::finite_number(&clip["timestep"], "animation timestep")?;
-        let duration = curve::duration(clip)?;
+        let length = crate::animation::validate_animation_header(clip)?;
+        if name.trim().is_empty()
+            || name.len() > 1024
+            || clip["additive"] == true
+            || clip["animationWeight"].as_f64().unwrap_or(1.0) != 1.0
+            || clip["loopEditing"] == true
+            || clip["leadIn"].as_i64().unwrap_or(-1) > 0
+            || clip["leadOut"].as_i64().is_some_and(|n| n >= 0 && n != length as i64)
+        {
+            return Err(format!("unsupported clip timing, weight or title in {name:?}"));
+        }
+        for (field, value) in clip.as_object().into_iter().flatten() {
+            if !matches!(
+                field.as_str(),
+                "length"
+                    | "audio"
+                    | "timestep"
+                    | "additive"
+                    | "animationWeight"
+                    | "leadIn"
+                    | "leadOut"
+                    | "lanes"
+                    | "loopEditing"
+                    | "ikiMotion"
+                    | "shyActive"
+            ) && !value.is_null()
+                && !value.as_array().is_some_and(Vec::is_empty)
+                && !value.as_object().is_some_and(Map::is_empty)
+            {
+                return Err(format!("Iki cannot carry {field} on animation {name:?}"));
+            }
+        }
+        let meta = &clip["ikiMotion"];
+        let native = meta.is_null();
+        let (title, field, index, duration, mut result) = if native {
+            // Keep the last INX frame on screen for one timestep. Iki returns to rest at
+            // the exact end of a one-shot, and reserves the group Idle for loops.
+            let field = if name == "Idle" { "loops" } else { "motions" };
+            (name, field, 0, dt * length as f64, json!({"description":name,"fadeIn":0.0,"fadeOut":0.0}))
+        } else {
+            let title = if meta["title"] == name { meta["group"].as_str().ok_or("missing Iki group")? } else { name };
+            let field = if meta["loop"] == true { "loops" } else { "motions" };
+            let index = meta["index"].as_u64().unwrap_or(u64::MAX);
+            let playback = Playback::deserialize(meta).map_err(|e| format!("invalid Iki motion: {e}"))?;
+            (title, field, index, curve::duration(clip)?, json!(playback))
+        };
         let mut curves = Vec::new();
+        let mut seen = HashSet::new();
         for lane in clip["lanes"].as_array().ok_or("missing Iki motion lanes")? {
             if lane["merge_mode"].as_str().unwrap_or("Forced") != "Forced" {
                 return Err(format!("Iki motion {name:?} requires forced lanes"));
             }
-            let mut curve = json!({"parameter":parameter(lane,controls)?});
+            let id = parameter(lane, controls)?;
+            if !seen.insert(id) || (field == "loops" && procedural(id)) {
+                return Err(format!("duplicate or reserved parameter {id:?} in {name:?}"));
+            }
+            let mut curve = json!({"parameter":id});
             match lane["interpolation"].as_str() {
                 Some("Linear") => curve["interpolation"] = json!("linear"),
-                Some("Cubic") if lane["ikiDefaultCurve"] == true => {}
-                Some("Cubic") => curve["interpolation"] = json!("smooth"),
+                Some("Cubic") if !native && lane["ikiDefaultCurve"] == true => {}
+                Some("Cubic") if !native => curve["interpolation"] = json!("smooth"),
                 _ => return Err(format!("unsupported Iki motion interpolation in {name:?}")),
             }
             let mut keys = Vec::new();
             for key in lane["keyframes"].as_array().ok_or("missing motion keys")? {
+                if key["frame"].as_u64().is_none_or(|frame| frame >= length as u64) {
+                    return Err(format!("out-of-range animation key on {id:?} in {name:?}"));
+                }
                 let [t, v] = curve::point(key, dt)?;
                 keys.push(json!([t.min(duration), v]));
             }
+            if keys.is_empty() {
+                return Err(format!("empty parameter lane {id:?} in {name:?}"));
+            }
             curve["keys"] = Value::Array(keys);
             curves.push(curve);
+        }
+        if curves.is_empty() {
+            return Err(format!("animation {name:?} has no parameter lanes"));
         }
         result["curves"] = Value::Array(curves);
         result["duration"] = json!(duration);
@@ -202,6 +265,10 @@ impl Output {
             report[field] = json!(report[field].as_u64().unwrap_or(0) + clips.len() as u64);
             root[field][&group] = Value::Array(clips.into_iter().map(|(_, v)| v).collect());
         }
-        self.skipped
+        let count = self.skipped.len();
+        if count > 0 {
+            report["skippedAnimations"] = Value::Array(self.skipped);
+        }
+        count
     }
 }

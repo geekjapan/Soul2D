@@ -57,7 +57,11 @@ JSON Lines の操作名は `import.iki` と `export.iki` です。開いてい�
 
 [VTuber スタジオ](06-vtuber-studio.md)では元の `.iki` と保存した INX の両方を開けます。
 テイクを書き出す際は、収録時と同じファイルを同じ出演者順で指定してください。
-新しい INX プロジェクトが作成されます。
+新しい INX プロジェクトが作成されます。このプロジェクトを Iki に書き出すと、収録した動きを
+`Studio Take` として渡せます。通常の INX クリップは線形補間かつ上書き（Forced）のレーンに対応します。
+`Idle` は Iki のループになるため、まばたき、呼吸、待機中の揺れにはキーを打てません。
+書き出せなかったクリップ名と理由はレポートの `skippedAnimations` に表示されます。
+リンクした音声はプロジェクトに残り、件数が `notConverted.audioTracks` に表示されます。
 
 ## 互換性を確認する
 
@@ -80,3 +84,7 @@ JSON Lines の操作名は `import.iki` と `export.iki` です。開いてい�
 `NODE_PATH=/path/to/node_modules node tools/verify-iki.cjs` を実行します。
 テスト用リグを生成し、INX 保存、再読込、Iki 書き出しを経て、頂点位置、クリップの再生値、
 物理演算の結果を公式パッケージと照合します。モデル素材や実機は不要です。
+
+付属のまぶたのサンプルで収録と再生を確かめるには、スタジオの Python 依存関係と FFmpeg がある環境で
+`python3 -I tools/studio/verify_iki.py` を実行します。収録時の画像と、INX と Iki に書き出した
+モデルを再生した画像をフレームごとに比較します。

@@ -57,7 +57,11 @@ and procedural idle behavior are separate from the authored keys.
 
 [VTuber Studio](06-vtuber-studio.md) accepts the original `.iki` or the saved INX.
 When exporting a take, keep the same source files in the original performer order.
-The take creates a new INX project.
+The take creates a new INX project. Export that project to Iki to share its motion
+as `Studio Take`. The writer keeps ordinary INX parameter clips with linear keys and
+forced lanes. `Idle` becomes an Iki loop and cannot key blinks, breathing or ambient
+sway. The report names skipped clips under `skippedAnimations`. Linked audio stays
+with the project and is counted under `notConverted.audioTracks`.
 
 ## Check compatibility
 
@@ -82,3 +86,7 @@ exact packages available in a local Node module directory, run
 `NODE_PATH=/path/to/node_modules node tools/verify-iki.cjs`. It builds a synthetic
 rig, saves and reopens INX, exports Iki and checks vertex positions, clip samples
 and physics against the reference packages. It requires no model assets or devices.
+
+To check recording and replay with the included eyelid sample, run
+`python3 -I tools/studio/verify_iki.py` with the Studio Python dependencies and FFmpeg.
+It compares the frames of the original performance and both exported copies.
