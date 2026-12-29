@@ -405,6 +405,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn low_mouth_landmark_keeps_the_jaw_and_neck_on_the_face() {
+        let skin = image::Rgba([252, 215, 198, 255]);
+        let shadow = image::Rgba([196, 145, 130, 255]);
+        let ink = image::Rgba([36, 20, 28, 255]);
+        let jaw = RgbaImage::from_fn(160, 130, |x, y| match y + x.abs_diff(80) / 2 {
+            0..=100 => skin,
+            101..=103 => ink,
+            _ => shadow,
+        });
+        let mut face = jaw.clone();
+        for x in 66..=94 {
+            face.put_pixel(x, 72, ink);
+        }
+        for estimate in [102., 116.] {
+            let mut base = face.clone();
+            let mouth = paint::landmark_mouth(&mut base, [80., estimate], 30., 80.).unwrap();
+            assert!(
+                (66..=94).all(|x| *mouth.get_pixel(x, 72) == ink),
+                "estimate {estimate}"
+            );
+            assert!(mouth
+                .enumerate_pixels()
+                .all(|(_, y, p)| p[3] == 0 || y.abs_diff(72) <= 2));
+            assert_eq!(base, jaw);
+        }
+        let mut base = jaw.clone();
+        assert!(paint::landmark_mouth(&mut base, [80., 102.], 30., 80.).is_err());
+        assert_eq!(base, jaw);
+    }
+
+    #[test]
     fn long_upper_lashes_leave_with_the_eye_but_not_the_brow_or_side_lock() {
         let skin = image::Rgba([252, 215, 198, 255]);
         let ink = image::Rgba([36, 20, 28, 255]);

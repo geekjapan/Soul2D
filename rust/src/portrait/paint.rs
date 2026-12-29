@@ -573,40 +573,47 @@ pub(super) fn landmark_eye(
 /// Find the lip stroke within the face. A landmark box extending down to the
 /// neck must not turn the chin and its surrounding skin into a mouth texture.
 pub(super) fn landmark_mouth(base: &mut RgbaImage, [x, y]: Point, eye_y: f64, gap: f64) -> Result<RgbaImage, String> {
-    let area = Area::around([base.width(), base.height()], &[[x, y]], gap * 0.4, gap * 0.46);
+    // Vision can land on the chin. Search the whole eye-relative band.
+    let size = [base.width(), base.height()];
+    let top = eye_y + 0.42 * gap;
+    let bottom = eye_y + 0.92 * gap + 0.5;
+    let search = Area::around(size, &[[x, top], [x, bottom]], gap * 0.24, 0.);
     let radius = (gap * 0.13).ceil() as u32;
-    let stroke = |i, j| {
-        let px = area.left + i;
-        let py = area.top + j;
+    let stroke = |px, py| {
         let p = base.get_pixel(px, py);
         let above = base.get_pixel(px, py.saturating_sub(radius));
         let below = base.get_pixel(px, (py + radius).min(base.height() - 1));
-        if p[3].min(above[3]).min(below[3]) < 128 {
+        // Exclude the transition from facial skin to the shadow under the jaw.
+        if p[3].min(above[3]).min(below[3]) < 128 || above[1].abs_diff(below[1]) > 30 {
             return 0;
         }
         above[1].min(below[1]).saturating_sub(p[1])
     };
     let mut best = None;
-    for j in 0..area.height {
-        let py = area.point(0, j)[1];
-        if !(eye_y + 0.42 * gap..=eye_y + 0.92 * gap + 0.5).contains(&py) {
+    for j in 0..search.height {
+        let py = search.point(0, j)[1];
+        if !(top..=bottom).contains(&py) {
             continue;
         }
-        let score: u32 = (0..area.width)
-            .filter(|&i| (area.point(i, j)[0] - x).abs() < gap * 0.24)
-            .map(|i| u32::from(stroke(i, j).saturating_sub(12)))
+        let score: u32 = (0..search.width)
+            .filter(|&i| (search.point(i, j)[0] - x).abs() < gap * 0.24)
+            .map(|i| u32::from(stroke(search.left + i, search.top + j).saturating_sub(12)))
             .sum();
-        let rank = score as f64 / (1. + ((py - y) / (gap * 0.18)).powi(2));
+        let rank = score as f64 / (1. + ((py - y) / gap).powi(2));
         if rank > best.map_or(0., |(r, _)| r) {
             best = Some((rank, py));
         }
     }
     let (_, row) = best.ok_or("No visible lips inside the face")?;
     let sample = skin_sample(base, [x, row - gap * 0.16], gap * 0.4).ok_or("No skin above the lips")?;
+    // Keep the original inpainting grid unless it would clip the lip mask and its edge.
+    let pad = (gap * 0.46).max((row - y).abs() + gap * 0.2);
+    let area = Area::around(size, &[[x, y]], gap * 0.4, pad);
     let mask = GrayImage::from_fn(area.width, area.height, |i, j| {
         let [px, py] = area.point(i, j);
         let inside = ((px - x) / (gap * 0.37)).powi(2) + ((py - row) / (gap * 0.17)).powi(2) <= 1.;
-        let dark = sample[1].saturating_sub(base.get_pixel(area.left + i, area.top + j)[1]);
+        let (i, j) = (area.left + i, area.top + j);
+        let dark = sample[1].saturating_sub(base.get_pixel(i, j)[1]);
         Luma([if inside && (stroke(i, j) > 8 || dark > 30) {
             255
         } else {
