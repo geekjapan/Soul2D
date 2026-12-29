@@ -205,16 +205,17 @@ fn keyed_cmo3() -> Vec<u8> {
 }
 
 /// A folder with one file of every type IN can be. The CAN3 names `fixture.cmo3`, which moves with `ParamTest`.
-fn every_input() -> (PathBuf, [&'static str; 8]) {
+fn every_input() -> (PathBuf, [&'static str; 9]) {
     let dir = temp_dir();
     fs::create_dir(dir.join("layers")).unwrap();
     for (name, bytes) in [("puppet.inx", inx(false)), ("drawing.psd", psd()), ("drawing.kra", kra("")), ("layers/one.png", png(8, 8, BODY)),
+        ("eye.iki", include_bytes!("fixtures/eye.iki").to_vec()),
         ("runtime.model3.json", json!({"Version": 3, "FileReferences": {"Moc": "runtime.moc3", "Textures": ["layers/one.png"]}}).to_string().into()),
         ("runtime.moc3", moc3()), ("fixture.cmo3", keyed_cmo3()), ("motion.can3", with_xml(CAN3_XML))] {
         fs::write(dir.join(name), bytes).unwrap();
     }
     ok(&dir, &["convert", "puppet.inx", "puppet.inp"]);
-    (dir, ["puppet.inx", "puppet.inp", "drawing.psd", "drawing.kra", "layers", "runtime.model3.json", "fixture.cmo3", "motion.can3"])
+    (dir, ["puppet.inx", "puppet.inp", "drawing.psd", "drawing.kra", "eye.iki", "layers", "runtime.model3.json", "fixture.cmo3", "motion.can3"])
 }
 
 // ----------------------------------------------------------------------------------------------- pictures
@@ -246,6 +247,81 @@ fn meshes(gltf: &Value) -> usize {
 // ------------------------------------------------------------------------------------------------- tests
 
 #[test]
+fn iki_occlusion_scales_only_the_covered_pixels_of_a_part_and_tracks_the_mask_alpha() {
+    let (dir, _) = every_input();
+    let model = json!({
+        "version":1,"name":"Covered","canvas":{"width":80,"height":60},
+        "parameters":[{"id":"Cover","min":0,"max":1,"default":0.5},{"id":"Shade","min":0,"max":1,"default":1}],
+        "parts":[
+            {"id":"blue","width":40,"height":60,"order":0,"color":[0,0,1,1],"transform":{"x":-20,"y":0},
+             "mesh":{"vertices":[-0.5,0.5,0.5,0.5,0.5,-0.5,-0.5,-0.5],
+                "uvs":[0,0,1,0,1,1,0,1],"indices":[0,1,2,0,2,3]},
+             "bindings":[{"parameter":"Shade","channel":"opacity","from":0,"to":1}]},
+            {"id":"red","width":80,"height":60,"order":1,"color":[1,0,0,1],"transform":{"x":0,"y":0},
+             "occlusion":{"by":["blue"],"parameter":"Cover","stops":[{"value":0.2,"amount":0},{"value":0.8,"amount":1}]}}
+        ]
+    });
+    fs::write(dir.join("layers.iki"),model.to_string()).unwrap();
+    ok(&dir, &["convert","layers.iki","layers.inx"]);
+    ok(&dir, &["convert","layers.inx","returned.iki"]);
+    for path in ["layers.iki","layers.inx","returned.iki"] {
+        let pixel = |args:&[&str]| {
+            let image = picture(&dir,path,args);
+            assert_eq!(image.get_pixel(48,24).0,[255,0,0,255],"{path} outside");
+            image.get_pixel(16,24).0
+        };
+        assert_eq!(pixel(&["--value","Cover=0"]),[255,0,0,255],"{path}");
+        let [r,g,b,a] = pixel(&[]);
+        assert!(r.abs_diff(128) <= 1 && g==0 && b.abs_diff(128)<=1 && a==255,"{path} {r},{g},{b},{a}");
+        assert_eq!(pixel(&["--value","Cover=1"]),[0,0,255,255],"{path}");
+        assert_eq!(pixel(&["--value","Cover=1","--value","Shade=0.49"]),[255,0,0,255],"{path}");
+        assert_eq!(pixel(&["--value","Cover=1","--value","Shade=0.5"]),[0,0,255,128],"{path}");
+    }
+}
+
+#[test]
+fn iki_key_priority_requires_an_explicit_iki_copy_and_warns_by_default() {
+    let (dir, _) = every_input();
+    let mut model: Value = serde_json::from_slice(include_bytes!("fixtures/eye.iki")).unwrap();
+    model["parameters"].as_array_mut().unwrap().push(json!({"id":"Move","min":-1,"max":1,"default":0}));
+    model["physics"] = json!([{"id":"Spring","mass":1,"stiffness":10,"damping":3,
+        "input":{"parameter":"ParamEyeLOpen","weight":1},"output":{"parameter":"Move","scale":1}}]);
+    model["motions"] = json!({"Pose":[{"description":"Pose","duration":1,
+        "curves":[{"parameter":"Move","keys":[[0,0],[1,1]]}]}]});
+    fs::write(dir.join("keys.iki"), model.to_string()).unwrap();
+    fails(&dir, 2, &["convert", "keys.iki", "edit.inx", "--iki-prefer-keys"]);
+    let normal = ok(&dir, &["convert", "keys.iki", "normal.iki", "--report"]);
+    assert_eq!(normal["report"]["export.iki"]["physicsOverrides"], json!(["Move"]));
+    assert!(normal["warnings"][0].as_str().unwrap().contains("physics"));
+    let preferred = ok(&dir, &["convert", "keys.iki", "copy.iki", "--iki-prefer-keys", "--report"]);
+    assert_eq!(preferred["report"]["export.iki"]["notConverted"]["physics"], 1);
+    let copy: Value = serde_json::from_slice(&fs::read(dir.join("copy.iki")).unwrap()).unwrap();
+    assert_eq!(copy["physics"], json!([]));
+    assert_eq!(copy["motions"]["Pose"][0]["curves"][0]["parameter"], "Move");
+    assert_eq!(fs::read_to_string(dir.join("keys.iki")).unwrap(), model.to_string());
+}
+
+#[test]
+fn iki_parameters_and_expressions_survive_the_command_line() {
+    let (dir, _) = every_input();
+    let open = picture(&dir, "eye.iki", &[]);
+    let blink = picture(&dir, "eye.iki", &["--value", "ParamEyeLOpen=0.25"]);
+    assert!(drawn(&blink).len() < drawn(&open).len() / 2);
+    let mut model: Value = serde_json::from_slice(include_bytes!("fixtures/eye.iki")).unwrap();
+    model["expressions"] = json!([{"id":"blink","description":"Close the eye",
+        "parameters":[{"parameter":"ParamEyeLOpen","value":0.25,"blend":"multiply"}]}]);
+    fs::write(dir.join("more.IKI"), model.to_string()).unwrap();
+    let done = ok(&dir, &["validate", "more.IKI", "--report"]);
+    assert_eq!(done["report"]["import.iki"]["expressions"], 1, "{done}");
+    assert_eq!(done["counts"]["animations"], 1);
+    assert_eq!(done["warnings"], json!([]));
+    ok(&dir, &["convert", "more.IKI", "edit.inx"]);
+    ok(&dir, &["convert", "edit.inx", "returned.iki"]);
+    let pose = picture(&dir, "returned.iki", &["--animation", "Expression / blink", "--frame", "0"]);
+    assert_eq!(pose, blink);
+}
+
+#[test]
 fn every_input_converts_to_every_output_that_opens_with_the_same_picture() {
     let (dir, inputs) = every_input();
     for input in inputs {
@@ -253,7 +329,11 @@ fn every_input_converts_to_every_output_that_opens_with_the_same_picture() {
         let covered = drawn(&source).len();
         assert!((200..64 * 48).contains(&covered), "{input} draws {covered} pixels");
         let kind = ok(&dir, &["validate", input])["format"].as_str().unwrap().to_owned();
-        let outputs: &[&str] = if kind == "cmo3" { &["inx", "inp", "gltf", "glb", "cmo3"] } else { &["inx", "inp", "gltf", "glb"] };
+        let outputs: &[&str] = match kind.as_str() {
+            "cmo3" => &["inx", "inp", "gltf", "glb", "cmo3"],
+            "iki" | "inp" | "inx" => &["inx", "inp", "iki", "gltf", "glb"],
+            _ => &["inx", "inp", "gltf", "glb"],
+        };
         for to in outputs {
             let out = format!("{}.out.{to}", input.replace('.', "-"));
             let reply = ok(&dir, &["convert", input, &out]);
@@ -391,7 +471,7 @@ fn an_existing_output_is_replaced_only_with_overwrite() {
 fn a_refused_job_leaves_nothing_behind() {
     let (dir, _) = every_input();
     fs::create_dir(dir.join("folder.inx")).unwrap();
-    for name in ["broken.inx", "broken.psd", "broken.kra", "broken.cmo3", "broken.model3.json"] {
+    for name in ["broken.inx", "broken.psd", "broken.kra", "broken.iki", "broken.cmo3", "broken.model3.json"] {
         fs::write(dir.join(name), b"not a model").unwrap();
         fails(&dir, 1, &["validate", name]);
         fails(&dir, 1, &["convert", name, "x.inx"]);

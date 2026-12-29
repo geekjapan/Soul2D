@@ -31,6 +31,7 @@ if __name__ == "__main__" and "__file__" in globals():
 import crew
 from signals import Receiver
 from recording import MAX_CHUNK, OWN_GROUP, STALLED, Recording
+from takes import MODEL_OPERATIONS
 from broadcast import MAX_MEDIA, Broadcast, available_cpus
 from browser import Browser, BrowserError, Supervisor, find
 from control import GRANTS, PROTOCOLS, NotOwner, Refused, Remote, client_name, rpc_error
@@ -61,7 +62,7 @@ UNATTENDED = 600  # Seconds without anybody after which a Studio that nobody can
 SAVE_WAIT = 12  # Seconds the desk has to finish a recording when the Studio ends.
 EXPORT_WAIT = 30  # Seconds a running export has then as well, except after a signal. What it wrote is removed at last.
 LEAVE_WAIT = 5  # Seconds after which the Studio leaves without closing what still hangs.
-NEW_WORK = ("/record/start", "/record/export", "/record/clips", "/live/start", "/live/retry")
+NEW_WORK = ("/record/start", "/record/export", "/record/iki", "/record/clips", "/live/start", "/live/retry")
 
 
 def number(value, low, high):
@@ -98,6 +99,9 @@ def clips(model):
         length, dt = clip.get("length"), clip.get("timestep")
         if type(length) is not int or not 1 <= length <= 1_000_000 or type(dt) not in (float, int) or not 0 < dt <= 60:
             continue
+        # Iki keeps the end key in the INX timeline. The final endpoint is not another interval.
+        if isinstance(clip.get("ikiMotion"), dict):
+            length = max(1, length - 1)
         lanes, forms = clip.get("lanes") or [], clip.get("forms") or []
         if not isinstance(lanes, list) or not isinstance(forms, list):
             continue
@@ -125,11 +129,12 @@ def model_id(path):
 
 class Actor:
     def __init__(self, core, path):
-        if path.suffix.lower() not in (".inx", ".inp") or not path.is_file():
-            raise ValueError("Select a saved INX or INP file")
+        operation = MODEL_OPERATIONS.get(path.suffix.lower())
+        if not operation or not path.is_file():
+            raise ValueError("Select a saved INX, INP or Iki file")
         self.proc = subprocess.Popen([core, "--studio-pipe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **OWN_GROUP)
         try:
-            opened = self.call("open", path=str(path.resolve()))
+            opened = self.call(operation, path=str(path.resolve()))
             model = opened["model"]
             params = list(parameters(model.get("param", [])))
             self.bounds = self.call("bounds")["bounds"]
@@ -145,6 +150,12 @@ class Actor:
             profile = hashlib.sha256(os.fsencode(path.resolve()) + json.dumps(controls).encode()).hexdigest()
             self.info = dict(name=path.name, profile=profile, clips=self.clips, params=controls,
                              parts=dict(node_names(model.get("nodes"))))
+            physics = model.get("physics")
+            self.iki_physics = isinstance(physics, dict) and bool(physics.get("ikiSprings") or physics.get("ikiChains"))
+            if self.iki_physics:
+                self.info["ikiPhysics"] = True
+            if "imported" in opened:
+                self.info["imported"] = opened["imported"]
         except BaseException:
             self.close()
             raise
@@ -178,10 +189,12 @@ class Actor:
                 raise ValueError("Incomplete frame")
             if capture is not None:
                 capture["values"] = reply["result"]["values"]
+            if "dynamics" in args:
+                args["dynamics"]["state"] = reply["result"]["dynamics"]
             return pixels
         return reply["result"]
 
-    def frame(self, request, size, assets=None):
+    def frame(self, request, size, assets=None, *, dynamics=None):
         clip = request.get("clip")
         values = {}
         if clip:
@@ -222,10 +235,12 @@ class Actor:
                     self.call("asset", pixels=pixels, slot=slot, width=width, height=height)
                     self.assets[slot] = key
             options.update(props=items, zoom=zoom)
-        if request.get("layers"):
+        if request.get("layers") or dynamics is not None:
             if clip:
                 raise ValueError("Use animation or live layers separately")
-            options.update(layers=request["layers"], capture=request)
+            options.update(layers=request.get("layers") or [], capture=request)
+            if dynamics is not None:
+                options["dynamics"] = dynamics
         return self.call("render", width=size, height=size, bounds=[x, y, x+side, y+side], **options)
 
 
@@ -474,7 +489,8 @@ class Hooks:
     def export(self, args):
         minutes = args.get("minutes", 5) if args["operation"] == "export_clips" else None
         try:
-            result = self.app.recording.export(args.get("take"), clip_minutes=minutes)
+            result = self.app.recording.export(args.get("take"), clip_minutes=minutes,
+                                               iki=args["operation"] == "export_iki")
         except ValueError as error:
             raise Refused("operation_failed", str(error)) from None
         self.app.remote.event("record", "exported", result["directory"])
@@ -620,6 +636,7 @@ class Studio:
         self.actors = actors
         self.assets = [(None, {}) for _ in actors]
         self.pending_assets = [None for _ in actors]
+        self.dynamics = [None for _ in actors]
         self.remote = self.agent = self.supervisor = self.ice = None
         self.blobs = Blobs()
         self.receiver = receiver
@@ -865,6 +882,8 @@ class Studio:
             assets = self.assets.copy()
             newly_away = away & ~self.published_away
             if epoch > self.epoch or newly_away:
+                self.dynamics = [None if epoch > self.epoch or newly_away & (1 << i) else prev
+                                 for i, prev in enumerate(self.dynamics)]
                 self.epoch = epoch
                 # Away also retires earlier workers if the caller kept the same epoch.
                 self.latest = (seq - 1 if newly_away else epoch, 0, b"")
@@ -876,6 +895,18 @@ class Studio:
                         self.view_stamps[cursor] = (stamp, mask | newly_away)
                 self.ready.notify_all()
 
+            # Replicas render concurrently. Only the last published pose can seed another frame.
+            started = time.monotonic()
+            dynamics = [None] * len(group)
+            for i, command in enumerate(req["actors"]):
+                if (command.get("ikiPhysics") is True and getattr(group[i], "iki_physics", False)
+                        and effects[i] != "away" and not command.get("clip")):
+                    prev = self.dynamics[i]
+                    if prev and 0 <= started - prev[0] <= FRAME_LIFETIME:
+                        dynamics[i] = dict(dt=min(.1, started - prev[0]), state=prev[1])
+                    else:
+                        dynamics[i] = dict(dt=0)
+
         def layer(i):
             command = req["actors"][i]
             command.pop("skipped", None)
@@ -883,12 +914,13 @@ class Studio:
                 command["values"] = {}
                 return b""
             def attempt(candidate):
+                motion = {} if dynamics[i] is None else {"dynamics": dynamics[i]}
                 if candidate.get("props"):
                     version, images = assets[i]
                     if version is None or version != candidate.get("propVersion"):
                         raise RenderError("Reload the prop set")
-                    return group[i].frame(candidate, size, images)
-                return group[i].frame(candidate, size)
+                    return group[i].frame(candidate, size, images, **motion)
+                return group[i].frame(candidate, size, **motion)
 
             try:
                 return attempt(command)
@@ -931,6 +963,7 @@ class Studio:
                     return None
                 if self.recording:
                     self.recording.remember(seq, req["actors"])
+                self.dynamics = [(started, step["state"]) if step is not None else None for step in dynamics]
                 self.latest = (seq, stamp, data)
                 self.published_away = away
                 # Keep publication time and actors hidden since then, without retaining pixels.
@@ -1290,6 +1323,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return recording.append(body)
         if self.path == "/record/export":
             return recording.export()
+        if self.path == "/record/iki":
+            return recording.export(iki=True)
         if self.path == "/record/clips":
             minutes = json.loads(body)["minutes"]
             if type(minutes) is not int:

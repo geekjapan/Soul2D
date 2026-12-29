@@ -447,7 +447,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 ## studio_record
 
-**Record and export.** Record the program with sound and an editable copy of the movement. Files go only into new folders under the recordings folder. start is settled at the first recorded frame. stop is settled when the file is safe; its data has directory, frames, bytes and seconds, so call it with wait settled. export_inx writes editable INX projects from a finished take, export_clips cuts its WebM into pieces; both can take minutes, so follow them with studio_wait. start and the exports need the record grant, which is on unless a person removed it. stop is always allowed, and not_active if nothing is recording.
+**Record and export.** Record the program with sound and editable motion. Files go only into new folders under the recordings folder. start settles on the first frame. Call stop with wait settled to get directory, frames, bytes and seconds once saved. export_inx writes editable projects. export_iki also writes Iki copies and .iki.report.json files, returning the .iki paths in files. Recorded keys replace conflicting physics throughout each copy. Audio stays with INX. export_clips splits the WebM. Follow long exports with studio_wait. start and exports need the record grant. stop is always allowed and returns not_active if nothing is recording.
 
 - Class: **record**; `operation` `stop`: **always**
 - Effect: `file-write`
@@ -457,7 +457,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `operation` | one of `start`, `stop`, `export_inx`, `export_clips` | yes | What to do. |
+| `operation` | one of `start`, `stop`, `export_inx`, `export_iki`, `export_clips` | yes | What to do. |
 | `audio` | boolean |  | start: include the program sound, also of speech that comes later. Default true. |
 | `minutes` | one of `1`, `5`, `15`, `30` |  | export_clips: length of each piece in minutes. Default 5. |
 | `take` | string |  | Exports: folder name of a take from studio_status include takes. Default: the last take of this Studio. |
@@ -554,7 +554,7 @@ Nobody undoes an Away or a mute of a person with a tool: that is `held_by_operat
 
 | Argument | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `models` | list of string |  | One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved. |
+| `models` | list of string |  | One or two absolute paths of .inx, .inp or self-contained .iki files, performer 1 first. The editor defaults to the saved INX or INP document. |
 | `headless` | boolean |  | true (default) runs without a window. false opens the desk in the person's browser. |
 | `height` | one of `540`, `1080` |  | Program height in pixels. Default 540. |
 | `workers` | integer, 1 to 4 |  | Render processes, 1 to 4. Default without a window and with one model: half the processors, at most 4. Otherwise 1. More than 1 needs one model. |

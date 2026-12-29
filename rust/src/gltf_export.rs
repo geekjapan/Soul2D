@@ -106,7 +106,7 @@ fn leaves<'a>(items: &'a Value, out: &mut Vec<&'a Value>) {
 }
 
 /// The Part draws of the model at the parameter `values`, in painter order, with vertices in canvas units.
-fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u32, [f64; 2]>) -> Result<Vec<Value>, String> {
+pub(crate) fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u32, [f64; 2]>) -> Result<Vec<Value>, String> {
     let evaluated = evaluation::evaluate(model, values)?;
     let deformations = evaluation::raster_deformations(model, values)?;
     let root = model.get("nodes").ok_or("model.nodes is missing")?;

@@ -63,7 +63,10 @@ address or the key.</p>
 <output id="liveStatus" class="detail" role="status" data-state="idle"></output>
 <h2>Recording</h2>
 <div class="row"><button id="capture" disabled>Record WebM</button><button id="download" disabled>Download WebM</button>
-<button id="editable" disabled>Make editable INX</button></div>
+<button id="editable" disabled>Make editable INX</button>
+<button id="ikiExport" aria-describedby="ikiHelp" disabled>Make INX and Iki</button></div>
+<p id="ikiHelp">The Iki copy uses recorded keys in place of conflicting physics for the whole model.
+The INX keeps the rig and any linked audio.</p>
 <div class="row"><label>Clip length <select id="clipLength">
 <option>1</option><option selected>5</option><option>15</option><option>30</option></select> min</label>
 <button id="split" disabled>Save WebM clips</button></div>

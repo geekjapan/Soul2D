@@ -32,7 +32,9 @@ const showTime = .08 // Seconds in which an agent's hand appears. A half transpa
 export const signedSpeed = 8 // Largest speed the agent may give a signed channel, in units per second.
 const axes = ['yaw','pitch','roll','gazeX','gazeY','bodyX','bodyY','bodyZ']
 const targets = {yaw:['Face::Turn X','Face::Yaw-Pitch'],pitch:['Face::Yaw-Pitch'],roll:['Face::Roll'],
-    bodyX:['Body::Yaw-Pitch'],bodyY:['Body::Yaw-Pitch'],bodyZ:['Body::Roll'],hair1:['Hair::Sway','ParamHairFront']}
+    bodyX:['Body::Yaw-Pitch'],bodyY:['Body::Yaw-Pitch'],bodyZ:['Body::Roll'],
+    browL:['ParamBrowLY'],browR:['ParamBrowRY'],
+    hair1:['Hair::Sway','ParamHairFront','ParamHairSwayX'],hair2:['ParamHairSwayZ']}
 export function bindings(params) {
     const out = {}
     for (const [name, standard] of Object.entries(channels)) {

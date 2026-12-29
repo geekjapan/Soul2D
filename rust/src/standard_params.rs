@@ -64,16 +64,19 @@ const PARAMS: &[ParamSpec] = &[
     },
 ];
 
-const HEAD_YAW: &[([f64; 2], f64)] = &[
-    ([-1.0, -1.0], -0.5235988),
-    ([-1.0, 0.0], -0.5235988),
-    ([-1.0, 1.0], -0.5235988),
+// Keep the seven decimal places stored by D's standardDepthBoneBindingSpecs.
+const STANDARD_30_DEG: f64 = (std::f64::consts::FRAC_PI_6 * 10_000_000.0).round() / 10_000_000.0;
+
+const HEAD_SPINE_YAW: &[([f64; 2], f64)] = &[
+    ([-1.0, -1.0], -STANDARD_30_DEG),
+    ([-1.0, 0.0], -STANDARD_30_DEG),
+    ([-1.0, 1.0], -STANDARD_30_DEG),
     ([0.0, -1.0], 0.0),
     ([0.0, 0.0], 0.0),
     ([0.0, 1.0], 0.0),
-    ([1.0, -1.0], 0.5235988),
-    ([1.0, 0.0], 0.5235988),
-    ([1.0, 1.0], 0.5235988),
+    ([1.0, -1.0], STANDARD_30_DEG),
+    ([1.0, 0.0], STANDARD_30_DEG),
+    ([1.0, 1.0], STANDARD_30_DEG),
 ];
 
 const HEAD_PITCH: &[([f64; 2], f64)] = &[
@@ -87,26 +90,14 @@ const HEAD_PITCH: &[([f64; 2], f64)] = &[
     ([1.0, 1.0], 0.34906584),
 ];
 
-const SPINE_YAW: &[([f64; 2], f64)] = &[
-    ([-1.0, -1.0], -0.5235988),
-    ([-1.0, 0.0], -0.5235988),
-    ([-1.0, 1.0], -0.5235988),
-    ([0.0, -1.0], 0.0),
-    ([0.0, 0.0], 0.0),
-    ([0.0, 1.0], 0.0),
-    ([1.0, -1.0], 0.5235988),
-    ([1.0, 0.0], 0.5235988),
-    ([1.0, 1.0], 0.5235988),
-];
-
 const SPINE_PITCH: &[([f64; 2], f64)] = &[
-    ([-1.0, -1.0], -0.5235988),
+    ([-1.0, -1.0], -STANDARD_30_DEG),
     ([-1.0, 0.0], 0.0),
     ([-1.0, 1.0], 0.17453292),
-    ([0.0, -1.0], -0.5235988),
+    ([0.0, -1.0], -STANDARD_30_DEG),
     ([0.0, 0.0], 0.0),
     ([0.0, 1.0], 0.17453292),
-    ([1.0, -1.0], -0.5235988),
+    ([1.0, -1.0], -STANDARD_30_DEG),
     ([1.0, 0.0], 0.0),
     ([1.0, 1.0], 0.17453292),
 ];
@@ -166,7 +157,7 @@ const BINDINGS: &[BindingSpec] = &[
         parameter: "Face::Yaw-Pitch",
         bone: "Head",
         channel: "transform.r.y",
-        cells: HEAD_YAW,
+        cells: HEAD_SPINE_YAW,
     },
     BindingSpec {
         parameter: "Face::Yaw-Pitch",
@@ -184,7 +175,7 @@ const BINDINGS: &[BindingSpec] = &[
         parameter: "Body::Yaw-Pitch",
         bone: "Spine",
         channel: "transform.r.y",
-        cells: SPINE_YAW,
+        cells: HEAD_SPINE_YAW,
     },
     BindingSpec {
         parameter: "Body::Yaw-Pitch",
@@ -769,8 +760,8 @@ mod tests {
             .iter()
             .find(|b| b["param_name"] == "transform.r.y")
             .unwrap();
-        assert!((yaw["values"][0][2].as_f64().unwrap() + 0.5235988).abs() < 1e-6);
-        assert!((yaw["values"][4][2].as_f64().unwrap() - 0.5235988).abs() < 1e-6);
+        assert_eq!(yaw["values"][0][2].to_string(), "-0.5235988");
+        assert_eq!(yaw["values"][4][2].to_string(), "0.5235988");
         let before = call(&mut session, &json!({"op":"snapshot"}));
         let again = call(
             &mut session,

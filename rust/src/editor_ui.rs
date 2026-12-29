@@ -1702,7 +1702,7 @@ impl EditorView<'_> {
                     Ok(match call["op"].as_str() {
                         Some("editor.draft.resolve") => ApprovalTarget::Draft,
                         Some("new" | "live2d.animation.create") => ApprovalTarget::NewDocument,
-                        Some("open" | "import.psd" | "import.kra" | "import.model3" | "import.inp" | "import.folder") => {
+                        Some("open" | "import.psd" | "import.kra" | "import.iki" | "import.model3" | "import.inp" | "import.folder") => {
                             let path = std::fs::canonicalize(call["path"].as_str().ok_or("The operation needs an input path")?)
                                 .map_err(|error| format!("could not resolve input path: {error}"))?;
                             if call["op"] == "import.folder" || (call["op"] == "import.inp" && call["iki"] == "layers" && path.is_dir()) {
@@ -1785,7 +1785,7 @@ impl EditorView<'_> {
                             };
                             ApprovalTarget::AnimatedInx { output, animation, attachment }
                         }
-                        Some(op @ ("render" | "depth.render" | "export.inp" | "export.image" | "export.gif" | "view.screenshot" |
+                        Some(op @ ("render" | "depth.render" | "export.inp" | "export.iki" | "export.image" | "export.gif" | "view.screenshot" |
                             "object.export_csv" | "model.template.export" | "motion3.export" | "animation.onion" |
                             "live2d.cdi3.export" |
                             "live2d.physics3.export" | "live2d.userdata3.export")) => {
@@ -1793,6 +1793,7 @@ impl EditorView<'_> {
                             let path = Path::new(raw);
                             let named = match op {
                                 "export.inp" => path.with_extension("inp"),
+                                "export.iki" => path.with_extension("iki"),
                                 "export.gif" => path.with_extension("gif"),
                                 "view.screenshot" => path.with_extension("png"),
                                 "export.image" => {
@@ -3454,9 +3455,27 @@ impl EditorApp {
                     self.notice = tr("INX copy written").into();
                 }
             }
+            if request["op"] == "export.iki" {
+                let report = &response["result"];
+                self.notice = format!("{} {}", tr("Iki model written"), report["path"].as_str().unwrap_or_default());
+                if let Some(ids) = report["physicsOverrides"].as_array() {
+                    self.notice.push_str(&format!(" {} ({})", tr("Iki physics overrides motion keys"), ids.len()));
+                }
+                if let Some(omitted) = report["notConverted"].as_object() {
+                    let items = omitted.iter().map(|(key, count)| format!("{key} ({count})")).collect::<Vec<_>>();
+                    self.notice.push_str(&format!(" {} {}", tr("Not exported"), items.join(", ")));
+                }
+            }
             if replaces {
                 self.after_document_replaced_in(execution.as_deref_mut());
                 self.file_path = self.controller.project_path().map(|path| path.display().to_string()).unwrap_or_default();
+                if request["op"] == "import.iki" {
+                    self.notice = tr("Save the editable model as a new INX project.").to_owned();
+                    if let Some(omitted) = response["result"]["imported"]["notConverted"].as_object() {
+                        let items = omitted.iter().map(|(key, count)| format!("{key} ({count})")).collect::<Vec<_>>();
+                        self.notice.push_str(&format!(" {} {}", tr("Not imported"), items.join(", ")));
+                    }
+                }
                 if request["op"] == "import.model3" {
                     let report = &response["result"]["imported"]["runtime"];
                     self.notice = format!("{} {}  •  {} {}  •  {}",
@@ -3474,7 +3493,7 @@ impl EditorApp {
                 let document = browser_document(&self.controller);
                 editor_view!(self, &egui::Context::default(), execution.as_deref_mut()).observe_browser_document(&document);
             }
-        } else if replaces || request["op"] == "live2d.convert.inx" {
+        } else if replaces || request["op"] == "live2d.convert.inx" || request["op"] == "export.iki" {
             self.notice = response["message"].as_str().unwrap_or("request failed").to_owned();
         }
         self.viewport.reconcile_views(self.controller.snapshot());
@@ -13870,7 +13889,7 @@ fn draw_language(ui: &mut egui::Ui, state: &ToolsState, out: &mut ToolsOutput, o
 
 fn draw_import(ui: &mut egui::Ui, state: &mut ToolsState, out: &mut ToolsOutput, open: bool) {
     egui::CollapsingHeader::new(tr("Iki auto-rig")).default_open(open).show(ui, |ui| {
-        ui.weak(tr("Local only. Use face, eye_L, eye_R and mouth layers, or one upright portrait on macOS."));
+        ui.weak(tr("Generate locally from face, eye_L, eye_R and mouth layers or one upright PNG on macOS. For .iki files use File > Import > Import Iki model."));
         if state.iki_job.is_none() && state.iki_ready.is_none() {
             labelled_text(ui, &tr("Iki input path"), &mut state.iki_path);
             let single = ui.button(tr("AI split + rig one PNG (macOS Vision)")).clicked();
@@ -14139,7 +14158,11 @@ fn draw_restore_prompt(ctx: &egui::Context, prompt: &RestorePrompt) -> Option<Pr
 impl EditorApp {
     /// Open `path`, asking about unsaved changes first.
     fn request_open(&mut self, path: &str) {
-        self.guard_replace(PendingAction::Open(path.to_owned()));
+        if Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("iki")) {
+            self.command(json!({"op":"import.iki","path":path}));
+        } else {
+            self.guard_replace(PendingAction::Open(path.to_owned()));
+        }
     }
 
     /// Open from the path field, asking first when a crash left autosave data for that project.
@@ -14739,6 +14762,9 @@ impl EditorApp {
             ExportKind::Inp => {
                 self.tools.inp.path = path;
                 run_inp_export(&mut self.controller, &mut self.tools.inp)
+            }
+            ExportKind::Iki { prefer_keys } => {
+                return self.command(json!({"op":"export.iki","path":path,"preferKeys":prefer_keys}));
             }
             ExportKind::Video => {
                 self.controller.pause();
@@ -17359,6 +17385,75 @@ mod shell_flow_tests {
             input.dropped_files = files.into_iter().map(|path| egui::DroppedFile { path: Some(path), ..Default::default() }).collect();
         }));
         harness.frame(Vec::new(), |ctx| app.window_chrome(ctx));
+    }
+
+    #[test]
+    fn iki_open_and_drop_import_an_untitled_document_after_confirmation() {
+        let (mut app, dir) = app("flow-iki");
+        let file = dir.join("eye.IKI");
+        let bytes = include_bytes!("../tests/fixtures/eye.iki");
+        std::fs::write(&file, bytes).unwrap();
+        edit(&mut app, "Unsaved");
+        let mut harness = Harness::new();
+        drop_files(&mut harness, &mut app, &[file.clone(), dir.join("ignored.png")]);
+        assert!(app.unsaved.is_some());
+        answer(&mut app, &mut harness, "Cancel");
+        assert_eq!(names(&app), ["Unsaved"]);
+        app.request_open(file.to_str().unwrap());
+        answer(&mut app, &mut harness, "Don't Save");
+        assert_eq!(names(&app), ["ParamEyeLOpen"]);
+        assert!(app.file_path.is_empty());
+        assert!(app.controller.project_path().is_none());
+        assert!(app.notice.contains("INX"));
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn iki_menu_exports_a_copy_and_reports_the_effective_path_and_conflicts() {
+        let (mut app, dir) = app("flow-iki-out");
+        let file = dir.join("eye.iki");
+        let bytes = include_bytes!("../tests/fixtures/eye.iki");
+        std::fs::write(&file, bytes).unwrap();
+        app.request_open(file.to_str().unwrap());
+        let before = app.controller.snapshot().clone();
+        let export = |app: &mut EditorApp, name: &str| {
+            let kind = crate::editor_windows::ExportKind::Iki { prefer_keys: false };
+            app.run_export(kind, dir.join(name).to_str().unwrap());
+        };
+        export(&mut app, "copy");
+        assert!(app.notice.contains("copy.iki"), "{}", app.notice);
+        let copy = std::fs::read(dir.join("copy.iki")).unwrap();
+        assert!(soul2d_core::iki::import_iki(&copy).is_ok());
+        export(&mut app, "eye.inx");
+        assert!(app.notice.contains("already exists"), "{}", app.notice);
+        assert_eq!(app.controller.snapshot(), &before);
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn iki_menu_reports_conflicting_keys_and_keeps_the_rig_in_the_original() {
+        use crate::editor_windows::ExportKind;
+        let (mut app, dir) = app("flow-iki-physics");
+        let file = dir.join("spring.iki");
+        let mut model: Value = serde_json::from_slice(include_bytes!("../tests/fixtures/eye.iki")).unwrap();
+        model["parameters"].as_array_mut().unwrap().push(json!({"id":"Fly","min":-1,"max":1,"default":0}));
+        model["physics"] = json!([{"id":"hair","input":{"parameter":"ParamEyeLOpen","weight":1},
+            "output":{"parameter":"Fly","scale":1},"mass":1,"stiffness":15,"damping":3}]);
+        model["motions"] = json!({"Wave":[{"description":"Wave","duration":1,
+            "curves":[{"parameter":"Fly","keys":[[0,0],[1,1]]}]}]});
+        std::fs::write(&file, model.to_string()).unwrap();
+        app.request_open(file.to_str().unwrap());
+        let before = app.controller.snapshot().clone();
+        for (prefer_keys, name) in [(false, "rig.iki"), (true, "take.iki")] {
+            let target = dir.join(name);
+            app.run_export(ExportKind::Iki { prefer_keys }, target.to_str().unwrap());
+            let copy: Value = serde_json::from_slice(&std::fs::read(target).unwrap()).unwrap();
+            assert_eq!(copy["physics"].as_array().unwrap().is_empty(), prefer_keys);
+            assert_eq!(app.notice.contains("Iki physics overrides motion keys"), !prefer_keys);
+            assert_eq!(app.notice.contains("Not exported"), prefer_keys);
+        }
+        assert_eq!(app.controller.snapshot(), &before);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), model.to_string());
     }
 
     #[test]
@@ -26890,6 +26985,11 @@ mod editor_state_tests {
             "editor_recovery_restore" => json!({"id":SNAPSHOT_NEW}),
             "import_psd" => json!({"path":super::tools_tests::base_psd(dir)}),
             "import_kra" => json!({"path":super::tools_tests::base_kra(dir)}),
+            "import_iki" => {
+                let path = dir.join("incoming.iki");
+                std::fs::write(&path, include_bytes!("../tests/fixtures/eye.iki")).unwrap();
+                json!({"path":path})
+            }
             "import_model3" => {
                 let path = dir.join("incoming.model3.json");
                 std::fs::write(&path, b"{}").unwrap();
@@ -26909,11 +27009,38 @@ mod editor_state_tests {
     }
 
     #[test]
+    fn acp_iki_imports_show_the_artwork_or_model_path_before_replacement() {
+        use crate::editor_agent::HostApproval;
+        use crate::editor_test_support::{texts, Harness};
+        let mut app = app_with_two_snapshots("acp-iki-inputs");
+        let before = document(&app);
+        let folder = replacement_message(&app, "import_folder")["params"]["arguments"]["path"].clone();
+        let directory = Path::new(folder.as_str().unwrap());
+        let model = replacement_message(&app, "import_iki")["params"]["arguments"].clone();
+        for (tool, arguments, label) in [
+            ("import_iki", model, "Input file"),
+            ("import_inp", json!({"path":directory.join("part.png"),"iki":"portrait"}), "Input file"),
+            ("import_inp", json!({"path":directory,"iki":"layers"}), "Input folder"),
+        ] {
+            let path = Path::new(arguments["path"].as_str().unwrap()).canonicalize().unwrap();
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":arguments}});
+            let mut approval = HostApproval::default();
+            approval.set_active(true);
+            assert_eq!(agent_rpc(&mut app, &mut approval, &message).unwrap()["result"]["isError"], true);
+            let output = Harness::new().frame(Vec::new(), |ctx| approval.show(ctx, app.tools.store_path.as_deref()));
+            let labels = texts(&output).join("\n");
+            assert!(labels.contains(&format!("Tool: {tool}")), "{labels}");
+            assert!(labels.contains(&format!("{label}: {}", path.display())), "{labels}");
+            assert_eq!(document(&app), before);
+        }
+    }
+
+    #[test]
     fn acp_document_replacement_aliases_wait_for_exact_single_use_consent() {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{texts, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "FileCommand_OpenFile", "import_psd", "import_kra", "import_inp", "FileCommand_ImportINP",
+        for tool in ["new", "open", "FileCommand_OpenFile", "import_psd", "import_kra", "import_iki", "import_inp", "FileCommand_ImportINP",
             "import_folder", "FileCommand_ImportImageFolder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-{tool}"));
             let message = replacement_message(&app, tool);
@@ -26983,7 +27110,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             for event in ["draft", "modified", "dialog", "closing"] {
                 let mut app = app_with_two_snapshots(&format!("acp-preflight-{tool}-{event}"));
                 let message = replacement_message(&app, tool);
@@ -27086,7 +27213,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["open", "import_psd", "import_kra", "import_model3", "import_inp", "editor_recovery_restore"] {
+        for tool in ["open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-invalid-{tool}"));
             let message = replacement_message(&app, tool);
             let path = if tool == "editor_recovery_restore" { recovery_dir_of(&app).join(SNAPSHOT_NEW) }
@@ -27112,7 +27239,7 @@ mod editor_state_tests {
         use crate::editor_agent::HostApproval;
         use crate::editor_test_support::{has, Harness};
         use egui::accesskit::Role;
-        for tool in ["new", "open", "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
+        for tool in ["new", "open", "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "import_folder", "editor_recovery_restore"] {
             let mut app = app_with_two_snapshots(&format!("acp-replace-denied-{tool}"));
             let message = replacement_message(&app, tool);
             let before = document(&app);
@@ -27266,6 +27393,7 @@ mod editor_state_tests {
         use egui::accesskit::Role;
         for (index, (tool, mut arguments, extension)) in [
             ("export_inp", json!({"overwrite":true}), Some("inp")),
+            ("export_iki", json!({"overwrite":true}), Some("iki")),
             ("export_image", json!({"format":"png","overwrite":true}), Some("png")),
             ("export_image", json!({"format":"tga","overwrite":true}), Some("tga")),
             ("export_image", json!({"format":"jpeg","overwrite":true}), Some("jpeg")),
@@ -27319,6 +27447,7 @@ mod editor_state_tests {
                     let reply = soul2d_core::Session::new().handle_request(&json!({"op":"open","path":target}));
                     assert_eq!(reply["succeeded"], true, "{reply}");assert_eq!(reply["result"]["documentFormat"], "inx");
                 }
+                "export_iki" => assert!(soul2d_core::iki::import_iki(&bytes).is_ok()),
                 "object_export_csv" => assert!(String::from_utf8(bytes.clone()).unwrap().contains("2,Part,Face")),
                 "motion3_export" | "Motion3Command_Export" => {
                     let reply = soul2d_core::Session::new().handle_request(&json!({"op":"motion3.import","name":"Roundtrip","path":target}));

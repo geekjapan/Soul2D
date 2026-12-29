@@ -1,4 +1,4 @@
-"""Convert a finished Studio recording to editable INX clips without modifying the source models."""
+"""Convert a finished Studio recording to editable INX clips and optional Iki copies."""
 import argparse
 import contextlib
 import hashlib
@@ -15,6 +15,7 @@ import wave
 
 
 FPS = 30
+MODEL_OPERATIONS = {".inx": "open", ".inp": "open", ".iki": "import.iki"}
 MAX_KEYS = 250_000
 RATE = 48_000
 MAX_POSE = 128 * 1024
@@ -91,8 +92,8 @@ def read_session(folder, models):
     if not 1 <= len(models) <= 2 or len(info["models"]) != len(models):
         raise TakeError("Select the same models in recording order")
     for path, recorded in zip(models, info["models"]):
-        if path.suffix.lower() not in (".inx", ".inp") or not path.is_file() or digest(path) != recorded["sha256"]:
-            raise TakeError("Source model changed. Select the original INX or INP files in recording order.")
+        if path.suffix.lower() not in MODEL_OPERATIONS or not path.is_file() or digest(path) != recorded["sha256"]:
+            raise TakeError("Source model changed. Select the original INX, INP or Iki files in recording order.")
     return info
 
 
@@ -105,7 +106,7 @@ def parameters(items):
 
 
 def rig(child, path):
-    model = call(child, "open", path=str(path))["model"]
+    model = call(child, MODEL_OPERATIONS[path.suffix.lower()], path=str(path))["model"]
     defaults = {}
     vectors = set()
     for p in parameters(model.get("param", [])):
@@ -223,7 +224,24 @@ def write_audio(source, paths, duration):
             remaining -= len(data)
 
 
-def convert(core, models, folder, info, directory):
+def iki_copy(child, project, motion):
+    """Keep the full rig in INX. The separate Iki copy gives recorded keys priority."""
+    path = project.with_suffix(".iki")
+    try:
+        report = call(child, "export.iki", path=str(path), preferKeys=True)
+    except TakeError:
+        raise TakeError("This rig cannot be exported as Iki. Make editable INX and check it in the editor.") from None
+    if (not path.is_file() or not report.get("motions")
+            or any(item["name"] == motion for item in report.get("skippedAnimations", []))):
+        raise TakeError("An actor or segment has no exportable parameter motion. Make editable INX instead.")
+    # A report per file keeps long recordings out of the desk and MCP replies.
+    with path.with_suffix(".iki.report.json").open("x", encoding="utf-8") as output:
+        json.dump(dict(report, path=path.name, project=project.name, motion=motion), output,
+                  ensure_ascii=False, indent=2, allow_nan=False)
+    return path
+
+
+def convert(core, models, folder, info, directory, *, iki=False):
     files = []
     with contextlib.ExitStack() as stack:
         child = stack.enter_context(process([str(core)], "Soul2D core", interactive=True))
@@ -246,26 +264,26 @@ def convert(core, models, folder, info, directory):
                 samples = [dict(ms=(frame * 1000 + FPS // 2) // FPS, values=neutral | row[i])
                            for frame, row in enumerate(chunk)]
                 if number > 1 or len(models) > 1:
-                    call(child, "open", path=str(src))
+                    call(child, MODEL_OPERATIONS[src.suffix.lower()], path=str(src))
                 if model.bounds:
                     add_camera(child, model.bounds, info["height"], initial[i])
                 call(child, "animation.take.import", name=model.name, fps=FPS, durationMs=duration, samples=samples)
                 if audio:
                     call(child, "animation.audio.add", name=model.name, frame=0, path=str(dest.with_suffix(".wav")))
                 call(child, "save", path=str(dest))
-                files.append(str(dest))
+                files.append(str(iki_copy(child, dest, model.name) if iki else dest))
     return dict(directory=str(directory), files=files)
 
 
-def export_take(core, models, folder):
-    """Export new projects and WAV sidecars. The core stores absolute WAV links in the projects."""
+def export_take(core, models, folder, *, iki=False):
+    """Always keep new projects and WAV sidecars. With iki, return the accompanying Iki files."""
     try:
         folder = Path(folder).resolve()
         models = [Path(path).resolve() for path in models]
         info = read_session(folder, models)
         directory = Path(tempfile.mkdtemp(prefix="takes-", dir=folder))
         try:
-            result = convert(Path(core).resolve(), models, folder, info, directory)
+            result = convert(Path(core).resolve(), models, folder, info, directory, iki=iki)
             if any(digest(p) != m["sha256"] for p, m in zip(models, info["models"])):
                 raise TakeError("Source model changed during export")
             return result
@@ -283,9 +301,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", type=Path, required=True)
     parser.add_argument("--recording", type=Path, required=True)
+    parser.add_argument("--iki", action="store_true", help="Also write Iki models and reports, preferring recorded keys")
     parser.add_argument("models", type=Path, nargs="+")
     args = parser.parse_args()
     try:
-        print(json.dumps(export_take(args.core, args.models, args.recording)))
+        print(json.dumps(export_take(args.core, args.models, args.recording, iki=args.iki)))
     except TakeError as error:
         parser.error(str(error))

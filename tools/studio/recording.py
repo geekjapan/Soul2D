@@ -250,7 +250,7 @@ class Recording:
             self.download = None
             return (self.saved/"program.webm").open("rb")
 
-    def export(self, take=None, *, clip_minutes=None):
+    def export(self, take=None, *, clip_minutes=None, iki=False):
         with self.lock:
             if self.active or self.exporting:
                 raise ValueError("Finish the recording first")
@@ -259,7 +259,7 @@ class Recording:
         try:
             if clip_minutes is not None:
                 return split_media(folder, clip_minutes)
-            return export_take(self.core, self.models, folder)
+            return export_take(self.core, self.models, folder, iki=iki)
         finally:
             with self.lock:
                 self.exporting = False

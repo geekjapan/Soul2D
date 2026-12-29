@@ -50,7 +50,7 @@ const PROJECT_RESET: &[&str] = &["new", "live2d_animation_create", "open", "File
 const CLIPBOARD_WRITE: &[&str] = &["editor_address_dialog"];
 /// Tools that write a file. `editor_settings_set`, `editor_shortcut_set` and the `editor_workspace_*` tools write the
 /// settings file.
-const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreenshot", "export_inp", "export_gltf", "object_export_csv", "model_template_export", "export_image", "export_frames", "export_gif", "export_collect", "export_video_start", "motion3_export", "live2d_cdi3_export", "live2d_physics3_export", "live2d_convert_inx", "live2d_userdata3_export", "view_screenshot", "FileCommand_SaveFile", "ViewCommand_SaveScreenshot", "automesh_preset_save", "automesh_preset_delete",
+const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreenshot", "export_inp", "export_iki", "export_gltf", "object_export_csv", "model_template_export", "export_image", "export_frames", "export_gif", "export_collect", "export_video_start", "motion3_export", "live2d_cdi3_export", "live2d_physics3_export", "live2d_convert_inx", "live2d_userdata3_export", "view_screenshot", "FileCommand_SaveFile", "ViewCommand_SaveScreenshot", "automesh_preset_save", "automesh_preset_delete",
     "physics_preset_save", "physics_preset_delete", "live2d_physics3_preset_save", "live2d_physics3_preset_delete",
     "animation_template_save", "animation_template_delete",
     "animation_onion", "Motion3Command_Export", "depth_draw_export_png",
@@ -60,7 +60,7 @@ const FILE_WRITE: &[&str] = &["save", "render", "ViewCommand_CaptureLiveScreensh
     "texture_export",
 ];
 const IMPORT: &[&str] = &[
-    "import_psd", "import_kra", "import_model3", "import_inp", "import_folder", "FileCommand_ImportINP",
+    "import_psd", "import_kra", "import_iki", "import_model3", "import_inp", "import_folder", "FileCommand_ImportINP",
     "FileCommand_ImportImageFolder", "merge_psd_apply", "merge_kra_apply", "merge_inp",
     "FileCommand_MergeINP", "Motion3Command_Import",
     "merge_images", "FileCommand_MergeImageFiles", "motion3_import", "split_apply", "rig_apply_mmd_pose", "rig_bake_mmd_motion",

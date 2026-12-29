@@ -35,6 +35,15 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
+    def test_iki_playback_counts_intervals_without_an_extra_frame_at_the_end(self):
+        clip = dict(length=61, timestep=1 / 60)
+        model = dict(animations=dict(native=clip, once=dict(clip, ikiMotion={"loop": False}),
+                                     loop=dict(clip, ikiMotion={"loop": True})))
+        info = dict(host.clips(model))
+        self.assertEqual(info["native"]["length"], 61)
+        for name in ("once", "loop"):
+            self.assertEqual(info[name]["length"] * info[name]["dt"], 1.0)
+
     def test_unused_damaged_lanes_do_not_block_other_clips(self):
         lane = dict(uuid=5, target=0, keyframes=[dict(frame=0, value=1)])
         clip = dict(length=2, timestep=.05, lanes=[lane, lane], forms=[dict(node=9, keys=[{}])])
@@ -85,6 +94,65 @@ class TestStudio(unittest.TestCase):
             render("bad", "invalid")
         render("next")
         self.assertEqual(app.latest[0], 3)
+
+    @patch.object(host, "time")
+    def test_iki_dynamics_follow_published_frames_across_workers_and_reset_on_cuts(self, clock):
+        entered, release = threading.Event(), threading.Event()
+        clock.monotonic.return_value = 10
+        received = {}
+
+        class Actor:
+            iki_physics = True
+
+            def frame(self, command, size, *, dynamics=None):
+                value = command["value"]
+                if dynamics is not None:
+                    received[value] = dict(dynamics)
+                    dynamics["state"] = value
+                if value == 2:
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError()
+                return b"frame"
+
+        app = host.Studio([Actor()], replicas=[[Actor()]])
+        self.addCleanup(app.close)
+        def render(value, epoch=0, **options):
+            command = dict(value=value, effect="", ikiPhysics=True)
+            command.update(options)
+            return app.render(dict(size=256, background="alpha", actors=[command], seq=value, epoch=epoch))
+
+        render(1)
+        self.assertEqual(received[1], {"dt": 0})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            clock.monotonic.return_value = 10.01
+            slow = pool.submit(render, 2)
+            try:
+                self.assertTrue(entered.wait(2))
+                clock.monotonic.return_value = 10.05
+                render(3)
+            finally:
+                release.set()
+            self.assertIsNone(slow.result())
+        self.assertEqual(received[3]["state"], 1)
+        self.assertAlmostEqual(received[3]["dt"], .05)
+        clock.monotonic.return_value = 11
+        render(4)
+        self.assertEqual(received[4], {"dt": .1, "state": 3})
+        self.assertNotIn("dynamics", app.poses[4][0])
+        render(5, ikiPhysics=False)
+        render(6)
+        render(7, effect="away")
+        render(8)
+        render(9, clip="Studio Take")
+        render(10)
+        render(11, epoch=10)
+        clock.monotonic.return_value += host.FRAME_LIFETIME + 1
+        render(12, epoch=10)
+        for n in (5, 7, 9):
+            self.assertNotIn(n, received)
+        for n in (6, 8, 10, 11, 12):
+            self.assertEqual(received[n], {"dt": 0})
 
     def test_program_size_privacy_and_stale_frames(self):
         class Actor:
@@ -1334,6 +1402,7 @@ class TestAgent(AgentCase):
     def test_exports_run_in_the_host_and_name_their_take(self):
         self.poll()
         self.assertEqual(self.tool("studio_record", operation="export_inx")["code"], "not_ready")
+        self.assertEqual(self.tool("studio_record", operation="export_iki")["code"], "not_ready")
         session = self.record()
         self.assertEqual(self.tool("studio_record", operation="export_clips")["code"], "not_ready")
         self.app.recording.stop_any()
@@ -1345,9 +1414,18 @@ class TestAgent(AgentCase):
         self.assertEqual(record["data"], dict(directory="clips", count=2))
         self.assertEqual([call.args for call in split.call_args_list], [(Path(session["directory"]), 5),
                                                                         (Path(session["directory"]), 15)])
-        def busy(*_):
+        with patch("recording.export_take", return_value=dict(directory="takes", files=["take.iki"])) as copy:
+            args = dict(operation="export_iki", take=name, id="recorded", wait="ended")
+            result = self.tool("studio_record", **args)
+            self.assertEqual(self.tool("studio_record", **args), result)
+            self.assertEqual((result["state"], result["data"]["files"]), ("ended", ["take.iki"]))
+            copy.assert_called_once_with(self.app.recording.core, self.app.recording.models,
+                                         Path(session["directory"]), iki=True)
+        def busy(*_, iki):
+            self.assertFalse(iki)
             self.assertEqual(self.tool("studio_status")["record"]["state"], "exporting")
             self.assertEqual(self.tool("studio_record", operation="export_clips")["code"], "not_ready")
+            self.assertEqual(self.tool("studio_record", operation="export_iki")["code"], "not_ready")
             return dict(directory="takes", files=[])
         with patch("recording.export_take", side_effect=busy):
             record = self.tool("studio_record", operation="export_inx", wait="ended")
@@ -1356,6 +1434,17 @@ class TestAgent(AgentCase):
             self.assertEqual(self.tool("studio_record", operation="export_inx", wait="ended")["code"], "operation_failed")
         takes = self.tool("studio_status", include=["takes"])["takes"]
         self.assertEqual(takes, [dict(name=name, seconds=.001, frames=1, exports=[])])
+
+    def test_desk_iki_export_uses_the_last_finished_recording(self):
+        self.poll()
+        session = self.record()
+        self.assertEqual(self.desk("/record/iki")[0], 400)
+        self.app.recording.stop_any()
+        expected = dict(directory="takes", files=["take.iki"])
+        with patch("recording.export_take", return_value=expected) as copy:
+            self.assertEqual(self.desk("/record/iki"), (200, expected))
+            copy.assert_called_once_with(self.app.recording.core, self.app.recording.models,
+                                         Path(session["directory"]), iki=True)
 
     def test_status_names_what_only_the_host_knows(self):
         self.poll()
@@ -1458,6 +1547,7 @@ class TestAgent(AgentCase):
             self.assertTrue(list(folder.glob("clips-*")))
             self.app.stop()
             self.assertEqual(self.desk("/record/clips", dict(minutes=5))[1], dict(error="The Studio is closing."))
+            self.assertEqual(self.desk("/record/iki")[1], dict(error="The Studio is closing."))
             self.assertTrue(self.app.ended.wait(3))
         export.join(3)
         self.assertFalse(export.is_alive())

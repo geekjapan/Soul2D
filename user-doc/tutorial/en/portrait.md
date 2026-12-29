@@ -48,9 +48,13 @@ In **Parameters**, move `ParamEyeLOpen` and `ParamEyeROpen` from
 Use **Arm** to edit keypoints. Save as a new INX. Reopening and editing need no helper.
 The INX contains six independent axes with five samples each. Combined poses add the deformation
 deltas, so they can differ from Iki. Other controls such as cheek opacity stay at their defaults.
-Physics, motion clips and two-axis interactions are outside this import. It does not open Iki projects.
+Auto-rigging does not generate physics, motion clips or two-axis interactions.
+Keep the generated INX for editing and Studio playback. A blink with nonlinear opacity
+keys cannot be exported to `.iki`.
+For an [existing Iki v1 model](08-iki.md), use **File > Import > Import Iki model**,
+MCP `import_iki` or JSON Lines `import.iki` with the path to the `.iki` file.
 
-For the same import via the existing `import_inp` tool, set `path` and `iki` (`portrait` or `layers`).
+To generate a rig from artwork, use MCP `import_inp` or JSON Lines `import.inp` with `path` and `iki` (`portrait` or `layers`).
 The host must have `SOUL2D_IKI_DIR` set to the absolute path of a trusted build. Omitting `iki` keeps
 the regular INP/INX import. To check the editor with the real helpers, run the following after setup.
 The second test needs a locally owned portrait that Vision can detect.

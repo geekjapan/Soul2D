@@ -2956,7 +2956,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open INP/INX as a new unsaved project. With local Iki enabled, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD.",
+      "description": "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
       "effect": "import",
       "guiEntry": [
         "File > Import > Import soul2d_live puppet..."
@@ -2976,7 +2976,7 @@
             "type": "integer"
           },
           "iki": {
-            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import.",
+            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import. Use import_iki for existing .iki models.",
             "enum": [
               "portrait",
               "layers"
@@ -25071,6 +25071,52 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
+      "description": "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. Check notConverted for omissions and physicsOverrides for keys that Iki physics will override. Set preferKeys to omit conflicting springs or fully keyed chains throughout the copy. Refuses unsupported bindings, blending or rights metadata. Existing files require overwrite.",
+      "effect": "file-write",
+      "headless_ok": true,
+      "id": "export_iki",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "overwrite": {
+            "description": "true replaces what already has that name. Default false: the call is refused.",
+            "type": "boolean"
+          },
+          "path": {
+            "description": "File to write, as an absolute path on the computer of this host.",
+            "type": "string"
+          },
+          "preferKeys": {
+            "description": "true removes conflicting springs and fully keyed chains from the entire copy. Default false.",
+            "type": "boolean"
+          },
+          "reply": {
+            "description": "full gives the whole result.",
+            "enum": [
+              "full",
+              "brief"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ],
+      "title": "Export iki"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
       "description": "Render one camera of the open INP/INX document to an image file without changing the session. The extension is forced to the format's (png, tga or jpeg). An existing file is only replaced with overwrite. Not available for native Live2D documents (use render).",
       "effect": "file-write",
       "guiEntry": [
@@ -26153,7 +26199,54 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Open INP/INX as a new unsaved project. With local Iki enabled, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD.",
+      "description": "Import a self-contained Iki v1 model as a new unsaved INX project. Parts and pose controls are editable. Check imported.notConverted for omitted playback features.",
+      "effect": "import",
+      "headless_ok": true,
+      "id": "import_iki",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "discardUnsaved": {
+            "description": "true gives up unsaved changes. Without it the call is refused while there are any.",
+            "type": "boolean"
+          },
+          "expectedRevision": {
+            "description": "The revision you last read. Another one is a revision_conflict.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "path": {
+            "description": "File or folder to read, as an absolute path on the computer of this host.",
+            "type": "string"
+          },
+          "reply": {
+            "description": "full gives the whole result.",
+            "enum": [
+              "full",
+              "brief"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "mcpExposed": true,
+      "scope": [
+        "global"
+      ],
+      "title": "Import iki"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
       "effect": "import",
       "guiEntry": [
         "File > Import > Import soul2d_live puppet",
@@ -26175,7 +26268,7 @@
             "type": "integer"
           },
           "iki": {
-            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import.",
+            "description": "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG folder or layered PSD. Omit for ordinary INP/INX import. Use import_iki for existing .iki models.",
             "enum": [
               "portrait",
               "layers"
@@ -42341,7 +42434,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Record the program with sound and an editable copy of the movement. Files go only into new folders under the recordings folder. start is settled at the first recorded frame. stop is settled when the file is safe; its data has directory, frames, bytes and seconds, so call it with wait settled. export_inx writes editable INX projects from a finished take, export_clips cuts its WebM into pieces; both can take minutes, so follow them with studio_wait. start and the exports need the record grant, which is on unless a person removed it. stop is always allowed, and not_active if nothing is recording.",
+      "description": "Record the program with sound and editable motion. Files go only into new folders under the recordings folder. start settles on the first frame. Call stop with wait settled to get directory, frames, bytes and seconds once saved. export_inx writes editable projects. export_iki also writes Iki copies and .iki.report.json files, returning the .iki paths in files. Recorded keys replace conflicting physics throughout each copy. Audio stays with INX. export_clips splits the WebM. Follow long exports with studio_wait. start and exports need the record grant. stop is always allowed and returns not_active if nothing is recording.",
       "effect": "file-write",
       "headless_ok": true,
       "id": "studio_record",
@@ -42373,6 +42466,7 @@
               "start",
               "stop",
               "export_inx",
+              "export_iki",
               "export_clips"
             ],
             "type": "string"
@@ -43259,12 +43353,12 @@
             "type": "integer"
           },
           "models": {
-            "description": "One or two absolute paths of saved .inx or .inp files, performer 1 first. In the editor the default is the open document, which must be saved.",
+            "description": "One or two absolute paths of .inx, .inp or self-contained .iki files, performer 1 first. The editor defaults to the saved INX or INP document.",
             "items": {
-              "description": "Absolute path ending in .inx or .inp.",
+              "description": "Absolute path ending in .inx, .inp or .iki.",
               "maxLength": 4096,
               "minLength": 5,
-              "pattern": "\\.[iI][nN][xXpP]$",
+              "pattern": "\\.[iI](?:[nN][xXpP]|[kK][iI])$",
               "type": "string"
             },
             "maxItems": 2,

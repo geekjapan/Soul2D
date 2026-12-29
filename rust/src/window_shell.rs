@@ -4,7 +4,7 @@
 //! handled (`panels/viewport.d` file drop).
 //!
 //! D's drop handler knew `.png .tga .jpeg .jpg` (new Parts) and `.inx` (open); everything else produced a
-//! "not supported" error. This port also opens `.inp` and imports `.psd` / `.kra`, because the editor has
+//! "not supported" error. This port also opens `.inp` and imports `.psd` / `.kra` / `.iki`, because the editor has
 //! those operations; the order and "an opened project ends the drop" rules are D's.
 
 use crate::settings::Settings;
@@ -222,7 +222,7 @@ impl WindowGeometry {
 /// One step of handling a drop, in the order D would carry them out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropAction {
-    /// `.inx` / `.inp`: open as the document (through the unsaved-changes dialog).
+    /// Open a project or import an Iki file through the unsaved-changes dialog.
     Open(PathBuf),
     /// `.psd` / `.kra`: import as a new document (through the unsaved-changes dialog).
     ImportLayers(PathBuf),
@@ -246,7 +246,7 @@ pub fn plan_drops(paths: &[PathBuf]) -> Vec<DropAction> {
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         match extension.as_str() {
             "png" | "tga" | "jpeg" | "jpg" => images.push(path.clone()),
-            "inx" | "inp" | "cmo3" | "can3" => {
+            "inx" | "inp" | "cmo3" | "can3" | "iki" => {
                 flush(&mut images, &mut plan);
                 plan.push(DropAction::Open(path.clone()));
                 return plan;

@@ -278,6 +278,7 @@ pub enum ExportKind {
     Image,
     Frames,
     Inp,
+    Iki { prefer_keys: bool },
     /// Starts the Tools panel's background ffmpeg job with its codec and extra options.
     Video,
 }
@@ -2230,6 +2231,7 @@ pub(crate) enum PromptKind {
     SaveAs,
     ImportPsd,
     ImportKra,
+    ImportIki,
     ImportModel3,
     ImportInp,
     ImportFolder,
@@ -2254,6 +2256,7 @@ impl PromptKind {
             Self::SaveAs => ("saveAs", "Save As"),
             Self::ImportPsd => ("import", "Import PSD"),
             Self::ImportKra => ("import", "Import KRA"),
+            Self::ImportIki => ("import", "Import Iki model"),
             Self::ImportModel3 => ("import", "Import Live2D model"),
             Self::ImportInp => ("import", "Import soul2d_live puppet"),
             Self::ImportFolder => ("import", "Import Image Folder"),
@@ -2264,6 +2267,7 @@ impl PromptKind {
             Self::Export(ExportKind::Image) => ("export", "Export Image"),
             Self::Export(ExportKind::Frames) => ("export", "Export Frames"),
             Self::Export(ExportKind::Inp) => ("export", "Export soul2d_live puppet"),
+            Self::Export(ExportKind::Iki { .. }) => ("export", "Export Iki model"),
             Self::Export(ExportKind::Video) => ("export", "Export Video"),
             Self::Screenshot => ("export", "Save Screenshot"),
             Self::TextureExport => ("export", "Export textures; the path is a directory"),
@@ -2299,6 +2303,7 @@ impl PathPrompt {
             PromptKind::SaveAs => Request::SaveAs(path),
             PromptKind::ImportPsd => Request::Core(import_request(store, "import.psd", &path)),
             PromptKind::ImportKra => Request::Core(import_request(store, "import.kra", &path)),
+            PromptKind::ImportIki => Request::Core(json!({"op":"import.iki", "path":path})),
             PromptKind::ImportModel3 => {
                 let mut request = json!({"op":"import.model3", "path":path});
                 match self.model_subdivisions {
@@ -2341,10 +2346,12 @@ impl PathPrompt {
             PromptKind::SaveAs => (env.t("Save As..."), env.t("Save")),
             PromptKind::ImportPsd => ("Import PSD".to_owned(), env.t("Import")),
             PromptKind::ImportKra => (env.t("Import KRA...").trim_end_matches('.').to_owned(), env.t("Import")),
+            PromptKind::ImportIki => (env.t("Import Iki model"), env.t("Import")),
             PromptKind::ImportModel3 => (env.t("Import Live2D model"), env.t("Import")),
             PromptKind::Export(ExportKind::Image) => (env.t("Export Image...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::Export(ExportKind::Frames) => (env.t("Export Frames"), env.t("Export")),
             PromptKind::Export(ExportKind::Inp) => (env.t("Export soul2d_live puppet"), env.t("Export")),
+            PromptKind::Export(ExportKind::Iki { .. }) => (env.t("Export Iki model"), env.t("Export")),
             PromptKind::Export(ExportKind::Video) => (env.t("Export Video...").trim_end_matches('.').to_owned(), env.t("Export")),
             PromptKind::ImportInp => (env.t("Import soul2d_live puppet"), env.t("Import")),
             PromptKind::ImportFolder => (env.t("Import Image Folder"), env.t("Import")),
@@ -2373,6 +2380,12 @@ impl PathPrompt {
                         ui.radio_value(&mut self.model_subdivisions, 4, env.t("Add quarter steps"));
                     });
                     ui.label(env.t("More samples can improve intermediate poses and increase the INX file size."));
+                }
+                if let PromptKind::Export(ExportKind::Iki { prefer_keys }) = &mut self.kind {
+                    ui.checkbox(prefer_keys, env.t("Prefer motion keys over Iki physics"));
+                    if *prefer_keys {
+                        ui.label(env.t("Conflicting springs and chains will be removed from the whole copy."));
+                    }
                 }
                 let caption = ui.label(match self.kind {
                     PromptKind::Workspace => "Name",
@@ -2478,10 +2491,12 @@ fn browse(kind: PromptKind, typed: &str) -> Option<String> {
             .add_filter("Live2D animation", &["can3"]).save_file(),
         PromptKind::ImportPsd => dialog.add_filter("Photoshop document", &["psd"]).pick_file(),
         PromptKind::ImportKra => dialog.add_filter("Krita document", &["kra"]).pick_file(),
+        PromptKind::ImportIki => dialog.add_filter("Iki", &["iki"]).pick_file(),
         PromptKind::ImportModel3 => dialog.add_filter("Live2D model (.model3.json)", &["json"]).pick_file(),
         PromptKind::ImportInp => dialog.add_filter("soul2d_live puppet", &["inp"]).pick_file(),
         PromptKind::MergeInp => dialog.add_filter("Soul2D project", &["inx", "inp"]).pick_file(),
         PromptKind::Export(ExportKind::Inp) => dialog.add_filter("soul2d_live puppet", &["inp"]).save_file(),
+        PromptKind::Export(ExportKind::Iki { .. }) => dialog.add_filter("Iki", &["iki"]).save_file(),
         PromptKind::Export(ExportKind::Image) => dialog.add_filter("Image", &["png", "tga", "jpg", "jpeg"]).save_file(),
         PromptKind::Export(ExportKind::Frames) => dialog.add_filter("Image", &["png", "tga"]).save_file(),
         PromptKind::Export(ExportKind::Video) => dialog.add_filter("Video", &["mp4", "webm", "mov"]).save_file(),
@@ -4328,6 +4343,7 @@ impl Windows {
                             action = Some(MenuAction::Prompt(PromptKind::ImportKra));
                         }
                         for (kind, label) in [
+                            (PromptKind::ImportIki, "Import Iki model"),
                             (PromptKind::ImportModel3, "Import Live2D model"),
                             (PromptKind::ImportInp, "Import soul2d_live puppet"),
                             (PromptKind::ImportFolder, "Import Image Folder"),
@@ -4351,6 +4367,7 @@ impl Windows {
                                 (ExportKind::Image, env.t("Export Image...")),
                                 (ExportKind::Frames, format!("{}...", env.t("Export Frames"))),
                                 (ExportKind::Inp, format!("{}...", env.t("Export soul2d_live puppet"))),
+                                (ExportKind::Iki { prefer_keys: false }, format!("{}...", env.t("Export Iki model"))),
                                 (ExportKind::Video, env.t("Export Video...")),
                             ] {
                                 if plain_item(ui, label) {
@@ -5602,6 +5619,7 @@ mod frame_tests {
             (PromptKind::ImportKra, "Import", json!({"op": "import.kra", "path": "/p/a|b.inp",
                 "keepStructure": true, "layerGroupNodeType": "Node"})),
             (PromptKind::ImportInp, "Import", json!({"op": "import.inp", "path": "/p/a|b.inp"})),
+            (PromptKind::ImportIki, "Import", json!({"op": "import.iki", "path": "/p/a|b.inp"})),
             (PromptKind::ImportModel3, "Import", json!({"op": "import.model3", "path": "/p/a|b.inp"})),
             (PromptKind::ImportFolder, "Import", json!({"op": "import.folder", "path": "/p/a|b.inp"})),
             (PromptKind::MergeInp, "Merge", json!({"op": "merge.inp", "path": "/p/a|b.inp"})),
@@ -5623,13 +5641,20 @@ mod frame_tests {
     fn export_prompts_send_the_typed_path_with_their_kind() {
         let ctx = context();
         let mut rig = Rig::new();
-        for kind in [ExportKind::Image, ExportKind::Frames, ExportKind::Inp, ExportKind::Video] {
+        let iki = ExportKind::Iki { prefer_keys: false };
+        for kind in [ExportKind::Image, ExportKind::Frames, ExportKind::Inp, iki, ExportKind::Video] {
             let mut windows = Windows::new();
             windows.started = true;
             windows.prompt = Some(PathPrompt::new(PromptKind::Export(kind), " /p/out ".to_owned()));
             let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Export");
             assert_eq!(only(requests), Request::Export(kind, "/p/out".to_owned()), "{kind:?}");
         }
+        let mut windows = Windows::new();
+        windows.started = true;
+        windows.prompt = Some(PathPrompt::new(PromptKind::Export(iki), " take.iki ".to_owned()));
+        click(&ctx, &mut windows, &mut rig, Role::CheckBox, "Prefer motion keys over Iki physics");
+        let (requests, _) = click(&ctx, &mut windows, &mut rig, Role::Button, "Export");
+        assert_eq!(only(requests), Request::Export(ExportKind::Iki { prefer_keys: true }, "take.iki".to_owned()));
     }
 
     /// Opens `menu`, then the submenu `sub`, and clicks `entry`.
@@ -5647,10 +5672,12 @@ mod frame_tests {
         rig.store.set("hasDoneQuickSetup", true).unwrap();
         for (path, kind) in [
             (["File", "Import", "Import KRA..."], Some(PromptKind::ImportKra)),
+            (["File", "Import", "Import Iki model..."], Some(PromptKind::ImportIki)),
             (["File", "Import", "Import Live2D model..."], Some(PromptKind::ImportModel3)),
             (["File", "Export", "Export Image..."], Some(PromptKind::Export(ExportKind::Image))),
             (["File", "Export", "Export Frames..."], Some(PromptKind::Export(ExportKind::Frames))),
             (["File", "Export", "Export soul2d_live puppet..."], Some(PromptKind::Export(ExportKind::Inp))),
+            (["File", "Export", "Export Iki model..."], Some(PromptKind::Export(ExportKind::Iki { prefer_keys: false }))),
             (["File", "Export", "Export Video..."], Some(PromptKind::Export(ExportKind::Video))),
             (["File", "Import", "Import Depth Map..."], None),
         ] {

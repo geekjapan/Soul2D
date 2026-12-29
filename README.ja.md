@@ -74,6 +74,7 @@ Soul2D で動きをプレビューし、書き出した動画で音声を確認�
 - [1 枚の PNG から目、唇、前髪を分離した編集可能なモデルを作る](user-doc/tutorial/ja/portrait.md)。
 - [VTuber スタジオ](user-doc/tutorial/ja/06-vtuber-studio.md)で保存済みモデルを動かし、OBS に出力する。
 - [エージェントとコマンドラインで作業する](user-doc/tutorial/ja/07-agents-and-command-line.md)。
+- [Iki v1 モデルを編集し、ポーズを確認して Iki に書き出す](user-doc/tutorial/ja/08-iki.md)。
 - [コマンドブラウザー](user-doc/command-browser.ja.md)：エディタ内から操作とツールを実行します。
 - [CMO3 と CAN3 の処理上限](doc/authoring-capacity.md)（英語）に、検証済みの編集操作とファイルの制限をまとめています。
   描画用の作業メモリが 640 MiB の上限を超えた場合は、出力画像の幅と高さを小さくして再度お試しください。

@@ -121,14 +121,14 @@ panel and preference setters, all three workspace writes and `editor_layout_rese
 require this approval, even without a settings destination. The window names the resolved output file, source
 document and revision. A document edit, replacement, draft-state change or resolved-target change refuses
 the old call. Dirty drafts block Save. Pathless captures remain usable without approval. Capture uses the
-preview at execution time. `new`, `open` / `FileCommand_OpenFile`, `editor_recovery_restore`, `import_psd`, `import_kra`, `import_model3`,
+preview at execution time. `new`, `open` / `FileCommand_OpenFile`, `editor_recovery_restore`, `import_psd`, `import_kra`, `import_iki`, `import_model3`,
 `import_inp` / `FileCommand_ImportINP` and `import_folder` / `FileCommand_ImportImageFolder` also require
 approval before replacing the document. The prompt distinguishes a new document, an input file, an input
 folder and a listed recovery snapshot. Dirty drafts, unsaved changes, a pending document dialog or closing refuse
 replacement before prompting. The exact call, resolved input path and current document stamp are checked
 again when allowed. Input contents are read at execution time; consent binds the path, not a byte snapshot.
 Recovery IDs use the same regular-file listing as Restore and exclude this session's own snapshot.
-Single-file ACP output also requires consent for `export_inp`, `export_image`, `export_gif`, `view_screenshot` /
+Single-file ACP output also requires consent for `export_inp`, `export_iki`, `export_image`, `export_gif`, `view_screenshot` /
 `ViewCommand_SaveScreenshot`, `object_export_csv`, `model_template_export`, `motion3_export` / `Motion3Command_Export`, and pathful
 `animation_onion` or Live2D CDI3/physics3/userdata3 export. The prompt names the effective resolved output,
 with the writer's forced extension; JPEG always uses `.jpeg`. Export targets refuse the open document.

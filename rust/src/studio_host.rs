@@ -794,8 +794,8 @@ fn check_value(path: &str, value: &Value, schema: &Value) -> Result<(), ApiError
     }
     // The only pattern is the one of a model.
     let extension = value.as_str().and_then(|text| text.rsplit_once('.')).map(|(_, extension)| extension.to_ascii_lowercase());
-    if schema["pattern"].is_string() && !matches!(extension.as_deref(), Some("inx" | "inp")) {
-        return Err(invalid(path, format!("{path} must end in .inx or .inp.")));
+    if schema["pattern"].is_string() && !matches!(extension.as_deref(), Some("inx" | "inp" | "iki")) {
+        return Err(invalid(path, format!("{path} must end in .inx, .inp or .iki.")));
     }
     for (index, item) in value.as_array().into_iter().flatten().enumerate() {
         check_value(&format!("{path}[{index}]"), item, &schema["items"])?;

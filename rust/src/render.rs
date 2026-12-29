@@ -3465,6 +3465,8 @@ fn raster_mask_source(
         context.height,
         context.bounds,
     )?;
+    let iki_opacity = (node["ikiPart"] == true)
+        .then(|| node["opacity"].as_f64().unwrap_or(1.0).clamp(0.0, 1.0) as f32);
     for triangle in indices.chunks_exact(3) {
         let ids = checked_triangle_ids(triangle, arrays.vertices.len(), id)?;
         let alpha = alpha_source
@@ -3474,6 +3476,7 @@ fn raster_mask_source(
                 colors: crate::stroke::colors(node, ids),
                 texture,
                 threshold: *threshold,
+                iki_opacity,
             });
         raster_triangle(
             [
@@ -3563,6 +3566,8 @@ fn raster_part(
         context.bounds,
     )?;
     let stroked = node.get(crate::stroke::FIELD).is_some();
+    let clamp_edges = stroked || node["ikiPart"] == true;
+    let covered_opacity = node["ikiCoveredOpacity"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0) as f32;
     let mut dirty = None;
     for triangle in arrays.indices.chunks_exact(3) {
         let ids = checked_triangle_ids(triangle, arrays.vertices.len(), id)?;
@@ -3581,6 +3586,8 @@ fn raster_part(
                 canvas: &mut *canvas,
                 coverage: coverage.as_deref_mut(),
                 stencil,
+                covered_opacity,
+                clamp_edges,
             },
             context.width,
             context.height,
@@ -3799,6 +3806,7 @@ fn decode_stored(blob: &TextureBlob, slot: usize, keep_precision: bool) -> Resul
 }
 
 struct AlphaTest<'a> {
+    iki_opacity: Option<f32>,
     uvs: [[f64; 2]; 3],
     colors: Option<[[f32; 4]; 3]>,
     texture: &'a CpuTexture,
@@ -3816,6 +3824,8 @@ enum RasterTarget<'a> {
         canvas: &'a mut [f32],
         coverage: Option<&'a mut [u8]>,
         stencil: Option<&'a [u8]>,
+        covered_opacity: f32,
+        clamp_edges: bool,
     },
     Stencil {
         stencil: &'a mut [u8],
@@ -3917,16 +3927,19 @@ fn raster_triangle(
                     canvas,
                     coverage,
                     stencil,
+                    covered_opacity,
+                    clamp_edges,
                 } => {
                     if let Some(coverage) = coverage.as_deref_mut() {
                         coverage[pixel] = 1;
                     }
-                    if (*stencil).is_some_and(|stencil| stencil[pixel] != 1) {
+                    let masked = (*stencil).is_some_and(|stencil| stencil[pixel] != 1);
+                    if masked && *covered_opacity == 0.0 {
                         continue;
                     }
                     let uv = interpolate_uv(*uvs, weights);
-                    let source = if colors.is_some() {
-                        sample_brush(texture, uv)
+                    let source = if *clamp_edges {
+                        sample_clamped(texture, uv)
                     } else {
                         sample_lod(texture, mips, uv[0], uv[1], lod)
                     };
@@ -3939,6 +3952,7 @@ fn raster_triangle(
                     } else {
                         material_color(stroke_color(source, colors, weights, uv), *material)
                     };
+                    let src = if masked { src.map(|c| c * *covered_opacity) } else { src };
                     let offset = pixel * 4;
                     let destination = [
                         canvas[offset],
@@ -3960,12 +3974,14 @@ fn raster_triangle(
                 } => {
                     if let Some(alpha) = alpha {
                         let uv = interpolate_uv(alpha.uvs, weights);
-                        let source = if alpha.colors.is_some() {
-                            sample_brush(alpha.texture, uv)
+                        let source = if alpha.colors.is_some() || alpha.iki_opacity.is_some() {
+                            sample_clamped(alpha.texture, uv)
                         } else {
                             sample(alpha.texture, uv[0], uv[1])
                         };
-                        if stroke_color(source, &alpha.colors, weights, uv)[3] <= alpha.threshold {
+                        let a = stroke_color(source, &alpha.colors, weights, uv)[3];
+                        // Iki stencils include the part's animated alpha at the half-opaque contour.
+                        if alpha.iki_opacity.map_or(a <= alpha.threshold, |opacity| a * opacity < alpha.threshold) {
                             continue;
                         }
                     }
@@ -4119,9 +4135,9 @@ fn blend_pixel(destination: [f32; 4], source: [f32; 4], mode: BlendMode) -> [f32
     ]
 }
 
-/// The stroke supplies its own contour. Clamp filtering to the texel centers inside that contour,
-/// including a one-pixel solid tip whose alpha would otherwise fade toward all four edges.
-fn sample_brush(texture: &CpuTexture, uv: [f64; 2]) -> [f32; 4] {
+/// Strokes and Iki parts use clamp-to-edge filtering. A one-pixel solid texture must keep
+/// its alpha all the way to the contour.
+fn sample_clamped(texture: &CpuTexture, uv: [f64; 2]) -> [f32; 4] {
     let half_x = 0.5 / f64::from(texture.width);
     let half_y = 0.5 / f64::from(texture.height);
     sample(texture, uv[0].clamp(half_x, 1.0 - half_x), uv[1].clamp(half_y, 1.0 - half_y))

@@ -111,6 +111,9 @@ fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Va
     for parameter in parameter_groups {
         collect_parameters(parameter, &mut parameters)?;
     }
+    if model["meta"]["ikiOcclusion"] == true {
+        crate::iki::occlusion::pose(&mut output["nodes"], &parameters, values)?;
+    }
     let mut known_parameters = HashSet::new();
     for parameter in &parameters {
         let id = required_u32(parameter, "uuid", "parameter")?;
@@ -178,7 +181,7 @@ fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Va
                         .and_then(|node| node.get("type")).and_then(Value::as_str).unwrap_or("Node"),
                     channel);
             // D Node.hasParam accepts these on every node. setValue adds translation
-            // and rotation, including pitch, yaw, and Z. Scale stays multiplicative.
+            // and rotation, including pitch, yaw, and Z. Native scale stays multiplicative.
             if !matches!(
                 channel,
                 "transform.t.x"
@@ -229,6 +232,10 @@ fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Va
                 "transform.r.x" => transform.rotation[0] += amount,
                 "transform.r.y" => transform.rotation[1] += amount,
                 "transform.r.z" => transform.rotation[2] += amount,
+                "transform.s.x" | "transform.s.y" if binding["ikiAddScale"] == true => {
+                    let axis = usize::from(channel.ends_with(".y"));
+                    transform.scale[axis] += amount - 1.0;
+                }
                 "transform.s.x" => {
                     if !transform.scale_multiplier[0].is_finite()
                         || transform.scale_multiplier[0] == 0.0
@@ -814,7 +821,7 @@ pub(crate) fn deform_key_forms(model: &Value) -> Result<BTreeMap<u32, Vec<Vec<[f
     Ok(forms)
 }
 
-fn collect_parameters<'a>(value: &'a Value, output: &mut Vec<&'a Value>) -> Result<(), String> {
+pub(crate) fn collect_parameters<'a>(value: &'a Value, output: &mut Vec<&'a Value>) -> Result<(), String> {
     if value.get("groupUUID").is_some() {
         let children = value
             .get("children")

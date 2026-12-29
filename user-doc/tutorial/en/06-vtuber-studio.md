@@ -13,6 +13,9 @@ Use **Stop Studio** to close that session. To start from a terminal in the repos
 ./out/rust/release/soul2d-editor --studio model.inx
 ```
 
+The same command accepts a self-contained [Iki v1 file](08-iki.md). Use `--studio avatar.iki`
+to perform it directly. A recorded take opens as an editable INX copy.
+
 For one performer on a multicore machine, try `--studio --workers 4 --height 1080 model.inx`.
 Start at 384 px per model and 30 fps. Each worker loads a separate copy of the model. Choose 1 to 4 workers.
 The default is 1 and two performers require 1. More workers can improve throughput at the cost of
@@ -81,6 +84,8 @@ to release that performer's devices.
 4. Enable **Secondary motion**. In **Hair & clothing**, select a target. Follow head or torso motion
    directly, or chain strands by following an earlier spring. Raise damping to settle faster. Negative
    strength reverses motion. Check for an unmapped target. These are Studio springs independent of Cubism.
+   For an [Iki model](08-iki.md) this switch also runs the model's own springs and chains on live
+   inputs. The **Hair & clothing** sliders adjust only the Studio springs.
 5. Use **Save profile** for each performer. The profile remembers calibration, looks and cues for this
    model. Editing a clip or its controls can invalidate a stored mask. Save a new profile after changes.
    When moving to another computer, copy the INX and profile together. You can also rebuild a
@@ -240,6 +245,11 @@ the meter responds before starting a take that needs sound.
    select **Studio Take** on the timeline. The name has a number if the original already used it.
 5. Change the mouth keys. Export the animation to video with the linked audio. Keep the WAV next
    to the project at its original path. If you move it, relink the audio before export.
+
+To send the movement to [Iki](08-iki.md), choose **Make INX and Iki** in step 4.
+This writes the editable projects and a separate `.iki` model for each performer and segment.
+Recorded keys replace conflicting physics throughout each Iki copy. The INX keeps the rig and
+any linked audio. See the adjacent `.iki.report.json` for the motion name and any omissions.
 
 Studio records visible parameter values at presentation time. It makes separate projects for each
 performer in segments of up to one minute. Away becomes a neutral pose. The WebM preserves camera

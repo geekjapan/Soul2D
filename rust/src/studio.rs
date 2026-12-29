@@ -59,10 +59,13 @@ impl Performer {
                 self.session.request_values(request)?,
                 layers,
             )?;
+            if let Some(request) = request.get("dynamics") {
+                reply["result"]["dynamics"] = pose.advance(&self.session.document.model, request)?;
+            }
             let scene =
                 self.session
                     .pose_scene_with_values(request, evaluate, cache, &pose.values, Some(&pose.forms))?;
-            // Render with all defaults, then journal only live controls and keyed clip targets.
+            // Journal live controls, keyed targets and simulated outputs without unrelated defaults.
             pose.targets
                 .extend(live.keys().filter_map(|key| key.parse::<u32>().ok()));
             pose.values.retain(|id, _| pose.targets.contains(id));
@@ -90,7 +93,7 @@ impl Performer {
                 Ok(rendered) => return rendered,
                 Err(reason) => error(&reason),
             },
-            Some("open") => {
+            Some("open" | "import.iki") => {
                 self.cache = evaluation::DeformCache::default();
                 self.posed = None;
                 self.props = props::Assets::default();
@@ -212,6 +215,78 @@ mod tests {
         let draw = json!({"op":"render","width":48,"height":48,"bounds":[0,0,6,6],
                           "values":{"17":[0.5,-0.5],"18":[0.75,0.0]}});
         (actor, draw)
+    }
+
+    #[test]
+    fn iki_performer_replaces_cached_geometry_and_obeys_live_values() {
+        let (mut actor, draw) = animated_actor();
+        actor.render(&draw).unwrap();
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/eye.iki");
+        let (opened, _) = actor.run(&json!({"op":"import.iki","path":path}));
+        assert_eq!(opened["succeeded"], true, "{opened}");
+        assert!(actor.posed.is_none());
+        let param = &opened["result"]["model"]["param"][0];
+        assert_eq!(param["name"], "ParamEyeLOpen");
+        let id = param["uuid"].to_string();
+        let mut coverage = |value| {
+            let request = json!({"op":"render","width":128,"height":128,"bounds":[-64,-64,64,64],
+                "values":{(id.clone()):[value,0]}});
+            actor.render(&request).unwrap().1.chunks_exact(4).filter(|p|p[3]>127).count()
+        };
+        let open = coverage(1.0);
+        assert!(open > 1000);
+        assert!(coverage(0.25) < open/2);
+        assert_eq!(coverage(1.0),open);
+    }
+
+    #[test]
+    fn iki_layers_blend_expressions_and_motion_fades_over_the_incoming_pose() {
+        let mut source: Value = serde_json::from_str(include_str!("../tests/fixtures/eye.iki")).unwrap();
+        source["expressions"] = json!([{"id":"half", "description":"Half open",
+            "parameters":[{"parameter":"ParamEyeLOpen", "value":0.5, "blend":"multiply"}]}]);
+        source["motions"] = json!({"Close":[{"description":"Close eyes", "duration":1, "fadeIn":0.2,
+            "curves":[{"parameter":"ParamEyeLOpen","keys":[[0,0],[1,0]]}]}]});
+        let model = crate::iki::import_iki(&serde_json::to_vec(&source).unwrap()).unwrap().model;
+        let id = model["param"][0]["uuid"].as_u64().unwrap() as u32;
+        let render = |layers| mix::sample(&model, [(id, [0.75, 0.0])].into(), &layers).unwrap().values[&id][0];
+        let mut half = json!({"clip":"Expression / half", "frame":0, "weight":1, "mode":"replace",
+            "targets":[format!("{id}:0")]});
+        let mut close = half.clone();
+        close["clip"] = json!("Close");
+        close["frame"] = json!(0.1 / model["animations"]["Close"]["timestep"].as_f64().unwrap());
+        assert_eq!(render(json!([half])), 0.375);
+        assert_eq!(render(json!([close])), 0.375);
+        assert_eq!(render(json!([half, close])), 0.1875);
+        half["weight"] = json!(0.5);
+        assert_eq!(render(json!([half])), 0.5625);
+        half["mode"] = json!("add");
+        assert_eq!(render(json!([half])), 0.5);
+    }
+
+    #[test]
+    fn iki_dynamics_travel_with_the_frame_and_respect_keyed_take_outputs() {
+        let mut source: Value = serde_json::from_str(include_str!("../tests/fixtures/eye.iki")).unwrap();
+        source["parameters"].as_array_mut().unwrap().push(json!({"id":"Hair","min":-10,"max":10,"default":0}));
+        source["physics"] = json!([{"id":"hair", "input":{"parameter":"ParamEyeLOpen","weight":1,"mode":"lag"},
+            "output":{"parameter":"Hair","scale":10},"mass":1,"stiffness":60,"damping":4}]);
+        source["expressions"] = json!([{"id":"pin", "description":"Pin hair",
+            "parameters":[{"parameter":"Hair","value":-2,"blend":"overwrite"}]}]);
+        let model = crate::iki::import_iki(&serde_json::to_vec(&source).unwrap()).unwrap().model;
+        let pose = |open, layers| mix::sample(&model, [(3, [open, 0.0]), (4, [0.0, 0.0])].into(), &layers).unwrap();
+        let mut seed = pose(1.0, json!([]));
+        let state = seed.advance(&model, &json!({"dt":0.0})).unwrap();
+        assert_eq!(seed.values[&4][0], 0.0);
+        let request = json!({"dt":1.0/60.0,"state":state});
+        let mut moving = pose(0.0, json!([]));
+        let next = moving.advance(&model, &request).unwrap();
+        assert!((moving.values[&4][0] - 10.0 * 59.0 / 60.0).abs() < 1e-7);
+        assert!(moving.targets.contains(&4));
+        let mut pinned = pose(0.0, json!([{"clip":"Expression / pin","frame":0,
+            "weight":1,"mode":"replace","targets":["4:0"]}]));
+        assert_eq!(pinned.advance(&model, &request).unwrap(), next);
+        assert_eq!(pinned.values[&4][0], -2.0);
+        assert!(seed.advance(&model, &json!({"dt":-1})).is_err());
+        assert!(seed.advance(&model, &json!({"dt":0,"state":false})).is_err());
     }
 
     #[test]

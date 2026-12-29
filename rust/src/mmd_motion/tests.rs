@@ -800,7 +800,7 @@ fn angles_round_trip_through_the_rig_rotation() {
     for _ in 0..2000 {
         // Yaw is the middle angle of the rig's Euler order, so it is the one that must stay inside (-90, 90) degrees.
         let pitch = (lcg(&mut state) * 2.0 - 1.0) * 3.1;
-        let yaw = (lcg(&mut state) * 2.0 - 1.0) * 1.5707;
+        let yaw = (lcg(&mut state) * 2.0 - 1.0) * (FRAC_PI_2 - 1e-4);
         let roll = (lcg(&mut state) * 2.0 - 1.0) * 3.1;
         let mmd = rig_world_pitch_yaw_roll_to_mmd_quaternion(pitch, yaw, roll);
         assert_close(mmd_quaternion_to_rig_world_pitch_yaw_roll(mmd), [pitch, yaw, roll], 1e-9);

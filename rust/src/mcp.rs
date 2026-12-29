@@ -1811,10 +1811,12 @@ fn direct_operation(name: &str) -> Option<&'static str> {
         "merge_psd_plan" => "merge.psd.plan",
         "merge_psd_apply" => "merge.psd.apply",
         "import_kra" => "import.kra",
+        "import_iki" => "import.iki",
         "import_model3" => "import.model3",
         "merge_kra_plan" => "merge.kra.plan",
         "merge_kra_apply" => "merge.kra.apply",
         "export_inp" => "export.inp",
+        "export_iki" => "export.iki",
         "export_image" => "export.image",
         "export_frames" => "export.frames",
         "export_gif" => "export.gif",
@@ -2455,6 +2457,19 @@ fn define_tools() -> Vec<Value> {
                 ],
                 &["path"],
             ),
+        ),
+        tool(
+            "export_iki",
+            "Write an editable, self-contained Iki v1 model from the open INX project. The .iki extension is forced. \
+             Check notConverted for omissions and physicsOverrides for keys that Iki physics will override. \
+             Set preferKeys to omit conflicting springs or fully keyed chains throughout the copy. \
+             Refuses unsupported bindings, blending or rights metadata. \
+             Existing files require overwrite.",
+            schema(&[
+                ("path", string_schema()),
+                ("overwrite", json!({"type":"boolean"})),
+                ("preferKeys", json!({"type":"boolean"})),
+            ], &["path"]),
         ),
         tool(
             "export_inp",
@@ -5937,8 +5952,12 @@ flip-pair partners. The clipboard is used up.",
         ));
     }
     tools.extend([
-        tool("import_inp", "Open INP/INX as a new unsaved project. With local Iki enabled, set iki to portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD.",
+        tool("import_inp", "Open INP/INX as a new unsaved project. To generate a rig with local Iki, set iki to \
+            portrait for one PNG (macOS Vision) or layers for a PNG folder or PSD. For .iki models use import_iki.",
             schema(&[("path", string_schema()), ("iki", json!({"type":"string","enum":["portrait","layers"]}))], &["path"])),
+        tool("import_iki", "Import a self-contained Iki v1 model as a new unsaved INX project. \
+            Parts and pose controls are editable. Check imported.notConverted for omitted playback features.",
+            schema(&[("path", string_schema())], &["path"])),
         tool("merge_inp", "Merge another INP/INX file's nodes, parameters and animations into the open project in one undo step.",
             schema(&[("path", string_schema()), ("mergeParameters", json!({ "type": "boolean" })),
                 ("mergeAnimations", json!({ "type": "boolean" }))], &["path"])),

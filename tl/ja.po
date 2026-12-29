@@ -5482,6 +5482,38 @@ msgid "Import Live2D model"
 msgstr "Live2Dモデルをインポート"
 
 #: rust/src/editor_windows.rs
+msgid "Import Iki model"
+msgstr "Ikiモデルをインポート"
+
+#: rust/src/editor_windows.rs
+msgid "Export Iki model"
+msgstr "Ikiモデルをエクスポート"
+
+#: rust/src/editor_windows.rs
+msgid "Prefer motion keys over Iki physics"
+msgstr "Ikiの物理演算よりモーションのキーを優先する"
+
+#: rust/src/editor_windows.rs
+msgid "Conflicting springs and chains will be removed from the whole copy."
+msgstr "競合するばねとチェーンは、書き出すコピー全体から除外されます。"
+
+#: rust/src/editor_ui.rs
+msgid "Iki physics overrides motion keys"
+msgstr "Ikiの物理演算がモーションのキーを上書きします"
+
+#: rust/src/editor_ui.rs
+msgid "Iki model written"
+msgstr "Ikiモデルを書き出しました"
+
+#: rust/src/editor_ui.rs
+msgid "Not exported"
+msgstr "書き出さなかった項目"
+
+#: rust/src/editor_ui.rs
+msgid "Not imported"
+msgstr "読み込まなかった項目"
+
+#: rust/src/editor_windows.rs
 msgid "Choose a .model3.json to make an editable INX project. The model and its PNGs must be in the same folder or subfolders."
 msgstr "編集用のINXプロジェクトを作るには .model3.json を選択します。モデルとPNGは同じフォルダかその下に置いてください。"
 
@@ -7452,8 +7484,8 @@ msgstr ""
 msgid "Iki auto-rig"
 msgstr "Iki 自動リギング"
 
-msgid "Local only. Use face, eye_L, eye_R and mouth layers, or one upright portrait on macOS."
-msgstr "端末内で処理します。face、eye_L、eye_R、mouth の各レイヤーか、macOS では正面向きの一枚絵を指定します。"
+msgid "Generate locally from face, eye_L, eye_R and mouth layers or one upright PNG on macOS. For .iki files use File > Import > Import Iki model."
+msgstr "face、eye_L、eye_R、mouth の各レイヤーか、macOS では正面向きの PNG から端末内で生成します。.iki ファイルは「ファイル > インポート > Ikiモデルをインポート」で開きます。"
 
 msgid "Iki input path"
 msgstr "Iki 入力パス"

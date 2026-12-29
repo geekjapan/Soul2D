@@ -240,6 +240,76 @@ fn part_names(snapshot: &Value) -> Vec<String> {
     names
 }
 
+// ---------------------------------------------------------------------------- Iki
+
+#[test]
+fn iki_host_import_guards_unsaved_work_and_keeps_the_source_untitled() {
+    let dir = temp_dir();
+    let bytes = include_bytes!("fixtures/eye.iki");
+    let path = write(&dir, "eye.iki", bytes);
+    let broken = write(&dir, "broken.iki", b"{}");
+    let mut session = Session::new();
+    run(&mut session, json!({"op":"parameter.create", "dimensions":1, "name":"Unsaved"}));
+    let before = run(&mut session, json!({"op":"snapshot"}));
+    let call = |session: &mut Session, arguments: Value| {
+        session.handle_host_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"import_iki","arguments":arguments}})).unwrap()["result"].clone()
+    };
+    let rev = before["revision"].as_u64().unwrap();
+    for arguments in [
+        json!({"path":path}),
+        json!({"path":path,"discardUnsaved":true,"expectedRevision":rev + 1}),
+        json!({"path":broken,"discardUnsaved":true,"expectedRevision":rev}),
+    ] {
+        let refused = call(&mut session, arguments);
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(run(&mut session, json!({"op":"snapshot"})), before);
+    }
+    let done = call(&mut session, json!({"path":path,"discardUnsaved":true,"expectedRevision":rev}));
+    assert_eq!(done["isError"], false, "{done}");
+    assert_eq!(done["structuredContent"]["imported"], json!({"nodes":1,"textures":1}));
+    let after = run(&mut session, json!({"op":"snapshot"}));
+    assert_eq!(after["revision"], rev + 1);
+    assert_eq!(after["canUndo"], false);
+    assert_eq!(part_names(&after), ["eye_L"]);
+    fail(&mut session, json!({"op":"save"}));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn iki_export_uses_its_own_extension_and_never_replaces_the_project() {
+    let dir = temp_dir();
+    let source = write(&dir, "eye.iki", include_bytes!("fixtures/eye.iki"));
+    let mut session = Session::new();
+    run(&mut session, json!({"op":"import.iki","path":source}));
+    let project = dir.join("edit.inx");
+    run(&mut session, json!({"op":"save","path":project}));
+    let before = run(&mut session, json!({"op":"snapshot"}));
+    let target = dir.join("copy.iki");
+    fail(&mut session, json!({"op":"save","path":target}));
+    assert!(!target.exists());
+    let call = |session: &mut Session, arguments: Value| {
+        session.handle_host_mcp(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"export_iki","arguments":arguments}})).unwrap()["result"].clone()
+    };
+    fail(&mut session, json!({"op":"export.iki","path":target,"preferKeys":"no"}));
+    assert!(!target.exists());
+    let done = call(&mut session, json!({"path":dir.join("copy.inx"),"preferKeys":true}));
+    assert_eq!(done["isError"], false, "{done}");
+    assert_eq!(done["structuredContent"]["path"], json!(target));
+    let bytes = fs::read(&target).unwrap();
+    assert_eq!(done["structuredContent"]["bytes"], bytes.len());
+    assert!(!dir.join("copy.inx").exists());
+    fs::write(&target, b"keep").unwrap();
+    assert_eq!(call(&mut session, json!({"path":target}))["isError"], true);
+    assert_eq!(fs::read(&target).unwrap(), b"keep");
+    assert_eq!(call(&mut session, json!({"path":target,"overwrite":true}))["isError"], false);
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert_eq!(run(&mut session, json!({"op":"snapshot"})), before);
+    let reopened = run(&mut session, json!({"op":"import.iki","path":target}));
+    assert_eq!(part_names(&reopened), ["eye_L"]);
+}
+
 // ---------------------------------------------------------------------------- import.psd
 
 #[test]

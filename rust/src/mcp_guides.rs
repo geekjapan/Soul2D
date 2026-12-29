@@ -324,7 +324,7 @@ Previews (values_set, animation_seek) never change the document, and values_rese
 
 const PERFORM_AVATAR: &str = "Perform an avatar live
 
-1. studio_start with models, the paths of one or two saved .inx or .inp files. Without models it takes the open document, \
+1. studio_start with models, the paths of one or two .inx, .inp or self-contained .iki files. Without models it takes the open document, \
 which has to be saved. If the answer is starting, call studio_status until connected is true.
 2. studio_status names what this model can do: gestures, expressions, clips, outfits and the grants a person gave. Use \
 only those names.
@@ -655,7 +655,7 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
     ("open", "untitled", "true opens the file as a document without a path, which counts as modified."),
     ("import_inp", "iki",
         "Optional local Iki auto-rig. Use portrait for one upright PNG on macOS with Vision, or layers for a PNG \
-        folder or layered PSD. Omit for ordinary INP/INX import."),
+        folder or layered PSD. Omit for ordinary INP/INX import. Use import_iki for existing .iki models."),
     ("save", "mark_saved", "false writes a copy and leaves the document modified. Default true."),
     ("save", "path", "File to write, as an absolute path. It becomes the file of the document."),
     ("open import_* merge_inp merge_kra_* motion3_import live2d_expression_import live2d_*_attach \
@@ -693,6 +693,8 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
     ("mesh_import_gltf rig_import_gltf", "unitsPerSourceUnit",
         "Canvas units for one unit (a metre) of the file, for example 1000."),
     ("export_gltf", "unitsPerMetre", "Canvas units for one metre of the file, for example 1000."),
+    ("export_iki", "preferKeys",
+        "true removes conflicting springs and fully keyed chains from the entire copy. Default false."),
     ("node_create", "_suffix", "Text added to the parent's name to make the new name, when name is not given."),
     ("node_insert", "_suffix", "Text added to the name of the node below to make the new name."),
     ("node_create", "name", "Name of the new node. Default: one made from the class."),

@@ -2935,7 +2935,7 @@ mod tests {
             &mut session,
             &json!({
                 "op":"binding.set_trs","parameter":parameter_id,"nodes":[bone_id],
-                "key":[2,0],"rotation_y":1.5707963267948966
+                "key":[2,0],"rotation_y":std::f64::consts::FRAC_PI_2
             }),
         ));
         ok(&call(
@@ -3172,7 +3172,7 @@ mod tests {
             &mut session,
             &json!({
                 "op":"binding.set_trs","parameter":parameter_id,"nodes":[bone_id],
-                "key":[2,0],"rotation_y":1.5707963267948966
+                "key":[2,0],"rotation_y":std::f64::consts::FRAC_PI_2
             }),
         ));
         let before = ok(&call(&mut session, &json!({"op":"snapshot"})))["model"].clone();

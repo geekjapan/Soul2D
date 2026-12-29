@@ -11,6 +11,36 @@ pub(super) struct Pose {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dynamics {
+    dt: f64,
+    state: Option<crate::iki::physics::Runtime>,
+}
+
+impl Pose {
+    // The host carries state between render workers. Rendering a discarded frame has no side effects.
+    pub(super) fn advance(&mut self, model: &Value, request: &Value) -> Result<Value, String> {
+        let Dynamics { dt, state } = Dynamics::deserialize(request)
+            .map_err(|e| format!("invalid Studio dynamics: {e}"))?;
+        if !(0.0..=0.1).contains(&dt) {
+            return Err("Studio dynamics step must be between 0 and 0.1 seconds".into());
+        }
+        let mut runtime = state.unwrap_or_default();
+        let mut simulated = self.values.clone();
+        for id in runtime.step(model, &mut simulated, dt)? {
+            // An explicitly keyed output (for example, a recorded take) owns that control.
+            if self.targets.insert(id) {
+                let parameter = find_parameter(model, id).ok_or("missing Iki output")?;
+                let [min, max] = evaluation::parameter_axis_range(parameter, 0)?;
+                let value = self.values.get_mut(&id).ok_or("missing Iki output value")?;
+                value[0] = simulated[&id][0].clamp(min, max);
+            }
+        }
+        serde_json::to_value(runtime).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Mode {
     Replace,
@@ -76,9 +106,18 @@ pub(super) fn sample(model: &Value, mut values: BTreeMap<u32, [f64; 2]>, layers:
             return Err("a Studio layer needs a keyed axis or form node".into());
         }
 
-        // Start each clip at the parameter defaults so an additive layer never counts the live input twice.
-        let sampled = animation::sample(model, layer.clip, layer.frame, &BTreeMap::new(), true)?;
         let clip = &model["animations"][layer.clip];
+        // Iki expressions and one-shot fades act on the pose entering a replace layer.
+        // Add layers always need a delta from rest to avoid counting live input twice.
+        let defaults = BTreeMap::new();
+        let base = if matches!(layer.mode, Mode::Replace)
+            && (clip.get("ikiExpression").is_some() || clip.get("ikiMotion").is_some())
+        {
+            &values
+        } else {
+            &defaults
+        };
+        let sampled = animation::sample(model, layer.clip, layer.frame, base, true)?;
         for lane in clip["lanes"].as_array().into_iter().flatten() {
             if layer.targets.is_empty() {
                 break;

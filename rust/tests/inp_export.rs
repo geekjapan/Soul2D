@@ -148,6 +148,25 @@ fn px(image: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
 }
 
 #[test]
+fn subpixel_iki_uvs_retain_the_original_texture_without_shifting_other_placements() {
+    let (mut model, textures) = fixture();
+    let part = &mut model["nodes"]["children"][0];
+    part["ikiPart"] = json!(true);
+    part["mesh"]["uvs"] = json!([0.0,0.0, 0.0,1.0, 0.125,0.0, 0.125,1.0]);
+    let original = part["mesh"]["uvs"].clone();
+    let export = export_inp_report(&model, &textures, &[], &small()).unwrap();
+    let parsed = parse(&export.bytes);
+    assert_eq!(export.skipped_parts, [2]);
+    let first = find(&parsed.model["nodes"], 2).unwrap();
+    assert_eq!(first["mesh"]["uvs"], original);
+    assert_eq!(first["textures"][0], 0);
+    assert_eq!(parsed.textures[0].1, textures[0].data);
+    let second = find(&parsed.model["nodes"], 4).unwrap();
+    assert_eq!(second["textures"][0], 1);
+    assert_eq!(decode(&parsed.textures[1]).dimensions(), (16, 16));
+}
+
+#[test]
 fn exports_prune_pack_flatten_and_rewrites_uvs_and_slots() {
     let (model, textures) = fixture();
     let export = export_inp_report(&model, &textures, &[], &small()).unwrap();

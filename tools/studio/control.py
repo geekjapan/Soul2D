@@ -25,7 +25,8 @@ FAILURES = ("refused", "expired", "failed")
 UNPLANNED = ("operation_failed", "internal_error")  # Their messages can quote a program or an exception.
 ENVELOPE = ("id", "wait", "timeoutMs")
 # The calls that hooks.run can execute without a desk.
-HOSTED = {("studio_record", "stop"), ("studio_record", "export_inx"), ("studio_record", "export_clips"),
+HOSTED = {("studio_record", "stop"), ("studio_record", "export_inx"), ("studio_record", "export_iki"),
+          ("studio_record", "export_clips"),
           ("studio_broadcast", "stop"), ("studio_quit", None)}
 DESK_EVENTS = ("notice", "device", "guest", "trigger", "record", "broadcast", "operator")
 SECTIONS = ("settings", "library", "channels", "devices")
