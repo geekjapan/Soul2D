@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SIDE = 256
 
 
-def capture(core, model, folder):
+def capture(core, model, folder, expression):
     frames, poses = [], []
     with closing(Actor(core, model)) as actor:
         controls = {p["name"]: str(p["uuid"]) for p in actor.info["params"]}
@@ -25,7 +25,12 @@ def capture(core, model, folder):
             if "ParamAngleX" in controls:
                 values[controls["ParamAngleX"]] = [blink * 15, 0]
             state = dict(values=values, zoom=1, offset=0, effect="")
+            if expression:
+                state["layers"] = [dict(clip=expression, frame=0, mode="replace", weight=.5,
+                                        targets=actor.clips[expression]["targets"])]
             image = actor.frame(state, SIDE)
+            if expression:
+                assert state["values"][controls["ParamEyeLOpen"]][0] == .75 * blink
             assert len(image) == SIDE * SIDE * 4
             frames.append(image)
             poses.append(dict(ms=ms, actors=[state]))
@@ -43,11 +48,11 @@ def capture(core, model, folder):
     return frames
 
 
-def check(core, source):
+def check(core, source, expression=None):
     with TemporaryDirectory() as temp:
         folder = Path(temp)
         before = digest(source)
-        frames = capture(core, source, folder)
+        frames = capture(core, source, folder, expression)
         take = export_take(core, [source], folder)
         project = Path(take["files"][0])
         assert project.suffix == ".inx"
@@ -73,7 +78,15 @@ def main():
     parser.add_argument("--rig", type=Path, help="optional second Iki fixture with ParamEyeLOpen and ParamAngleX")
     args = parser.parse_args()
     core = args.bin.resolve() / ("soul2d-core.exe" if sys.platform == "win32" else "soul2d-core")
-    check(core, ROOT / "rust/tests/fixtures/eye.iki")
+    eye = ROOT / "rust/tests/fixtures/eye.iki"
+    check(core, eye)
+    with TemporaryDirectory() as temp:
+        layered = Path(temp) / "layered.iki"
+        source = json.loads(eye.read_text(encoding="utf-8"))
+        source["expressions"] = [dict(id="half", description="Half open", parameters=[
+            dict(parameter="ParamEyeLOpen", value=.5, blend="multiply")])]
+        layered.write_text(json.dumps(source), encoding="utf-8")
+        check(core, layered, expression="Expression / half")
     if args.rig:
         check(core, args.rig.resolve())
 

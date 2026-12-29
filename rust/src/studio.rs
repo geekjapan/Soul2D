@@ -237,6 +237,30 @@ mod tests {
     }
 
     #[test]
+    fn iki_layers_blend_expressions_and_motion_fades_over_the_incoming_pose() {
+        let mut source: Value = serde_json::from_str(include_str!("../tests/fixtures/eye.iki")).unwrap();
+        source["expressions"] = json!([{"id":"half", "description":"Half open",
+            "parameters":[{"parameter":"ParamEyeLOpen", "value":0.5, "blend":"multiply"}]}]);
+        source["motions"] = json!({"Close":[{"description":"Close eyes", "duration":1, "fadeIn":0.2,
+            "curves":[{"parameter":"ParamEyeLOpen","keys":[[0,0],[1,0]]}]}]});
+        let model = crate::iki::import_iki(&serde_json::to_vec(&source).unwrap()).unwrap().model;
+        let id = model["param"][0]["uuid"].as_u64().unwrap() as u32;
+        let render = |layers| mix::sample(&model, [(id, [0.75, 0.0])].into(), &layers).unwrap().values[&id][0];
+        let mut half = json!({"clip":"Expression / half", "frame":0, "weight":1, "mode":"replace",
+            "targets":[format!("{id}:0")]});
+        let mut close = half.clone();
+        close["clip"] = json!("Close");
+        close["frame"] = json!(0.1 / model["animations"]["Close"]["timestep"].as_f64().unwrap());
+        assert_eq!(render(json!([half])), 0.375);
+        assert_eq!(render(json!([close])), 0.375);
+        assert_eq!(render(json!([half, close])), 0.1875);
+        half["weight"] = json!(0.5);
+        assert_eq!(render(json!([half])), 0.5625);
+        half["mode"] = json!("add");
+        assert_eq!(render(json!([half])), 0.5);
+    }
+
+    #[test]
     fn visibility_and_rgba_attachments_are_local_to_the_requested_frame() {
         let (mut actor, draw) = animated_actor();
         let original = actor.render(&draw).unwrap().1;

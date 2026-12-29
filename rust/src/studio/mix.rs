@@ -76,9 +76,18 @@ pub(super) fn sample(model: &Value, mut values: BTreeMap<u32, [f64; 2]>, layers:
             return Err("a Studio layer needs a keyed axis or form node".into());
         }
 
-        // Start each clip at the parameter defaults so an additive layer never counts the live input twice.
-        let sampled = animation::sample(model, layer.clip, layer.frame, &BTreeMap::new(), true)?;
         let clip = &model["animations"][layer.clip];
+        // Iki expressions and one-shot fades act on the pose entering a replace layer.
+        // Add layers always need a delta from rest to avoid counting live input twice.
+        let defaults = BTreeMap::new();
+        let base = if matches!(layer.mode, Mode::Replace)
+            && (clip.get("ikiExpression").is_some() || clip.get("ikiMotion").is_some())
+        {
+            &values
+        } else {
+            &defaults
+        };
+        let sampled = animation::sample(model, layer.clip, layer.frame, base, true)?;
         for lane in clip["lanes"].as_array().into_iter().flatten() {
             if layer.targets.is_empty() {
                 break;

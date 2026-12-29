@@ -56,6 +56,11 @@ to the initial state. Seeking a clip resets physics. Head tracking, microphone i
 and procedural idle behavior are separate from the authored keys.
 
 [VTuber Studio](06-vtuber-studio.md) accepts the original `.iki` or the saved INX.
+In **Layered clips**, select an expression, check the controls it should affect and
+enable **Loop until stopped** to hold it. With **Replace**, Iki blends the expression
+or motion fade over your live pose and earlier layers. **Add from rest** applies
+the difference from the default pose.
+
 When exporting a take, keep the same source files in the original performer order.
 The take creates a new INX project. Export that project to Iki to share its motion
 as `Studio Take`. The writer keeps ordinary INX parameter clips with linear keys and
