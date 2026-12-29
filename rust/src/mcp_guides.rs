@@ -690,6 +690,8 @@ const ARGUMENTS: &[(&str, &str, &str)] = &[
     ("mesh_import_gltf rig_import_gltf", "unitsPerSourceUnit",
         "Canvas units for one unit (a metre) of the file, for example 1000."),
     ("export_gltf", "unitsPerMetre", "Canvas units for one metre of the file, for example 1000."),
+    ("export_iki", "preferKeys",
+        "true removes conflicting springs and fully keyed chains from the entire copy. Default false."),
     ("node_create", "_suffix", "Text added to the parent's name to make the new name, when name is not given."),
     ("node_insert", "_suffix", "Text added to the name of the node below to make the new name."),
     ("node_create", "name", "Name of the new node. Default: one made from the class."),

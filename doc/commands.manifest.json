@@ -25079,6 +25079,7 @@
             "type": "string"
           },
           "preferKeys": {
+            "description": "true removes conflicting springs and fully keyed chains from the entire copy. Default false.",
             "type": "boolean"
           },
           "reply": {
