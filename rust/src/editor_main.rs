@@ -28,6 +28,7 @@ mod editor_windows;
 
 use soul2d_core::caller::ToolProfile;
 use soul2d_core::mcp_listener::{McpSettings, DEFAULT_HOST};
+use soul2d_core::window_shell::WindowGeometry;
 
 fn portrait_cli(command: &str, paths: &[std::path::PathBuf]) -> Result<(), String> {
     match (command, paths) {
@@ -138,6 +139,27 @@ impl Options {
     }
 }
 
+fn native_options(geometry: WindowGeometry) -> eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([geometry.width, geometry.height])
+            .with_maximized(geometry.maximized)
+            .with_title(soul2d_core::window_shell::APP_NAME),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    if geometry.is_default() {
+        // eframe clamps to the monitor before this hook. Fit before first paint to avoid a Weston/Pixman resize crash.
+        let limit = eframe::egui::Vec2::from(WindowGeometry::fit_limit());
+        options.viewport = options.viewport.with_inner_size(limit);
+        options.window_builder = Some(Box::new(move |viewport| {
+            let screen = viewport.inner_size.unwrap_or(limit);
+            viewport.with_inner_size(WindowGeometry::first_size((screen.x, screen.y)))
+        }));
+    }
+    options
+}
+
 fn main() -> eframe::Result {
     soul2d_core::crashdump::install("soul2d-crashdump");
     if let Some(command) = std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
@@ -168,18 +190,9 @@ fn main() -> eframe::Result {
     let Options { mcp, open, launch } = options;
     // The last window size comes from the settings file (D `WinW`, `WinH`, `WinMax`); reading it here must not
     // move a corrupt file aside, which is the editor's job at startup.
-    let geometry = editor_ui::stored_window_geometry();
-    let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([geometry.width, geometry.height])
-            .with_maximized(geometry.maximized)
-            .with_title(soul2d_core::window_shell::APP_NAME),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
     eframe::run_native(
         soul2d_core::window_shell::APP_NAME,
-        options,
+        native_options(editor_ui::stored_window_geometry()),
         Box::new(move |cc| {
             let asked = launch.listen.is_some();
             let app = editor_ui::EditorApp::new(cc, open, mcp, launch);
@@ -199,6 +212,25 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         Options::parse(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn fit_the_default_window_before_the_first_frame() {
+        use eframe::egui::vec2;
+        let geometry = WindowGeometry::load(&soul2d_core::settings::Settings::empty());
+        for (screen, expected) in [
+            (vec2(1280.0, 800.0), vec2(1088.0, 680.0)),
+            (vec2(1920.0, 1080.0), vec2(1632.0, 918.0)),
+            (vec2(2560.0, 1600.0), vec2(1920.0, 1200.0)),
+        ] {
+            let options = native_options(geometry);
+            let size = options.viewport.inner_size.unwrap().min(screen);
+            let viewport = options.window_builder.unwrap()(options.viewport.with_inner_size(size));
+            assert_eq!(viewport.inner_size, Some(expected));
+        }
+        let saved = native_options(WindowGeometry { width: 900.0, height: 700.0, maximized: false });
+        assert!(saved.window_builder.is_none());
+        assert_eq!(saved.viewport.inner_size, Some(vec2(900.0, 700.0)));
     }
 
     #[test]
