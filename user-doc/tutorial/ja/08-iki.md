@@ -108,6 +108,12 @@ CLI では `soul2d-core convert take.inx recorded.iki --iki-prefer-keys --report
 テスト用リグを生成し、INX 保存、再読込、Iki 書き出しを経て、頂点位置、クリップの再生値、
 物理演算の結果を公式パッケージと照合します。モデル素材や実機は不要です。
 
+画素を比較するには、WebGL2 が使えるローカルの Chromium 実行ファイルを
+`SOUL2D_IKI_BROWSER` に指定して同じコマンドを実行します。
+[描画テスト](../../../tools/verify-iki-player.cjs)では公式の `IkiPlayer` で、色分けしたリグと、
+クリッピングと動的な遮蔽を含むテクスチャ付きモデルを描画します。INX を経由した変換の前後で
+全 6 フレームを比較します。ブラウザーには一時プロファイルとローカルのページを使います。
+
 付属のまぶたのサンプルで収録と再生を確かめるには、スタジオの Python 依存関係と FFmpeg がある環境で
 `python3 -I tools/studio/verify_iki.py` を実行します。収録時の画像と、INX と Iki に書き出した
 モデルを再生した画像をフレームごとに比較します。

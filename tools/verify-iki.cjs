@@ -284,6 +284,9 @@ try {
     checkChain(dir);
     comparePlayback(model, reopen);
     compare(model, {op:'import.iki', path:output}, exported);
+    if (process.env.SOUL2D_IKI_BROWSER) {
+        require('./verify-iki-player.cjs')(process.env.SOUL2D_IKI_BROWSER, dir, JSON.parse(source), run);
+    }
     assert.equal(fs.readFileSync(file,'utf8'), source);
 } finally {
     fs.rmSync(dir, {recursive:true, force:true});

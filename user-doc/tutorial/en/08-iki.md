@@ -111,6 +111,12 @@ exact packages available in a local Node module directory, run
 rig, saves and reopens INX, exports Iki and checks vertex positions, clip samples
 and physics against the reference packages. It requires no model assets or devices.
 
+For a pixel comparison, set `SOUL2D_IKI_BROWSER` to a local Chromium executable
+with WebGL2 support and run the same command. The [player check](../../../tools/verify-iki-player.cjs)
+uses the official `IkiPlayer` to draw a coloured rig and a textured model with
+clipping and animated occlusion. It compares all six frames before and after
+the INX round trip. The browser uses a temporary profile and a local page.
+
 To check recording and replay with the included eyelid sample, run
 `python3 -I tools/studio/verify_iki.py` with the Studio Python dependencies and FFmpeg.
 It compares the frames of the original performance and both exported copies.
