@@ -7,6 +7,9 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+mod controls;
+use controls::{Controls, Joint, Warp};
+
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ELEMENTS: usize = 16_384;
 const MAX_VERTICES: usize = 1_000_000;
@@ -70,10 +73,10 @@ struct Part {
     bindings: Vec<Binding>,
     deformer: Option<String>,
     #[serde(default)]
-    warps: Vec<Value>,
-    warp2d: Option<Value>,
+    warps: Vec<Warp>,
+    warp2d: Option<Joint>,
     #[serde(default)]
-    warps2d: Vec<Value>,
+    warps2d: Vec<Joint>,
     occlusion: Option<Value>,
 }
 
@@ -189,32 +192,15 @@ fn mesh(part: &Part) -> Result<Value, String> {
     }))
 }
 
-fn parameters(model: &Model) -> Result<(HashMap<&str, usize>, Vec<Value>), String> {
-    let mut indices = HashMap::new();
-    let mut params = Vec::new();
-    for (i, p) in model.parameters.iter().enumerate() {
-        if p.id.is_empty() || indices.insert(p.id.as_str(), i).is_some() || p.min >= p.max {
-            return Err(format!("invalid or duplicate Iki parameter {:?}", p.id));
-        }
-        let id = model.parts.len() + 2 + i;
-        params.push(json!({"uuid":id,"name":p.id,"min":[p.min,0],"max":[p.max,1],
-            "defaults":[p.default.clamp(p.min, p.max),0],"is_vec2":false,"merge_mode":"Additive",
-            "axis_points":[[0,1],[0]],"bindings":[]}));
-    }
-    Ok((indices, params))
-}
-
 fn transform(
     node: &mut Map<String, Value>,
     t: &Transform,
     bindings: &[Binding],
-    index: &HashMap<&str, usize>,
-    params: &mut [Value],
+    controls: &mut Controls<'_>,
 ) -> Result<(), String> {
     let mut scale = [t.scale_x, t.scale_y];
     let mut scaled = [false; 2];
     for b in bindings {
-        let i = *index.get(b.parameter.as_str()).ok_or_else(|| format!("unknown Iki parameter {:?}", b.parameter))?;
         let mut values = [b.from, b.to];
         let channel = match b.channel.as_str() {
             "translateX" => "transform.t.x",
@@ -240,10 +226,7 @@ fn transform(
             "opacity" => "opacity",
             other => return Err(format!("unknown Iki transform channel {other:?}")),
         };
-        params[i]["bindings"].as_array_mut().unwrap().push(json!({
-            "node":node["uuid"],"param_name":channel,"interpolate_mode":"Linear",
-            "isSet":[[true],[true]],"values":[[values[0]],[values[1]]]
-        }));
+        controls.linear(&b.parameter, node["uuid"].as_u64().unwrap() as usize, channel, values)?;
     }
     node["transform"]["rot"][2] = json!(-t.rotation.to_radians());
     node["transform"]["scale"] = json!(scale);
@@ -297,19 +280,14 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
             return Err(format!("empty or duplicate Iki part id {:?}", p.id));
         }
     }
-    let (param_index, mut params) = parameters(&model)?;
+    let mut controls = Controls::new(&model, model.parts.iter().flat_map(|p| &p.warps))?;
     let mut root = model_import::node_json(1, "Root", "Node", true, 0.0, [0.0; 3]);
     let mut children = Vec::new();
     for (i, p) in model.parts.iter().enumerate() {
         if p.width <= 0.0 || p.height <= 0.0 || !p.color.iter().all(|v| (0.0..=1.0).contains(v)) {
             return Err(format!("invalid dimensions or color on Iki part {:?}", p.id));
         }
-        if p.deformer.is_some()
-            || !p.warps.is_empty()
-            || p.warp2d.is_some()
-            || !p.warps2d.is_empty()
-            || p.occlusion.is_some()
-        {
+        if p.deformer.is_some() || p.occlusion.is_some() {
             return Err(format!("unsupported Iki deformation or occlusion on {:?}", p.id));
         }
         let slot = match &p.texture {
@@ -328,9 +306,18 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         };
         let t = &p.transform;
         let mut node = model_import::node_json(i as u32 + 2, &p.id, "Part", true, -p.order as f32, [t.x, -t.y, 0.0]);
-        transform(&mut node, t, &p.bindings, &param_index, &mut params)?;
+        transform(&mut node, t, &p.bindings, &mut controls)?;
         model_import::insert_masks(&mut node, &masks(p, &model.parts, &index)?);
         node.insert("mesh".into(), mesh(p)?);
+        if !p.warps.is_empty() || p.warp2d.is_some() || !p.warps2d.is_empty() {
+            let components = p.mesh.as_ref().ok_or("Iki warps require a mesh")?.vertices.len();
+            for w in &p.warps {
+                controls.warp(i + 2, w, components, [p.width, p.height])?;
+            }
+            for w in p.warp2d.iter().chain(&p.warps2d) {
+                controls.joint(i + 2, w, components, [p.width, p.height])?;
+            }
+        }
         node.insert("textures".into(), json!([slot]));
         node.insert("blend_mode".into(), json!("Normal"));
         node.insert("tint".into(), json!(p.color[..3]));
@@ -363,7 +350,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         "physics":{},"automation":[],"animations":{}
     });
     result["nodes"] = Value::Object(root);
-    result["param"] = Value::Array(params);
+    result["param"] = Value::Array(controls.params);
     crate::validate_model(&result)?;
     Ok(ImportedModel { model: result, textures, report })
 }

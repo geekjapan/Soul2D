@@ -24,6 +24,57 @@ fn triangle() -> Value {
 }
 
 #[test]
+fn independent_warps_share_the_union_of_stops_with_linear_transforms() {
+    let mut source = input();
+    let p = &mut source["parts"][0];
+    p["mesh"] = triangle();
+    p["warps"] = json!([{"parameter":"ParamEyeLOpen","keyforms":[
+        {"value":-0.5,"offsets":[0,0,0,0,0,0]},
+        {"value":0.5,"offsets":[0.5,0.25,0,0,0,0]}
+    ]}]);
+    let mut other = p.clone();
+    other["id"] = json!("second");
+    other["warps"][0]["keyforms"][0]["value"] = json!(0);
+    source["parts"].as_array_mut().unwrap().push(other);
+    let model = import(&source).unwrap().model;
+    assert_eq!(model["param"][0]["axis_points"][0], json!([0.0, 0.25, 0.5, 0.75, 1.0]));
+    let values = [(4, [0.25, 0.0])].into();
+    let offsets = crate::evaluation::raster_deformations(&model, &values).unwrap();
+    assert_eq!(offsets[&2][0], [15.0, -3.75]);
+    assert_eq!(offsets[&3][0], [10.0, -2.5]);
+    let posed = crate::evaluation::evaluate(&model, &values).unwrap();
+    assert_eq!(posed["nodes"]["children"][0]["transform"]["trans"][1], -8.0);
+    let end = crate::evaluation::raster_deformations(&model, &[(4, [1.0, 0.0])].into()).unwrap();
+    assert_eq!(end[&2][0], [20.0, -5.0]);
+    source["parts"][0]["warps"][0]["keyforms"][1]["value"] = json!(-0.5);
+    assert!(import(&source).unwrap_err().contains("keyforms"));
+}
+
+#[test]
+fn joint_warps_add_and_follow_the_two_source_parameters_in_row_major_order() {
+    let mut source = input();
+    source["parameters"].as_array_mut().unwrap().push(json!({"id":"Y","min":0,"max":4,"default":1}));
+    let p = &mut source["parts"][0];
+    p["mesh"] = triangle();
+    let frames = [0, 1, 2, 4].map(|i| json!({"offsets":[i,i,0,0,0,0]}));
+    let grid = json!({"parameter":"ParamEyeLOpen","parameterY":"Y","valuesX":[-1,1],
+        "valuesY":[0,2],"keyforms2d":frames});
+    p["warp2d"] = grid.clone();
+    p["warps2d"] = json!([grid]);
+    let model = import(&source).unwrap().model;
+    assert_eq!(model["param"].as_array().unwrap().len(), 3);
+    let sample =
+        |x, y| crate::evaluation::raster_deformations(&model, &[(3, [x, 0.0]), (4, [y, 0.0])].into()).unwrap()[&2][0];
+    assert_eq!(sample(1.0, 0.0), [80.0, -40.0]);
+    assert_eq!(sample(-1.0, 4.0), [160.0, -80.0]);
+    assert_eq!(sample(0.0, 1.0), [140.0, -70.0]);
+    source["parts"][0]["warp2d"]["keyforms2d"][2]["offsets"] = json!([]);
+    assert!(import(&source).unwrap_err().contains("offsets"));
+    source["parts"][0]["warp2d"]["parameterY"] = json!("ParamEyeLOpen");
+    assert!(import(&source).unwrap_err().contains("different"));
+}
+
+#[test]
 fn pose_controls_are_editable_in_inx_units() {
     let puppet = import(&input()).unwrap();
     assert_eq!(puppet.textures.len(), 1);
