@@ -35,6 +35,15 @@ def osc(value):
 
 
 class TestStudio(unittest.TestCase):
+    def test_iki_playback_counts_intervals_without_an_extra_frame_at_the_end(self):
+        clip = dict(length=61, timestep=1 / 60)
+        model = dict(animations=dict(native=clip, once=dict(clip, ikiMotion={"loop": False}),
+                                     loop=dict(clip, ikiMotion={"loop": True})))
+        info = dict(host.clips(model))
+        self.assertEqual(info["native"]["length"], 61)
+        for name in ("once", "loop"):
+            self.assertEqual(info[name]["length"] * info[name]["dt"], 1.0)
+
     def test_unused_damaged_lanes_do_not_block_other_clips(self):
         lane = dict(uuid=5, target=0, keyframes=[dict(frame=0, value=1)])
         clip = dict(length=2, timestep=.05, lanes=[lane, lane], forms=[dict(node=9, keys=[{}])])

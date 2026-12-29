@@ -47,7 +47,7 @@ key at frame zero. The lane can add, multiply or replace the current value. A mo
 uses its group name. A loop is named `Loop / <group>`. Additional variants have
 suffixes such as `[2]`. Use the timeline or pass the exact clip name to
 `render --animation` with `--frame`. Key times are in frames in the editor and
-seconds in Iki. The original seconds are retained for unmoved keys.
+seconds in Iki. Unmoved keys retain their exact times until you change the frame rate.
 
 A single motion preview fades against the current pose. A loop preview shows one pass
 at full weight. Expression and loop transition times are kept for playback in Iki.

@@ -99,6 +99,7 @@ impl Clip {
         let mut meta = json!(playback);
         meta["loop"] = json!(looping);
         meta["duration"] = json!(self.duration);
+        meta["timestep"] = json!(dt);
         Ok((
             json!({"length":n+1,"timestep":dt,"additive":false,"animationWeight":1.0,
             "leadIn":-1,"leadOut":-1,"lanes":lanes,"ikiMotion":meta}),
@@ -172,8 +173,8 @@ impl Output {
     }
 
     fn encode(&mut self, name: &str, clip: &Value, controls: &ControlsByAxis) -> Result<(), String> {
-        let dt = crate::finite_number(&clip["timestep"], "animation timestep")?;
-        let length = crate::animation::validate_animation_header(clip)?;
+        let timing = curve::Timing::new(clip)?;
+        let length = timing.length;
         if name.trim().is_empty()
             || name.len() > 1024
             || clip["additive"] == true
@@ -207,17 +208,18 @@ impl Output {
         }
         let meta = &clip["ikiMotion"];
         let native = meta.is_null();
-        let (title, field, index, duration, mut result) = if native {
+        let duration = timing.duration;
+        let (title, field, index, mut result) = if native {
             // Keep the last INX frame on screen for one timestep. Iki returns to rest at
             // the exact end of a one-shot, and reserves the group Idle for loops.
             let field = if name == "Idle" { "loops" } else { "motions" };
-            (name, field, 0, dt * length as f64, json!({"description":name,"fadeIn":0.0,"fadeOut":0.0}))
+            (name, field, 0, json!({"description":name,"fadeIn":0.0,"fadeOut":0.0}))
         } else {
             let title = if meta["title"] == name { meta["group"].as_str().ok_or("missing Iki group")? } else { name };
             let field = if meta["loop"] == true { "loops" } else { "motions" };
             let index = meta["index"].as_u64().unwrap_or(u64::MAX);
             let playback = Playback::deserialize(meta).map_err(|e| format!("invalid Iki motion: {e}"))?;
-            (title, field, index, curve::duration(clip)?, json!(playback))
+            (title, field, index, json!(playback))
         };
         let mut curves = Vec::new();
         let mut seen = HashSet::new();
@@ -241,7 +243,7 @@ impl Output {
                 if key["frame"].as_u64().is_none_or(|frame| frame >= length as u64) {
                     return Err(format!("out-of-range animation key on {id:?} in {name:?}"));
                 }
-                let [t, v] = curve::point(key, dt)?;
+                let [t, v] = timing.point(key)?;
                 keys.push(json!([t.min(duration), v]));
             }
             if keys.is_empty() {

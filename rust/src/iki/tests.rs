@@ -184,6 +184,24 @@ fn native_linear_clips_keep_the_last_frame_and_report_only_incompatible_tracks()
 }
 
 #[test]
+fn retiming_a_motion_moves_keys_even_if_the_old_seconds_round_to_the_same_frame() {
+    let mut source = input();
+    source["motions"] = json!({"Close":[{"description":"Close","duration":1,"fadeIn":0,"fadeOut":0,
+        "curves":[{"parameter":"ParamEyeLOpen","interpolation":"linear","keys":[[0,1],[0.37,0],[1,1]]}]}]});
+    let mut session = open(&source);
+    let reply = session.handle_request(&json!({"op":"animation.set","name":"Close","timestep":0.0101}));
+    assert_eq!(reply["succeeded"], true, "{reply}");
+    let model = &session.document.model;
+    let dt = model["animations"]["Close"]["timestep"].as_f64().unwrap();
+    let sample = crate::animation::sample(model, "Close", 37.0, &Default::default(), false).unwrap();
+    assert_eq!(sample[&3][0], 0.0);
+    let back: Value = serde_json::from_slice(&session.export_iki().unwrap().bytes).unwrap();
+    let clip = &back["motions"]["Close"][0];
+    assert_eq!(clip["curves"][0]["keys"][1][0], json!(37.0 * dt));
+    assert_eq!(clip["duration"], json!(100.0 * dt));
+}
+
+#[test]
 fn motion_variants_keep_original_seconds_and_export_edits_by_uuid() {
     let mut source = input();
     let first = json!({"description":"Close","duration":1.0,"fadeIn":0.1,"fadeOut":0.0,
@@ -202,6 +220,9 @@ fn motion_variants_keep_original_seconds_and_export_edits_by_uuid() {
     let edited = session.handle_request(&json!({"op":"animation.key.set","name":"Blink",
         "parameter":3,"axis":0,"frame":37,"value":0.25}));
     assert_eq!(edited["succeeded"], true, "{edited}");
+    let step = session.document.model["animations"]["Blink [2]"]["timestep"].clone();
+    let same = session.handle_request(&json!({"op":"animation.set","name":"Blink [2]","timestep":step}));
+    assert_eq!(same["succeeded"], true, "{same}");
     let export = session.export_iki().unwrap();
     let back: Value = serde_json::from_slice(&export.bytes).unwrap();
     assert_eq!(export.report["motions"], 2);

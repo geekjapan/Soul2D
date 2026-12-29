@@ -99,6 +99,9 @@ def clips(model):
         length, dt = clip.get("length"), clip.get("timestep")
         if type(length) is not int or not 1 <= length <= 1_000_000 or type(dt) not in (float, int) or not 0 < dt <= 60:
             continue
+        # Iki keeps the end key in the INX timeline. The final endpoint is not another interval.
+        if isinstance(clip.get("ikiMotion"), dict):
+            length = max(1, length - 1)
         lanes, forms = clip.get("lanes") or [], clip.get("forms") or []
         if not isinstance(lanes, list) or not isinstance(forms, list):
             continue
