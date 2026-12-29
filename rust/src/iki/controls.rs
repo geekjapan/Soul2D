@@ -203,7 +203,11 @@ impl<'a> Controls<'a> {
         let min = stops.map(|v| v[0]);
         let max = stops.map(|v| v[v.len() - 1]);
         let defaults = [0, 1].map(|a| self.source[sources[a]].default.clamp(min[a], max[a]));
-        self.params.push(json!({"uuid":id, "name":format!("Iki XY {id}"), "min":min,"max":max,
+        let mut name = format!("Iki XY {id}");
+        while self.indices.contains_key(name.as_str()) {
+            name.push('_');
+        }
+        self.params.push(json!({"uuid":id, "name":name, "min":min,"max":max,
             "defaults":defaults,"is_vec2":true,"merge_mode":"Additive",
             "axis_points":[normalized(stops[0])?, normalized(stops[1])?],"bindings":[]}));
         for axis in 0..2 {

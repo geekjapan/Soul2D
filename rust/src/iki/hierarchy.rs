@@ -94,8 +94,13 @@ impl<'a> Hierarchy<'a> {
                 return Err(format!("invalid or duplicate Iki deformer {:?}", d.id));
             }
         }
+        // The INX container must never take an authored part or deformer ID.
+        let mut root = "Root".to_owned();
+        while parts.contains_key(root.as_str()) || index.contains_key(root.as_str()) {
+            root.push('_');
+        }
         let mut groups = vec![Group {
-            node: Value::Object(model_import::node_json(1, "Root", "Node", true, 0.0, [0.0; 3])),
+            node: Value::Object(model_import::node_json(1, &root, "Node", true, 0.0, [0.0; 3])),
             parent: 0,
             depth: 0,
             origin: [0.0; 2],

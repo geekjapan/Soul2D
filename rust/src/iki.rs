@@ -305,6 +305,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     if model.version != 1 {
         return Err(format!("unsupported Iki version {}, expected 1", model.version));
     }
+    if model.name.is_empty() {
+        return Err("Iki model name must not be empty".into());
+    }
     if model.canvas.width <= 0.0 || model.canvas.height <= 0.0 {
         return Err("Iki canvas dimensions must be positive".into());
     }

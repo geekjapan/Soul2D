@@ -290,6 +290,27 @@ fn loops_enforce_procedural_channels_and_matching_curves_in_every_variant() {
 }
 
 #[test]
+fn generated_names_leave_authored_mask_ids_and_chain_anchors_intact() {
+    let mut source = input();
+    let mut mask = source["parts"][0].clone();
+    mask["id"] = json!("Root");
+    mask["mesh"] = triangle();
+    source["parts"].as_array_mut().unwrap().push(mask);
+    source["parts"][0]["clip"] = json!({"masks":["Root"]});
+    source["deformers"] = json!([{"id":"Root_","pivot":{"x":0,"y":0}}]);
+    source["physicsChains"] = json!([{"id":"hair","anchorDeformer":"Root_","gravity":{"angle":-90,"strength":1},
+        "segments":[{"mass":1,"stiffness":5,"damping":1,"output":{"parameter":"ParamEyeLOpen","scale":1}}]}]);
+    let mut session = open(&source);
+    assert_eq!(session.document.model["nodes"]["name"], "Root__");
+    session.document.model["nodes"]["name"] = json!("Root");
+    let result: Value = serde_json::from_slice(&session.export_iki().unwrap().bytes).unwrap();
+    assert_eq!(result["parts"][1]["id"], "Root");
+    assert_eq!(result["parts"][0]["clip"]["masks"][0], "Root");
+    assert_eq!(result["deformers"][0]["id"], "Root_");
+    assert_eq!(result["physicsChains"][0]["anchorDeformer"], "Root_");
+}
+
+#[test]
 fn output_reflects_edits_and_does_not_grow_extra_containers() {
     let mut session = open(&input());
     let edit = session.handle_request(&json!({"op":"node.transform","id":2,"translation":[18,-11,0]}));
@@ -378,6 +399,10 @@ fn joint_warps_add_and_follow_the_two_source_parameters_in_row_major_order() {
     let offsets =
         crate::evaluation::raster_deformations(&roundtrip.model, &[(3, [0.0, 0.0]), (4, [1.0, 0.0])].into()).unwrap();
     assert_eq!(offsets[&2][0], sample(0.0, 1.0));
+    source["parameters"].as_array_mut().unwrap().push(json!({"id":"Iki XY 6","min":0,"max":1,"default":0}));
+    let colliding = import(&source).unwrap().model;
+    assert_eq!(colliding["param"][2]["name"], "Iki XY 6");
+    assert_eq!(colliding["param"][3]["name"], "Iki XY 6_");
     source["parts"][0]["warp2d"]["keyforms2d"][2]["offsets"] = json!([]);
     assert!(import(&source).unwrap_err().contains("offsets"));
     source["parts"][0]["warp2d"]["parameterY"] = json!("ParamEyeLOpen");
@@ -570,6 +595,7 @@ fn atlas_uvs_and_alpha_are_converted_once_and_clips_resolve_forward() {
 fn rejects_bad_references_meshes_and_external_texture_sources() {
     for (pointer, bad) in [
         ("/version", json!(2)),
+        ("/name", json!("")),
         ("/canvas/width", json!(0)),
         ("/parameters/0/max", json!(-1)),
         ("/parts/0/bindings/0/parameter", json!("missing")),

@@ -91,10 +91,11 @@ impl Output {
     }
 
     fn index(&mut self, node: &Value) -> Result<(), String> {
-        self.ids.insert(id(node)?, label(node, &mut self.names)?);
+        // Give authored children priority over the removable INX root, also for older projects.
         for child in children(node) {
             self.index(child)?;
         }
+        self.ids.insert(id(node)?, label(node, &mut self.names)?);
         Ok(())
     }
 
