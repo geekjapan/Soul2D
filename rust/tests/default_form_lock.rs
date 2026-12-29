@@ -200,7 +200,7 @@ fn a_locked_default_form_lets_a_depth_rig_refresh_the_keyforms_it_drives() {
         "min": [-1.0, 0.0], "max": [1.0, 1.0]})))["uuid"].clone();
     lock(&mut session, true);
     // A pose at another keypoint refreshes the driven deform there, and refills its default key, which is not set.
-    for angle in [1.5707963267948966, 0.5] {
+    for angle in [std::f64::consts::FRAC_PI_2, 0.5] {
         result(&request(&mut session, json!({"op": "binding.set_trs", "parameter": parameter, "nodes": [bone],
             "key": [2, 0], "rotation_y": angle})));
     }

@@ -583,7 +583,7 @@ mod tests {
             &mut session,
             &json!({
                 "op":"rig.set_source_settings","root":rig_id,"target":grid_id,"bone":bone_id,
-                "settings":{"rotation":1.0471976,"depthScale":2.0,"depthOffset":0.5}
+                "settings":{"rotation":std::f64::consts::FRAC_PI_3,"depthScale":2.0,"depthOffset":0.5}
             }),
         ));
         ok(&call(
