@@ -84,6 +84,8 @@ to release that performer's devices.
 4. Enable **Secondary motion**. In **Hair & clothing**, select a target. Follow head or torso motion
    directly, or chain strands by following an earlier spring. Raise damping to settle faster. Negative
    strength reverses motion. Check for an unmapped target. These are Studio springs independent of Cubism.
+   For an [Iki model](08-iki.md) this switch also runs the model's own springs and chains on live
+   inputs. The **Hair & clothing** sliders adjust only the Studio springs.
 5. Use **Save profile** for each performer. The profile remembers calibration, looks and cues for this
    model. Editing a clip or its controls can invalidate a stored mask. Save a new profile after changes.
    When moving to another computer, copy the INX and profile together. You can also rebuild a

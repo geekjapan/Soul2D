@@ -95,6 +95,65 @@ class TestStudio(unittest.TestCase):
         render("next")
         self.assertEqual(app.latest[0], 3)
 
+    @patch.object(host, "time")
+    def test_iki_dynamics_follow_published_frames_across_workers_and_reset_on_cuts(self, clock):
+        entered, release = threading.Event(), threading.Event()
+        clock.monotonic.return_value = 10
+        received = {}
+
+        class Actor:
+            iki_physics = True
+
+            def frame(self, command, size, *, dynamics=None):
+                value = command["value"]
+                if dynamics is not None:
+                    received[value] = dict(dynamics)
+                    dynamics["state"] = value
+                if value == 2:
+                    entered.set()
+                    if not release.wait(3):
+                        raise TimeoutError()
+                return b"frame"
+
+        app = host.Studio([Actor()], replicas=[[Actor()]])
+        self.addCleanup(app.close)
+        def render(value, epoch=0, **options):
+            command = dict(value=value, effect="", ikiPhysics=True)
+            command.update(options)
+            return app.render(dict(size=256, background="alpha", actors=[command], seq=value, epoch=epoch))
+
+        render(1)
+        self.assertEqual(received[1], {"dt": 0})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            clock.monotonic.return_value = 10.01
+            slow = pool.submit(render, 2)
+            try:
+                self.assertTrue(entered.wait(2))
+                clock.monotonic.return_value = 10.05
+                render(3)
+            finally:
+                release.set()
+            self.assertIsNone(slow.result())
+        self.assertEqual(received[3]["state"], 1)
+        self.assertAlmostEqual(received[3]["dt"], .05)
+        clock.monotonic.return_value = 11
+        render(4)
+        self.assertEqual(received[4], {"dt": .1, "state": 3})
+        self.assertNotIn("dynamics", app.poses[4][0])
+        render(5, ikiPhysics=False)
+        render(6)
+        render(7, effect="away")
+        render(8)
+        render(9, clip="Studio Take")
+        render(10)
+        render(11, epoch=10)
+        clock.monotonic.return_value += host.FRAME_LIFETIME + 1
+        render(12, epoch=10)
+        for n in (5, 7, 9):
+            self.assertNotIn(n, received)
+        for n in (6, 8, 10, 11, 12):
+            self.assertEqual(received[n], {"dt": 0})
+
     def test_program_size_privacy_and_stale_frames(self):
         class Actor:
             def frame(self, command, size):

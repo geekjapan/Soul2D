@@ -61,6 +61,10 @@ enable **Loop until stopped** to hold it. With **Replace**, Iki blends the expre
 or motion fade over your live pose and earlier layers. **Add from rest** applies
 the difference from the default pose.
 
+Turn on **Secondary motion** to drive the model's springs and chains from the live
+pose. Recorded takes include the simulated values. A layer keyed on an output takes
+priority over that simulation. **Animation** plays the stored keys directly.
+
 When exporting a take, keep the same source files in the original performer order.
 The take creates a new INX project. Export that project to Iki to share its motion
 as `Studio Take`. The writer keeps ordinary INX parameter clips with linear keys and

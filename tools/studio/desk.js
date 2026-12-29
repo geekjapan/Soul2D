@@ -620,7 +620,8 @@ async function perform(info,claim) {
         }
         guest.send(slot,values)
         const layers=mix.layers(t)
-        return {zoom,offset,effect:effect(),...slot.wardrobe.project(),values,layers:layers.length?layers:undefined}
+        return {zoom,offset,effect:effect(),...slot.wardrobe.project(),values,layers:layers.length?layers:undefined,
+            ikiPhysics:slot.model.ikiPhysics && slot.options.spring}
     }
     refresh()
     let frames=0,last=now()
