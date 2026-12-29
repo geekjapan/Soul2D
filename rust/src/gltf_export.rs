@@ -117,7 +117,7 @@ pub(crate) fn draws(model: &Value, textures: &[TextureBlob], values: &BTreeMap<u
 
 /// The texture in `slot` as a PNG with straight alpha. Soul2D stores colour multiplied by alpha, and glTF does not.
 /// A fully transparent texel keeps the colour it is stored with, which a reader filters toward.
-pub(crate) fn straight_png(textures: &[TextureBlob], slot: u64) -> Result<Vec<u8>, String> {
+fn straight_png(textures: &[TextureBlob], slot: u64) -> Result<Vec<u8>, String> {
     let at = usize::try_from(slot).map_err(|_| format!("texture slot {slot} is missing"))?;
     let blob = textures.get(at).ok_or_else(|| format!("texture slot {slot} is missing"))?;
     let mut texture = render::decode_stored_texture(blob, at)?;

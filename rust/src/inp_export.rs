@@ -232,11 +232,13 @@ pub fn export_inp_report(
     }
     // A stroke regenerates its UVs from the brush at every pose. Keep the full texture and
     // generated mesh together, after checking the same decoding limits as other Parts.
+    // Iki edge sampling also needs the original slot if the atlas has no space for a gutter.
     candidates.retain(|part| {
-        if part.stroke {
+        let separate = part.stroke || (part.iki && options.padding == 0);
+        if separate {
             skipped_parts.push(part.id);
         }
-        !part.stroke
+        !separate
     });
     let pins = crate::atlas::pins(model)?;
     let parts: Vec<AtlasPart> = candidates
@@ -261,6 +263,14 @@ pub fn export_inp_report(
         build_atlases(&parts, &settings, &mut budget)?
     };
     drop(parts);
+    for (part, place) in candidates.iter().zip(&build.parts) {
+        if part.iki {
+            let page = &mut build.atlases[place.atlas];
+            if let Some(image) = &mut page.slots[0] {
+                extend_iki_edges(image, place.mapping, &mut budget)?;
+            }
+        }
+    }
 
     // Atlas textures follow the originals in the slot list; compaction renumbers them like
     // D `populateTextureSlots`.
@@ -311,9 +321,34 @@ pub fn export_inp_report(
 // Part collection
 // ---------------------------------------------------------------------------------------------
 
+/// Give bilinear samples on the original contour the same color after packing. Each
+/// placement reserves at least one pixel of its own padding on all four sides.
+fn extend_iki_edges(page: &mut PixelImage, [x, y, w, h]: [u32; 4], budget: &mut WorkBudget) -> Result<(), String> {
+    let [width, height] = page.size();
+    if w == 0 || h == 0 || x == 0 || y == 0 || x + w >= width || y + h >= height {
+        return Err("Iki texture needs at least one content pixel and one pixel of padding".into());
+    }
+    budget.charge(2 * u64::from(w + h + 2))?;
+    let index = |x: u32, y: u32| (y as usize * width as usize + x as usize) * 4;
+    let pixels = page.pixels_mut();
+    for row in y..y + h {
+        let left = index(x, row);
+        let right = index(x + w, row);
+        pixels.copy_within(left..left + 4, left - 4);
+        pixels.copy_within(right - 4..right, right);
+    }
+    let top = index(x - 1, y);
+    let bottom = index(x - 1, y + h - 1);
+    let span = (w as usize + 2) * 4;
+    pixels.copy_within(top..top + span, index(x - 1, y - 1));
+    pixels.copy_within(bottom..bottom + span, index(x - 1, y + h));
+    Ok(())
+}
+
 struct Candidate {
     id: u32,
     stroke: bool,
+    iki: bool,
     /// Indices into the file's texture list: albedo, emissive, bump.
     slots: [Option<usize>; 3],
     uvs: Vec<[f32; 2]>,
@@ -411,6 +446,7 @@ fn candidate_of(
     Ok(Some(Candidate {
         id,
         stroke: node.get("soul2dStroke").is_some(),
+        iki: node["ikiPart"] == true,
         slots,
         uvs: mesh.uvs.iter().map(|uv| [uv[0] as f32, uv[1] as f32]).collect(),
         bounds: bounds.map(|value| value as f32),

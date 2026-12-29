@@ -11,6 +11,7 @@ mod animation;
 mod controls;
 pub(crate) mod grid;
 mod hierarchy;
+pub(crate) mod occlusion;
 mod output;
 pub(crate) mod physics;
 pub(crate) use animation::sample_motion;
@@ -85,7 +86,7 @@ struct Part {
     warp2d: Option<Joint>,
     #[serde(default)]
     warps2d: Vec<Joint>,
-    occlusion: Option<Value>,
+    occlusion: Option<occlusion::Occlusion>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +250,7 @@ fn masks(part: &Part, parts: &[Part], index: &HashMap<&str, usize>) -> Result<Ve
     let mut ids = Vec::new();
     for mask in &clip.masks {
         let i = *index.get(mask.as_str()).ok_or_else(|| format!("unknown Iki mask {mask:?}"))?;
-        if parts[i].clip.is_some() || parts[i].mesh.is_none() || !seen.insert(i) {
+        if parts[i].clip.is_some() || parts[i].occlusion.is_some() || parts[i].mesh.is_none() || !seen.insert(i) {
             return Err(format!("invalid or duplicate Iki mask {mask:?} on {:?}", part.id));
         }
         ids.push(i as u32 + 2);
@@ -275,6 +276,7 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         || model.parts.iter().map(|p| p.bindings.len()).sum::<usize>() > MAX_ELEMENTS
         || model.deformers.iter().map(|d| d.bindings.len()).sum::<usize>() > MAX_ELEMENTS
         || model.parts.iter().filter_map(|p| p.clip.as_ref()).map(|c| c.masks.len()).sum::<usize>()
+            + model.parts.iter().filter_map(|p| p.occlusion.as_ref()).map(|o| o.by.len()).sum::<usize>()
             > crate::render::MAX_PACKET_MASK_REFERENCES
     {
         return Err("Iki model exceeds import limits".into());
@@ -288,6 +290,9 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     let warps = model.parts.iter().flat_map(|p| &p.warps).chain(model.deformers.iter().flat_map(|d| &d.warps));
     let mut controls = Controls::new(&model, warps)?;
     let mut tree = hierarchy::Hierarchy::new(&model, &index, &mut controls)?;
+    let mut report = Map::new();
+    let mut physics = json!({});
+    let outputs = physics::import(&model, &controls, &tree, &mut physics, &mut report)?;
     // Iki sorts globally and stably. Grouping parts by deformer would otherwise change equal-order ties.
     let mut order: Vec<_> = (0..model.parts.len()).collect();
     order.sort_by(|&i, &j| model.parts[i].order.partial_cmp(&model.parts[j].order).unwrap());
@@ -298,9 +303,6 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
     for (i, p) in model.parts.iter().enumerate() {
         if p.width <= 0.0 || p.height <= 0.0 || !p.color.iter().all(|v| (0.0..=1.0).contains(v)) {
             return Err(format!("invalid dimensions or color on Iki part {:?}", p.id));
-        }
-        if p.occlusion.is_some() {
-            return Err(format!("unsupported Iki occlusion on {:?}", p.id));
         }
         let slot = match &p.texture {
             None => model.textures.len(),
@@ -322,6 +324,10 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
             model_import::node_json(i as u32 + 2, &p.id, "Part", true, ranks[i], [t.x - base[0], base[1] - t.y, 0.0]);
         transform(&mut node, t, &p.bindings, &mut controls)?;
         model_import::insert_masks(&mut node, &masks(p, &model.parts, &index)?);
+        node.insert("ikiPart".into(), json!(true));
+        if let Some(rule) = &p.occlusion {
+            rule.import(&mut node, p, &model, &index, &controls, &outputs)?;
+        }
         node.insert("mesh".into(), mesh(p)?);
         if !p.warps.is_empty() || p.warp2d.is_some() || !p.warps2d.is_empty() {
             let components = p.mesh.as_ref().ok_or("Iki warps require a mesh")?.vertices.len();
@@ -341,13 +347,14 @@ pub fn import_iki(bytes: &[u8]) -> Result<ImportedModel, String> {
         node.insert("mask_threshold".into(), json!(0.5));
         tree.push(parent, Value::Object(node));
     }
-    let mut report = Map::new();
     let textures = textures(&model)?;
     let mut result = json!({
         "meta":{"name":model.name,"version":"1.0-alpha","ikiCanvas":{"width":model.canvas.width,"height":model.canvas.height}},
-        "physics":{},"automation":[],"animations":{}
+        "physics":physics,"automation":[],"animations":{}
     });
-    physics::import(&model, &controls, &tree, &mut result["physics"], &mut report)?;
+    if model.parts.iter().any(|p| p.occlusion.is_some()) {
+        result["meta"]["ikiOcclusion"] = json!(true);
+    }
     result["nodes"] = tree.finish();
     result["animations"] = animation::import(&model, &controls, &mut report)?;
     result["param"] = Value::Array(controls.params);

@@ -126,7 +126,7 @@ impl<'a> Controls<'a> {
         Ok(self.first + self.index(name)?)
     }
 
-    fn index(&self, name: &str) -> Result<usize, String> {
+    pub(super) fn index(&self, name: &str) -> Result<usize, String> {
         self.indices.get(name).copied().ok_or_else(|| format!("unknown Iki parameter {name:?}"))
     }
 

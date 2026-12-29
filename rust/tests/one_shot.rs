@@ -247,6 +247,39 @@ fn meshes(gltf: &Value) -> usize {
 // ------------------------------------------------------------------------------------------------- tests
 
 #[test]
+fn iki_occlusion_scales_only_the_covered_pixels_of_a_part_and_tracks_the_mask_alpha() {
+    let (dir, _) = every_input();
+    let model = json!({
+        "version":1,"name":"Covered","canvas":{"width":80,"height":60},
+        "parameters":[{"id":"Cover","min":0,"max":1,"default":0.5},{"id":"Shade","min":0,"max":1,"default":1}],
+        "parts":[
+            {"id":"blue","width":40,"height":60,"order":0,"color":[0,0,1,1],"transform":{"x":-20,"y":0},
+             "mesh":{"vertices":[-0.5,0.5,0.5,0.5,0.5,-0.5,-0.5,-0.5],
+                "uvs":[0,0,1,0,1,1,0,1],"indices":[0,1,2,0,2,3]},
+             "bindings":[{"parameter":"Shade","channel":"opacity","from":0,"to":1}]},
+            {"id":"red","width":80,"height":60,"order":1,"color":[1,0,0,1],"transform":{"x":0,"y":0},
+             "occlusion":{"by":["blue"],"parameter":"Cover","stops":[{"value":0.2,"amount":0},{"value":0.8,"amount":1}]}}
+        ]
+    });
+    fs::write(dir.join("layers.iki"),model.to_string()).unwrap();
+    ok(&dir, &["convert","layers.iki","layers.inx"]);
+    ok(&dir, &["convert","layers.inx","returned.iki"]);
+    for path in ["layers.iki","layers.inx","returned.iki"] {
+        let pixel = |args:&[&str]| {
+            let image = picture(&dir,path,args);
+            assert_eq!(image.get_pixel(48,24).0,[255,0,0,255],"{path} outside");
+            image.get_pixel(16,24).0
+        };
+        assert_eq!(pixel(&["--value","Cover=0"]),[255,0,0,255],"{path}");
+        let [r,g,b,a] = pixel(&[]);
+        assert!(r.abs_diff(128) <= 1 && g==0 && b.abs_diff(128)<=1 && a==255,"{path} {r},{g},{b},{a}");
+        assert_eq!(pixel(&["--value","Cover=1"]),[0,0,255,255],"{path}");
+        assert_eq!(pixel(&["--value","Cover=1","--value","Shade=0.49"]),[255,0,0,255],"{path}");
+        assert_eq!(pixel(&["--value","Cover=1","--value","Shade=0.5"]),[0,0,255,128],"{path}");
+    }
+}
+
+#[test]
 fn iki_parameters_and_expressions_survive_the_command_line() {
     let (dir, _) = every_input();
     let open = picture(&dir, "eye.iki", &[]);

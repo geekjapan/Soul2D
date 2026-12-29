@@ -119,7 +119,7 @@ pub(super) fn import(
     tree: &super::hierarchy::Hierarchy,
     physics: &mut Value,
     report: &mut Map<String, Value>,
-) -> Result<(), String> {
+) -> Result<HashSet<u32>, String> {
     let mut springs = Vec::new();
     for rig in &model.physics {
         springs.push(rig.convert(|name| Ok(controls.uuid(name)? as u32))?);
@@ -131,7 +131,7 @@ pub(super) fn import(
         report.insert("physics".into(), json!(springs.len()));
         physics["ikiSprings"] = json!(springs);
     }
-    Ok(())
+    Ok(connections.outputs)
 }
 
 fn springs(model: &Value) -> Result<Vec<Spring<u32>>, String> {

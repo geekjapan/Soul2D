@@ -350,6 +350,56 @@ fn pose_controls_are_editable_in_inx_units() {
 }
 
 #[test]
+fn repeated_exports_preserve_premultiplied_color_at_every_alpha_level() {
+    let mut source = input();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(256, 1, |x, _| image::Rgba([65, 163, 251, x as u8]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    source["textures"] = json!([{"source":format!("data:image/png;base64,{}", STANDARD.encode(png.into_inner()))}]);
+    source["parts"][0]["texture"] = json!({"index":0,"uv":{"x":0,"y":0,"width":1,"height":1}});
+    let pixels = |m: &Value| image::load_from_memory(&import(m).unwrap().textures[0].data).unwrap().to_rgba8();
+    let expected = pixels(&source);
+    for _ in 0..3 {
+        source = serde_json::from_slice(&open(&source).export_iki().unwrap().bytes).unwrap();
+        assert_eq!(pixels(&source), expected);
+    }
+}
+
+#[test]
+fn occlusion_requires_valid_sources_stops_and_independent_controls() {
+    let mut source = input();
+    let mut other = source["parts"][0].clone();
+    other["id"] = json!("cover");
+    other["mesh"] = triangle();
+    source["parts"].as_array_mut().unwrap().push(other);
+    source["parts"][0]["occlusion"] = json!({"by":["cover"],"parameter":"ParamEyeLOpen",
+        "stops":[{"value":-1,"amount":0},{"value":0,"amount":0.8}]});
+    let mut session = open(&source);
+    session.document.model["param"][0]["name"] = json!("Gaze");
+    session.document.model["nodes"]["children"][1]["name"] = json!("Fringe");
+    let out: Value = serde_json::from_slice(&session.export_iki().unwrap().bytes).unwrap();
+    assert_eq!(out["parts"][0]["occlusion"]["parameter"], "Gaze");
+    assert_eq!(out["parts"][0]["occlusion"]["by"], json!(["Fringe"]));
+    for (key, bad) in [
+        ("by", json!(["lid"])),
+        ("by", json!(["cover", "cover"])),
+        ("by", json!([])),
+        ("stops", json!([{"value":0,"amount":0},{"value":0,"amount":1}])),
+        ("stops", json!([{"value":0,"amount":1.1}])),
+        ("parameter", json!("Unknown")),
+    ] {
+        let mut invalid = source.clone();
+        invalid["parts"][0]["occlusion"][key] = bad;
+        assert!(import(&invalid).is_err());
+    }
+    source["parameters"].as_array_mut().unwrap().push(json!({"id":"Input","min":0,"max":1,"default":0}));
+    source["physics"] = json!([{"id":"hair","input":{"parameter":"Input","weight":1},
+        "output":{"parameter":"ParamEyeLOpen","scale":1},"mass":1,"stiffness":2,"damping":1}]);
+    assert!(import(&source).is_err());
+}
+
+#[test]
 fn atlas_uvs_and_alpha_are_converted_once_and_clips_resolve_forward() {
     let mut source = input();
     let mut png = std::io::Cursor::new(Vec::new());

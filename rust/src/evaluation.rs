@@ -111,6 +111,9 @@ fn evaluate_into(model: &Value, values: &BTreeMap<u32, [f64; 2]>, mut output: Va
     for parameter in parameter_groups {
         collect_parameters(parameter, &mut parameters)?;
     }
+    if model["meta"]["ikiOcclusion"] == true {
+        crate::iki::occlusion::pose(&mut output["nodes"], &parameters, values)?;
+    }
     let mut known_parameters = HashSet::new();
     for parameter in &parameters {
         let id = required_u32(parameter, "uuid", "parameter")?;

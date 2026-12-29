@@ -17,8 +17,9 @@ struct Output {
     parts: Vec<Value>,
     groups: Vec<Value>,
     textures: Vec<Value>,
-    slots: HashMap<u64, usize>,
+    slots: HashMap<(usize, bool), (usize, [f64; 2])>,
     texture_bytes: usize,
+    pixels: u64,
     ids: HashMap<u32, String>,
     names: HashSet<String>,
     targets: HashMap<u32, Target>,
@@ -95,20 +96,55 @@ impl Output {
         Ok(())
     }
 
-    fn texture(&mut self, node: &Value, textures: &[TextureBlob]) -> Result<usize, String> {
-        let slot = node["textures"][0].as_u64().ok_or("Iki requires a Part albedo texture")?;
-        if let Some(&at) = self.slots.get(&slot) {
+    fn texture(&mut self, node: &Value, textures: &[TextureBlob]) -> Result<(usize, [f64; 2]), String> {
+        let slot = node["textures"][0]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or("Iki requires a Part albedo texture")?;
+        // INX samples transparent black beyond the texture. Iki clamps to the edge, so include
+        // one transparent texel around native textures and shift the mesh UVs into the interior.
+        let pad = node["ikiPart"] != true;
+        if let Some(&at) = self.slots.get(&(slot, pad)) {
             return Ok(at);
         }
-        let png = gltf_export::straight_png(textures, slot)?;
+        let blob = textures.get(slot).ok_or("missing Iki albedo texture")?;
+        let mut texture = render::decode_stored_texture(blob, slot)?;
+        let border = u32::from(pad);
+        let w = texture.width + 2 * border;
+        let h = texture.height + 2 * border;
+        self.pixels += u64::from(w) * u64::from(h);
+        if self.pixels > super::MAX_PIXELS {
+            return Err("Iki textures exceed the total pixel limit".into());
+        }
+        // The importer truncates straight * alpha / 255. Round up here so repeated edits
+        // and exports keep even the least significant premultiplied color channel.
+        for p in texture.rgba.chunks_exact_mut(4).filter(|p| p[3] != 255 && p[3] != 0) {
+            let alpha = u32::from(p[3]);
+            for c in &mut p[..3] {
+                *c = (u32::from(*c) * 255).div_ceil(alpha).min(255) as u8;
+            }
+        }
+        let mut image = image::RgbaImage::from_raw(texture.width, texture.height, texture.rgba)
+            .ok_or("invalid Iki albedo texture")?;
+        if pad {
+            let mut padded = image::RgbaImage::new(w, h);
+            image::imageops::replace(&mut padded, &image, 1, 1);
+            image = padded;
+        }
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .map_err(|e| format!("could not encode Iki texture: {e}"))?;
+        let png = encoded.into_inner();
         self.texture_bytes += png.len().div_ceil(3) * 4;
         if self.texture_bytes > super::MAX_BYTES {
             return Err("Iki texture data exceeds 64 MiB".into());
         }
         let at = self.textures.len();
         self.textures.push(json!({"source":format!("data:image/png;base64,{}",STANDARD.encode(png))}));
-        self.slots.insert(slot, at);
-        Ok(at)
+        let tile = (at, [w, h].map(|n| f64::from(border) / f64::from(n)));
+        self.slots.insert((slot, pad), tile);
+        Ok(tile)
     }
 
     fn part(
@@ -131,8 +167,9 @@ impl Output {
             [0, 1].map(|i| mesh.vertices.iter().map(|p| 2.0 * (p[i] - origin[i]).abs()).fold(1.0, f64::max));
         let vertices: Vec<_> =
             mesh.vertices.iter().flat_map(|p| [(p[0] - origin[0]) / width, (origin[1] - p[1]) / height]).collect();
-        let uvs: Vec<_> = mesh.uvs.into_iter().flatten().collect();
-        let slot = self.texture(node, textures)?;
+        let (slot, inset) = self.texture(node, textures)?;
+        let uvs: Vec<_> =
+            mesh.uvs.into_iter().flat_map(|uv| [0, 1].map(|i| inset[i] + uv[i] * (1.0 - 2.0 * inset[i]))).collect();
         let [red, green, blue] = evaluation::rgb(node, "tint")?;
         let alpha = if enabled { number(&node["opacity"], 1.0)? } else { 0.0 };
         out["color"] = json!([red, green, blue, alpha]);
@@ -142,14 +179,17 @@ impl Output {
         out["texture"] = json!({"index":slot,"uv":{"x":0,"y":0,"width":1,"height":1}});
         out["mesh"] = json!({"vertices":vertices,"uvs":uvs,"indices":mesh.indices});
         let mut masks = Vec::new();
+        let occlusion = node.get("ikiOcclusion");
         for mask in node["masks"].as_array().into_iter().flatten() {
-            if mask["mode"] != "Mask" {
+            if mask["mode"] != if occlusion.is_some() { "DodgeMask" } else { "Mask" } {
                 return Err(format!("unsupported Iki mask mode on {}", node["name"]));
             }
             let src = mask["source"].as_u64().and_then(crate::valid_id).ok_or("invalid mask source")?;
             masks.push(self.ids.get(&src).ok_or("missing Iki mask source")?);
         }
-        if !masks.is_empty() {
+        if let Some(rule) = occlusion {
+            out["occlusion"] = json!({"by":masks,"parameter":rule["parameter"],"stops":rule["stops"]});
+        } else if !masks.is_empty() {
             out["clip"] = json!({"masks":masks});
         }
         self.targets.insert(id(node)?, Target::Part(self.parts.len()));
@@ -294,6 +334,12 @@ impl Session {
             return Err("Iki export needs at least one Part".into());
         }
         let parameters = out.parameters(&model["param"])?;
+        for part in &mut out.parts {
+            if let Some(rule) = part.get_mut("occlusion") {
+                let id = rule["parameter"].as_u64().and_then(crate::valid_id).ok_or("invalid occlusion parameter")?;
+                rule["parameter"] = json!(out.controls.get(&(id, 0)).ok_or("missing occlusion parameter")?);
+            }
+        }
         out.unwrap_root();
         let name = model["meta"]["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Soul2D");
         let mut root = json!({"version":1,"name":name,"canvas":canvas(model,textures)?});
