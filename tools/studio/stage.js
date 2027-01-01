@@ -52,6 +52,21 @@ export function createRenderer(announced=()=>{}) {
     }
 }
 
+export function createRenderClock() {
+    let lastTarget,lastEpoch,lastLimit
+    return (start,next,interval,{target,epoch,limit,timer})=>{
+        const steady=target===lastTarget && epoch===lastEpoch && limit===lastLimit
+        lastTarget=target
+        lastEpoch=epoch
+        lastLimit=limit
+        // Keep the phase after a small timer overrun. After a pause, settings
+        // change or stream limit, use the normal deadline without catching up.
+        const late=start-next
+        const keepPhase=steady && limit===null && timer && late>0 && late<=interval/4
+        return (keepPhase?next:Math.max(start,next))+interval
+    }
+}
+
 const turned=[] // Per performer: whether it was away in the last picture, and since when.
 export function paint({layers,background,phase,size,width,height,seq}) {
     if (stage.height!==height) { stage.width=width; stage.height=height }

@@ -1,4 +1,4 @@
-import {isView,headless,paint,createRenderer,stage,post,view,cameraOutput,snapshot} from './stage.js'
+import {isView,headless,paint,createRenderer,createRenderClock,stage,post,view,cameraOutput,snapshot} from './stage.js'
 import {Motion,channels,bindings,mapPose,presets,demo} from './motion.js'
 import {PerformanceMix,axes,ranges} from './performance.js'
 import {Gesture} from './hands.js'
@@ -630,7 +630,8 @@ async function perform(info,claim) {
     let frames=0,last=now()
     const pending=new Set()
     const render=createRenderer(newest=>{if (newest>agent.after) wake()})
-    let next=now(),failure
+    const renderDeadline=createRenderClock()
+    let next=now(),failure,waited=false
     async function display(frame) {
         if (!running || !frame || frame.seq<=shown || frame.seq<=epoch) return
         const first=!programReady()
@@ -749,7 +750,9 @@ async function perform(info,claim) {
                 if (Number(stats.limited)!==rate) stats.limited=rate
             } else if (stats.limited) delete stats.limited
             const interval=1/rate
-            next=Math.max(start,next)+interval
+            next=renderDeadline(start,next,interval,{
+                target,epoch,limit:broadcast.limit,timer:waited && !busy
+            })
             if (pending.size>=info.workers) await Promise.race(pending)
         } catch (e) {
             if (e.code==='not_owner') return leave()
@@ -764,6 +767,7 @@ async function perform(info,claim) {
             await wait(500)
         }
         const delay=1000*(next-now())
+        waited=delay>0
         if (delay>0) await wait(delay)
     }
 }

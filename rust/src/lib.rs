@@ -6536,13 +6536,19 @@ impl Session {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let target = normalize_target_path(Path::new(path))?;
-        match fs::read(&target) {
+        if self.document.is_inx()
+            && (document::has_live2d_suffix(Path::new(path)) || document::has_live2d_suffix(&target))
+        {
+            return Err("INP/INX save cannot use a Live2D destination; save as .inx or .inp".into());
+        }
+        let replace_existing = match fs::read(&target) {
             Ok(current) if self.file_path.as_deref() == Some(target.as_path()) => {
                 if self.file_baseline.as_deref() != Some(current.as_slice()) {
                     return Err(
                         "save refused because the file changed since it was opened or saved".into(),
                     );
                 }
+                true
             }
             Ok(_) => return Err("save destination already exists".into()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -6551,9 +6557,14 @@ impl Session {
                 {
                     return Err("save refused because the opened file was removed".into());
                 }
+                // A missing referent does not make its symlink an unused destination.
+                if fs::symlink_metadata(&target).is_ok() {
+                    return Err("save destination already exists".into());
+                }
+                false
             }
             Err(error) => return Err(format!("could not inspect save destination: {error}")),
-        }
+        };
         let staged = self.staged_flush()?;
         let written = self.model_for_save(staged.as_ref().map_or(&self.document.model, |flush| &flush.model).clone());
         let bytes = self.document.with_model(written).encode()?;
@@ -6562,7 +6573,7 @@ impl Session {
             self.fail_save_after_staging = false;
             return Err("could not sync temporary save file: injected failure".into());
         }
-        write_atomic(&target, &bytes, true)?;
+        write_atomic(&target, &bytes, replace_existing)?;
         if let Some(flush) = staged {
             self.rewrite_current(flush.model)?;
             self.store_deform_cursor(Vec::new(), Vec::new());

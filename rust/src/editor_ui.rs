@@ -14595,9 +14595,9 @@ impl EditorApp {
                 let _ = tools.store.save(path);
             }
         }
-        let written = self
-            .controller
-            .with_session(|session| autosave.tick(&settings, doc, now, |path| autosave::save_via_session(session, path)));
+        let written = self.controller.with_session(|session| {
+            autosave.tick_with_extension(&settings, doc, now, extension, |path| autosave::save_via_session(session, path))
+        });
         match written {
             Ok(Some(path)) => {
                 tools.info = format!("Autosaved {}", path.display());
@@ -19450,6 +19450,42 @@ mod shell_flow_tests {
         assert_eq!(records.len(), 1, "{records:?}");
         assert!(Path::new(&records[0].autosave).exists());
         assert_eq!(records[0].mainsave, main.display().to_string());
+    }
+
+    #[test]
+    fn inx_autosave_uses_document_format_and_restores_under_the_original_project_name() {
+        for source_extension in ["cmo3", "can3", "inp"] {
+            let (mut seed, dir) = app("flow-misnamed-autosave");
+            let input = dir.join("seed.inx");
+            seed.command(json!({"op": "save", "path": input}));
+            let original = std::fs::read(input).unwrap();
+            let project = dir.join(format!("legacy.{source_extension}"));
+            std::fs::write(&project, &original).unwrap();
+            let mut editor = EditorApp::build(None, Some(project.display().to_string()), Ok(dir.clone()));
+            assert_eq!(editor.controller.snapshot()["documentFormat"], "inx");
+            edit(&mut editor, "Recovered edit");
+            let edited = editor.controller.snapshot().clone();
+            assert_eq!(edited["modified"], true);
+            let ctx = egui::Context::default();
+            editor.autosave_frame(&ctx);
+            editor.tools.started -= Duration::from_secs(1000);
+            editor.autosave_frame(&ctx);
+
+            let backups = autosave::list_backups(&dir, &project).unwrap();
+            assert_eq!(backups.len(), 1, "{source_extension}: {}", editor.notice);
+            assert_eq!(backups[0].path.extension().unwrap(), "inx");
+            assert_eq!(editor.controller.snapshot(), &edited);
+            assert_eq!(editor.controller.project_path(), Some(project.as_path()));
+            assert_eq!(std::fs::read(&project).unwrap(), original);
+
+            let mut recovered = EditorApp::build(None, Some(project.display().to_string()), Ok(dir));
+            assert!(recovered.tools.prompt.is_some());
+            recovered.resolve_prompt(PromptChoice::Restore);
+            assert_eq!(recovered.controller.project_path(), Some(project.as_path()));
+            assert_eq!(recovered.controller.snapshot()["model"], edited["model"]);
+            assert!(modified(&recovered));
+            assert_eq!(std::fs::read(&project).unwrap(), original);
+        }
     }
 
     #[test]

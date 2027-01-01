@@ -616,13 +616,119 @@ against the video frame timestamp in milliseconds. Require offsets of at most 80
 a difference of less than 250 ms between track ends. Set `--seconds 3600`
 and use a fresh output directory for an endurance test.
 
+The viewer draw clock is the viewer page's monotonic `performance.now()` in milliseconds.
+The Stage canvas hook timestamps the return of the expected actor's `drawImage` call.
+It does not measure screen
+presentation, encoder timestamps, or receiver timestamps. The existing `runs` rows count
+draws and divide by the measured browser duration of each sampling window for `fps`.
+Their `p95_ms` (nearest rank) and `max_ms` still cover consecutive draws within that window,
+with the existing rounding. Each window still requires at least two draws.
+The capture-level `viewer_max_gap` reports the longest observed interval between consecutive
+draws from the start of the first window through the end of the last. It includes draws
+made between sampling windows while status and resources are being collected. Its
+`start_ms` and `end_ms` are relative to the first window's start on the same viewer clock,
+and `duration_ms` is the observed difference, with no rounding to a target cadence.
+The first pair wins ties. With fewer than two observed draws there is no interval
+(`null`); no interval is inferred before the first draw or after the last. The new
+measurement adds no pass/fail threshold.
+
+`timing.desk` records the desk page's `time_origin_ms` (`performance.timeOrigin`) and
+`measurement_start_ms` (`fixture.start`, on that page's `performance.now()` clock).
+Its `max_gap` timestamps display calls just after the Stage paint at the entry to
+`Recorder.frame`, whether or not recording is active. The endpoints and `sampled_until_ms`
+are relative to desk measurement start. The desk observation ends at the snapshot after
+the last viewer window. A gap requires two desk draws. `timing.viewer_time_origin_minus_desk_ms`
+is viewer `performance.timeOrigin` minus desk `performance.timeOrigin`, in milliseconds.
+Add it to the viewer page's `viewer_window_start_ms` and subtract desk
+`measurement_start_ms` to obtain `viewer_start_since_desk_measurement_ms`. Add that
+offset to a viewer gap endpoint to express it relative to desk measurement start.
+
+`timing.desk.recording.started_ms` observes `Recorder.started` on the desk page's
+`performance.now()` clock. The WebCodecs recorder uses its encoder origin in
+microseconds divided by 1,000; the MediaRecorder path samples the desk clock at
+start. Recorded pose `ms` is relative to `Recorder.started`, rounded to milliseconds
+with the first pose set to zero (`first_pose_ms`). A missing recording observation
+is `null`. For the encoded picture, pair `pulses_ms` (desk white flash onsets
+relative to `fixture.start`) with decoded `flashes` (video PTS in seconds) in order
+within each output. Match the number of markers for that output first. The marker
+correspondence does not establish per-draw encoder or receiver timestamps.
+
 With `--inputs`, check that the desk uses new face poses throughout the recording. The virtual
-camera repeats 90 pictures at 25 Hz, including stretches without a face. Fail on a gap longer
-than 12 seconds, including gaps across measurement boundaries or at either end. Each interval in
-the JSON report includes cumulative counts of camera pictures, face requests, replies and distinct
-poses used by the desk. `--drop-face-reply` withholds one result and requires another fresh pose.
-The test writes the timing results before checking tracking so a tracking failure can be diagnosed
-independently of A/V sync. The 12-second limit is specific to the test images.
+camera repeats 90 pictures at a nominal 25 Hz, including stretches without a face.
+Following #123 (0a46707), require use of a fresh pose after measurement starts and check
+both bounds on the tracking gap: at most 300 source pictures and at most 60,000 ms.
+The gap counters span measurement boundaries and include the leading and current trailing
+gap. Each interval reports cumulative counts of pictures, requests, replies and distinct
+poses used. `--drop-face-reply` withholds a result and requires use of a fresh pose after
+the loss. Timing results are saved before this tracking check.
+
+Add `--body` with `--inputs` to enable Body & fingers through the desk checkbox.
+Each measurement interval must observe both a new shoulder signal and a new sample
+with a visible hand and valid coordinates. They can come from different camera frames. In each
+`runs[].body_tracking` entry, `shoulder` and `hand` report the latest observed signal
+for that group. `sample_ms` is the detector's camera timestamp and `used_ms` is
+the time when that sample completed desk motion processing, both in milliseconds
+relative to `fixture.start` on the desk clock. `values` holds the input channels,
+`motion` holds the resulting motion channels before rig mapping, and `count` counts
+distinct valid timestamps for that group. A group unseen so far is `null`.
+An unchanged timestamp from an earlier interval is insufficient, as are missing
+values or a hidden hand. With `--body`, a final interval shorter than six
+seconds borrows time from the preceding interval (61 seconds becomes 55 + 6).
+The total stays the same, and complete minutes are unchanged on exact multiples
+of 60. The last interval still requires new shoulder and hand signals. Other runs
+keep their original intervals. This checks desk motion input and output. Pixel motion
+and rig coverage are separate checks.
+
+For a short recording and local RTMP check, point the verifier at the local
+release, tracker assets, the virtual-camera image directory and the model:
+
+```sh
+python -I tools/studio/verify_media.py --embedded --bin "$release" --both \
+  --height 1080 --size 704 --fps 30 --workers 4 --seconds 12 \
+  --assets "$tracker_assets" --inputs "$tracker_images" --body \
+  --output "$new_output" "$model"
+```
+
+Tracking success and fixed-cadence FLV presentation timestamps do not establish that
+the picture kept moving. Check viewer draw times for stalls and compare decoded pictures
+for motion. #142's existing Linux loopback runs on f9e4 used real inference, 1080p
+recording, four workers and 600 seconds per setting. These runs checked face tracking only:
+
+| Render size / target fps | Viewer fps | In-window p95 (ms) | Largest in-window gap (ms) |
+| --- | ---: | ---: | ---: |
+| 384 / 60 | 58.65–59.93 | 18.7–21.7 | 52.6 |
+| 512 / 30 | 26.60–29.97 | 34.8–49.6 | 708.8 |
+| 704 / 30 | 29.67–29.96 | 36.6–40.9 | 295.8 |
+
+The 512/30 run had high-load spikes. At separately tested default medium settings constrained to five CPUs,
+the 45-second ABBA did not reproduce those rare long stops. Decoded FLV still showed
+near-static pictures in the long-run spike windows despite regular PTS.
+See the performance evidence `sustained-f9e4/results/F9E4-REPORT.md` and
+`stall-512-medium/results/STALL-512-MEDIUM-SUPPLEMENT.md` under the run archive
+`/mnt/build/work/Soul2D/finish-9577d487`. Those historical viewer maxima were
+within-window measurements. These results apply to the stated Linux configurations;
+Windows targets require separate verification on Windows with the intended workload.
+
+A separate #142 Linux run used verifier b67eeea5 (base 9577d487, f9e422bd
+product binaries), Fenn-Live and real face, shoulder and hand inference from
+synthetic input. Each setting ran for 600 seconds with four workers, 1080p
+recording and simultaneous local RTMP at a capped 3,200 kb/s. Viewer fps and p95
+draw intervals below are ranges across the last eight one-minute intervals.
+The two longest gaps cover the full ten minutes and use separate clocks.
+
+| Render size / target fps | Viewer fps | Viewer p95 (ms) | Longest viewer draw gap (ms) | Longest WebM video PTS gap (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 384 / 60 | 57.95–58.73 | 21.8–23.2 | 127.7 | 121 |
+| 512 / 30 | 29.60–30.00 | 35.6–42.1 | 77.3 | 91 |
+| 704 / 30 | 25.07–29.35 | 42.6–76.5 | 431.3 | 432 |
+
+Host load was uncontrolled; the slowest 704/30 minute coincided with a load1
+of 95.19. The earlier 20-second 704 body run failed with a live encoding error.
+The three completed runs describe the observed Linux workloads. Windows and
+repeatability under other load remain unverified. Viewer draws describe the
+browser display; recording PTS describe encoded frames. Regular FLV timestamps
+alone cannot establish that the picture kept moving. See
+`acceptance-inputs-MH4LEeNY/BODY-600.md` and `body-three.json` in the same run archive.
 
 `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.

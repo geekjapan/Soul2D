@@ -9798,6 +9798,137 @@ fn node_creation_defaults_to_the_loaded_root_uuid() {
 }
 
 #[test]
+fn inp_inx_save_refuses_live2d_paths_without_losing_the_edit() {
+    let dir = temp_dir();
+    let source = dir.join("source.INP");
+    let original = inp(&model_with_unknown_data(), &texture_extension_tail());
+    fs::write(&source, &original).unwrap();
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open", "path":source})));
+    result(&request(&mut session, json!({"op":"node.rename", "id":9, "name":"Changed"})));
+    let edited = session.snapshot();
+    assert_eq!(edited["modified"], true);
+    let occupied = dir.join("occupied.MoC3");
+    fs::write(&occupied, b"MOC3 original").unwrap();
+    for name in ["model.moc3", "model.CMO3", "scene.can3", "model.Model3.JSON",
+                 "motion.motion3.json", "occupied.MoC3"] {
+        let path = dir.join(name);
+        let refused = request(&mut session, json!({"op":"save", "path":path}));
+        assert_eq!(refused["succeeded"], false, "{name}: {refused}");
+        assert!(refused["message"].as_str().unwrap().contains("INP/INX save"), "{refused}");
+        assert_eq!(session.snapshot(), edited);
+        assert_eq!(fs::read(&source).unwrap(), original);
+        if path == occupied {
+            assert_eq!(fs::read(path).unwrap(), b"MOC3 original");
+        } else {
+            assert!(!path.exists());
+        }
+    }
+
+    let saved = dir.join("project.moc3.INX");
+    result(&request(&mut session, json!({"op":"save", "path":saved})));
+    assert_eq!(session.snapshot()["modified"], false);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    for name in ["extensionless", "project.custom", "project.json", "project.moc3.bak", "project.inp"] {
+        let copy = dir.join(name);
+        result(&request(&mut session, json!({"op":"save", "path":copy, "mark_saved":false})));
+        assert_eq!(fs::read(copy).unwrap(), fs::read(&saved).unwrap());
+    }
+    let mut reopened = Session::new();
+    result(&request(&mut reopened, json!({"op":"open", "path":saved})));
+    assert_eq!(reopened.snapshot()["model"], edited["model"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn inp_inx_save_preserves_dangling_links_and_the_edit() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let source = dir.join("original.inx");
+    let existing_alias = dir.join("original-alias.inx");
+    let occupied = dir.join("occupied.inx");
+    let foreign_alias = dir.join("foreign-alias.inx");
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"save","path":source})));
+    let original = fs::read(&source).unwrap();
+    result(&request(&mut session, json!({"op":"node.create","className":"Node","name":"Unsaved edit"})));
+    let edited = session.snapshot();
+    assert_eq!(edited["modified"], true);
+
+    for referent in ["missing.inx", "missing.cmo3"] {
+        for mark_saved in [None, Some(false)] {
+            let destination = dir.join(format!("{referent}-{mark_saved:?}.inx"));
+            symlink(referent, &destination).unwrap();
+            let mut save = json!({"op":"save","path":destination});
+            if let Some(mark) = mark_saved {
+                save["mark_saved"] = json!(mark);
+            }
+            assert_eq!(request(&mut session, save)["succeeded"], false);
+            assert_eq!(fs::read_link(&destination).unwrap(), PathBuf::from(referent));
+            assert!(!dir.join(referent).exists());
+            assert_eq!(fs::read(&source).unwrap(), original);
+            assert_eq!(session.snapshot(), edited);
+        }
+    }
+
+    fs::write(&occupied, b"keep").unwrap();
+    symlink("occupied.inx", &foreign_alias).unwrap();
+    for destination in [&occupied, &foreign_alias] {
+        assert_eq!(request(&mut session, json!({"op":"save","path":destination}))["succeeded"], false);
+        assert_eq!(session.snapshot(), edited);
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+    }
+    assert_eq!(fs::read_link(&foreign_alias).unwrap(), PathBuf::from("occupied.inx"));
+
+    // A valid alias to the open document still saves to that document.
+    symlink("original.inx", &existing_alias).unwrap();
+    result(&request(&mut session, json!({"op":"save","path":existing_alias})));
+    assert_eq!(fs::read_link(&existing_alias).unwrap(), PathBuf::from("original.inx"));
+    let saved = fs::read(&source).unwrap();
+    assert_ne!(saved, original);
+    assert_eq!(session.snapshot()["modified"], false);
+    let new_path = dir.join("copy.inx");
+    result(&request(&mut session, json!({"op":"save","path":new_path})));
+    assert_eq!(fs::read(new_path).unwrap(), saved);
+}
+
+#[test]
+fn inp_inx_normal_save_refuses_an_existing_live2d_name() {
+    let dir = temp_dir();
+    let legacy = dir.join("misnamed.moc3");
+    let original = inp(&model_with_unknown_data(), &texture_extension_tail());
+    fs::write(&legacy, &original).unwrap();
+    let mut session = Session::new();
+    result(&request(&mut session, json!({"op":"open", "path":legacy})));
+    result(&request(&mut session, json!({"op":"node.rename", "id":9, "name":"Changed"})));
+    let before = session.snapshot();
+    #[cfg(unix)]
+    let alias = {
+        let alias = dir.join("alias.inx");
+        std::os::unix::fs::symlink(&legacy, &alias).unwrap();
+        alias
+    };
+    #[cfg(not(unix))]
+    let alias = legacy.clone();
+    for path in [&legacy, &alias] {
+        let refused = request(&mut session, json!({"op":"save", "path":path}));
+        assert_eq!(refused["succeeded"], false, "{refused}");
+        assert!(refused["message"].as_str().unwrap().contains("INP/INX save"), "{refused}");
+        assert_eq!(session.snapshot(), before);
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+    }
+    let correct = dir.join("correct.inp");
+    result(&request(&mut session, json!({"op":"save", "path":correct})));
+    result(&request(&mut session, json!({"op":"node.rename", "id":9, "name":"Saved again"})));
+    result(&request(&mut session, json!({"op":"save", "path":correct})));
+    assert_eq!(session.snapshot()["modified"], false);
+    assert_eq!(fs::read(&legacy).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn recovery_copy_preserves_the_primary_save_target_and_dirty_marker() {
     let directory = temp_dir();
     let primary = directory.join("primary.inx");

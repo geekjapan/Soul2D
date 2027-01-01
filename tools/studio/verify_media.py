@@ -101,12 +101,79 @@ async drop=>{
 }
 """
 
+
+BODY_TRACKING = """
+async ()=>{
+    const {Capture}=await import('/camera.js')
+    const {Motion}=await import('/motion.js')
+    const read=Capture.prototype.read, sample=Motion.prototype.sample
+    const stamps=new WeakMap()
+    const latest={shoulder:null,hand:null}
+    const valid=value=>Number.isFinite(value) && Math.abs(value)<=1
+    Capture.prototype.read=function(){
+        const raw=read.call(this)
+        if (fixture.start && this.body.stamp>=fixture.start) stamps.set(raw,this.body.stamp)
+        return raw
+    }
+    // Match the exact camera sample passed by the desk into motion processing.
+    Motion.prototype.sample=function(t,raw,settings){
+        const pose=sample.call(this,t,raw,settings)
+        const stamp=stamps.get(raw)
+        if (!Number.isFinite(stamp)) return pose
+        const sample_ms=stamp-fixture.start, used_ms=performance.now()-fixture.start
+        if (sample_ms<0 || used_ms<sample_ms) return pose
+        const record=(group,channels)=>{
+            const prev=latest[group]
+            if (prev && prev.sample_ms>=sample_ms) return
+            const values=Object.fromEntries(channels.map(key=>[key,raw[key]]))
+            const motion=Object.fromEntries(channels.map(key=>[key,pose[key]]))
+            latest[group]={sample_ms,used_ms,values,motion,count:(prev?.count??0)+1}
+        }
+        for (const side of ['L','R']) {
+            const shoulder='shoulder'+side
+            if (valid(raw[shoulder]) && valid(pose[shoulder])) record('shoulder',[shoulder])
+            const hand='hand'+side
+            const channels=[hand+'Visible',hand+'X',hand+'Y']
+            if (raw[channels[0]]===1 && pose[channels[0]]>0 &&
+                channels.every(key=>valid(raw[key]) && valid(pose[key]))) {
+                record('hand',channels)
+            }
+        }
+        return pose
+    }
+    fixture.bodyTracking=()=>latest
+}
+"""
+
 MARKERS = """
-pulses=>{
+async pulses=>{
+    const {Recorder}=await import('/media.js')
+    const frame=Recorder.prototype.frame
+    let recording=null,previous=null,longest=null
+    Recorder.prototype.frame=function(seq) {
+        // display() calls frame() after painting, even when there is no recording.
+        if (fixture.start) {
+            const ms=performance.now()-fixture.start
+            if (previous!==null && (longest===null || ms-previous>longest.duration_ms)) {
+                longest={duration_ms:ms-previous,start_ms:previous,end_ms:ms}
+            }
+            previous=ms
+        }
+        const starting=this.state==='starting'
+        const result=frame.call(this,seq)
+        if (starting && this.state==='recording') {
+            recording={started_ms:this.started, first_pose_ms:this.frames[0]?.[0]??null}
+        }
+        return result
+    }
     fixture.pulses=pulses
     const ctx=document.querySelector('#stage').getContext('2d')
     const draw=ctx.drawImage
     let on=false
+    fixture.deskTiming=()=>({
+        time_origin_ms:performance.timeOrigin, measurement_start_ms:fixture.start,
+        sampled_until_ms:performance.now()-fixture.start, max_gap:longest, recording
+    })
     ctx.drawImage=function(...args) {
         draw.apply(this,args)
         if (!fixture.start) return
@@ -272,12 +339,70 @@ def wait_for_receiver(page, path, target_ms):
                 waited_ms=round((time.monotonic()-start)*1000))
 
 
+class ViewerTimeline:
+    """Track adjacent draws on the viewer clock while keeping the timed windows separate."""
+
+    def __init__(self):
+        self.origin = None
+        self.time_origin = None
+        self.previous = None
+        self.maximum = None
+
+    def window(self, viewer, ms):
+        time_origin, start, duration, between, draws = viewer.evaluate("""async ms=>{
+            const between=draws.splice(0).map(d=>d.t)
+            const start=performance.now()
+            await new Promise(resolve=>setTimeout(resolve,ms))
+            const duration=performance.now()-start
+            return [performance.timeOrigin,start,duration,between,draws.splice(0).map(d=>d.t)]
+        }""", ms)
+        if self.origin is None:
+            self.origin = start
+            self.time_origin = time_origin
+        else:
+            self.observe(between)
+        self.observe(draws)
+        return duration, draws
+
+    def observe(self, draws):
+        for current in draws:
+            if self.previous is not None:
+                gap = current - self.previous
+                if self.maximum is None or gap > self.maximum["duration_ms"]:
+                    self.maximum = dict(duration_ms=gap, start_ms=self.previous-self.origin,
+                                        end_ms=current-self.origin)
+            self.previous = current
+
+    def longest_gap(self):
+        return self.maximum
+
+
+def capture_timing(viewer, desk):
+    origin_difference = viewer.time_origin - desk["time_origin_ms"]
+    return dict(desk=desk, viewer_time_origin_ms=viewer.time_origin, viewer_window_start_ms=viewer.origin,
+                viewer_time_origin_minus_desk_ms=origin_difference,
+                viewer_start_since_desk_measurement_ms=origin_difference + viewer.origin - desk["measurement_start_ms"])
+
+
+def measurement_windows(seconds, body):
+    minutes, tail = divmod(seconds, 60)
+    windows = [60] * minutes
+    # Keep the final body check long enough to see the virtual camera cycle.
+    if body and windows and 0 < tail < 6:
+        windows[-1] -= 6 - tail
+        tail = 6
+    if tail:
+        windows.append(tail)
+    return windows
+
+
 def capture(args, browser, url, destination=None, progress=None):
     import benchmark
     import verify
 
     pulses = schedule(args.seconds,args.markers)
     recording = not destination or args.both
+    body = bool(args.inputs and getattr(args,"body",False))
     with browser.new_context(viewport={"width":1440,"height":1080}) as context:
         errors = []
         context.on("weberror", lambda err: errors.append(str(err.error)))
@@ -297,6 +422,9 @@ def capture(args, browser, url, destination=None, progress=None):
         if args.inputs:
             desk.evaluate(TRACKING, args.drop_face_reply)
             desk.check("#webcam")
+            if body:
+                desk.check("#body")
+                desk.evaluate(BODY_TRACKING)
         desk.click("#start")
         verify.until(desk, "fixture.gate && document.getElementById('mixState').textContent.includes('live')")
         if args.inputs:
@@ -357,14 +485,10 @@ def capture(args, browser, url, destination=None, progress=None):
         if args.drop_render_reply:
             desk.evaluate(LOST_RENDER)
         runs = []
-        for seconds in range(0, args.seconds,60):
+        viewer_timeline = ViewerTimeline()
+        for window in measurement_windows(args.seconds, body):
             before = benchmark.resources()
-            duration, draws = viewer.evaluate("""async ms=>{
-                draws.length=0
-                const start=performance.now()
-                await new Promise(resolve=>setTimeout(resolve,ms))
-                return [performance.now()-start,draws.map(d=>d.t)]
-            }""",min(60000,(args.seconds-seconds)*1000))
+            duration, draws = viewer_timeline.window(viewer, window*1000)
             after = benchmark.resources()
             assert not desk.evaluate("document.getElementById('notice').textContent.includes('Studio disconnected')"), \
                 "Studio disconnected during capture"
@@ -379,6 +503,8 @@ def capture(args, browser, url, destination=None, progress=None):
                        detector=desk.inner_text("#cadence"))
             if args.inputs:
                 row["tracking"] = desk.evaluate("fixture.tracking()")
+                if body:
+                    row["body_tracking"] = desk.evaluate("fixture.bodyTracking()")
             if destination:
                 row["render_limit"] = desk.evaluate("fixture.catchUp()")
             if before and after:
@@ -388,6 +514,7 @@ def capture(args, browser, url, destination=None, progress=None):
                 row["load1"] = round(after[3],2)
             print(row,flush=True)
             runs.append(row)
+        timing = capture_timing(viewer_timeline, desk.evaluate("fixture.deskTiming()"))
         if args.drop_render_reply:
             assert desk.evaluate("""fixture.lostRender>0 &&
                 Number(document.getElementById('stage').dataset.sequence)>fixture.lostRender"""), \
@@ -424,7 +551,8 @@ def capture(args, browser, url, destination=None, progress=None):
         assert not errors, errors
         viewer.close()
         verify.quit_studio(desk)
-        result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers)
+        result = dict(pulses_ms=events, runs=runs, target_fps=args.fps, render_size=args.size, workers=args.workers,
+                      viewer_max_gap=viewer_timeline.longest_gap(), timing=timing)
         if destination:
             result["rate_control"] = rate_control
             result["video_kbps"] = video_kbps
@@ -444,10 +572,17 @@ def capture(args, browser, url, destination=None, progress=None):
         return result
 
 
-def main():
+class MediaArgumentParser(argparse.ArgumentParser):
+    def _get_option_tuples(self, option_string):
+        # Exact options are handled before argparse searches for abbreviations.
+        # Keep --body out of that search so existing prefixes keep their meaning.
+        return [match for match in super()._get_option_tuples(option_string) if match[1] != "--body"]
+
+
+def parse_args(argv=None):
     import verify
 
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = MediaArgumentParser(description=__doc__)
     parser.add_argument("model",type=Path)
     parser.add_argument("--bin",type=verify.binary_directory,default=verify.ROOT/"out/rust/release")
     parser.add_argument("--output",type=Path,required=True)
@@ -472,9 +607,13 @@ def main():
                         help="Withhold a live upload response until timeout and verify the retry")
     parser.add_argument("--drop-render-reply",action="store_true",
                         help="Interrupt one render response and require a newer picture on the desk")
+    parser.add_argument("--body",action="store_true",
+                        help="With --inputs, require fresh shoulder and hand signals used by the desk")
     parser.add_argument("--drop-face-reply",action="store_true",
                         help="Withhold one detector result and require a fresh pose during virtual camera input")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.body and not args.inputs:
+        parser.error("--body requires --inputs")
     if args.drop_face_reply and (not args.inputs or args.seconds<12):
         parser.error("--drop-face-reply requires --inputs and at least 12 seconds")
     if args.drop_live_reply and not (args.broadcast or args.both):
@@ -489,6 +628,13 @@ def main():
         schedule(args.seconds,args.markers)
     except ValueError as error:
         parser.error(str(error))
+    return args
+
+
+def main():
+    import verify
+
+    args = parse_args()
     args.output.mkdir(parents=True,exist_ok=False)
     cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
            [sys.executable,"-I",HERE/"host.py","--core",args.bin/"soul2d-core"])
@@ -537,6 +683,21 @@ def main():
     if args.inputs:
         check_tracking(results[0]["runs"],args.drop_face_reply)
         print("PASS continuous virtual face tracking",flush=True)
+    if args.body:
+        check_body_tracking(results[0]["runs"])
+        print("PASS fresh shoulder and hand signals used by desk motion",flush=True)
+
+
+def check_body_tracking(runs):
+    assert runs, "No body tracking measurement windows"
+    previous = {"shoulder": -1, "hand": -1}
+    for window, row in enumerate(runs, 1):
+        for group in previous:
+            sample = row["body_tracking"][group]
+            assert sample and sample["used_ms"] >= sample["sample_ms"] >= 0 \
+                and sample["sample_ms"] > previous[group] and sample["values"] and sample["motion"], \
+                f"No fresh {group} used by desk motion in window {window}"
+            previous[group] = sample["sample_ms"]
 
 
 def check_tracking(runs, drop):

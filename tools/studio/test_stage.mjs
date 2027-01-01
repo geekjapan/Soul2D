@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import test from 'node:test'
 
 test('the viewer removes only Away layers until a fresh frame or a full reset',async ()=>{
@@ -244,4 +245,140 @@ test('a page that starts to perform paints no more frames of the page before it'
     }
     await view('output',()=>active)
     assert.equal(asked,1)
+})
+
+async function renderClock() {
+    globalThis.document={
+        getElementById:()=>({}),
+        createElement:()=>({getContext:()=>({})})
+    }
+    globalThis.location={hash:'#desk=test'}
+    const {createRenderClock}=await import('./stage.js')
+    return createRenderClock()
+}
+
+test('short timer overruns do not add a delay on every render',async()=>{
+    const deadline=await renderClock()
+    const interval=1/60,late=.002
+    const settings={target:60,epoch:1,limit:null,timer:true}
+    let next=deadline(0,0,interval,settings)
+    let uncorrected=interval
+    for (let i=1;i<=60;i++) {
+        const start=next+late
+        next=deadline(start,next,interval,settings)
+        assert.ok(Math.abs(next-(i+1)*interval)<1e-9)
+        assert.ok(next-start>=interval*3/4)
+        uncorrected+=interval+late
+    }
+    assert.ok(Math.abs(uncorrected-next-.12)<1e-9)
+})
+
+test('a long pause, backpressure or setting change leaves a full render interval',async()=>{
+    const deadline=await renderClock()
+    const interval=1/60
+    const settings={target:60,epoch:1,limit:null,timer:true}
+    let next=deadline(0,0,interval,settings)
+    function check(late,period=interval) {
+        const start=next+late
+        next=deadline(start,next,period,settings)
+        assert.equal(next,start+period,'late start must leave a full interval')
+    }
+    check(3)
+    // A delay just beyond the correction window still leaves a full interval.
+    check(interval/4+.0001)
+    settings.timer=false
+    check(.002)
+    settings.timer=true
+    settings.epoch++
+    check(.002)
+    settings.target=30
+    check(.002,1/30)
+})
+
+test('timer compensation includes the quarter-interval boundary',async()=>{
+    const interval=1/32
+    const settings={target:32,epoch:1,limit:null,timer:true}
+    for (const offset of [-interval/4096,0,interval/4096]) {
+        const deadline=await renderClock()
+        const next=deadline(0,0,interval,settings)
+        const start=next+interval/4+offset
+        if (offset<=0) {
+            assert.equal(deadline(start,next,interval,settings),next+interval,'delay inside the window must retain phase')
+        } else {
+            assert.equal(deadline(start,next,interval,settings),start+interval,'delay outside the window must rebase')
+        }
+    }
+})
+
+// Run the shipped loop with a virtual clock and a renderer that needs no browser.
+// Keeping the loop text intact exercises the arguments the desk actually passes.
+async function deskDeadline({videoDelay=0,firstRenderWork=0,timerDelay=0,limit=null,changeEpoch=false}) {
+    const source=readFileSync(new URL('./desk.js',import.meta.url),'utf8')
+    const start=source.indexOf('    while (running) {\n        const busy=waitForVideo')
+    const end=source.indexOf('\n}\nrun().catch',start)
+    assert.ok(start>=0 && end>start,'desk render loop must be present')
+    const clock=await renderClock()
+    const AsyncFunction=Object.getPrototypeOf(async()=>{}).constructor
+    const fps=30,interval=1/fps,deadlines=[]
+    let time=0,iterations=0
+    const env={
+        running:true,next:0,failure:null,waited:false,seq:0,epoch:0,desk:'test',slots:[],
+        stage:{},pending:new Set(),info:{workers:4},
+        now:()=>time,
+        wait:ms=>{
+            time+=ms/1000+timerDelay
+            // Apply the settings invalidation during the wait between the two renders.
+            if (changeEpoch && env.seq===1) env.epoch=env.seq
+        },
+        waitForVideo:()=>{
+            assert.ok(++iterations<=2,'desk render loop exceeded two iterations without stopping')
+            if (env.seq===1 && videoDelay>0) return Promise.resolve().then(()=>{time+=videoDelay})
+        },
+        $:id=>({value:({fps,size:384,height:540,background:'alpha'})[id],dataset:{}}),
+        agent:{tick(){}},display(){},notice:error=>assert.fail(error),
+        broadcast:{limit,renderRate:fps=>Math.min(fps,limit??fps)},
+        async render(){if (env.seq===1) time+=firstRenderWork},
+        renderDeadline(start,next,interval,state){
+            const deadline=clock(start,next,interval,state)
+            deadlines.push({start,next,deadline})
+            if (deadlines.length===2) env.running=false
+            return deadline
+        }
+    }
+    await new AsyncFunction('env','with (env) {\n'+source.slice(start,end)+'\n}')(env)
+    assert.equal(deadlines.length,2)
+    const second=deadlines[1]
+    assert.ok(Math.abs(second.start-second.next-.002)<1e-9,'fixture must start 2 ms late')
+    return {second,interval}
+}
+
+for (const [name,scenario] of [
+    ['video wait',{videoDelay:.002}],
+    ['no timer wait',{firstRenderWork:1/30+.002}],
+    ['stream limit matching the target',{limit:30,timerDelay:.002}]
+]) {
+    test('the desk leaves a full interval after '+name,async()=>{
+        const {second,interval}=await deskDeadline(scenario)
+        assert.equal(second.deadline,second.start+interval,'desk must not correct phase after '+name)
+    })
+}
+
+test('the desk corrects a 2 ms delay only when the epoch is unchanged',async()=>{
+    const steady=await deskDeadline({timerDelay:.002})
+    const changed=await deskDeadline({timerDelay:.002,changeEpoch:true})
+    assert.equal(steady.second.deadline,steady.second.next+steady.interval,'unchanged epoch must retain phase')
+    assert.equal(changed.second.deadline,changed.second.start+changed.interval,'changed epoch must leave a full interval')
+})
+
+test('render pacing respects both stream limits and resets on recovery',async()=>{
+    const deadline=await renderClock()
+    const settings={target:30,epoch:1,limit:null,timer:true}
+    let next=deadline(0,0,1/30,settings)
+    for (const limit of [30,30,15,15,30,null]) {
+        settings.limit=limit
+        const start=next+.002,interval=1/Math.min(settings.target,limit??settings.target)
+        next=deadline(start,next,interval,settings)
+        assert.equal(next,start+interval)
+    }
+    assert.equal(deadline(next+.002,next,1/30,settings),next+1/30)
 })

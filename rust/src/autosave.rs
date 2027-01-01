@@ -110,10 +110,22 @@ impl Autosave {
         now: Now,
         write: impl FnMut(&Path) -> Result<(), String>,
     ) -> Result<Option<PathBuf>, String> {
+        self.tick_with_extension(settings, doc, now, extension_of(self.project.as_deref()), write)
+    }
+
+    /// Tick using the open document's backup format, even when its project filename says otherwise.
+    pub fn tick_with_extension(
+        &mut self,
+        settings: &Settings,
+        doc: DocState,
+        now: Now,
+        extension: &str,
+        write: impl FnMut(&Path) -> Result<(), String>,
+    ) -> Result<Option<PathBuf>, String> {
         if !self.is_due(settings, doc, now) {
             return Ok(None);
         }
-        let result = self.autosave_now(settings, now, write);
+        let result = self.write_backup(settings, now, extension, write);
         self.timer_start = now.mono_secs;
         if result.is_ok() {
             self.last_revision = Some((doc.revision, doc.depth_revision));
@@ -126,8 +138,21 @@ impl Autosave {
         &mut self,
         settings: &Settings,
         now: Now,
+        write: impl FnMut(&Path) -> Result<(), String>,
+    ) -> Result<PathBuf, String> {
+        self.write_backup(settings, now, extension_of(self.project.as_deref()), write)
+    }
+
+    fn write_backup(
+        &mut self,
+        settings: &Settings,
+        now: Now,
+        extension: &str,
         mut write: impl FnMut(&Path) -> Result<(), String>,
     ) -> Result<PathBuf, String> {
+        if !EXTENSIONS.contains(&extension) {
+            return Err(format!("no autosave format for .{extension}"));
+        }
         let project = self.project.clone().ok_or("no project path to autosave")?;
         let dir = autosave_dir(&self.config_dir, &project)?;
         fs::create_dir_all(&dir).map_err(|e| format!("could not create autosave directory: {e}"))?;
@@ -139,11 +164,10 @@ impl Autosave {
         // and two saves in one second never collide.
         let mut stamp = backups.first().map_or(now.unix_secs, |b| now.unix_secs.max(b.stamp.saturating_add(1)));
         let stem = stem_of(&project)?;
-        let ext = extension_of(&project);
-        let mut path = dir.join(format!("{stem}_{stamp}.{ext}"));
+        let mut path = dir.join(format!("{stem}_{stamp}.{extension}"));
         while path.exists() {
             stamp += 1;
-            path = dir.join(format!("{stem}_{stamp}.{ext}"));
+            path = dir.join(format!("{stem}_{stamp}.{extension}"));
         }
         write(&path)?;
         // The marker goes up as soon as the backup exists: a failed prune below must not hide it.
@@ -234,8 +258,8 @@ fn stem_of(project: &Path) -> Result<String, String> {
         .ok_or_else(|| "project path must name a file".to_owned())
 }
 
-fn extension_of(project: &Path) -> &'static str {
-    let ext = project.extension().and_then(|e| e.to_str()).unwrap_or("");
+fn extension_of(project: Option<&Path>) -> &'static str {
+    let ext = project.and_then(Path::extension).and_then(|e| e.to_str()).unwrap_or("");
     EXTENSIONS.into_iter().find(|known| known.eq_ignore_ascii_case(ext)).unwrap_or("inx")
 }
 

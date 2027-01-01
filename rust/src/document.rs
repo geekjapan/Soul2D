@@ -30,6 +30,17 @@ fn live2d_runtime_kind(bytes: &[u8]) -> Option<(&'static str, Option<&'static st
         _ => return None,
     })
 }
+/// Save destinations reserved for Live2D authoring documents or runtime files.
+pub(crate) fn has_live2d_suffix(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name() else { return false; };
+    let name = name.to_ascii_lowercase();
+    [
+        ".cmo3", ".can3", ".moc3", ".model3.json", ".motion3.json",
+        ".physics3.json", ".pose3.json", ".exp3.json", ".userdata3.json",
+        ".cdi3.json", ".motionsync3.json",
+    ].iter().any(|suffix| name.as_encoded_bytes().ends_with(suffix.as_bytes()))
+}
+
 const TEXTURES: &[u8; 8] = b"TEX_SECT";
 const EXTENSIONS: &[u8; 8] = b"EXT_SECT";
 
