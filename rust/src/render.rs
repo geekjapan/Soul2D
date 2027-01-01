@@ -3902,8 +3902,11 @@ fn raster_triangle(
         if matches!(material.blend, BlendMode::Normal) && !material.clip_to_destination && !material.native_tint
             && material.opacity == 1.0 && material.tint == [1.0; 3] && material.screen_tint == [0.0; 3]);
     let sign = if area > 0.0 { 1.0 } else { -1.0 };
+    // For narrow base-level triangles, test the few pixels directly instead
+    // of intersecting three edges with every scanline.
+    let narrow = x1 - x0 < 4 && matches!(&target, RasterTarget::Color { mips, .. } if mips.is_empty());
     for y in y0..=y1 {
-        let [x0, x1] = row_span(&vertices, f64::from(y) + 0.5, x0, x1);
+        let [x0, x1] = if narrow { [x0, x1] } else { row_span(&vertices, f64::from(y) + 0.5, x0, x1) };
         for x in x0..=x1 {
             let point = [f64::from(x) + 0.5, f64::from(y) + 0.5];
             let e0 = edge(vertices[1], vertices[2], point);
@@ -4875,16 +4878,19 @@ mod tests {
 
     #[test]
     fn renders_premultiplied_texture_once_across_triangle_seam() {
-        let png = render_png(
-            &scene(part(json!([0, 1, 2, 2, 1, 3]))),
-            &[red_texture([128, 0, 0, 128])],
-            8,
-            8,
-            [0.0, 0.0, 8.0, 8.0],
-        )
-        .unwrap();
-        assert_eq!(pixel(&png, 3, 3), [255, 0, 0, 128]);
-        assert_eq!(pixel(&png, 4, 4), [255, 0, 0, 128]);
+        for size in [4, 8] {
+            let png = render_png(
+                &scene(part(json!([0, 1, 2, 2, 1, 3]))),
+                &[red_texture([128, 0, 0, 128])],
+                size,
+                size,
+                [0.0, 0.0, 8.0, 8.0],
+            )
+            .unwrap();
+            for (x, y) in [(size / 2 - 1, size / 2 - 1), (size / 2, size / 2)] {
+                assert_eq!(pixel(&png, x, y), [255, 0, 0, 128]);
+            }
+        }
     }
 
     #[test]

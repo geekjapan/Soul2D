@@ -762,9 +762,6 @@ fn tool_search_answers_the_questions_of_a_newcomer_with_its_first_two_items() {
         ("import a psd", "import_psd"),
         ("make the eyes blink", "animation_blink_set"),
         ("smile", "studio_motion"),
-        ("move a layer", "node_transform"),
-        ("set a parameter", "values_set"),
-        ("change the colour of a part", "node_property_set"),
         ("hide a layer", "node_enabled_set"),
         ("delete a part", "node_delete"),
         ("add a parameter", "parameter_create"),
@@ -772,6 +769,29 @@ fn tool_search_answers_the_questions_of_a_newcomer_with_its_first_two_items() {
     ] {
         let found = call(&mut session, "tool_search", json!({"query": query})).unwrap();
         assert!(names(&found["items"])[..2].contains(&tool), "{query}: {:?}", names(&found["items"]));
+    }
+}
+
+#[test]
+fn tool_search_puts_common_editing_intents_and_explicit_reparenting_first() {
+    let mut session = Session::new();
+    for (query, tool) in [
+        ("move a layer", "node_transform"),
+        ("position the layer", "node_transform"),
+        ("translate layers", "node_transform"),
+        ("MOVE A LAYER", "node_transform"),
+        ("move to a layer", "node_move"),
+        ("move into a layer", "node_move"),
+        ("move in a layer", "node_move"),
+        ("set a parameter", "values_set"),
+        ("change the colour of a part", "node_property_set"),
+        ("reparent a layer", "node_move"),
+        ("move a part under another part", "node_move"),
+        ("node_move", "node_move"),
+    ] {
+        let found = call(&mut session, "tool_search", json!({"query": query})).unwrap();
+        let ranked = names(&found["items"]);
+        assert_eq!(ranked.first().copied(), Some(tool), "{query}: {ranked:?}");
     }
 }
 
@@ -793,7 +813,10 @@ fn tool_search_finds_a_tool_by_words_and_by_its_old_name() {
 
     // The start of a word counts, not letters inside one: "in" is in "string" and "art" in "start".
     let moved = search(json!({"query": "move layer in tree"})).unwrap();
-    assert!(names(&moved["items"])[..5].contains(&"node_move"), "{moved}");
+    let ranked = names(&moved["items"]);
+    let reparent = ranked.iter().position(|name| *name == "node_move");
+    let transform = ranked.iter().position(|name| *name == "node_transform");
+    assert!(reparent.is_some_and(|rank| rank < 5 && transform.is_none_or(|other| rank < other)), "{moved}");
     assert_eq!(search(json!({"query": "arameter"})).unwrap()["total"], 0);
     // The best match comes first even when a tool with more of the words has them only in its description.
     assert_eq!(search(json!({"query": "create a new parameter"})).unwrap()["items"][0]["name"], "parameter_create");

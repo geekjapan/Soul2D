@@ -178,9 +178,11 @@ const PREFIX: f64 = 0.3;
 /// An everyday tool counts this much more than another one that matches as well.
 const EVERYDAY: f64 = 1.5;
 
+const POSITION_WORDS: &[&str] = &["move", "position", "translate"];
+
 /// Words that people use for the same thing here. A tool found by the other word counts [`ALIKE_WEIGHT`] as much.
 const ALIKE: &[&[&str]] = &[
-    &["layer", "part", "node"], &["colour", "color", "tint"], &["move", "position", "translate"], &["change", "set", "edit"],
+    &["layer", "part", "node"], &["colour", "color", "tint"], POSITION_WORDS, &["change", "set", "edit"],
     &["delete", "remove"], &["create", "add", "new"], &["hide", "show", "visibility", "enabled"], &["picture", "image"],
 ];
 const ALIKE_WEIGHT: f64 = 0.7;
@@ -262,7 +264,13 @@ fn index() -> &'static [Entry] {
 /// The entries that have a word of `query`, best first. A word counts more the fewer tools have it, and a tool more
 /// the more of the query it has.
 fn ranked<'a>(entries: &[&'a Entry], query: &str) -> Vec<&'a Entry> {
-    let sought: Vec<&str> = query.split_whitespace().filter(|word| word.chars().count() > 1 && !FILLERS.contains(word)).collect();
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    // Check the phrase before dropping filler words: a preposition can
+    // distinguish a canvas move from a hierarchy edit.
+    let positions_layer = matches!(terms.as_slice(),
+        [verb, "layer"] | [verb, "a" | "an" | "the" | "my", "layer"] if POSITION_WORDS.contains(verb))
+        && !entries.iter().any(|entry| words(entry.name) == query);
+    let sought: Vec<&str> = terms.into_iter().filter(|word| word.chars().count() > 1 && !FILLERS.contains(word)).collect();
     let matches: Vec<Vec<[f64; 4]>> = entries.iter().map(|entry| sought.iter().map(|word| entry.matches(word)).collect()).collect();
     let rarity: Vec<f64> = (0..sought.len()).map(|word| {
         let having = matches.iter().filter(|tool| tool[word][..3].iter().any(|found| *found > 0.0)).count();
@@ -277,7 +285,7 @@ fn ranked<'a>(entries: &[&'a Entry], query: &str) -> Vec<&'a Entry> {
             covered += rarity / all;
         }
         if in_core_profile(entry.name) { score *= EVERYDAY }
-        if words(entry.name) == query { score *= NAMED }
+        if words(entry.name) == query || (positions_layer && entry.name == "node_transform") { score *= NAMED }
         if entry.name.starts_with("live2d_") && !query.contains(" live2d ") { score *= LIVE2D }
         (score * covered, *entry)
     }).filter(|(score, _)| *score > 0.0).collect();

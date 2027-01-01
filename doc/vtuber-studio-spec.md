@@ -689,6 +689,146 @@ python -I tools/studio/verify_media.py --embedded --bin "$release" --both \
   --output "$new_output" "$model"
 ```
 
+### Studio frame pacing on Windows and Linux (#142)
+
+On the physical Windows system in [#142](https://github.com/geekjapan/Soul2D/issues/142),
+the packaged c785615 build ran on Windows 11 Pro with a Core i9-12900K, GeForce
+RTX 3090 and Chrome 159. The table gives the observed range to expect for that
+build and workload: a Fenn-class synthetic portrait, 1080p recording and local
+broadcast together, face, body and hand tracking, and four render workers.
+Each run lasted 10 minutes. The fps range spans the per-minute averages over the
+last eight minutes. The p95 intervals are reported for the same eight minutes.
+
+| Render size / target fps | Drawn fps | p95 draw interval (ms) |
+| --- | ---: | ---: |
+| 384 / 60 | 34.9–42.8 | 43–55 |
+| 512 / 30 | 21.9–27.7 | 58–77 |
+| 704 / 30 | 16.2–16.6 | 82–84 |
+
+The render limit stayed inactive. These figures describe the measured Windows
+configuration and build. In the separate 384 / 60 viewer-only benchmark, one
+worker drew 20.4 fps and four workers drew 45.7 fps. [#116](https://github.com/geekjapan/Soul2D/issues/116)
+records broadcast continuity and A/V sync on the packaged Windows build. To
+repeat the simultaneous recording and local broadcast case, use
+`verify_media.py --embedded --both --height 1080` with `--workers 4 --seconds 600`,
+the size/fps pair and synthetic inputs above, and enable the body and hand
+detectors. Record the executable versions and browser rendering backend.
+
+#### Linux baseline: per-frame trace at dda81472
+
+The [six-case diagnostic trace](https://github.com/geekjapan/Soul2D/issues/142#issuecomment-8277807930)
+used an AMD EPYC 9V45, Chromium, the Fenn-Live portrait, synthetic camera and
+audio inputs with face, body and hand inference, and simultaneous 1080p WebM
+recording and local RTMP capped at 3,200 kb/s. Each size and worker count had
+one 30-second measurement window, run in series. The core reported software
+rendering in all six cases. The diagnostic build used the Python Studio host
+with a traced core.
+
+| Size / target fps | Workers | Deform | Collect/setup | Raster/composite | Cache | RGBA pack | Render subtotal | Props | Reply write | Core total | Browser fetch |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 384 / 60 | 1 | 0.995 | 0.070 | 6.668 | 0.004 | 0.598 | 7.350 | 0.000 | 0.232 | 8.659 | 12.0 |
+| 384 / 60 | 4 | 1.406 | 0.106 | 8.346 | 0.004 | 0.602 | 9.088 | 0.000 | 0.246 | 10.791 | 14.0 |
+| 512 / 30 | 1 | 1.324 | 0.133 | 10.334 | 0.004 | 1.062 | 11.569 | 0.000 | 0.446 | 13.369 | 19.3 |
+| 512 / 30 | 4 | 1.433 | 0.156 | 10.971 | 0.005 | 1.061 | 12.203 | 0.000 | 0.422 | 14.158 | 19.8 |
+| 704 / 30 | 1 | 1.412 | 0.232 | 15.097 | 0.005 | 2.006 | 17.432 | 0.000 | 0.831 | 19.766 | 29.3 |
+| 704 / 30 | 4 | 1.451 | 0.253 | 15.314 | 0.005 | 1.997 | 17.582 | 0.000 | 0.814 | 19.952 | 29.1 |
+
+All time columns are medians in milliseconds. Collect/setup includes scene
+collection and raster setup. Raster/composite times `render_scope`, including
+the CPU draw and compositing work. Cache and RGBA pack time the following
+texture-cache retention and CPU pixel conversion. These stages are inside
+the render subtotal. Props are timed after rendering; reply write includes
+the JSON and pixel pipe write and flush. Core total starts after the
+request line is read, before parsing, and ends after reply flush. It includes
+deform, render, props and reply write, plus request and response bookkeeping.
+Use the measured totals; summing the stage medians or adding the render
+subtotal to its constituent stages would misstate the request time.
+
+Browser fetch measures the desk's `/render` request from fetch start through
+consumption of the response body. It overlaps the core request, includes
+host/transfer time, and ends before display. Do not add fetch and core time
+or infer a draw interval from either. The largest timed section within the
+Linux core was raster/composite, with a ratio of stage median to core-total
+median of 76.4–77.5%. Host load varied (sampled one-minute load average
+1.39–6.52), so these are not controlled worker-count comparisons. The
+diagnostic instrumentation and platform also differ from the Windows run;
+this trace does not establish its bottleneck.
+
+For this trace, use a diagnostic build with timers at the boundaries above in
+`rust/src/render.rs` and `rust/src/studio.rs`, and time the desk fetch through
+`arrayBuffer()`. Run `tools/studio/verify_media.py --both --body --height 1080
+--seconds 30 --markers 3` with that binary directory, the Fenn-Live model,
+tracking assets, virtual inputs, and the size, fps and worker count for each
+row. Keep the diagnostic build separate from the release comparison.
+
+#### Linux release candidate: short comparison and 600-second runs
+
+The non-mip narrow-triangle candidate (diff SHA-256 prefix `c297ca75`) was
+compared with the dda81472 release using the same Fenn-Live model, bounds
+and pose sequence at each size. The core-pipe comparison excludes ten warm-up
+frames and measures 180 subsequent frames per trial. Every compared raw RGBA
+frame matched by SHA-256 at each size, in both orders, with and without CPU
+affinity. This check covers those poses and the core output; it does not
+compare every frame in the browser, recording or broadcast.
+
+| Size | Same logical CPU, ABBA | Same logical CPU, BAAB | Unpinned, ABBA | Unpinned, BAAB |
+| --- | ---: | ---: | ---: | ---: |
+| 384 | -5.39% | -6.14% | -4.54% | -2.38% |
+| 512 | -4.50% | -5.90% | +2.52% | -5.71% |
+| 704 | -2.46% | -1.50% | +1.18% | -0.93% |
+
+A is the baseline and B the candidate. Entries show the candidate change
+relative to baseline, using the mean of the two trial medians for each
+build in each order. A negative value is shorter. With the same logical CPU
+for both builds the candidate was shorter in both orders. Without affinity
+the 512 and 704 results changed sign with run order. A separate 45-second
+704 / 30 four-worker browser ABBA check drew 29.93–29.98 fps on the baseline
+and 29.98 fps on both candidate runs, with the limiter inactive.
+
+The candidate also completed one 600-second run per size, with four workers,
+synthetic face/body/hand input, 1080p WebM recording and simultaneous local
+RTMP at 3,200 kb/s. The two range columns summarize the last eight one-minute
+windows: the range of per-minute mean fps and the range of the per-window
+p95 draw interval. Whole-run draw fps divides the total draws in all ten
+sampling windows by their combined measured duration. The maximum viewer
+draw gap covers the full observation, including the intervals between
+windows; the maximum WebM gap is between adjacent video packet PTS over the
+recording. They use different clocks.
+
+| Size / target fps | Last-eight-minute viewer fps | Viewer p95 (ms) | Whole-run sampled draws / fps | Max viewer draw gap (ms) | Max WebM PTS gap (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 384 / 60 | 59.72–59.95 | 18.1–18.7 | 35,922 / 59.87 | 187.0 | 171 |
+| 512 / 30 | 30.00–30.00 | 34.2–35.3 | 18,000 / 30.00 | 54.0 | 54 |
+| 704 / 30 | 29.91–30.00 | 35.5–36.4 | 17,978 / 29.96 | 62.4 | 63 |
+
+At 384 / 60 the longest viewer gap was 187 ms starting 236.743 s after
+the first viewer window began. The largest WebM interval was 171 ms at
+about 237 s on the recording clock. Decoded local FLV windows around the
+aligned event contained 32 different frames in 32 samples, with some
+adjacent frames changing very little. Neither the regular FLV packet
+timestamps nor nonidentical decoded frames rule out a visible stall.
+
+All three runs passed the tone/flash sync check (80 ms limit). The largest
+absolute offset was 25.9 ms for WebM and 34.1 ms for local FLV across the
+three runs. There were no broadcast retries or render-limit episodes.
+The sampled one-minute host load average across the runs was 5.94–10.10;
+the host load was not controlled. These measurements describe the Linux
+configuration and duration above. They do not establish that the original
+Windows build reaches its target, or that an external or longer broadcast
+would show the same behavior.
+
+To reproduce the 600-second checks, run the candidate release with
+`tools/studio/verify_media.py --embedded --both --body --height 1080
+--workers 4 --seconds 600 --markers 12`, supplying `--bin`, `--assets`,
+`--inputs`, the model, each size/fps pair, and a separate `--output` per run.
+For the short core comparison, replay the same pose sequence and bounds
+through `soul2d-core --studio-pipe` for both versions, hash the complete
+RGBA replies, and alternate order. Report CPU affinity and load separately.
+
+#### Earlier Linux loopback results
+
+The following historical results are from Linux loopback runs.
+
 Tracking success and fixed-cadence FLV presentation timestamps do not establish that
 the picture kept moving. Check viewer draw times for stalls and compare decoded pictures
 for motion. #142's existing Linux loopback runs on f9e4 used real inference, 1080p
@@ -703,11 +843,8 @@ recording, four workers and 600 seconds per setting. These runs checked face tra
 The 512/30 run had high-load spikes. At separately tested default medium settings constrained to five CPUs,
 the 45-second ABBA did not reproduce those rare long stops. Decoded FLV still showed
 near-static pictures in the long-run spike windows despite regular PTS.
-See the performance evidence `sustained-f9e4/results/F9E4-REPORT.md` and
-`stall-512-medium/results/STALL-512-MEDIUM-SUPPLEMENT.md` under the run archive
-`/mnt/build/work/Soul2D/finish-9577d487`. Those historical viewer maxima were
-within-window measurements. These results apply to the stated Linux configurations;
-Windows targets require separate verification on Windows with the intended workload.
+These historical maxima are within-window measurements. The original per-run
+logs are unavailable. The table records the summary retained in this specification.
 
 A separate #142 Linux run used verifier b67eeea5 (base 9577d487, f9e422bd
 product binaries), Fenn-Live and real face, shoulder and hand inference from
@@ -724,11 +861,14 @@ The two longest gaps cover the full ten minutes and use separate clocks.
 
 Host load was uncontrolled; the slowest 704/30 minute coincided with a load1
 of 95.19. The earlier 20-second 704 body run failed with a live encoding error.
-The three completed runs describe the observed Linux workloads. Windows and
-repeatability under other load remain unverified. Viewer draws describe the
-browser display; recording PTS describe encoded frames. Regular FLV timestamps
-alone cannot establish that the picture kept moving. See
-`acceptance-inputs-MH4LEeNY/BODY-600.md` and `body-three.json` in the same run archive.
+The three completed runs describe the observed Linux workloads. Repeatability
+under other load remains unverified. Viewer draws describe the browser display;
+recording PTS describe encoded frames. Regular FLV timestamps alone cannot
+establish that the picture kept moving. The original logs are unavailable;
+the reported values are the summary retained in this specification. For a new
+Linux comparison use the same size, fps, duration and worker matrix, with
+`--body --inputs`, a local RTMP receiver and an isolated output directory per run.
+Keep the exact inputs and executable hashes and record host load with each run.
 
 `verify_take.py` changes one mouth key on a
 portrait with `ParamMouthOpenY`, reopens the project, compares all other lanes and exports an MP4.
