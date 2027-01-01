@@ -1,6 +1,7 @@
 """Measure the offset of matching flash and tone onsets in a real Studio recording."""
 import argparse
 import array
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -631,10 +632,33 @@ def parse_args(argv=None):
     return args
 
 
-def main():
+@contextmanager
+def inspection_browser(args, verify, flags, folder, *, executable=None):
+    if sys.platform == "linux" and args.embedded and args.both:
+        from verify_media_pipe import launch
+        with launch(flags, folder, executable=executable) as browser:
+            yield browser
+    else:
+        if executable is not None:
+            raise ValueError("Inspection executable requires Linux --embedded --both")
+        with verify.sync_playwright() as pw, pw.chromium.launch(args=flags) as browser:
+            yield browser
+
+
+def main(*, inspection_executable=None):
     import verify
 
     args = parse_args()
+    if sys.platform == "linux" and args.embedded and args.both:
+        from verify_media_process import interruptions, owned_process
+
+        with interruptions() as protect:
+            run(args, verify, inspection_executable, protect, owned_process)
+    else:
+        run(args, verify, inspection_executable, lambda manager: manager)
+
+
+def run(args, verify, inspection_executable, protect, studio_process=None):
     args.output.mkdir(parents=True,exist_ok=False)
     cmd = ([args.bin/"soul2d-editor","--studio"] if args.embedded else
            [sys.executable,"-I",HERE/"host.py","--core",args.bin/"soul2d-core"])
@@ -643,9 +667,11 @@ def main():
     cmd += ["--height",str(args.height),"--workers",str(args.workers),"--recordings",args.output,
             "--no-browser",args.model]
     original = verify.digest(args.model)
-    with tempfile.TemporaryDirectory() as temp, verify.sync_playwright() as pw:
+    start_studio = studio_process or subprocess.Popen
+    with protect(tempfile.TemporaryDirectory()) as temp:
         flags = verify.media(Path(temp),args.inputs.resolve() if args.inputs else None)
-        with pw.chromium.launch(args=flags) as browser, subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as app:
+        with protect(inspection_browser(args, verify, flags, temp, executable=inspection_executable)) as browser, \
+                protect(start_studio(cmd,stdout=subprocess.PIPE,text=True)) as app:
             try:
                 url = app.stdout.readline().strip()
                 assert url.startswith("http://127.0.0.1:")
@@ -653,7 +679,7 @@ def main():
                     destination = verify.stream_destination()
                     program = args.output/"received.flv"
                     progress = Path(temp)/"receiver-progress.txt"
-                    with verify.receiver(destination,program,progress) as receiver:
+                    with protect(verify.receiver(destination,program,progress)) as receiver:
                         report = capture(args,browser,url,destination,progress)
                         assert receiver.wait(timeout=10)==0
                 else:
@@ -661,7 +687,7 @@ def main():
                     program, = args.output.glob("*/program.webm")
                 assert app.wait(timeout=20)==0
             finally:
-                if app.poll() is None:
+                if studio_process is None and app.poll() is None:
                     app.terminate()
     assert verify.digest(args.model)==original
     outputs = {"sync.json": program}
